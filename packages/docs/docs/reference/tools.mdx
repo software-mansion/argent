@@ -518,9 +518,20 @@ A capture stop keeps its port forward and files. Stopping device services remove
 
 ### Native network capture on iOS and Mac apps
 
-Argent captures shared, default, and ephemeral URLSession traffic, as well as NSURLConnection requests. Coverage excludes background URLSession transfers, WKWebView, Network.framework, and clients such as Flutter's `dart:io`. Request details show app-supplied headers and the final URL.
+Argent captures shared, default, and ephemeral URLSession traffic, as well as NSURLConnection requests. Coverage excludes background URLSession transfers, WKWebView, Network.framework, and clients such as Flutter's `dart:io`. Request details show app-supplied headers, redirect hops, and the final URL.
 
 On a local or remote iOS simulator, capture follows each new process when it connects to Argent. To investigate launch traffic, start native capture before restarting the app through Argent. Startup requests can still be missed. After restarting, start JS capture again if you need it.
+
+On a local or remote iOS simulator, the app connects to Argent again after its connection drops. The app tries again after at most 3 seconds. If native capture is on, Argent turns it on again in the app when the app connects. While the app is not connected, Argent records less:
+
+- Argent marks an in-flight request as failed. The request recovers if it finishes after the app connects again. If it finishes before that, it stays failed.
+- Argent does not record a request that starts while the app is not connected.
+
+A tool-server restart clears the capture and its history. Argent then needs the app to connect to the new tool-server:
+
+- On a local simulator, the app connects to the new tool-server without a relaunch. If a native tool reports that the app is connecting, wait a few seconds. Then start native capture again.
+- On a remote simulator, relaunch the app through Argent.
+- An app process that started under an earlier Argent version does not connect again. Relaunch the app through Argent.
 
 On an iOS simulator where Argent connects to the provider's native devtools, the provider controls native capture. Start and stop control what Argent records. If the provider has capture off, enable it there. A log can include requests from before the start, back to the time Argent attached. A relaunch ends Argent's capture and clears its history. Reconnect and start again for later traffic. The log cannot recover the startup requests.
 

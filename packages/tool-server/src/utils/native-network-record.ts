@@ -107,6 +107,49 @@ export const PROCESS_ENDED = "the app process ended before the request finished"
 /** A body that was never read before the app process that made the request ended. */
 export const PROCESS_GONE = "the app process that made the request is gone";
 
+/** The most redirect hops one record keeps. */
+const MAX_REDIRECTS = 32;
+
+/** The URL and method of the latest hop of a request. */
+export interface RedirectHop {
+  url: string;
+  method: string;
+}
+
+/**
+ * Takes the hop that a `Network.requestWillBeSent` with `redirectResponse`
+ * reports: the hop it answered goes into the record's `redirects`, at most
+ * {@link MAX_REDIRECTS}, and the next hop's URL and method come back. The
+ * record keeps the URL the app requested. `statusText` picks the hop's status
+ * text from its status and the text the agent sent.
+ */
+export function appendRedirect(
+  record: NativeNetworkRecord,
+  previous: RedirectHop,
+  p: Record<string, unknown>,
+  statusText: (status: number, reported: string) => string,
+  requestHeaders?: Record<string, string>
+): RedirectHop {
+  const response = asObject(p.redirectResponse);
+  const next = asObject(p.request);
+  const redirects = (record.redirects ??= []);
+  if (redirects.length < MAX_REDIRECTS) {
+    const status = typeof response.status === "number" ? response.status : 0;
+    redirects.push({
+      url: capString(asString(response.url)) || previous.url,
+      method: previous.method,
+      status,
+      statusText: statusText(status, capString(asString(response.statusText))),
+      headers: headerMap(response.headers),
+      ...(requestHeaders ? { requestHeaders } : {}),
+    });
+  }
+  return {
+    url: capString(asString(next.url)) || previous.url,
+    method: capString(asString(next.method), 100) || previous.method,
+  };
+}
+
 export function isOpen(record: NativeNetworkRecord): boolean {
   return record.state === "pending" || record.state === "headers";
 }

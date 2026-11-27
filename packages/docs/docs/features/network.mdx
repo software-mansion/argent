@@ -31,7 +31,7 @@ Argent can inspect HTTPS without a proxy or a certificate. One request can appea
 
 Ask your agent to start capture, repeat the action that sends the requests, then inspect the log. On iOS simulators, Android, and Mac apps, the agent can start JavaScript and native capture together or separately. On Vega, reading the JavaScript log starts capture. Argent records traffic when it connects to a Chromium or Electron page. Start and stop mark a window for request checks on these targets. The log keeps recording.
 
-A JavaScript reload or app restart clears the JavaScript log. Start capture again before repeating the action. On Vega, read the log again. Argent can resume native capture when it relaunches the app. Capture can miss startup requests. On an iOS simulator where the device provider controls native capture, a restart ends the capture and clears its history. Check native capture [on Android](/docs/reference/tools#native-network-capture-on-android) or [on iOS and Mac apps](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps) before trying to capture startup traffic.
+A JavaScript reload or app restart clears the JavaScript log. Start capture again before repeating the action. On Vega, read the log again. Argent can resume native capture when it relaunches the app. On a local iOS simulator, the agent can start native capture again after a tool-server restart, without a relaunch. Capture can miss startup requests. On an iOS simulator where the device provider controls native capture, a restart ends the capture and clears its history. Check native capture [on Android](/docs/reference/tools#native-network-capture-on-android) or [on iOS and Mac apps](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps) before trying to capture startup traffic.
 
 Stopping capture keeps the requests already recorded. Read any Android native bodies you need before stopping. Native capture can affect profile timings. Ask the agent to stop it and restart the app before profiling, or turn it off in the device provider if it owns the capture.
 
@@ -41,7 +41,7 @@ Ask the agent to check that an action sends the expected request. For example, c
 
 ## Read request details
 
-The agent can read a request's URL, status, duration, headers, and available bodies. Argent redacts sensitive header values, but URLs and bodies can contain secrets. Treat the log as app data.
+The agent can read a request's URL, status, duration, headers, and available bodies. For a native request, the agent can also read each redirect before the final response. Argent redacts sensitive header values, but URLs and bodies can contain secrets. Treat the log as app data.
 
 Capture keeps a recent history and shows previews of large bodies. Read native bodies before the app exits or restarts if you need them for a comparison.
 

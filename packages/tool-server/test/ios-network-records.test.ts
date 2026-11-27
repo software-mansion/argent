@@ -449,18 +449,28 @@ describe("iOS native network records: folding", () => {
     expect(store.records(8081)[0]!.timing.startedAt).toBe(81_234_568);
   });
 
-  it("opens no second record for a redirect hop of the same request", () => {
+  it("keeps each redirect hop of a request in its one record, with the final URL in its response", () => {
     const store = newStore();
     const agent = agentOn(store);
     const rid = randomUUID();
 
-    agent.requestWillBeSent(rid, "http://example.com/old");
-    agent.requestWillBeSent(rid, "https://example.com/new", {
+    agent.requestWillBeSent(rid, "http://example.com/old", { method: "POST", postData: "a=1" });
+    agent.requestWillBeSent(rid, "https://example.com/mid", {
+      method: "GET",
       redirectResponse: {
         url: "http://example.com/old",
         status: 301,
         statusText: "moved permanently",
-        headers: { Location: "https://example.com/new" },
+        headers: { Location: "https://example.com/mid" },
+        mimeType: "text/html",
+      },
+    });
+    agent.requestWillBeSent(rid, "https://example.com/new", {
+      redirectResponse: {
+        url: "https://example.com/mid",
+        status: 302,
+        statusText: "found",
+        headers: { "Location": "/new", "Set-Cookie": "hop=1" },
         mimeType: "text/html",
       },
     });
@@ -472,9 +482,52 @@ describe("iOS native network records: folding", () => {
     expect(records[0]).toMatchObject({
       layerId: rid,
       state: "complete",
-      request: { url: "http://example.com/old" },
+      request: { url: "http://example.com/old", method: "POST" },
       response: { url: "https://example.com/new", status: 200, statusText: "OK" },
     });
+    // The status text is the standard one, as for the final response, and each hop has
+    // the method it went with.
+    expect(records[0]!.redirects).toEqual([
+      {
+        url: "http://example.com/old",
+        method: "POST",
+        status: 301,
+        statusText: "Moved Permanently",
+        headers: { Location: "https://example.com/mid" },
+      },
+      {
+        url: "https://example.com/mid",
+        method: "GET",
+        status: 302,
+        statusText: "Found",
+        headers: { "Location": "/new", "Set-Cookie": "hop=1" },
+      },
+    ]);
+  });
+
+  it("keeps the first 32 hops of a request that redirects more", () => {
+    const store = newStore();
+    const agent = agentOn(store);
+    const rid = randomUUID();
+
+    agent.requestWillBeSent(rid, "https://example.com/0");
+    for (let hop = 1; hop <= 33; hop++) {
+      agent.requestWillBeSent(rid, `https://example.com/${hop}`, {
+        redirectResponse: { url: `https://example.com/${hop - 1}`, status: 302, headers: {} },
+      });
+    }
+
+    const [record] = store.records(8081);
+    expect(record!.redirects).toHaveLength(32);
+    expect(record!.redirects![31]!.url).toBe("https://example.com/31");
+  });
+
+  it("opens no record for a hop of a request it never saw start", () => {
+    const store = newStore();
+    agentOn(store).requestWillBeSent(randomUUID(), "https://example.com/new", {
+      redirectResponse: { url: "https://example.com/old", status: 302, headers: {} },
+    });
+    expect(store.records(8081)).toHaveLength(0);
   });
 
   it("keeps every record through a download of 1000 body chunks between two small requests", () => {
@@ -1014,6 +1067,49 @@ describe("Mac app native network records: a request still running after a reconn
 
     agent.loadingFinished("long", 2);
     expect(recordOf(store)).toMatchObject({ state: "complete", response: { status: 200 } });
+    expect(recordOf(store)).not.toHaveProperty("errorText");
+  });
+});
+
+describe("iOS native network records: a request still running after the agent dials again", () => {
+  /** An iOS app whose agent dials again keeps its connection number, as a Mac app does. */
+  function iosStore() {
+    const store = createIosNetworkRecords(
+      () => ({ armed: true }),
+      fakeApp().link,
+      () => true
+    );
+    return { store, agent: agentOn(store, CONN) };
+  }
+  const recordOf = (store: IosNetworkRecordStore) => store.records(8081)[0]!;
+
+  it("marks an open request as one that can still complete when the agent dials again", () => {
+    const { store, agent } = iosStore();
+    agent.requestWillBeSent("long", "https://example.com/download");
+    store.connectionClosed(CONN, { superseded: false, running: true, reconnects: true });
+    expect(recordOf(store)).toMatchObject({ state: "failed", errorText: MACOS_CONNECTION_DROPPED });
+
+    agent.loadingFinished("long", 2);
+    expect(recordOf(store)).toMatchObject({ state: "complete" });
+    expect(recordOf(store)).not.toHaveProperty("errorText");
+  });
+
+  it("ends an open request for good when the agent does not dial again", () => {
+    const { store, agent } = iosStore();
+    agent.requestWillBeSent("long", "https://example.com/download");
+    store.connectionClosed(CONN, { superseded: false, running: true });
+    expect(recordOf(store)).toMatchObject({ state: "failed", errorText: NOT_RECONNECTED });
+  });
+
+  it("takes a redirect hop of a request that failed at the drop, which opens it again", () => {
+    const { store, agent } = iosStore();
+    agent.requestWillBeSent("long", "https://example.com/old");
+    store.connectionClosed(CONN, { superseded: false, running: true, reconnects: true });
+
+    agent.requestWillBeSent("long", "https://example.com/new", {
+      redirectResponse: { url: "https://example.com/old", status: 307, headers: {} },
+    });
+    expect(recordOf(store)).toMatchObject({ state: "pending", redirects: [{ status: 307 }] });
     expect(recordOf(store)).not.toHaveProperty("errorText");
   });
 });

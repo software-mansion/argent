@@ -44,6 +44,7 @@ import {
   PROCESS_ENDED,
   PROCESS_GONE,
   RECORD_CHARS_BUDGET,
+  appendRedirect,
   asObject,
   asString,
   capString,
@@ -56,6 +57,7 @@ import {
   unavailable,
   type NativeNetworkBody,
   type NativeNetworkRecord,
+  type RedirectHop,
 } from "../utils/native-network-record";
 import {
   AGENT_ABIS,
@@ -109,8 +111,6 @@ const MIN_SDK = 26;
 /** An Android package name: dot-separated Java identifiers, so never a `:` or a quote. */
 const PACKAGE_NAME = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/;
 const PROTOCOL_VERSION = 2;
-
-const MAX_REDIRECTS = 32;
 
 /** An authenticated agent's sealed frames: a body can be several MiB of base64. */
 const MAX_FRAME_CHARS = 8 * 1024 * 1024;
@@ -533,7 +533,7 @@ function createInspector(
    */
   const failedAtStopTimeout = new WeakSet<NativeNetworkRecord>();
   /** The URL and method of each record's latest hop. */
-  const hops = new WeakMap<NativeNetworkRecord, { url: string; method: string }>();
+  const hops = new WeakMap<NativeNetworkRecord, RedirectHop>();
   const startArrivals = new WeakMap<NativeNetworkRecord, number>();
   const armWaiters = new Set<() => void>();
   /** One attach at a time: starts, stops and launches. */
@@ -1645,24 +1645,16 @@ function createInspector(
   function addHop(record: NativeNetworkRecord, p: Record<string, unknown>): void {
     revive(record);
     const previous = hops.get(record) ?? { url: record.request.url, method: record.request.method };
-    const response = asObject(p.redirectResponse);
-    const next = asObject(p.request);
-    const redirects = (record.redirects ??= []);
-    const sent = record.request.wireHeaders;
-    if (redirects.length < MAX_REDIRECTS) {
-      redirects.push({
-        url: capString(asString(response.url)) || previous.url,
-        method: previous.method,
-        status: typeof response.status === "number" ? response.status : 0,
-        statusText: capString(asString(response.statusText)),
-        headers: headerMap(response.headers),
-        ...(sent ? { requestHeaders: sent } : {}),
-      });
-    }
-    hops.set(record, {
-      url: capString(asString(next.url)) || previous.url,
-      method: capString(asString(next.method), 100) || previous.method,
-    });
+    hops.set(
+      record,
+      appendRedirect(
+        record,
+        previous,
+        p,
+        (_status, reported) => reported,
+        record.request.wireHeaders
+      )
+    );
     // The hop's wire headers went with it; the next hop's come when the agent reports them.
     delete record.request.wireHeaders;
     resize(record);
