@@ -66,14 +66,27 @@ export interface FlatNode<T> {
    * self-identified component in it.
    */
   shield: boolean;
+  /**
+   * True when the frames under this node need not lie inside their parents'
+   * frames: the web content of an iOS web view, where WebKit puts a
+   * screen-sized node at the top of the page above a child that covers the
+   * whole page. Under it the scroll-clip prune checks each node on its own
+   * (see {@link flattenHoisting}).
+   */
+  unboundedDescendants?: boolean;
 }
 
 /**
- * `scrollClip` is the clip the node itself is checked against (see
+ * `scrollClip` is the clip the node itself is checked against and `unbounded`
+ * says that the node is under an `unboundedDescendants` node (see
  * {@link flattenHoisting}); a projection that flattens a subtree on its own
- * passes it on, so that subtree is clipped as it would be in place.
+ * passes both on, so that subtree is clipped as it would be in place.
  */
-type NodeProjection<T> = (node: T, scrollClip: ClipRect | null) => FlatNode<T>;
+export type NodeProjection<T> = (
+  node: T,
+  scrollClip: ClipRect | null,
+  unbounded: boolean
+) => FlatNode<T>;
 
 // Intersection of a scroller's rect with the clip inherited from any outer
 // scrollers (null = unclipped).
@@ -113,16 +126,18 @@ function includesWordsCI(haystack: string, needle: string): boolean {
  * Returns the text this node contributes to its parent: `""` when it shields.
  *
  * `scrollClip` is the viewport of the node's nearest scrollable ancestor (in
- * the adapter's pixel space), threaded down the recursion — callers start with
- * the default `null`.
+ * the adapter's pixel space), and `unbounded` whether an ancestor set
+ * `unboundedDescendants`; both are threaded down the recursion — callers start
+ * with the defaults.
  */
 export function flattenHoisting<T>(
   node: T,
   project: NodeProjection<T>,
   out: DescribeNode[],
-  scrollClip: ClipRect | null = null
+  scrollClip: ClipRect | null = null,
+  unbounded = false
 ): string {
-  const view = project(node, scrollClip);
+  const view = project(node, scrollClip, unbounded);
   if (view.skip) return "";
 
   // Scroll-clip prune — the flow-tree counterpart of the describe path's
@@ -147,19 +162,27 @@ export function flattenHoisting<T>(
   // whose children overflow it sits on the window's left or top edge whenever
   // its child does, and the edge-inclusive test would drop that visible child
   // with it. Its children are tested on their own.
-  if (
+  //
+  // Under an `unboundedDescendants` node a child's frame can lie outside its
+  // parent's: WebKit's screen-sized node at the top of a scrolled page is far
+  // above the web view, and its child covers the whole page. There a node
+  // fully outside the window is not shown (no leaf, no own text), but each
+  // child is tested on its own. A scroller still takes its subtree with it:
+  // it clips its own content, so nothing under it can show.
+  const outside = Boolean(
     scrollClip &&
     view.rect &&
     view.rect.w > 0 &&
     view.rect.h > 0 &&
     rectFullyOutside(view.rect, scrollClip)
-  )
-    return "";
+  );
+  if (outside && (!unbounded || view.scrolls)) return "";
   const childClip = view.scrolls && view.rect ? intersectClip(view.rect, scrollClip) : scrollClip;
+  const childUnbounded = unbounded || view.unboundedDescendants === true;
 
   const childText: string[] = [];
   for (const child of view.children) {
-    const t = flattenHoisting(child, project, out, childClip);
+    const t = flattenHoisting(child, project, out, childClip, childUnbounded);
     if (t) childText.push(t);
   }
 
@@ -176,18 +199,19 @@ export function flattenHoisting<T>(
   // "Required". The child text never contains the joined own text, so comparing
   // that would hoist "Email Required Required".
   const descendantText = childText.join(" ");
-  const ownParts = view.ownTextParts ?? [view.ownText];
+  const ownParts = outside ? [] : (view.ownTextParts ?? [view.ownText]);
   const subtree = [
     ...ownParts.filter((part) => part && !includesWordsCI(descendantText, part)),
     descendantText,
   ]
     .filter(Boolean)
     .join(" ");
-  if (view.leaf) {
+  const leaf = outside ? null : view.leaf;
+  if (leaf) {
     // Against the leaf's own text, not `ownText`: a projection may leave part
     // of it out (a toggle's 0/1), and the text check must then read the rest.
-    if (subtree && subtree !== nodeText(view.leaf)) view.leaf.subtreeText = subtree;
-    out.push(view.leaf);
+    if (subtree && subtree !== nodeText(leaf)) leaf.subtreeText = subtree;
+    out.push(leaf);
   }
   return view.shield ? "" : subtree;
 }

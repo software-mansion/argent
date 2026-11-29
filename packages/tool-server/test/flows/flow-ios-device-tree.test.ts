@@ -273,6 +273,69 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
     expect(findAll(tree, { text: "Continue" })).toHaveLength(1);
   });
 
+  /**
+   * A scrolled web view the way the runner reports it: it drops the nodes off
+   * the screen and the unlabelled ones, and hangs their children on the
+   * nearest node it keeps. A labelled block on the screen above the web view
+   * still arrives, holding a fixed child inside the web view. `type` is the
+   * scroller: a WebView, or a native ScrollView.
+   */
+  function scrolledPage(type: string): RunnerSnapshotNode[] {
+    return [
+      node({ index: 0, depth: 0, type: "Application" }),
+      node({
+        index: 1,
+        depth: 1,
+        parentIndex: 0,
+        type,
+        rect: { x: 0, y: 96, width: 390, height: 748 },
+      }),
+      node({
+        index: 2,
+        depth: 2,
+        parentIndex: 1,
+        type: "StaticText",
+        label: "Paragraph 155",
+        rect: { x: 16, y: 300, width: 90, height: 24 },
+      }),
+      node({
+        index: 3,
+        depth: 2,
+        parentIndex: 1,
+        label: "Top block",
+        rect: { x: 0, y: 20, width: 390, height: 40 },
+      }),
+      node({
+        index: 4,
+        depth: 3,
+        parentIndex: 3,
+        type: "Button",
+        label: "Fixed in block",
+        rect: { x: 0, y: 800, width: 94, height: 20 },
+      }),
+    ];
+  }
+
+  it("keeps a web view's on-screen content that hangs under a block above it", async () => {
+    const tree = await flowTree(scrolledPage("WebView"));
+
+    expect(tree.children.map((c) => c.label ?? c.role)).toEqual([
+      "Paragraph 155",
+      "Fixed in block",
+      "WebView",
+    ]);
+    expect(evaluateCondition("visible", undefined, findAll(tree, { text: "Fixed in block" }))).toBe(
+      true
+    );
+    expect(assertText(tree.children[2]!)).toBe("Paragraph 155 Fixed in block");
+  });
+
+  it("still removes a block a native scroller has scrolled away, with its subtree", async () => {
+    const tree = await flowTree(scrolledPage("ScrollView"));
+
+    expect(tree.children.map((c) => c.label ?? c.role)).toEqual(["Paragraph 155", "ScrollView"]);
+  });
+
   it("carries the runner's keyboard mark into the flow tree, never into describe's", async () => {
     const nodes = [
       ...snapshot(),

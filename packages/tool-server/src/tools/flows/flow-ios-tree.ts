@@ -8,7 +8,7 @@ import { describeIosDevice } from "../describe/platforms/ios-device";
 import { adaptAxTree } from "../ui-tree/ios";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 import type { FlowTreeTarget } from "./flow-actions";
-import { flattenHoisting, type ClipRect, type FlatNode } from "./flow-tree-flatten";
+import { flattenHoisting, type FlatNode, type NodeProjection } from "./flow-tree-flatten";
 import {
   type DescribeFrame,
   type DescribeNode,
@@ -94,6 +94,8 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
  * describe would print — an id, a label, a value, a non-group role, input
  * focus — and for a scrolling container. An identifier shields hoisted text
  * to the nearest identified ancestor; a password never contributes its value.
+ * A web view's content is unbounded: WebKit's frames do not nest, so the
+ * clip checks each of its nodes on its own (`unboundedDescendants`).
  *
  * With `quoted` the node is projected as a result may quote it, on a device a
  * secret was typed on (see `utils/typed-secrets`): a text input's value is the
@@ -151,6 +153,7 @@ function projectAxNode(node: UiTreeNode, quoted?: (text: string) => string): Fla
       h: node.frame.height,
     },
     scrolls: scrollable,
+    unboundedDescendants: node.type === "WebView",
   };
 }
 
@@ -177,7 +180,7 @@ const SKIPPED: FlatNode<UiTreeNode> = {
 /** Flatten one window of an app into `out`, marking every leaf of a keyboard window. */
 function flattenWindow(
   window: UiTreeNode,
-  project: (node: UiTreeNode, clip: ClipRect | null) => FlatNode<UiTreeNode>,
+  project: NodeProjection<UiTreeNode>,
   out: DescribeNode[]
 ): void {
   const first = out.length;
@@ -209,9 +212,9 @@ export function adaptIosUiTreeForFlows(
 ): DescribeNode {
   const children: DescribeNode[] = [];
   const keep = (node: UiTreeNode): FlatNode<UiTreeNode> => projectAxNode(node, quoted);
-  const project = (node: UiTreeNode, clip: ClipRect | null): FlatNode<UiTreeNode> => {
+  const project: NodeProjection<UiTreeNode> = (node, clip, unbounded) => {
     if (!node.covered) return keep(node);
-    if (coveredOut) flattenHoisting(node, keep, coveredOut, clip);
+    if (coveredOut) flattenHoisting(node, keep, coveredOut, clip, unbounded);
     return SKIPPED;
   };
   for (const root of tree.roots) {
@@ -395,6 +398,8 @@ function projectIosDeviceNode(node: DescribeNode): FlatNode<DescribeNode> {
     // subtree exactly as the simulator and Android projections do.
     rect: { x: node.frame.x, y: node.frame.y, w: node.frame.width, h: node.frame.height },
     scrolls: node.scrollable === true,
+    // The runner names a web view by its XCUIElementType (see `RUNNER_TYPE_TO_ROLE`).
+    unboundedDescendants: node.role === "WebView",
   };
 }
 
