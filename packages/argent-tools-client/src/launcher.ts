@@ -2,12 +2,12 @@ import * as net from "node:net";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { homedir } from "node:os";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile, readFile, readdir, unlink, rename, chmod } from "node:fs/promises";
+import { argentHomeDir } from "@argent/configuration-core";
 
-const STATE_DIR = path.join(homedir(), ".argent");
+const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
 // never written — each install now has its own file (see stateFileForBundle).
 const STATE_FILE = path.join(STATE_DIR, "tool-server.json");
@@ -22,6 +22,10 @@ export const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 // Idle shutdown for auto-spawned servers only; `argent server start` passes its
 // own (0 = never).
 const AUTOSPAWN_IDLE_TIMEOUT_MINUTES = 30;
+
+// Passed explicitly: the child inherits this process's env, so an exported
+// ARGENT_HOST would bind it away from the url and state file recorded here.
+const AUTOSPAWN_HOST = "127.0.0.1";
 
 /**
  * Filesystem locations needed to spawn tool-server. Provided by the consuming
@@ -55,9 +59,9 @@ export interface ToolsServerPaths {
 }
 
 export interface BuildToolsServerEnvOptions {
-  /** Bind host. Omit to inherit the tool-server default (127.0.0.1). */
+  /** Bind host. Omit to keep `baseEnv`'s `ARGENT_HOST`. */
   host?: string;
-  /** Idle-timeout minutes (0 disables). Omit to inherit the tool-server default. */
+  /** Idle-timeout minutes (0 disables). Omit to keep `baseEnv`'s value. */
   idleTimeoutMinutes?: number;
   /**
    * Auth token, exported as `ARGENT_AUTH_TOKEN` so the tool-server enforces
@@ -65,6 +69,8 @@ export interface BuildToolsServerEnvOptions {
    * unauthenticated (`argent server start --no-auth`).
    */
   token?: string;
+  /** Who manages the server's lifecycle. `cli` servers keep the consent path for updates. */
+  managed?: "autospawn" | "cli";
 }
 
 export function buildToolsServerEnv(
@@ -83,7 +89,9 @@ export function buildToolsServerEnv(
   if (options.idleTimeoutMinutes !== undefined) {
     env.ARGENT_IDLE_TIMEOUT_MINUTES = String(options.idleTimeoutMinutes);
   }
-  if (options.token) env[AUTH_TOKEN_ENV] = options.token;
+  // Never inherited: an exported token would authenticate a `--no-auth` server.
+  env[AUTH_TOKEN_ENV] = options.token ?? "";
+  env.ARGENT_SERVER_MANAGED = options.managed ?? "autospawn";
   if (paths.installKind) env.ARGENT_INSTALL_KIND = paths.installKind;
   if (paths.installProjectRoot) env.ARGENT_PROJECT_ROOT = paths.installProjectRoot;
   return env;
@@ -223,7 +231,7 @@ export function isToolsServerProcessAlive(pid: number): boolean {
 }
 
 /** Wildcard bind hosts (`0.0.0.0`, `::`) cannot be connected to; use loopback. */
-function healthCheckHost(host: string): string {
+export function healthCheckHost(host: string): string {
   if (host === "0.0.0.0" || host === "") return "127.0.0.1";
   if (host === "::" || host === "::0") return "::1";
   return host;
@@ -292,6 +300,20 @@ function killSpawnedChild(child: ReturnType<typeof spawn>, pid: number): void {
   }
 }
 
+export function resolveToolsServerNode(): string {
+  // Bun, Deno and Electron need a separate Node executable for the tool-server.
+  const { bun, deno, electron } = process.versions;
+  return !(bun || deno || electron) && fs.existsSync(process.execPath) ? process.execPath : "node";
+}
+
+/** The port in the tool-server's "listening" banner line, or null for any other line. */
+export function parseListeningPort(line: string): number | null {
+  // Greedy `.+` backtracks to the trailing `:port`, so hostnames, IPv4 and
+  // bracketed IPv6 (`[::1]`) all match.
+  const match = line.match(/Tools server listening on http:\/\/.+:(\d+)/);
+  return match ? parseInt(match[1]!, 10) : null;
+}
+
 export function spawnToolsServer(
   paths: ToolsServerPaths,
   port: number,
@@ -306,19 +328,13 @@ export function spawnToolsServer(
       logFd = fs.openSync("/dev/null", "w");
     }
 
-    // Reuse the running Node binary while it still exists; Bun, Deno and
-    // Electron (whose execPath launches the app itself) fall back to `node` on PATH.
-    const { bun, deno, electron } = process.versions;
-    const nodeBin =
-      !(bun || deno || electron) && fs.existsSync(process.execPath) ? process.execPath : "node";
+    const nodeBin = resolveToolsServerNode();
     const child = spawn(nodeBin, [paths.bundlePath, "start"], {
       detached: true,
       stdio: ["ignore", "pipe", logFd],
       env: buildToolsServerEnv(paths, port, process.env, options),
     });
     fs.closeSync(logFd);
-
-    child.unref();
 
     const pid = child.pid;
     if (!pid) {
@@ -328,7 +344,7 @@ export function spawnToolsServer(
         reject(
           new Error(
             err.code === "ENOENT" && nodeBin === "node"
-              ? "Could not start the argent tool-server: `node` was not found on PATH. Install Node.js 20+ or add it to PATH."
+              ? "Could not start the argent tool-server: `node` was not found on PATH. Install Node.js 22.18+ or add it to PATH."
               : `Could not start the argent tool-server: ${err.message}`
           )
         )
@@ -354,11 +370,8 @@ export function spawnToolsServer(
     const rl = readline.createInterface({ input: child.stdout! });
 
     rl.on("line", (line) => {
-      // Greedy `.+` backtracks to the trailing `:port`, so hostnames, IPv4 and
-      // bracketed IPv6 (`[::1]`) all match.
-      const match = line.match(/Tools server listening on http:\/\/.+:(\d+)/);
-      if (match) {
-        const actualPort = parseInt(match[1]!, 10);
+      const actualPort = parseListeningPort(line);
+      if (actualPort !== null) {
         rl.close();
         // Keep the pipe draining so the child's writes don't back up once
         // readline stops consuming it.
@@ -369,6 +382,8 @@ export function spawnToolsServer(
         // At runtime it is a net.Socket with unref(); the ChildProcess type
         // widens it to Readable, hence the narrowing.
         (child.stdout as { unref?: () => void } | null)?.unref?.();
+        // Unref only once ready, so a short-lived caller still sees an early exit.
+        child.unref();
         settle(() => resolve({ port: actualPort, pid }));
       }
     });
@@ -959,6 +974,7 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
     const port = await findFreePort();
     const { port: actualPort, pid } = await spawnToolsServer(paths, port, {
       token,
+      host: AUTOSPAWN_HOST,
       idleTimeoutMinutes: AUTOSPAWN_IDLE_TIMEOUT_MINUTES,
     });
 
@@ -968,12 +984,12 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
       startedAt: new Date().toISOString(),
       bundlePath: paths.bundlePath,
       version: diskVersion,
-      host: "127.0.0.1",
+      host: AUTOSPAWN_HOST,
       token,
       managed: "autospawn",
     });
 
-    return { url: formatUrl("127.0.0.1", actualPort), token };
+    return { url: formatUrl(AUTOSPAWN_HOST, actualPort), token };
   } finally {
     lock?.release();
   }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeClientSecrets, isFlagEnabled } from "@argent/configuration-core";
 import { randomUUID, createHash } from "node:crypto";
+import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CLIENT_SECRETS_HEADER,
@@ -32,6 +33,7 @@ import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
 import { DependencyMissingError, ensureDeps } from "./utils/check-deps";
 import { formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
+import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
 import {
   buildScreenRecordingNote,
@@ -44,6 +46,7 @@ import { FileInputError, resolveFileInputs, type UploadEntry } from "./file-inpu
 import {
   assertSupported,
   InvalidToolInputError,
+  isFlagOffered,
   NotImplementedOnPlatformError,
   UnsupportedOperationError,
 } from "./utils/capability";
@@ -72,6 +75,7 @@ import { resolveDevice as resolveDeviceForWs } from "./utils/device-info";
 import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
+import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
 
 const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -104,7 +108,7 @@ function isToolExposed(
   def: { featureFlag?: string; hideWhen?: () => boolean } | undefined
 ): boolean {
   if (!def) return false;
-  if (def.featureFlag && !isFlagEnabled(def.featureFlag)) return false;
+  if (def.featureFlag && !isFlagOffered(def.featureFlag)) return false;
   if (def.hideWhen?.()) return false;
   return true;
 }
@@ -352,6 +356,8 @@ export interface HttpAppHandle {
   dispose: () => void;
   /** Timestamp of the last tool invocation (ms since epoch). Exposed for testing. */
   getLastActivityAt: () => number;
+  /** Tool calls that have started and not yet finished. */
+  getToolCallsInFlight: () => number;
   /** Attach the per-Chromium-device WebSocket upgrade handler to the live
    * http.Server, once it is bound. Split out of `createHttpApp` so construction
    * stays synchronous — the WS upgrade is the only part needing the Node server
@@ -468,6 +474,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   uploadSweeper.unref();
 
   const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
+  let toolCallsInFlight = 0;
 
   // A non-loopback bind host is added so its legitimate clients pass the guard;
   // a wildcard bind disables the guard.
@@ -477,6 +484,12 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   if (!isLoopbackHost(bindHost) && !isWildcardHost(bindHost)) {
     allowedHostnames.add(bindHost);
   }
+
+  const homeId = argentHomeId();
+  app.use((req, res, next) => {
+    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
+    next();
+  });
 
   // Closes the DNS-rebinding bypass, where a public origin's hostname briefly
   // resolves to 127.0.0.1 and the browser forwards that origin's cookies/CSRF
@@ -508,12 +521,12 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   });
 
   // Snapshotted at startup; the launcher generates it and passes it in via env
-  // (see ensureToolsServer). Empty string ⇒ auth disabled, supported only for
-  // local dev (`npm run dev`), which is why stderr gets a one-shot warning.
+  // (see ensureToolsServer). Empty or absent ⇒ auth disabled (`--no-auth`,
+  // `bun run dev`), hence the one-shot stderr warning.
   const expectedToken = process.env[AUTH_TOKEN_ENV] ?? "";
   if (!expectedToken) {
     process.stderr.write(
-      `[tool-server] WARNING: ${AUTH_TOKEN_ENV} is not set; running with authentication disabled. ` +
+      `[tool-server] WARNING: ${AUTH_TOKEN_ENV} is empty or not set; running with authentication disabled. ` +
         `Any local process can drive the tool-server. This is only safe for development.\n`
     );
   }
@@ -601,7 +614,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   });
 
   // The client tars a file or dir and streams it here before the tool call.
-  // express.json() ignores the body (application/gzip), so we pipe it to disk.
+  // express.json() ignores the body (a compressed tar), so we pipe it to disk.
   app.post("/upload", (req: Request, res: Response) => {
     idleTimer.touch();
     if (pendingUploadBytes() >= maxPendingUploadBytes) {
@@ -697,18 +710,18 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           aliasOf?: string;
         } = {
           name: def.id,
-          description: renderFlagGated(def.description ?? "", isFlagEnabled),
+          description: renderFlagGated(def.description ?? "", isFlagOffered),
           inputSchema: renderFlagGated(
             def.inputSchema ?? { type: "object", properties: {} },
-            isFlagEnabled
+            isFlagOffered
           ),
         };
-        if (def.outputHint) entry.outputHint = renderFlagGated(def.outputHint, isFlagEnabled);
+        if (def.outputHint) entry.outputHint = renderFlagGated(def.outputHint, isFlagOffered);
         if (def.fileInputs && def.fileInputs.length > 0) {
           entry.fileInputs = withFormerParamSpecs(def.id, def.fileInputs);
         }
         if (def.alwaysLoad) entry.alwaysLoad = true;
-        if (def.searchHint) entry.searchHint = renderFlagGated(def.searchHint, isFlagEnabled);
+        if (def.searchHint) entry.searchHint = renderFlagGated(def.searchHint, isFlagOffered);
         if (def.longRunning) entry.longRunning = true;
         if (def.hideFromMcp) entry.hideFromMcp = true;
         if (def.readOnly) entry.readOnly = true;
@@ -722,7 +735,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }));
         return [entry, ...aliases];
       });
-    res.json({ tools });
+    // Formats `POST /upload` reads; a client sends zstd only when listed.
+    res.json({ tools, uploadFormats: ARCHIVE_FORMATS });
   });
 
   app.post(
@@ -1049,6 +1063,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         });
       }
 
+      toolCallsInFlight++;
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1072,7 +1087,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
         // version the resolver would install: both honour the release-age policy.
         const { updateInstallable, currentVersion, installableVersion } = getUpdateState();
-        const shouldNotify = updateInstallable && !isUpdateNoteSuppressed();
+        const shouldNotify =
+          updateInstallable &&
+          !isUpdatingAutomatically(installableVersion) &&
+          !isUpdateNoteSuppressed();
         if (shouldNotify) {
           suppressUpdateNote(AUTO_SUPPRESS_MS);
         }
@@ -1214,6 +1232,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .status(500)
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
+        toolCallsInFlight--;
+        idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
       }
@@ -1237,6 +1257,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       uploads.clear();
     },
     getLastActivityAt: () => idleTimer.getLastActivityAt(),
+    getToolCallsInFlight: () => toolCallsInFlight,
     attachChromiumWebsockets: (httpServer: HttpServer) => {
       attachChromiumServerWebsocket(
         httpServer,

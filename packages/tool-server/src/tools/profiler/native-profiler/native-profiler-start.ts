@@ -4,11 +4,13 @@ import {
   nativeProfilerSessionRef,
   type NativeProfilerSessionApi,
 } from "../../../blueprints/native-profiler-session";
+import { macosAppRef, type MacosAppApi } from "../../../blueprints/macos-app";
 import { resolveDevice } from "../../../utils/device-info";
 import { assertSupported } from "../../../utils/capability";
 import { ensureDeps } from "../../../utils/check-deps";
 import { startNativeProfilerIos } from "./platforms/ios";
 import { startNativeProfilerAndroid } from "./platforms/android";
+import { startNativeProfilerMacos } from "./platforms/macos";
 import { metroDeviceIdParam } from "../../../utils/debugger/device-id-param";
 import { nativeNetworkCaptureWarning } from "../../../utils/profiler-shared/network-capture-warning";
 import { trackProfilingRun } from "../../../utils/profiling-devices";
@@ -16,38 +18,32 @@ import { trackProfilingRun } from "../../../utils/profiling-devices";
 const capability = {
   apple: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
+  macos: { app: true, catalyst: true },
 } as const;
 
-export { handleXctraceExit } from "./platforms/ios";
+export { handleXctraceExit } from "./platforms/xctrace";
 
 const zodSchema = z.object({
   device_id: metroDeviceIdParam(
-    "Target device id from `list-devices` (iOS UDID or Android serial)."
+    "Target device id from `list-devices` (iOS UDID<flag:macos-apps>, Mac app id</flag:macos-apps> or Android serial)."
   ),
   app_process: z
     .string()
     .optional()
     .describe(
-      "iOS: the CFBundleExecutable or display name of the app to profile. Android: the app's package name. " +
-        "If omitted, auto-detects the foreground app; set it only if auto-detection picks the wrong app."
+      "iOS executable/name or Android package (auto-detects foreground app if omitted)<flag:macos-apps>; omit for Mac apps</flag:macos-apps>."
     ),
   template_path: z
     .string()
     .optional()
     .describe(
-      "iOS only. Path to an Instruments .tracetemplate file (defaults to the bundled Argent template)."
+      'iOS<flag:macos-apps>/Mac app</flag:macos-apps> Instruments `.tracetemplate` path or built-in name (e.g. "Time Profiler"; default: bundled template).'
     ),
   malloc_stack_logging: z
     .boolean()
     .optional()
     .describe(
-      "iOS only. When true, cold-launches the app under the profiler with Malloc Stack Logging enabled so " +
-        "memory leaks carry an allocation backtrace (responsible frame + library). Without it, leaks " +
-        "carry no backtrace (Instruments reports '<Call stack limit reached>'). Trade-offs: this " +
-        "RESTARTS the app (current state is lost), adds memory/CPU overhead, and makes the app " +
-        "noticeably slow to launch, so leave it off for pure CPU/hang profiling. Rejected up front " +
-        "under the all-processes capture (used where Xcode's `--device` recording is broken, or " +
-        "forced with ARGENT_IOS_CAPTURE=all-processes), which cannot cold-launch and records no leaks."
+      "iOS<flag:macos-apps>/Mac apps</flag:macos-apps> only: restart app with allocation stacks from launch (adds overhead; leave off for CPU/hang timing)."
     ),
 });
 
@@ -58,11 +54,9 @@ export const nativeProfilerStartTool: ToolDefinition<
   id: "native-profiler-start",
   // iOS can outlast the 30s MCP fetch timeout, whose replay would start a second xctrace.
   longRunning: true,
-  description: `Start native profiling on a booted device. iOS: Instruments via xctrace (CPU, hangs, memory leaks). Android: Perfetto (CPU, jank, RSS-growth weak signal).
-After starting, let the user interact with the app, then call native-profiler-stop.
-Use when you want to capture native CPU, hang, and memory data for a running app.
-Returns { status, pid, traceFile } confirming the recording has started. On Android, a warning names the apps with native network capture on (started by native-network-logs): their timings in the profile can differ.
-Fails if no app is running on the device, or the profiler cannot attach to the process.`,
+  description: `Start native profiling: Instruments (CPU, hangs, leaks) on iOS<flag:macos-apps> and Mac apps</flag:macos-apps>, or Perfetto (CPU, jank, memory) on Android.
+Use when profiling native performance. Launch the target app first, wait for this call to return before reproducing the scenario, then call \`native-profiler-stop\` while the app is still running.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
+Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Starting native profiler",
@@ -71,9 +65,13 @@ Fails if no app is running on the device, or the profiler cannot attach to the p
       `Failed to start native profiler: ${failureSignal.error_code}`,
   },
   capability,
-  services: (params) => ({
-    session: nativeProfilerSessionRef(resolveDevice(params.device_id)),
-  }),
+  services: (params) => {
+    const device = resolveDevice(params.device_id);
+    return {
+      session: nativeProfilerSessionRef(device),
+      ...(device.platform === "macos" ? { macosApp: macosAppRef(device) } : {}),
+    };
+  },
   async execute(services, params) {
     const api = services.session as NativeProfilerSessionApi;
     const device = resolveDevice(params.device_id);
@@ -86,6 +84,14 @@ Fails if no app is running on the device, or the profiler cannot attach to the p
     if (api.platform === "ios") {
       await ensureDeps(["xcrun"]);
       started = await startNativeProfilerIos(api, params);
+      warning = nativeNetworkCaptureWarning(params.device_id);
+    } else if (api.platform === "macos") {
+      await ensureDeps(["xcrun"]);
+      ({ warning, ...started } = await startNativeProfilerMacos(
+        api,
+        services.macosApp as MacosAppApi,
+        params
+      ));
     } else {
       await ensureDeps(["adb"]);
       started = await startNativeProfilerAndroid(api, params);

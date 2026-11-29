@@ -3,6 +3,8 @@ import { promises as fsPromises } from "fs";
 import { relative, isAbsolute } from "path";
 import { FAILURE_CODES, FailureError, type ToolDefinition } from "@argent/registry";
 import { RN_ONLY_TOOL_CAPABILITY } from "../../debugger/debugger-service-ref";
+import { MACOS_APPS_FLAG } from "../../../utils/capability";
+import { FLAG_ENUM_META_KEY } from "../../../utils/flag-gated-text";
 import {
   type ProfilerSessionPaths,
   getCachedProfilerPaths,
@@ -11,6 +13,7 @@ import type {
   RawProfilingInput,
   HermesCpuProfile,
   DevToolsCommitTree,
+  RnPlatform,
 } from "../../../utils/react-profiler/types/input";
 import { runPipeline } from "../../../utils/react-profiler/pipeline/index";
 import { astLookupCandidates } from "../../../utils/react-profiler/component-names";
@@ -52,10 +55,10 @@ async function fileArtifact(
  * The bundle URL in a Hermes profile names the platform that ran it, which is
  * stronger than the `platform` parameter: agents may omit that on Android.
  */
-function recordedPlatform(profile: HermesCpuProfile | null): "ios" | "android" | undefined {
+function recordedPlatform(profile: HermesCpuProfile | null): RnPlatform | undefined {
   for (const node of profile?.nodes ?? []) {
-    const match = /[?&]platform=(ios|android)\b/.exec(node.callFrame.url);
-    if (match) return match[1] as "ios" | "android";
+    const match = /[?&]platform=(ios|android|macos)\b/.exec(node.callFrame.url);
+    if (match) return match[1] as RnPlatform;
   }
   return undefined;
 }
@@ -74,10 +77,8 @@ async function unrelatedPaths(a: string, b: string): Promise<boolean> {
 const annotationSchema = z.object({
   offsetMs: z.coerce
     .number()
-    .describe(
-      "Milliseconds since profiling started: tapTimestampMs - startedAtEpochMs, where tapTimestampMs is the timestampMs a tap/swipe tool returned and startedAtEpochMs is the value react-profiler-start returned."
-    ),
-  label: z.string().describe("Description of the action performed"),
+    .describe("Ms since profiling started (`tapTimestampMs - startedAtEpochMs`)."),
+  label: z.string().describe("Action label."),
 });
 
 const zodSchema = z.object({
@@ -85,19 +86,19 @@ const zodSchema = z.object({
   device_id: z
     .string()
     .describe(
-      "Device logicalDeviceId from debugger-connect (iOS simulator UDID or Android logicalDeviceId)."
+      "Device ID from list-devices used for the profile<flag:macos-apps> (Mac app: its list-devices ID)</flag:macos-apps>."
     ),
-  project_root: z
-    .string()
-    .describe("Absolute path to the RN project root for session context detection"),
-  platform: z.enum(["ios", "android"]).optional().describe("Target platform"),
-  rn_version: z.coerce.string().default("unknown").describe('React Native version (e.g. "0.73.4")'),
+  project_root: z.string().describe("Absolute path to the RN project root."),
+  platform: z
+    .enum(["ios", "android", "macos"])
+    .optional()
+    .describe("Fallback platform for source lookup if absent from recording.")
+    .meta({ [FLAG_ENUM_META_KEY]: { macos: MACOS_APPS_FLAG } }),
+  rn_version: z.coerce.string().default("unknown").describe('RN version (e.g. "0.73.4").'),
   annotations: z
     .array(annotationSchema)
     .optional()
-    .describe(
-      "User actions to annotate the report's commits with: each commit shows the action that preceded it."
-    ),
+    .describe("User actions to annotate report commits."),
 });
 
 export const reactProfilerAnalyzeTool: ToolDefinition<
@@ -105,15 +106,9 @@ export const reactProfilerAnalyzeTool: ToolDefinition<
   Record<string, unknown>
 > = {
   id: "react-profiler-analyze",
-  description: `Analyze stored profiling data and return a markdown performance report.
-Returns { report, reportFile, hotCommitsTotal, hotCommitsShown, sessionFiles }.
-The report is structured around hot React commits (≥16ms absolute floor) with per-commit
-render cascades, root cause identification, and a top components table.
-Raw profiling data is saved to disk with a unique session timestamp for later reload via profiler-load.
-After presenting the report, ask the user whether to investigate further (drill-down with
-profiler-cpu-query / profiler-commit-query) or implement fixes and re-profile for comparison.
-Use when the profiling session is complete and you need to interpret the collected data.
-Fails if react-profiler-stop has not been called or no profiling data is stored.`,
+  description: `Analyze stored React profiling data into a markdown report of hot commits (≥16ms), render cascades, root causes, and top components.
+Use when \`react-profiler-stop\` has finished and you want to interpret the profile (drill down further with \`profiler-cpu-query\` / \`profiler-commit-query\`).
+Returns \`{ report, reportFile, hotCommitsTotal, hotCommitsShown, sessionFiles }\`. Fails if no profiling data is stored.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Analyzing React profile",

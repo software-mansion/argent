@@ -1,11 +1,12 @@
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import * as fs from "node:fs";
-import * as path from "node:path";
-import { constants, homedir, networkInterfaces } from "node:os";
-import { spawn } from "node:child_process";
+import * as readline from "node:readline";
+import { constants, networkInterfaces } from "node:os";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   killToolServer,
   findFreePort,
+  resolveToolsServerNode,
   spawnToolsServer,
   buildToolsServerEnv,
   isToolsServerHealthy,
@@ -15,14 +16,17 @@ import {
   writeToolsServerState,
   writeToolsServerStateSync,
   clearToolsServerState,
+  stateFileForBundle,
   formatToolsServerUrl,
   formatLinkUrl,
+  healthCheckHost,
   generateAuthToken,
+  parseListeningPort,
+  STATE_PATHS,
   type ToolsServerPaths,
 } from "@argent/tools-client";
 
-const STATE_DIR = path.join(homedir(), ".argent");
-const LOG_FILE = path.join(STATE_DIR, "tool-server.log");
+const { LOG_FILE } = STATE_PATHS;
 
 // State records are per argent install (per tool-server bundle), so status/stop
 // target THIS install's server, never another's.
@@ -101,14 +105,40 @@ function logsCmd(follow: boolean): void {
     process.stdout.write(fs.readFileSync(LOG_FILE, "utf8"));
     return;
   }
+  const cannotFollow = (err: Error) => {
+    console.error(
+      `argent server logs: cannot run \`tail\` to follow the log (${err.message}). ` +
+        "Run `argent server logs` without -f to print it."
+    );
+    process.exit(1);
+  };
   // Delegate follow to `tail` rather than reimplementing it; Ctrl-C then exits
   // the way a terminal user expects.
-  const child = spawn("tail", ["-f", LOG_FILE], { stdio: "inherit" });
+  let child: ChildProcess;
+  try {
+    child = spawn("tail", ["-f", LOG_FILE], { stdio: "inherit" });
+  } catch (err) {
+    // Only ENOENT, EACCES, EAGAIN, EMFILE and ENFILE arrive as `error`; Node
+    // throws the rest (e.g. ENOEXEC, ELOOP) from spawn() itself.
+    return cannotFollow(err as Error);
+  }
+  // A terminal's Ctrl-C or hangup signals our whole process group, tail
+  // included; a SIGTERM or SIGHUP sent to our pid alone would orphan it.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      try {
+        child.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    });
+  }
   // Mirror tail's exit; signal deaths use the conventional 128+signo code, as
   // runForeground does.
   child.on("exit", (code, signal) =>
     process.exit(code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 0))
   );
+  child.on("error", cannotFollow);
 }
 
 interface StartFlags {
@@ -119,6 +149,7 @@ interface StartFlags {
   force: boolean;
   /** No token minted; the server accepts unauthenticated requests. */
   noAuth: boolean;
+  json: boolean;
   help: boolean;
 }
 
@@ -129,6 +160,7 @@ const START_OPTIONS = {
   "detach": { kind: "boolean", alias: "d" },
   "force": { kind: "boolean" },
   "no-auth": { kind: "boolean" },
+  "json": { kind: "boolean" },
   "port": { kind: "value", alias: "p" },
   "host": { kind: "value" },
   "idle-timeout": { kind: "value" },
@@ -159,6 +191,7 @@ export function parseStartFlags(argv: string[]): StartFlags {
     detach: options.detach === true,
     force: options.force === true,
     noAuth: options["no-auth"] === true,
+    json: options.json === true,
     help: options.help === true,
   };
 }
@@ -196,6 +229,8 @@ Flags:
   --force                 If a tool-server is already running, kill it first.
   --no-auth               Disable authentication (no token). Anyone who can
                           reach the port can drive the server. Dev/trusted only.
+  --json                  Once the server is listening, print one JSON line
+                          with its url, port, pid and token.
   --help, -h              Show this help.
 
 Auth:
@@ -209,6 +244,7 @@ Examples:
   argent server start --port 4000
   argent server start --host 0.0.0.0 --port 4000
   argent server start --detach
+  argent server start --port 0 --detach --json
   argent server start --host 0.0.0.0 --no-auth
 `);
 }
@@ -236,6 +272,11 @@ function primaryLanIPv4(): string | null {
 function resolveConnectHost(bindHost: string): string {
   if (isWildcard(bindHost)) return primaryLanIPv4() ?? "127.0.0.1";
   return bindHost;
+}
+
+function printReadyJson(bindHost: string, port: number, pid: number, token?: string): void {
+  const url = formatToolsServerUrl(healthCheckHost(bindHost), port);
+  console.log(JSON.stringify({ url, port, pid, ...(token ? { token } : {}) }));
 }
 
 /** Pairing block: the `argent://` connection string plus an explicit-flags fallback. */
@@ -283,6 +324,13 @@ async function resolvePort(requested: number | null): Promise<number> {
   if (requested === null) return 3001;
   if (requested === 0) return findFreePort();
   return requested;
+}
+
+interface RunOptions {
+  port: number;
+  host: string;
+  idleTimeoutMinutes: number;
+  token?: string;
 }
 
 async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Promise<void> {
@@ -339,25 +387,25 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     }
   }
 
+  const run = { port, host: flags.host, idleTimeoutMinutes: flags.idleTimeoutMinutes, token };
   if (flags.detach) {
-    await runDetached(paths, port, flags.host, flags.idleTimeoutMinutes, token);
+    await runDetached(paths, run, flags.json);
     return;
   }
 
-  await runForeground(paths, port, flags.host, flags.idleTimeoutMinutes, token);
+  await runForeground(paths, run, flags.json);
 }
 
 async function runDetached(
   paths: ToolsServerPaths,
-  port: number,
-  host: string,
-  idleTimeoutMinutes: number,
-  token?: string
+  { port, host, idleTimeoutMinutes, token }: RunOptions,
+  json: boolean
 ): Promise<void> {
   const { port: actualPort, pid } = await spawnToolsServer(paths, port, {
     host,
     idleTimeoutMinutes,
     token,
+    managed: "cli",
   });
   await writeToolsServerState({
     port: actualPort,
@@ -370,6 +418,10 @@ async function runDetached(
     managed: "cli",
     ...(token ? { token } : {}),
   });
+  if (json) {
+    printReadyJson(host, actualPort, pid, token);
+    return;
+  }
   const url = formatToolsServerUrl(host, actualPort);
   console.log(`tool-server started: ${url} (pid ${pid})`);
   printConnectionInfo(host, actualPort, token);
@@ -381,24 +433,39 @@ async function runDetached(
 
 async function runForeground(
   paths: ToolsServerPaths,
-  port: number,
-  host: string,
-  idleTimeoutMinutes: number,
-  token?: string
+  { port, host, idleTimeoutMinutes, token }: RunOptions,
+  json: boolean
 ): Promise<void> {
   const env = buildToolsServerEnv(paths, port, process.env, {
     host,
     idleTimeoutMinutes,
     token,
+    managed: "cli",
   });
 
-  const child = spawn("node", [paths.bundlePath, "start"], {
-    stdio: "inherit",
-    env,
-  });
+  const cannotStart = (err: unknown): never => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`argent server start: failed to spawn tool-server: ${message}`);
+    process.exit(1);
+  };
+  let child: ReturnType<typeof spawn>;
+  try {
+    // With --json, stdout carries only the ready line; the server's own output
+    // moves to stderr.
+    child = spawn(resolveToolsServerNode(), [paths.bundlePath, "start"], {
+      stdio: json ? ["inherit", "pipe", "inherit"] : "inherit",
+      env,
+    });
+  } catch (err) {
+    // Some spawn failures (e.g. ENOEXEC, ELOOP) throw instead of emitting `error`.
+    return cannotStart(err);
+  }
 
   // The child has its own SIGINT/SIGTERM handlers that drain HTTP and dispose the
-  // registry, so forwarding lets a supervisor stop us cleanly.
+  // registry, so forwarding lets a supervisor stop us cleanly. SIGHUP is caught
+  // only to keep us alive to remove the state file. The child has no SIGHUP
+  // handler, so it dies as it would from the hangup itself: a graceful shutdown
+  // logging to a hung-up terminal spins on EIO and never exits.
   const forward = (signal: NodeJS.Signals) => () => {
     try {
       child.kill(signal);
@@ -408,8 +475,10 @@ async function runForeground(
   };
   const onInt = forward("SIGINT");
   const onTerm = forward("SIGTERM");
+  const onHup = forward("SIGHUP");
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
+  process.on("SIGHUP", onHup);
 
   // Register state synchronously so a fast child exit (e.g. EADDRINUSE) cannot
   // race the write and leave a stale file pointing at a dead pid.
@@ -433,32 +502,53 @@ async function runForeground(
     }
   }
 
-  // Print before the child's inherited stdout starts streaming its own
-  // "Tools server listening on…" banner and log lines.
-  printConnectionInfo(host, port, token);
+  let ready = false;
+  if (json) {
+    readline.createInterface({ input: child.stdout! }).on("line", (line) => {
+      process.stderr.write(`${line}\n`);
+      const listeningPort = parseListeningPort(line);
+      if (ready || listeningPort === null || childPid === undefined) return;
+      ready = true;
+      printReadyJson(host, listeningPort, childPid, token);
+    });
+  } else {
+    // Print before the child's inherited stdout starts streaming its own
+    // "Tools server listening on…" banner and log lines.
+    printConnectionInfo(host, port, token);
+  }
 
   await new Promise<void>(() => {
     const cleanup = () => {
       process.removeListener("SIGINT", onInt);
       process.removeListener("SIGTERM", onTerm);
+      process.removeListener("SIGHUP", onHup);
       if (stateWritten) {
-        clearToolsServerState(paths.bundlePath).catch(() => {
-          /* non-fatal */
-        });
+        // Only while it still names our child: an auto-spawn or another `server
+        // start` may have replaced it, and deleting theirs orphans that server.
+        const file = stateFileForBundle(paths.bundlePath);
+        try {
+          const cur = JSON.parse(fs.readFileSync(file, "utf8")) as { pid?: number };
+          if (cur.pid === childPid) fs.unlinkSync(file);
+        } catch {
+          /* gone, unreadable or unlink failed: the exit code must still mirror the child's */
+        }
       }
     };
     // Spawn-level failures (ENOENT, EACCES) emit `error` instead of `exit`; report
     // them as a message rather than an unhandled stack trace.
     child.on("error", (err) => {
       cleanup();
-      console.error(`argent server start: failed to spawn tool-server: ${err.message}`);
-      process.exit(1);
+      cannotStart(err);
     });
     child.on("exit", (code, signal) => {
       cleanup();
       // Mirror the child's exit; signal deaths use the conventional 128+signo code.
       const exitCode = code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 0);
-      process.exit(exitCode);
+      const neverReady = json && !ready;
+      if (neverReady) {
+        console.error("argent server start: tool-server exited before it was listening.");
+      }
+      process.exit(neverReady ? exitCode || 1 : exitCode);
     });
   });
 }
@@ -467,12 +557,66 @@ function signalNumber(signal: NodeJS.Signals): number | null {
   return constants.signals[signal] ?? null;
 }
 
+const SUBCOMMAND_HELP = {
+  status: `Usage: argent server status [--json]
+
+Show the pid, port, and health of this install's tool-server.
+
+Flags:
+  --json                  Print machine-readable JSON.
+  --help, -h              Show this help.
+`,
+  stop: `Usage: argent server stop
+
+Terminate this install's tool-server.
+
+Flags:
+  --help, -h              Show this help.
+`,
+  logs: `Usage: argent server logs [-f]
+
+Print the tool-server log (${LOG_FILE}).
+
+Flags:
+  --follow, -f            Keep printing new lines until Ctrl-C.
+  --help, -h              Show this help.
+`,
+};
+
+const STATUS_OPTIONS = { json: { kind: "boolean" } } as const satisfies OptionSpecs;
+const STOP_OPTIONS = {} as const satisfies OptionSpecs;
+const LOGS_OPTIONS = { follow: { kind: "boolean", alias: "f" } } as const satisfies OptionSpecs;
+
+/** The parsed options, or null when `--help` printed the help. */
+function parseSubcommandArgs(
+  sub: keyof typeof SUBCOMMAND_HELP,
+  argv: string[],
+  specs: OptionSpecs
+): ReturnType<typeof parseCommandArgs>["options"] | null {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(SUBCOMMAND_HELP[sub]);
+    return null;
+  }
+  try {
+    const { positionals, options } = parseCommandArgs(argv, specs);
+    if (positionals.length > 0) throw new UsageError(`Unexpected argument "${positionals[0]}"`);
+    return options;
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    console.error(`Error: ${err.message}\n`);
+    console.log(SUBCOMMAND_HELP[sub]);
+    process.exit(2);
+  }
+}
+
 function printServerHelp(): void {
   console.log(`Usage:
-  argent server start [flags]     Spawn a long-lived tool-server (see --help)
+  argent server start [flags]     Spawn a long-lived tool-server
   argent server status [--json]   Show tool-server pid, port, and health
   argent server stop              Terminate the running tool-server
   argent server logs [-f]         Print (or follow) the tool-server log
+
+Run \`argent server <subcommand> --help\` for its flags.
 `);
 }
 
@@ -480,20 +624,9 @@ export async function server(
   argv: string[],
   options?: { paths?: ToolsServerPaths }
 ): Promise<void> {
-  const sub = argv[0];
-  const json = argv.includes("--json");
-  const follow = argv.includes("-f") || argv.includes("--follow");
+  const [sub, ...rest] = argv;
 
   if (!sub || sub === "--help" || sub === "-h") {
-    printServerHelp();
-    return;
-  }
-
-  // `start` has its own flags and help. The rest act on a live server, so
-  // `--help` must short-circuit before `stop` kills it or `logs` dumps the file.
-  const rest = argv.slice(1);
-  const actsOnServer = sub === "status" || sub === "stop" || sub === "logs";
-  if (actsOnServer && (rest.includes("--help") || rest.includes("-h"))) {
     printServerHelp();
     return;
   }
@@ -502,17 +635,22 @@ export async function server(
     case "start":
       await startCmd(rest, options?.paths);
       return;
-    case "status":
-      await statusCmd(json, options?.paths);
+    case "status": {
+      const parsed = parseSubcommandArgs("status", rest, STATUS_OPTIONS);
+      if (parsed) await statusCmd(parsed.json === true, options?.paths);
       return;
+    }
     case "stop":
-      await stopCmd(options?.paths);
+      if (parseSubcommandArgs("stop", rest, STOP_OPTIONS)) await stopCmd(options?.paths);
       return;
-    case "logs":
-      logsCmd(follow);
+    case "logs": {
+      const parsed = parseSubcommandArgs("logs", rest, LOGS_OPTIONS);
+      if (parsed) logsCmd(parsed.follow === true);
       return;
+    }
     default:
-      console.error(`Unknown subcommand: server ${sub}`);
-      process.exit(1);
+      console.error(`Error: Unknown subcommand: server ${sub}\n`);
+      printServerHelp();
+      process.exit(2);
   }
 }

@@ -7,6 +7,7 @@ import {
 } from "../../../blueprints/react-profiler-session";
 import {
   buildCpuSampleIndex,
+  buildChildToParent,
   queryCpuWindow,
   deserializeCpuSampleIndex,
   isArgentProfilerFunction,
@@ -327,7 +328,7 @@ function renderCallTree(
   return lines.join("\n");
 }
 
-function renderComponentCpu(
+export function renderComponentCpu(
   index: CpuSampleIndex,
   commitTree: StoredCommits | null,
   componentName: string,
@@ -379,30 +380,69 @@ function renderComponentCpu(
     }
   }
 
-  const aggregated = new Map<
-    string,
-    { selfMs: number; totalMs: number; url?: string; lineNumber?: number }
-  >();
+  const aggregated = new Map<string, { selfMs: number; totalMs: number }>();
+  // Hermes can give one function a different line in each call-tree node, so rows
+  // go by name and show the line that took the most self time.
+  const selfMsByLocation = new Map<string, Map<string, SourceSelfTime>>();
+  // By node, so a node's rows in later windows skip rebuilding its location key.
+  const locationOfNode = new Map<number, SourceSelfTime>();
+
+  const nestedInSameName = nodesNestedInSameName(
+    index.nodeMap,
+    index.childToParent ?? buildChildToParent(index.nodeMap)
+  );
 
   for (const window of commitWindows.values()) {
-    const { hotspots } = queryCpuWindow(index, window.start, window.end, 50);
+    // Every node on the sampled stacks: a name's outer frame can rank below the cut, or
+    // take no self sample at all, while its nested one does. Unrounded, since a row
+    // sums many nodes and rounding each could print its Self above its Total.
+    const { hotspots } = queryCpuWindow(index, window.start, window.end, Infinity, {
+      withCallers: true,
+      unrounded: true,
+    });
+    // Rows are per call-tree node. Self time adds; inclusive time sums only
+    // the outermost of a name's nodes, since recursion nests them.
+    const perWindow = new Map<string, { selfMs: number; totalMs: number }>();
     for (const hs of hotspots) {
-      const existing = aggregated.get(hs.name);
-      if (existing) {
-        existing.selfMs += hs.selfMs;
-        existing.totalMs += hs.totalMs;
+      let location = locationOfNode.get(hs.nodeId);
+      if (!location) {
+        const locations = selfMsByLocation.get(hs.name) ?? new Map<string, SourceSelfTime>();
+        selfMsByLocation.set(hs.name, locations);
+        const locationKey = `${hs.url ?? ""}:${hs.lineNumber ?? ""}`;
+        location = locations.get(locationKey);
+        if (!location) {
+          location = { url: hs.url, lineNumber: hs.lineNumber, selfMs: 0 };
+          locations.set(locationKey, location);
+        }
+        locationOfNode.set(hs.nodeId, location);
+      }
+      location.selfMs += hs.selfMs;
+      // A frame's ancestors are rows of the same window, so a nested frame's
+      // outer namesake is always counted.
+      const totalMs = nestedInSameName.has(hs.nodeId) ? 0 : hs.totalMs;
+      const seen = perWindow.get(hs.name);
+      if (seen) {
+        seen.selfMs += hs.selfMs;
+        seen.totalMs += totalMs;
       } else {
-        aggregated.set(hs.name, {
-          selfMs: hs.selfMs,
-          totalMs: hs.totalMs,
-          url: hs.url,
-          lineNumber: hs.lineNumber,
-        });
+        perWindow.set(hs.name, { selfMs: hs.selfMs, totalMs });
+      }
+    }
+    for (const [name, win] of perWindow) {
+      const existing = aggregated.get(name);
+      if (existing) {
+        existing.selfMs += win.selfMs;
+        existing.totalMs += win.totalMs;
+      } else {
+        aggregated.set(name, { ...win });
       }
     }
   }
 
-  const sorted = [...aggregated.entries()].sort((a, b) => b[1].selfMs - a[1].selfMs).slice(0, topN);
+  const sorted = [...aggregated.entries()]
+    .filter(([, row]) => roundMs(row.selfMs) > 0)
+    .sort((a, b) => b[1].selfMs - a[1].selfMs)
+    .slice(0, topN);
 
   if (sorted.length === 0) {
     return `_No CPU samples found during \`${resolvedName}\` commits._`;
@@ -426,14 +466,29 @@ function renderComponentCpu(
     "|---|---|---|---|",
   ];
 
-  for (const [name, { selfMs, totalMs, url, lineNumber }] of sorted) {
+  for (const [name, { selfMs, totalMs }] of sorted) {
+    let top: SourceSelfTime | undefined;
+    for (const location of selfMsByLocation.get(name)!.values()) {
+      if (!top || location.selfMs > top.selfMs) top = location;
+    }
+    const { url, lineNumber } = top!;
     const loc = url ? `${shortenUrl(url)}${lineNumber != null ? `:${lineNumber}` : ""}` : "—";
-    lines.push(
-      `| \`${name}\` | ${Math.round(selfMs * 100) / 100} | ${Math.round(totalMs * 100) / 100} | ${loc} |`
-    );
+    // Total contains Self but sums in another order, so float error can leave it just below.
+    const total = roundMs(Math.max(totalMs, selfMs));
+    lines.push(`| \`${name}\` | ${roundMs(selfMs)} | ${total} | ${loc} |`);
   }
 
   return lines.join("\n");
+}
+
+interface SourceSelfTime {
+  url?: string;
+  lineNumber?: number;
+  selfMs: number;
+}
+
+function roundMs(ms: number): number {
+  return Math.round(ms * 100) / 100;
 }
 
 function shortenUrl(url: string): string {
@@ -441,51 +496,68 @@ function shortenUrl(url: string): string {
   return parts.slice(-2).join("/");
 }
 
+/** Call-tree nodes with an ancestor of the same function name, as recursion produces. */
+function nodesNestedInSameName(
+  nodeMap: Map<number, HermesProfileNode>,
+  childToParent: Map<number, number>
+): Set<number> {
+  const nested = new Set<number>();
+  // Frames of each name on the current root-to-node path.
+  const onPath = new Map<string, number>();
+  const stack: { id: number; leaving: boolean }[] = [];
+  for (const id of nodeMap.keys()) {
+    if (!childToParent.has(id)) stack.push({ id, leaving: false });
+  }
+  while (stack.length > 0) {
+    const { id, leaving } = stack.pop()!;
+    const node = nodeMap.get(id)!;
+    const name = node.callFrame.functionName;
+    const count = onPath.get(name) ?? 0;
+    if (leaving) {
+      onPath.set(name, count - 1);
+      continue;
+    }
+    if (count > 0) nested.add(id);
+    onPath.set(name, count + 1);
+    stack.push({ id, leaving: true });
+    for (const child of node.children ?? []) {
+      // Follow the parent links queryCpuWindow sums inclusive time along.
+      if (childToParent.get(child) === id && nodeMap.has(child)) {
+        stack.push({ id: child, leaving: false });
+      }
+    }
+  }
+  return nested;
+}
+
 const timeWindowSchema = z.object({
-  start: z.coerce.number().describe("Start of window in ms"),
-  end: z.coerce.number().describe("End of window in ms"),
+  start: z.coerce.number().describe("Start ms."),
+  end: z.coerce.number().describe("End ms."),
 });
 
 const zodSchema = z.object({
   port: metroPortField,
   device_id: metroDeviceIdParam(
-    "Device logicalDeviceId from debugger-connect (iOS simulator UDID or Android logicalDeviceId)."
+    "Device ID used to record or load the React profile<flag:macos-apps>. For a Mac app, use its ID from list-devices</flag:macos-apps>."
   ),
   mode: z
     .enum(["top_functions", "time_window", "call_tree", "component_cpu"])
-    .describe("Query mode; see Modes in the tool description."),
+    .describe("Query mode."),
   time_window_ms: timeWindowSchema
     .optional()
-    .describe(
-      "Time window in ms since profiling started, the same clock profiler-commit-query prints"
-    ),
-  component_name: z.string().optional().describe("Component name"),
-  function_name: z.string().optional().describe("Function name"),
-  top_n: z.coerce.number().int().positive().default(15).describe("Number of results to return"),
-  include_callers: z.boolean().default(false).describe("Also show callers of the function"),
-  react_only: z
-    .boolean()
-    .default(false)
-    .describe(
-      "top_functions and time_window: list only React component functions (PascalCase names)"
-    ),
+    .describe("Window in ms since profiling started (same clock as `profiler-commit-query`)."),
+  component_name: z.string().optional().describe("Component name."),
+  function_name: z.string().optional().describe("Function name."),
+  top_n: z.coerce.number().int().positive().default(15).describe("Max rows (default 15)."),
+  include_callers: z.boolean().default(false).describe("Include callers (`call_tree`)."),
+  react_only: z.boolean().default(false).describe("Only PascalCase React components."),
 });
 
 export const profilerCpuQueryTool: ToolDefinition<z.infer<typeof zodSchema>, string> = {
   id: "profiler-cpu-query",
-  description: `Query Hermes CPU profile data with targeted modes for iterative investigation.
-Modes:
-- top_functions: Global CPU hotspots ranked by self-time. Optional time_window_ms to filter.
-- time_window: CPU breakdown for time_window_ms (e.g. during a slow commit or hang).
-- call_tree: For a given function_name, show its callees, and its callers with include_callers.
-- component_cpu: For a given component_name, aggregate CPU activity across its stored commits.
-In top_functions and time_window, self-times are the summed sampling intervals of the samples that
-landed in the window, so they measure sampled coverage rather than the window's width and do not
-change if you widen the query. Their tables state how many samples they cover and how much was idle.
-Each row is one call path, so a function can have several rows and top_n counts rows.
-Use when investigating JS CPU hotspots or correlating CPU cost with specific components.
-Returns a markdown table of CPU hotspots, call tree, or per-component CPU breakdown.
-Fails if no CPU profile is stored; run react-profiler-stop (and ideally react-profiler-analyze) first.`,
+  description: `Query Hermes CPU samples by mode: \`top_functions\` (global hotspots, optional \`time_window_ms\`), \`time_window\` (breakdown during \`time_window_ms\`), \`call_tree\` (callees/callers for \`function_name\`), or \`component_cpu\` (CPU across \`component_name\` commits).
+Use when drilling into JS CPU hotspots after \`react-profiler-analyze\`. Self-times measure sampled coverage per call path.
+Returns a markdown table or call tree. Fails if no CPU profile is stored (run \`react-profiler-stop\` first).`,
   zodSchema,
   readOnly: true,
   interaction: {

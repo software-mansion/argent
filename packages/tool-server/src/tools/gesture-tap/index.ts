@@ -16,11 +16,11 @@ import {
   remainingBudget,
   toDevicePoint,
 } from "../../utils/harmony-uitest";
-import { isFlagEnabled } from "@argent/configuration-core";
 import { ensureDep } from "../../utils/check-deps";
-import { InvalidToolInputError, MACOS_APPS_FLAG } from "../../utils/capability";
+import { InvalidToolInputError, isFlagOffered, MACOS_APPS_FLAG } from "../../utils/capability";
 import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { macosAppServices, macosClick, requireMacosApp } from "../../utils/macos-input";
+import { MACOS_MODIFIERS } from "../../utils/macos-modifiers";
 import { sendCommand } from "../../utils/simulator-client";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -55,7 +55,10 @@ function tapDescription(params: Params, tense: "present" | "past"): string {
         : `${tense === "present" ? "Tapping" : "Tapped"} ${count} times`;
 
   const button = params.button === "right" ? " with the right button" : "";
-  return `${action} at (${Math.round(params.x * 100)}%, ${Math.round(params.y * 100)}%)${button}`;
+  const modifiers = params.modifiers?.length
+    ? ` holding ${[...new Set(params.modifiers)].join("+")}`
+    : "";
+  return `${action} at (${Math.round(params.x * 100)}%, ${Math.round(params.y * 100)}%)${button}${modifiers}`;
 }
 
 const capability: ToolCapability = {
@@ -64,7 +67,7 @@ const capability: ToolCapability = {
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
   harmony: { device: true },
-  macos: { app: true },
+  macos: { app: true, catalyst: true },
 };
 
 // Timings keep a multi-tap inside the OS double-tap window, which separate
@@ -131,13 +134,9 @@ async function tapHarmony(
 }
 
 const zodSchema = z.object({
-  udid: z
-    .string()
-    .describe(
-      "Target device id from `list-devices` (iOS UDID, Android serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos><flag:macos-apps>Mac app id, </flag:macos-apps>or Chromium id)."
-    ),
-  x: z.number().min(0).max(1).describe("Horizontal position: 0 = left edge, 1 = right edge."),
-  y: z.number().min(0).max(1).describe("Vertical position: 0 = top edge, 1 = bottom edge."),
+  udid: z.string().describe("Target device id from `list-devices`."),
+  x: z.number().min(0).max(1).describe("Horizontal screen fraction [0,1]."),
+  y: z.number().min(0).max(1).describe("Vertical screen fraction [0,1]."),
   clickCount: z
     .number()
     .int()
@@ -145,18 +144,18 @@ const zodSchema = z.object({
     .max(10)
     .optional()
     .describe(
-      "Number of taps/clicks dispatched as ONE gesture inside the OS double-tap window (2 = double-tap / " +
-        "double-click), which two separate tap calls cannot guarantee. On physical iOS, higher counts " +
-        "loop single taps, which a double-tap recognizer may pair.<flag:harmonyos> On HarmonyOS they " +
-        "land as separate taps.</flag:harmonyos> Default 1."
+      "Tap/click count as one OS gesture (2 = double-tap; default 1). On physical iOS, higher counts loop single taps, which a double-tap recognizer may pair."
     ),
   button: z
     .enum(["left", "right"])
     .optional()
-    .describe(
-      'Mouse button, Mac app only: "right" is a right-click, for example to open a context menu; ' +
-        'any other device refuses it. Default "left".'
-    )
+    .describe('Mac app only: mouse button ("left" default, or "right").')
+    .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
+  modifiers: z
+    .array(z.enum(MACOS_MODIFIERS))
+    .max(MACOS_MODIFIERS.length)
+    .optional()
+    .describe("Mac app only: modifier keys held during click.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
 });
 
@@ -164,17 +163,15 @@ type Params = z.infer<typeof zodSchema>;
 
 export const gestureTapTool: ToolDefinition<Params, Result> = {
   id: "gesture-tap",
-  description: `Press the device screen (iOS simulator or physical device, Android emulator, <flag:harmonyos>HarmonyOS device, </flag:harmonyos><flag:macos-apps>Mac app, </flag:macos-apps>or Chromium app) at a point given as fractions of the screen width and height (not pixels): a Down event followed by an Up event at the same spot.<flag:macos-apps> On a Mac app it is a click, and x/y are fractions of the area describe reports, not of the window.</flag:macos-apps>
-Use when tapping a button, link, or any tappable element on the screen.
-Returns { tapped: true, timestampMs }. On physical iOS, reactivated: true = app was re-fronted; re-describe. Fails if the device backend (simulator-server / emulator / Chromium CDP<flag:harmonyos> / \`hdc\`</flag:harmonyos>) is unreachable.
-Before tapping, take the coordinates from \`describe\` on every platform (on Chromium it walks the DOM<flag:harmonyos>, on HarmonyOS it reads the \`uitest\` layout dump</flag:harmonyos>). More information in \`argent-device-interact\` skill`,
+  description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) at normalized [0,1] coordinates taken from \`describe\`.
+Use when tapping a button, link, or control. Returns { tapped: true, timestampMs, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails if the device backend is unreachable.`,
   zodSchema,
   alwaysLoad: true,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
   // whose abort replays the call: the gesture would land once per replay.
   longRunning: true,
   searchHint:
-    "tap press button element device simulator emulator chromium<flag:macos-apps> mac</flag:macos-apps> touch down up click<flag:macos-apps> right-click context menu</flag:macos-apps>",
+    "tap press button element device simulator emulator chromium<flag:macos-apps> mac</flag:macos-apps> touch down up click<flag:macos-apps> right-click context menu modifier command shift option control cmd-click shift-click multiple selection</flag:macos-apps>",
   interaction: {
     startedMsg: ({ params }) => tapDescription(params, "present"),
     completedMsg: ({ params }) => tapDescription(params, "past"),
@@ -188,7 +185,7 @@ Before tapping, take the coordinates from \`describe\` on every platform (on Chr
       return macosAppServices(device);
     }
     // Refused in `execute`, without starting a backend for a tap that never runs.
-    if (params.button === "right") return {};
+    if (params.button === "right" || params.modifiers?.length) return {};
     if (device.platform === "chromium") {
       return { chromium: chromiumCdpRef(device) };
     }
@@ -205,7 +202,11 @@ Before tapping, take the coordinates from \`describe\` on every platform (on Chr
     const clickCount = params.clickCount ?? 1;
     if (device.platform === "macos") {
       const app = requireMacosApp(services, "gesture-tap", device);
-      await macosClick(app, params.x, params.y, { clickCount, button: params.button });
+      await macosClick(app, params.x, params.y, {
+        clickCount,
+        button: params.button,
+        modifiers: params.modifiers,
+      });
       return { tapped: true, timestampMs };
     }
     // The other backends would land a right-click as a plain tap.
@@ -224,7 +225,21 @@ Before tapping, take the coordinates from \`describe\` on every platform (on Chr
       throw new InvalidToolInputError(
         renderFlagGated(
           `gesture-tap button "right" is a mouse right-click${refusal}`,
-          isFlagEnabled
+          isFlagOffered
+        )
+      );
+    }
+    if (params.modifiers?.length) {
+      const refusal =
+        device.platform === "chromium"
+          ? `<flag:macos-apps>, which argent sends only to a Mac app</flag:macos-apps>: argent ` +
+            `does not support modifier keys in a tap on a chromium app yet.`
+          : `<flag:macos-apps>, which only a Mac app takes</flag:macos-apps>: ${device.platform} ` +
+            `${device.kind} takes no modifier keys in a tap.`;
+      throw new InvalidToolInputError(
+        renderFlagGated(
+          `gesture-tap modifiers hold keyboard keys through a mouse click${refusal}`,
+          isFlagOffered
         )
       );
     }

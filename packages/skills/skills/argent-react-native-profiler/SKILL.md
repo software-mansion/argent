@@ -1,11 +1,19 @@
 ---
 name: argent-react-native-profiler
-description: Profile a React Native Hermes app to measure re-render and CPU performance using argent profiler tools. Use when optimizing for performance, measuring before/after a fix, spotting slow components, diagnosing re-renders, checking CPU hotspots, or producing a ranked issue report.
+description: Profile a React Native Hermes app for JS re-renders and CPU hotspots via Argent profiler tools. Use when measuring before/after performance, diagnosing re-renders, or finding CPU hotspots.
 ---
 
 This skill is complementary to `argent-react-native-optimization`, not a replacement for it.
 
 Physical iPhone: not supported; `react-profiler-*` reject `kind: "device"`. Profile on a simulator.
+
+Mac profiling supports react-native-macos 0.76 or later and React Native built for Mac Catalyst.
+Start Metro, then use `argent-macos-app-interact` to launch a Debug build with Hermes. In
+`react-profiler-start`, pass `id` from the app's `list-devices` entry as `device_id`. Use the same ID
+and Metro port throughout the session.
+If Metro cannot find the runtime, make sure the app is running, wait for its bundle to load, and
+check the port (8081 by default). Retry with the same app ID, even if Metro lists other devices.
+If the retry fails, report the error.
 
 ## 1. Tools
 

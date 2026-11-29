@@ -1,11 +1,10 @@
 import type { DeviceInfo, FailureCode, Platform, Registry, ToolContext } from "@argent/registry";
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, type SelectablePlatform } from "@argent/registry";
 import { getAndroidRuntimeKind } from "../../utils/adb";
-import { MACOS_APPS_FLAG_OFF_REASON } from "../../utils/capability";
+import { MACOS_APPS_FLAG_OFF_REASON, macosAppsUnavailableReason } from "../../utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { externalNativeId } from "../../utils/external-devices";
 import { getSimulatorRuntimeKind } from "../../utils/ios-devices";
-import { isMacosAppsEnabled } from "../../utils/macos-apps";
 import { getRemoteSimulatorRuntimeKind } from "../../utils/sim-remote";
 import { invokeSubTool } from "../../utils/sub-invoke";
 import {
@@ -14,11 +13,10 @@ import {
   type FlowRequires,
   type FlowRuntimeKind,
   type FlowStep,
-  type SelectablePlatform,
 } from "./flow-utils";
 
 /**
- * The platforms a run can be pointed at — SELECTABLE_PLATFORMS in flow-utils.
+ * The platforms a run can be pointed at — SELECTABLE_PLATFORMS in @argent/registry.
  * Wider than the authoring set by `ios-remote`: a remote simulator is a device
  * a run can select, never something a flow file names.
  */
@@ -148,13 +146,16 @@ function macosAppHint(devices: RawDevice[], platform?: FlowPlatform): string {
 }
 
 /**
- * Why `--platform macos` found nothing, when the reason is the flag: with it
- * off, list-devices adds no Mac app at all, so the plain "no device" message
- * would send the caller looking for an app that is running.
+ * Why `--platform macos` found nothing, when list-devices adds no Mac app at
+ * all: the flag is off, or the host is not a Mac. Without it the plain "no
+ * device" message would send the caller looking for an app that is running.
  */
 function macosFlagHint(platform?: FlowPlatform): string {
-  if (platform !== "macos" || isMacosAppsEnabled()) return "";
-  return " The macos-apps flag is off, so no Mac app is listed. Run: argent enable macos-apps.";
+  const reason = platform === "macos" ? macosAppsUnavailableReason() : null;
+  if (!reason) return "";
+  return reason === MACOS_APPS_FLAG_OFF_REASON
+    ? " The macos-apps flag is off, so no Mac app is listed. Run: argent enable macos-apps."
+    : ` No Mac app is listed: ${reason}.`;
 }
 
 function describeDevice(d: RawDevice): string {
@@ -294,10 +295,10 @@ async function candidateRuntimeKind(d: RawDevice): Promise<FlowRuntimeKind | und
  * through the explicit id, and a Mac app only through it or `platform`; see
  * {@link isBooted}. `requires` narrows the booted candidates.
  *
- * An explicit Mac app id is refused while the macos-apps flag is off. The id
- * classifies by its shape alone and skips the device list, which is where the
- * flag hides Mac apps, so without this check a flow would read the app's tree
- * and drive it with the flag off.
+ * An explicit Mac app id is refused while the macos-apps flag is off, or off
+ * macOS. The id classifies by its shape alone and skips the device list, which
+ * is where the flag and the host check hide Mac apps, so without this check a
+ * flow would go on to steps that can never run here.
  */
 export async function resolveFlowDevice(
   registry: Registry,
@@ -306,9 +307,8 @@ export async function resolveFlowDevice(
 ): Promise<DeviceInfo> {
   if (opts.device) {
     const device = resolveDevice(opts.device);
-    if (device.platform === "macos" && !isMacosAppsEnabled()) {
-      throw deviceResolutionError(`Cannot run on ${device.id}: ${MACOS_APPS_FLAG_OFF_REASON}`);
-    }
+    const macosRefusal = device.platform === "macos" ? macosAppsUnavailableReason() : null;
+    if (macosRefusal) throw deviceResolutionError(`Cannot run on ${device.id}: ${macosRefusal}`);
     return device;
   }
 
@@ -403,8 +403,9 @@ export function stripDeviceKeys(args: Record<string, unknown>): Record<string, u
  * Three of the classifications are worth stating outright:
  *
  * - `when` needs a device whatever its body contains, because the guard itself
- *   reads one — the device's platform, or its view tree. That classifies the
- *   header alone; the body is left to {@link flowRequiresDevice}'s walk.
+ *   reads one — the device's platform, or its view tree — unless the guard
+ *   checks a script's output. That classifies the header alone; the body is
+ *   left to {@link flowRequiresDevice}'s walk.
  * - `idle` needs one despite carrying no selector: it reads the device twice
  *   over, the UI tree and a screenshot of it.
  * - `run` needs one without the fragment being read here: it is resolved at run
@@ -415,10 +416,12 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
     case "echo":
     case "wait":
     case "script":
+    case "output-check":
       return false;
     case "tool":
       return toolRequiresDevice(registry, step.name);
     case "when":
+      return step.condition.kind !== "output";
     case "run":
     case "launch":
     case "tap":
@@ -446,11 +449,10 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
  * Whether any step in a flow acts on a device - each block header's own
  * classification OR, via {@link blockSteps}, the steps it actually CONTAINS.
  *
- * The child walk answers nothing today: `when`, the only block kind, classifies
- * device-requiring in {@link stepRequiresDevice}. It is what makes a future
- * block kind safe to classify `false` — a flow that is only such a block would
- * otherwise resolve device-free and hard-stop on the first device step in its
- * body.
+ * The child walk is what decides a `when` block whose guard checks a script's
+ * output, which {@link stepRequiresDevice} classifies `false`: a flow that is
+ * only such a block would otherwise resolve device-free and hard-stop on the
+ * first device step in its body.
  */
 export function flowRequiresDevice(registry: Registry, steps: FlowStep[]): boolean {
   return steps.some(

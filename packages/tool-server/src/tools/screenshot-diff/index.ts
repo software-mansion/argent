@@ -48,7 +48,7 @@ const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   android: { emulator: true, device: true, unknown: true },
   harmony: { device: true },
-  macos: { app: true },
+  macos: { app: true, catalyst: true },
 };
 
 /**
@@ -67,47 +67,41 @@ const zodSchema = z
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Path to the saved baseline PNG file. Required unless captureBaseline is true; do not pass both."
-      ),
+      .describe("Saved baseline PNG path (omit when `captureBaseline: true`)."),
     currentPath: z
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Path to the saved current PNG file. Required unless captureCurrent is true; do not pass both."
-      ),
+      .describe("Saved current PNG path (omit when `captureCurrent: true`)."),
     udid: z
       .string()
       .min(1)
       .describe(
-        "Target device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial<flag:macos-apps>, or a Mac app id</flag:macos-apps>)."
+        "Target device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial<flag:macos-apps>, or Mac app id</flag:macos-apps>)."
       ),
     captureBaseline: z
       .boolean()
       .optional()
       .describe(
-        "Capture the baseline screenshot live from the device, at full resolution, before diffing. Cannot be combined with captureCurrent."
+        "Capture baseline live from the device, at full resolution (mutually exclusive with `captureCurrent`)."
       ),
     captureCurrent: z
       .boolean()
       .optional()
       .describe(
-        "Capture the current screenshot live from the device, at full resolution, before diffing. Cannot be combined with captureBaseline."
+        "Capture current live from the device, at full resolution (mutually exclusive with `captureBaseline`)."
       ),
     rotation: z
       .enum(["Portrait", "LandscapeLeft", "LandscapeRight", "PortraitUpsideDown"])
       .optional()
       .describe(
-        "Orientation override for live baseline/current captures. <flag:harmonyos>Rejected on HarmonyOS, which captures the display in its current orientation and has no override. </flag:harmonyos>Ignored on physical iPhones."
+        "Orientation override for live captures.<flag:harmonyos> Rejected on HarmonyOS.</flag:harmonyos> Ignored on physical iPhones."
       ),
     outputDir: z
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Directory where diff artifacts should be written (default: a temp directory). The diff images are returned in the result either way."
-      ),
+      .describe("Output directory for diff artifacts (default: temp dir)."),
   })
   .strict();
 
@@ -115,14 +109,9 @@ type Params = z.infer<typeof zodSchema>;
 
 export const screenshotDiffTool: ToolDefinition<Params, ScreenshotDiffResult> = {
   id: "screenshot-diff",
-  description: `Compare two PNG screenshots and return a compact visual-diff summary.
-Each side is a saved PNG or a live capture from the device<flag:harmonyos> (iOS, Android or HarmonyOS)</flag:harmonyos>. baselinePath + captureCurrent is the common visual-regression flow.
-Use when stable before/after screenshots exist and the expected result is pixel-visible: layout, spacing, color, typography, image/icon rendering, clipping, overflow, or text rendering.
-Physical iPhones: live captures are device-wide and need no registered app. Keep baselines per device model; different aspect ratios fail as a dimension mismatch.
-<flag:macos-apps>Mac apps: save the baseline with screenshot at scale 1.0; a resized window fails as a dimension mismatch.
-</flag:macos-apps>Returns { summary, diffPath, contextDiffPath }. The summary uses normalized [0,1] screen locations matching describe coordinates; diffPath is the full-size diff image and contextDiffPath is a downscaled image for MCP/agent display.
-Ignores the fixed top status-bar band for both pixel and OCR text comparisons.
-Fails if the input sources are invalid, PNG files cannot be read, outputDir cannot be written, or the simulator-server / emulator backend<flag:harmonyos>, or \`hdc\` on HarmonyOS,</flag:harmonyos> is not reachable.`,
+  description: `Compare two PNG screenshots (saved files or one live capture<flag:harmonyos> on iOS, Android, or HarmonyOS</flag:harmonyos>) and return a visual-diff summary (status bar ignored).
+Use when checking pixel-visible regressions (layout, spacing, color, typography, clipping, overflow). Both images must have identical dimensions: save baselines with screenshot scale: 1.0, one per device model.<flag:macos-apps> Mac apps: resized windows fail as a dimension mismatch.</flag:macos-apps>
+Returns \`{ summary, diffPath?, contextDiffPath? }\` with normalized [0,1] changed regions. Fails if sources are invalid, dimensions differ, files cannot be read/written, or the capture backend<flag:harmonyos> (\`hdc\` on HarmonyOS)</flag:harmonyos> is unreachable.`,
   zodSchema,
   searchHint:
     "compare screenshots png diff visual UI changes UI regression visual regression screenshot diff changed regions text ocr live capture<flag:harmonyos> harmony harmonyos</flag:harmonyos>",
@@ -205,11 +194,12 @@ export async function executeScreenshotDiffTool(
   });
 
   // A live capture of a foldable whose panel could not be resolved is of the
-  // cover panel; the summary is the one channel this result has, so it says so
-  // there, once per distinct warning.
+  // cover panel, and one of an iOS simulator whose interface orientation could
+  // not be read is in the screen's portrait-native space; the summary is the
+  // one channel this result has, so it says so there, once per distinct warning.
   let summary = result.summary;
-  for (const warning of new Set(warnings)) summary = `${summary}\n- panel: ${warning}`;
-  // On a foldable an aspect mismatch is usually a posture mismatch: the two
+  for (const warning of new Set(warnings)) summary = `${summary}\n- capture: ${warning}`;
+  // On a foldable a size mismatch is usually a posture mismatch: the two
   // panels differ in size, and a baseline belongs to the posture that produced
   // it. Name the posture behind each size; every other device is unchanged.
   if (result.dimensionMismatch) {
@@ -407,10 +397,10 @@ function requireIosDeviceRunner(services: Record<string, unknown>): IosDeviceRun
 
 /**
  * Physical-iOS live capture through the on-device XCUITest runner. The runner
- * returns one full-resolution device-wide PNG, so no app session is required
- * and the simulator scale fallback does not apply. The rotation parameter is
- * deliberately not forwarded, because the capture always follows the device's
- * real orientation, the same behaviour as the screenshot tool on hardware.
+ * returns one full-resolution device-wide PNG, so no app session is required.
+ * The rotation parameter is deliberately not forwarded, because the capture
+ * always follows the device's real orientation, the same behaviour as the
+ * screenshot tool on hardware.
  */
 async function captureIosDeviceLiveInput(params: {
   runner: IosDeviceRunnerApi;
@@ -476,45 +466,26 @@ async function captureLiveInput(params: {
   signal?: AbortSignal;
   captureScreenshot: CaptureScreenshot;
 }): Promise<{ path: string; warning?: string }> {
-  // Full-res gives the best diff fidelity, but some Android emulators reject a
-  // full-res frame ("wrong data size" framebuffer mismatch), which broke the whole
-  // baselinePath + captureCurrent flow there. The server's default scale captures
-  // reliably, and diffPngFiles' same-aspect normalization keeps a scaled capture
-  // comparable to a baseline saved at any scale.
-  // On a foldable the panel is resolved now, whoever moved the hinge, and
-  // handed to both attempts, so the retry is of the same panel.
+  // On a foldable the panel is resolved now, whoever moved the hinge.
   const panel = await resolveCapturePanel(params.api);
   const captureScreenshot: CaptureScreenshot = panel
     ? (a, r, s, sc) => params.captureScreenshot(a, r, s, sc, panel.screen)
     : params.captureScreenshot;
-  let capture: Awaited<ReturnType<CaptureScreenshot>>;
-  try {
-    capture = await captureScreenshotUpright(
-      params.api,
-      params.device,
-      params.rotation,
-      params.signal,
-      1.0,
-      captureScreenshot,
-      params.peekFor?.(params.device)
-    );
-  } catch {
-    capture = await captureScreenshotUpright(
-      params.api,
-      params.device,
-      params.rotation,
-      params.signal,
-      undefined,
-      captureScreenshot,
-      params.peekFor?.(params.device)
-    );
-  }
+  const capture = await captureScreenshotUpright(
+    params.api,
+    params.device,
+    params.rotation,
+    params.signal,
+    1.0,
+    captureScreenshot,
+    params.peekFor?.(params.device)
+  );
   const suffix = crypto.randomBytes(4).toString("hex");
   const destination = path.join(params.outputDir, `${params.name}-${suffix}.live.png`);
   await fs.mkdir(params.outputDir, { recursive: true });
   await fs.copyFile(capture.path, destination);
-  return {
-    path: destination,
-    ...(panel?.warning !== undefined ? { warning: panel.warning } : {}),
-  };
+  // Both say why the image may not be the one expected: a foldable's cover
+  // panel, or a landscape UI left in the screen's portrait-native space.
+  const warning = [panel?.warning, capture.note].filter((w) => w !== undefined).join(" ");
+  return { path: destination, ...(warning ? { warning } : {}) };
 }

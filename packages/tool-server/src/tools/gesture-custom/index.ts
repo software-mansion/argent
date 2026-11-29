@@ -17,6 +17,8 @@ import { InvalidToolInputError } from "../../utils/capability";
 import { sendCommand } from "../../utils/simulator-client";
 import { interpolateEvents } from "../../utils/gesture-utils";
 
+import { screenEdges } from "../../utils/ui-orientation";
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface Result {
@@ -148,56 +150,54 @@ async function runOnIosDevice(
 }
 
 const eventSchema = z.object({
-  type: z.enum(["Down", "Move", "Up"]).describe("Touch event type"),
-  x: z.number().min(0).max(1).describe("Touch x."),
-  y: z.number().min(0).max(1).describe("Touch y."),
-  x2: z.number().min(0).max(1).optional().describe("Second finger x, for two-finger gestures."),
-  y2: z.number().min(0).max(1).optional().describe("Second finger y, for two-finger gestures."),
-  delayMs: z
-    .number()
-    .optional()
-    .describe("Delay before this event in milliseconds (default 16ms ≈ 60fps)"),
+  type: z.enum(["Down", "Move", "Up"]).describe("Touch event type."),
+  x: z.number().min(0).max(1).describe("Normalized x."),
+  y: z.number().min(0).max(1).describe("Normalized y."),
+  x2: z.number().min(0).max(1).optional().describe("Second finger x."),
+  y2: z.number().min(0).max(1).optional().describe("Second finger y."),
+  delayMs: z.number().optional().describe("Delay before event in ms (default 16)."),
 });
 
 const zodSchema = z.object({
   udid: z.string().describe("Target device id from `list-devices` (iOS UDID or Android serial)."),
-  events: z.array(eventSchema).describe("Touch events, dispatched in order."),
+  edge: z
+    .enum(screenEdges)
+    .optional()
+    .describe("Starting screen edge for a single-finger system gesture (local iOS simulator)."),
+  events: z.array(eventSchema).describe("Ordered touch events."),
   interpolate: z
     .number()
     .optional()
-    .describe(
-      "Number of Move events to insert between each pair of consecutive events, linearly interpolating " +
-        "both x,y and x2,y2 and splitting the delay evenly, for a smooth gesture. Default: no interpolation."
-    ),
+    .describe("Insert N linearly interpolated Move events between consecutive events (default 0)."),
 });
 
 type Params = z.infer<typeof zodSchema>;
 
+function validateEdge(params: Params, device: ReturnType<typeof resolveDevice>) {
+  if (params.edge === undefined) return;
+  if (device.platform !== "ios" || device.kind !== "simulator") {
+    throw new InvalidToolInputError("System-edge gestures require a local iOS simulator.");
+  }
+  const events = params.events;
+  if (
+    events[0]?.type !== "Down" ||
+    events.at(-1)?.type !== "Up" ||
+    events.slice(1, -1).some((e) => e.type !== "Move") ||
+    events.some((e) => e.x2 !== undefined || e.y2 !== undefined)
+  ) {
+    throw new InvalidToolInputError(
+      "A system-edge gesture takes one finger: Down, any Moves, then Up."
+    );
+  }
+}
+
 export const gestureCustomTool: ToolDefinition<Params, Result> = {
   id: "gesture-custom",
-  description: `Send a sequence of touch events for complex gestures.
-Use for: long press, drag-and-drop, custom scroll, pinch (second touch point).
-For simple taps use the gesture-tap tool. For straight-line scrolling use the gesture-swipe tool.<flag:macos-apps> Not supported on a Mac app: use gesture-tap, gesture-drag and gesture-scroll there.</flag:macos-apps>
-For pinch gestures use gesture-pinch. For rotation gestures use gesture-rotate.
-All x/y values are fractions of the screen width/height (not pixels).
-Physical iOS: a Down, any Moves, then an Up; x2/y2 adds a second finger. A plain Down then Up: same point = press-hold, other point = drag (Up delayMs = rest before the move); one Move at the Down point between them = long-press pickup (Move delayMs = hold, Up delayMs = move time). Any other train plays as timed paths, each event waiting its delayMs, and needs the app drawn in portrait.
-Returns { events: number } with the total count of events dispatched. On physical iOS, reactivated: true = app was re-fronted; re-describe. Fails if the target device is not booted or an event type is invalid.
-
-Example long-press at center:
-  [{"type":"Down","x":0.5,"y":0.5},{"type":"Up","x":0.5,"y":0.5,"delayMs":800}]
-
-Example pick up a list item with a long press, then drag it up:
-  [{"type":"Down","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.6,"delayMs":800},{"type":"Up","x":0.5,"y":0.3,"delayMs":500}]
-
-Example smooth scroll down:
-  [{"type":"Down","x":0.5,"y":0.7},
-   {"type":"Move","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.5},{"type":"Move","x":0.5,"y":0.4},
-   {"type":"Up","x":0.5,"y":0.3}]
-
-Example pinch-to-zoom (with interpolate:10 for smoothness):
-  events: [{"type":"Down","x":0.4,"y":0.5,"x2":0.6,"y2":0.5},
-           {"type":"Up","x":0.2,"y":0.5,"x2":0.8,"y2":0.5}]
-  interpolate: 10`,
+  description: `Send a custom sequence of normalized [0,1] touch events.
+Use when you need long-press, drag-and-drop, edge/system gestures (\`edge\` on local iOS sim), or multi-waypoint/two-finger paths. Prefer \`gesture-tap\`, \`gesture-swipe\`, \`gesture-pinch\`, or \`gesture-rotate\` for standard gestures.<flag:macos-apps> Not supported on Mac apps (use \`gesture-tap\`, \`gesture-drag\`, \`gesture-scroll\`).</flag:macos-apps>
+Physical iOS: Down, optional Moves, then Up (\`x2\`/\`y2\` = second finger). Plain Down then Up: same point = press-hold, other point = drag (\`Up delayMs\` = rest before move); one Move at Down point between them = long-press pickup (\`Move delayMs\` = hold, \`Up delayMs\` = move time); any other train plays as timed paths (each waiting its \`delayMs\`, portrait required).
+Example long-press + drag: \`[{"type":"Down","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.6,"delayMs":800},{"type":"Up","x":0.5,"y":0.3,"delayMs":500}]\`.
+Returns \`{ events, reactivated? }\` (on physical iOS, \`reactivated: true\` means re-describe). Fails if device is not booted or events are invalid.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Performing custom gesture",
@@ -212,6 +212,7 @@ Example pinch-to-zoom (with interpolate:10 for smoothness):
   // Declare the runner only for a train execute can play. A rejected train must not pay a runner cold start.
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
+    validateEdge(params, device);
     if (isIosPhysicalDevice(device)) {
       return planIosDeviceGesture(params.events).kind !== "unsupported"
         ? { iosDeviceRunner: iosDeviceRunnerRef(device) }
@@ -221,6 +222,7 @@ Example pinch-to-zoom (with interpolate:10 for smoothness):
   },
   async execute(services, params) {
     const device = resolveDevice(params.udid);
+    validateEdge(params, device);
     if (isIosPhysicalDevice(device)) {
       return runOnIosDevice(
         services.iosDeviceRunner as IosDeviceRunnerApi,
@@ -236,17 +238,33 @@ Example pinch-to-zoom (with interpolate:10 for smoothness):
         : params.events;
 
     let warning: string | undefined;
-    for (const event of events) {
-      await sleep(event.delayMs ?? 16);
-      const sent = await sendCommand(api, {
-        cmd: "touch",
-        type: event.type,
-        x: event.x,
-        y: event.y,
-        second_x: event.x2 ?? null,
-        second_y: event.y2 ?? null,
-      });
-      warning ??= sent.warning;
+    let edgeContact: GestureEvent | undefined;
+    try {
+      for (const event of events) {
+        await sleep(event.delayMs ?? 16);
+        const sent = await sendCommand(api, {
+          ...(params.edge
+            ? { cmd: "edgeTouch", edge: params.edge }
+            : { cmd: "touch", second_x: event.x2 ?? null, second_y: event.y2 ?? null }),
+          type: event.type,
+          x: event.x,
+          y: event.y,
+        });
+        if (params.edge) edgeContact = event.type === "Up" ? undefined : event;
+        warning ??= sent.warning;
+      }
+    } catch (error) {
+      if (edgeContact) {
+        // Release a contact that the simulator acknowledged before a later waypoint failed.
+        await sendCommand(api, {
+          cmd: "edgeTouch",
+          edge: params.edge,
+          type: "Up",
+          x: edgeContact.x,
+          y: edgeContact.y,
+        }).catch(() => {});
+      }
+      throw error;
     }
     return { events: events.length, ...(warning !== undefined ? { warning } : {}) };
   },

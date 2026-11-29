@@ -1,5 +1,12 @@
 import * as fs from "node:fs";
-import { updateConfig, type ConfigPathOptions, type FlagScope } from "@argent/configuration-core";
+import * as path from "node:path";
+import {
+  isHomeDir,
+  resolveHomeDir,
+  updateConfig,
+  type ConfigPathOptions,
+  type FlagScope,
+} from "@argent/configuration-core";
 import { configFilePath } from "./paths.js";
 
 // Consent is evaluated on every track() so a running tool server sees opt-outs.
@@ -89,9 +96,15 @@ interface PersistedConsent {
 function readPersistedConsent(cwd: string): PersistedConsent | null {
   const globalPath = configFilePath("global");
   const projectPath = configFilePath("project", { cwd });
+  // An opt-out in ~/.argent also holds for an install that moved its home with ARGENT_HOME_DIR.
+  const userConfigPath = path.join(resolveHomeDir(), ".argent", "config.json");
+  if (userConfigPath !== globalPath && readConfigOverrideAt(userConfigPath) === false) {
+    return { enabled: false, detail: `${userConfigPath} (user)` };
+  }
   const global = readConfigOverrideAt(globalPath);
   // A project rooted at `~` reads the same file twice; count it once.
-  const project = projectPath === globalPath ? null : readConfigOverrideAt(projectPath);
+  const projectRoot = path.dirname(path.dirname(projectPath));
+  const project = isHomeDir(projectRoot) ? null : readConfigOverrideAt(projectPath);
 
   if (project === false && global === false) {
     return { enabled: false, detail: "config.json (project and global)" };

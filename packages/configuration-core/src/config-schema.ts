@@ -120,16 +120,13 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     manageCommand: "argent telemetry",
   },
   {
-    key: "allowlist.enabled",
+    key: "autoUpdate.enabled",
     description:
-      "Whether `argent update` re-applies editor auto-approve allowlist rules. Unset (the " +
-      "default) keeps the current behavior: update refreshes the rules for editors that " +
-      "already have argent configured. Set to `false` to keep update from touching editor " +
-      "allowlists. `false` in either scope wins, so a committed project opt-out holds for " +
-      "every teammate.",
-    scopes: ["project", "global"],
+      "Automatically update the global Argent installation. Project-local installs require confirmation.",
+    scopes: ["global"],
     parse: asBoolean,
-    merge: "prioritize-restrictive",
+    merge: "prioritize-local",
+    default: true,
     example: "false",
   },
   {
