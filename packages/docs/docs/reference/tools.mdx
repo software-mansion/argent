@@ -464,11 +464,13 @@ Call `network-capture-start`, trigger the request, then call `await-network-requ
 | Parameter          | Meaning                                                                                                                                                                                                                                 |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `udid`, `bundleId` | Use the device and app IDs from start. The wait reuses the Metro target from that call.                                                                                                                                                 |
-| `url`              | URL text or a regular expression. Match a part that contains no secrets. The wait rejects secret placeholders.                                                                                                                          |
+| `url`              | URL text or a regular expression. A `{{secret:NAME}}` placeholder matches the value of that secret. See [Secrets in the criteria](#secrets-in-the-criteria).                                                                            |
 | `urlMatch`         | `contains` (default) and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression with no implicit anchors.                                                                                                  |
 | `method`           | HTTP method, matched without regard to case.                                                                                                                                                                                            |
 | `status`           | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.                                                                                                            |
 | `outcome`          | `complete` accepts a finished response, including HTTP errors. `failed` accepts a request error. `any` accepts either. `sent` accepts a request in any state, also an open request. The default is `complete`, or `sent` with `absent`. |
+| `requestBody`      | A check of the request body. See [Check a body](#check-a-body).                                                                                                                                                                         |
+| `responseBody`     | A check of the response body. The wait reads the body only after the response finishes. See [Check a body](#check-a-body).                                                                                                              |
 | `absent`           | `true` checks that no matching request is sent. See [Check that no request is sent](#check-that-no-request-is-sent).                                                                                                                    |
 | `timeoutMs`        | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                                                                                                                            |
 | `pollIntervalMs`   | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                                                                                                                    |
@@ -486,6 +488,42 @@ On success, pass `match.id` to `view-network-request-details`. Use the same targ
 - `cancelled` means the client ended the wait. Retry if needed.
 
 `nearMisses` shows up to three observed requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
+
+#### Check a body
+
+`requestBody` and `responseBody` each take one comparator. The comparators compare the value as case-sensitive text:
+
+| Key        | Holds when                                                              |
+| ---------- | ----------------------------------------------------------------------- |
+| `equals`   | The value is the given text. A number or a boolean is compared as text. |
+| `contains` | The value contains the given text.                                      |
+| `matches`  | The value matches a JavaScript regular expression.                      |
+| `exists`   | `true`: the value is present. `false`: the value is missing or `null`.  |
+
+Without other keys, the comparator checks the whole body text. Two keys select a value in the body:
+
+- `path` selects a field of a JSON body, as keys and array indexes joined by dots, for example `data.items.0.id`.
+- `claim` decodes the value as a JWT and selects a claim of its payload, for example `consents.analytics`. Argent removes a `Bearer ` prefix first. Argent does not check the signature.
+
+For example, this check reads the `access_token` field of a JSON response, decodes it as a JWT, and compares its `consents.analytics` claim:
+
+```json
+{ "responseBody": { "path": "access_token", "claim": "consents.analytics", "equals": "false" } }
+```
+
+The wait checks the bodies of a request only when the request meets every other criterion. The wait reads each body once. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+
+Argent cannot check a body in these cases:
+
+- The capture kept only the start of the body. Each capture layer keeps up to 1 MiB of a body.
+- The body is binary. Only `exists` can pass for a binary body.
+- Argent cannot read the body, for example because the app no longer runs.
+
+The wait does not match such a request. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match. On Chromium, Argent reads the request body that Chrome reports with the request. Chrome does not report a large upload body.
+
+#### Secrets in the criteria
+
+`url` and the `equals`, `contains` and `matches` values of a body check accept `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
 
 #### Check that no request is sent
 

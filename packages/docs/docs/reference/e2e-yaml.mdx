@@ -423,7 +423,20 @@ Use `tool: await-network-request` to check that an action sends a request. Start
   args: { bundleId: com.example.app }
 ```
 
-The runner supplies the device ID. Keep the `tool:` form. Argent rejects secret placeholders in `url`. Match on a URL fragment that contains no secret. The result includes the full matched URL.
+The runner supplies the device ID. Keep the `tool:` form. The result includes the full matched URL.
+
+To check a value in a body, add `requestBody` or `responseBody`. This step waits for a token refresh whose new access token has the `consents.analytics` claim `false`:
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    method: POST
+    url: /identity/v3/token/refresh
+    responseBody: { path: access_token, claim: consents.analytics, equals: "false" }
+```
+
+`url` and the body comparisons accept `{{secret:NAME}}` placeholders. See [Check a body](/docs/reference/tools#check-a-body) for the keys.
 
 To check that an action sends no request, add `absent: true`. This step fails if the app sends an analytics request in the 10 seconds after the tap:
 

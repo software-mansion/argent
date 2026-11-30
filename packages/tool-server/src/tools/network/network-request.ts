@@ -546,7 +546,7 @@ function nativeNotFound(requestId: string, deviceId: string, layer: NativePlatfo
 }
 
 /** The body reads of a native layer's store. */
-interface NativeBodies {
+export interface NativeBodies {
   responseBody(id: string): Promise<NativeNetworkBody>;
   requestPostData(id: string): Promise<NativeNetworkBody>;
 }
@@ -712,6 +712,153 @@ async function readNativeBody(
   return body.truncated
     ? cutByAgent(text, mimeType, kept.length, framing, redact, body.incomplete)
     : truncateBody(text, mimeType, redact);
+}
+
+/**
+ * A body as the network matcher compares it: its whole decoded text, with no
+ * preview cut and no redaction. `none`: the request or response has no body.
+ * `binary`: the body is not text. `unknown`: argent cannot give the whole
+ * body; `final` says no later read can, as for a body the capture cut at its
+ * size cap.
+ */
+export type BodyText =
+  | { kind: "text"; text: string }
+  | { kind: "none" }
+  | { kind: "binary"; mimeType: string }
+  | { kind: "unknown"; reason: string; final: boolean };
+
+export type BodyKind = "request" | "response";
+
+const CUT_AT_CAPTURE = "the capture kept only the start of the body";
+
+/**
+ * The whole text of a native record's body, decoded as `readNativeBody`
+ * decodes it for the preview. `bodies` is the store that holds the record; it
+ * asks the app for a body it has not read yet.
+ */
+export async function nativeBodyText(
+  record: NativeNetworkRecord,
+  bodies: NativeBodies,
+  kind: BodyKind
+): Promise<BodyText> {
+  const id = record.id;
+  if (kind === "request") {
+    if (!record.request.hasPostData) return { kind: "none" };
+    const bodyHeaders = record.redirects?.[0]?.requestHeaders ?? record.request.wireHeaders ?? {};
+    const requestHeader = (name: string): string =>
+      headerValue(bodyHeaders, name) || headerValue(record.request.headers, name);
+    return decodedNativeText(() => bodies.requestPostData(id), {
+      contentType: requestHeader("content-type"),
+      contentEncoding: requestHeader("content-encoding"),
+    });
+  }
+  if (record.state !== "complete" || !record.response) {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  if (record.encodedDataLength === 0) return { kind: "none" };
+  return decodedNativeText(() => bodies.responseBody(id), {
+    mimeType: record.response.mimeType,
+    contentType: headerValue(record.response.headers, "content-type"),
+    // An iOS or Mac app response body is read decoded, so its Content-Encoding is not applied again.
+    contentEncoding:
+      record.layer === "ios-native" || record.layer === "macos-native"
+        ? ""
+        : headerValue(record.response.headers, "content-encoding"),
+  });
+}
+
+async function decodedNativeText(
+  read: () => Promise<NativeNetworkBody>,
+  framing: NativeBodyFraming
+): Promise<BodyText> {
+  const mimeType = framing.mimeType ?? framing.contentType.split(";")[0]!.trim();
+  let body: NativeNetworkBody;
+  try {
+    body = await read();
+  } catch (err) {
+    return {
+      kind: "unknown",
+      reason: err instanceof Error ? err.message : String(err),
+      final: false,
+    };
+  }
+  if (!body.available) return { kind: "unknown", reason: body.reason ?? "no body", final: false };
+  if (body.truncated || body.incomplete) {
+    return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+  }
+  const tooLarge: BodyText = {
+    kind: "unknown",
+    reason: `the body decodes to more than ${MAX_DECODED_BODY_BYTES / (1024 * 1024)} MiB`,
+    final: true,
+  };
+  const binary: BodyText = { kind: "binary", mimeType };
+  const codings = contentCodings(framing.contentEncoding).length > 0;
+  if (body.inlineChars !== undefined) {
+    if (BINARY_BODY_TYPES.test(mimeType.toLowerCase())) return binary;
+    if (!codings)
+      return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  } else if (!body.base64Encoded && !codings) {
+    return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  }
+  // A body sent as text has the body's own bytes as UTF-8, so its Content-Encoding applies to them.
+  const kept = Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8");
+  const bytes = decodeContent(kept, framing.contentEncoding);
+  if (!bytes) return tooLarge;
+  if (!body.base64Encoded && bytes === kept) {
+    return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  }
+  const text = decodeText(bytes, charsetOf(framing.contentType), false);
+  return text === null ? binary : { kind: "text", text };
+}
+
+/** A JS layer entry as the detail read gives it: the fields the body comes from. */
+export interface JsBodyEntry {
+  state?: string;
+  request?: { postData?: string; postDataTruncated?: boolean };
+  response?: { mimeType?: string };
+  responseBody?: string;
+  bodyTruncated?: boolean;
+  bodyOmitted?: boolean;
+}
+
+/** The whole text of a JS layer entry's body, from `makeNetworkDetailReadScript`. */
+export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
+  if (kind === "request") {
+    const post = entry.request?.postData;
+    if (post == null) return { kind: "none" };
+    if (entry.request?.postDataTruncated) {
+      return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+    }
+    return { kind: "text", text: post };
+  }
+  if (entry.state !== "finished") {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  if (entry.bodyOmitted) return { kind: "binary", mimeType: entry.response?.mimeType ?? "" };
+  if (entry.bodyTruncated) return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+  if (entry.responseBody == null) return { kind: "none" };
+  return { kind: "text", text: entry.responseBody };
+}
+
+/** The whole text of a Chromium request's body, as `view-network-request-details` reads it. */
+export async function chromiumBodyText(
+  cdp: Pick<CDPClient, "send">,
+  rec: NetworkRequestRecord,
+  kind: BodyKind
+): Promise<BodyText> {
+  if (kind === "request") {
+    return rec.postData == null ? { kind: "none" } : { kind: "text", text: rec.postData };
+  }
+  if (!rec.finished || rec.failed) {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  const out = await chromiumResponseBody(cdp, rec);
+  if (!out)
+    return { kind: "unknown", reason: "Chrome holds no body for the response", final: false };
+  const body = out.base64Encoded ? utf8Text(Buffer.from(out.body, "base64")) : out.body;
+  return typeof body === "string"
+    ? { kind: "text", text: body }
+    : { kind: "binary", mimeType: rec.mimeType ?? "" };
 }
 
 /**
