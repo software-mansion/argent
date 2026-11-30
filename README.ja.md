@@ -43,7 +43,7 @@ Argent は混合ライセンスモデルを採用しています。**ソース�
 
 この翻訳と英語版の README または LICENSE の内容に相違がある場合は、英語版が優先されます。
 
-## Software Mansion について
+## Argent は Software Mansion が開発しています
 
 [Software Mansion](https://swmansion.com) は 2012 年に設立された、Web アプリとモバイルアプリの開発経験が豊富なソフトウェア開発会社です。私たちは React Native のコアコントリビューターであり、React Native に関するさまざまな問題の解決に精通しています。理想のプロダクトを形にするお手伝いをします。[開発をご相談ください。](https://swmansion.com/contact/projects?utm_source=argent&utm_medium=readme)
 
