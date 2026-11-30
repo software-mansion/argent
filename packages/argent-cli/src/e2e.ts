@@ -310,12 +310,6 @@ export function parseRunArgs(argv: string[]): {
   json: boolean;
   jsonStream: boolean;
 } {
-  const end = argv.indexOf("--");
-  if (
-    (end === -1 ? argv : argv.slice(0, end)).some((a) => a === "--env" || a.startsWith("--env="))
-  ) {
-    throw new FlagParseException("--env is now --var: `--var NAME=value`");
-  }
   let parsed: ReturnType<typeof parseCommandArgs>;
   try {
     parsed = parseCommandArgs(argv, RUN_OPTIONS);

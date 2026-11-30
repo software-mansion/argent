@@ -11,7 +11,6 @@ import {
   clientFileDirective,
   flowVarsProblem,
   nameRecordSchema,
-  RETIRED_ENV_PARAM,
   parseRequires,
   RUNTIME_KINDS,
   serializeFlow,
@@ -61,7 +60,6 @@ const zodSchema = z.object({
     })
     .optional()
     .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
-  env: RETIRED_ENV_PARAM,
   vars: nameRecordSchema(z.string(), "vars")
     .optional()
     .describe(

@@ -2,11 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Registry } from "@argent/registry";
+import type { Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
-import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import {
   __resetRecordingsForTesting,
   flowVarsProblem,
@@ -170,63 +169,5 @@ describe("a var next to text that spells an output reference", () => {
         }
       ).check.expected
     ).toBe("{U");
-  });
-});
-
-describe("the former `env` param of vars", () => {
-  /** The e2e tools with one booted device, so a fragment has a device to run on. */
-  function e2eRegistry(): Registry {
-    const registry = new Registry();
-    registry.registerTool(flowStartRecordingTool);
-    registry.registerTool(flowSetVarsTool);
-    registry.registerTool(createRunFlowTool(registry));
-    registry.registerTool({
-      id: "list-devices",
-      services: () => ({}),
-      execute: async () => ({
-        devices: [
-          { platform: "ios", udid: "00000000-0000-0000-0000-0000000000ab", state: "Booted" },
-        ],
-      }),
-    });
-    return registry;
-  }
-
-  // It set a script's environment, secrets included; as a var, a secret no
-  // longer reaches a script, so the call is refused rather than remapped.
-  it("is refused by e2e-execute, in a call and in a saved tool: step", async () => {
-    await write(".argent/e2e/frag.yaml", "steps:\n  - echo: hi\n");
-    await write(
-      ".argent/e2e/outer.yaml",
-      `steps:\n  - tool: e2e-execute\n    args: { name: frag, project_root: ${root}, env: { TOKEN: x } }\n`
-    );
-    const registry = e2eRegistry();
-    const refusal = /`env` is now `vars`.*`env:` of the script step/;
-
-    await expect(
-      registry.invokeTool("e2e-execute", { name: "frag", project_root: root, env: { A: "1" } })
-    ).rejects.toThrow(refusal);
-    await expect(
-      registry.invokeTool("e2e-execute", { name: "outer", project_root: root })
-    ).rejects.toThrow(refusal);
-  });
-
-  it("is refused by e2e-start-recording and by e2e-set-env, which still names e2e-set-vars", async () => {
-    const registry = e2eRegistry();
-    await expect(
-      registry.invokeTool("e2e-start-recording", { name: "t", project_root: root, env: { A: "1" } })
-    ).rejects.toThrow(/`env` is now `vars`/);
-
-    await registry.invokeTool("e2e-start-recording", {
-      name: "t",
-      project_root: root,
-      vars: { A: "1" },
-    });
-    await expect(
-      registry.invokeTool("e2e-set-env", { name: "t", project_root: root, env: { B: "2" } })
-    ).rejects.toThrow(/`env` is now `vars`/);
-    await registry.invokeTool("e2e-set-env", { name: "t", project_root: root, vars: { B: "2" } });
-    const yaml = await fs.readFile(path.join(root, ".argent/e2e/t.yaml"), "utf8");
-    expect(parseFlow(yaml).vars).toEqual({ A: "1", B: "2" });
   });
 });

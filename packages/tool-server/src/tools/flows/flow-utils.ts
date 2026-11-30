@@ -3395,22 +3395,6 @@ export function scriptEnvProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-const ENV_IS_NOW_VARS =
-  "`env` is now `vars`. A script gets each var as an environment variable, except a var " +
-  "holding a {{secret:NAME}} or named like a host variable such as PATH: pass those through " +
-  "the `env:` of the script step";
-
-/**
- * The `env` param that `e2e-execute`, `e2e-start-recording` and `e2e-set-vars`
- * took before it became `vars`. It set a script's environment, secrets
- * included, and a var holding a secret does not reach a script, so a call
- * that still sets it is refused rather than remapped.
- */
-export const RETIRED_ENV_PARAM = z
-  .never({ error: ENV_IS_NOW_VARS })
-  .optional()
-  .describe(`Retired: ${ENV_IS_NOW_VARS}`);
-
 /**
  * A tool's vars or env map, named `label` in the refusal. Zod drops an own
  * `__proto__` key while it parses a record, so {@link flowVarsProblem} would
@@ -4518,19 +4502,6 @@ export function parseFlow(content: string): FlowFile {
     "shutdown",
   ];
   const unknownTop = Object.keys(parsed).filter((k) => !topKeys.includes(k));
-  if (unknownTop.includes("env")) {
-    throw new FailureError(
-      "Invalid e2e test file: the top-level `env:` is now `vars:`. Rename the key. A script " +
-        "gets each var as an environment variable, except a var holding a {{secret:NAME}} or " +
-        "named like a host variable such as PATH: pass those through the `env:` of the script step",
-      {
-        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-        failure_stage: "flow_file_parse",
-        failure_area: "tool_server",
-        error_kind: "validation",
-      }
-    );
-  }
   if (unknownTop.length > 0) {
     throw new FailureError(
       `Invalid e2e test file: ${describeUnknownKeys(unknownTop, topKeys)} — ` +

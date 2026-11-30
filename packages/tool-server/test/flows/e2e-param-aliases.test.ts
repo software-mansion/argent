@@ -309,30 +309,3 @@ describe("a recorded e2e-execute of a sibling test by its former param name", ()
     expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
   });
 });
-
-describe("the retired env param of e2e-execute", () => {
-  it("is refused over HTTP as invalid input, with what to pass instead", async () => {
-    await writeTest("demo", "steps:\n  - echo: hi\n");
-    const { app } = createHttpApp(e2eRegistry());
-
-    const sent = await wrapAsListed(app, "e2e-execute", {
-      name: "demo",
-      project_root: root,
-      env: { A: "1" },
-    });
-    const res = await request(app).post("/tools/e2e-execute").send(sent);
-
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toMatch(/`env` is now `vars`/);
-  });
-
-  it("is refused by invokeTool as invalid input", async () => {
-    await writeTest("demo", "steps:\n  - echo: hi\n");
-    const err = await e2eRegistry()
-      .invokeTool("e2e-execute", { name: "demo", project_root: root, env: { A: "1" } })
-      .catch((e: unknown) => e);
-
-    expect((err as Error).message).toMatch(/`env` is now `vars`/);
-    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
-  });
-});

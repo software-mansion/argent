@@ -106,14 +106,10 @@ describe("tool aliases", () => {
 describe("canonicalToolId", () => {
   it("maps each former flow tool id to its e2e id", () => {
     for (const [alias, id] of Object.entries(TOOL_ID_ALIASES)) {
-      if (!alias.startsWith("flow-")) continue;
+      expect(alias).toMatch(/^flow-/);
       expect(id).toBe(`e2e-${alias.slice("flow-".length)}`);
       expect(canonicalToolId(alias)).toBe(id);
     }
-  });
-
-  it("maps e2e-set-env to e2e-set-vars", () => {
-    expect(canonicalToolId("e2e-set-env")).toBe("e2e-set-vars");
   });
 
   it("leaves any other id unchanged", () => {

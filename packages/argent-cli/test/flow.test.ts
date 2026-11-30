@@ -337,19 +337,6 @@ describe("parseRunArgs", () => {
     ).toEqual({ P: "{{secret:A}}-{{secret:B}}", Q: "{x}" });
   });
 
-  it.each([
-    [["checkout.yaml", "--env", "A=1"]],
-    [["checkout.yaml", "--env=A=1"]],
-    [["--env", "A=1", "checkout.yaml"]],
-  ])("points the old --env at --var: %j", (argv) => {
-    expect(() => parseRunArgs(argv)).toThrow(FlagParseException);
-    expect(() => parseRunArgs(argv)).toThrow("--env is now --var: `--var NAME=value`");
-  });
-
-  it("reads --env after -- as a test name, not as the old flag", () => {
-    expect(parseRunArgs(["--", "--env"]).flowRef).toBe("--env");
-  });
-
   it("accepts the --flag=value form for every value-taking flag", () => {
     expect(
       parseRunArgs(["checkout.yaml", "--device=SIM-1", "--platform=ios", "--output=dir"])

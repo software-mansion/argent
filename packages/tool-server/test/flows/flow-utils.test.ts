@@ -1331,12 +1331,6 @@ describe("var references", () => {
     throw new Error(`expected parseFlow to reject: ${yaml}`);
   };
 
-  it("names the new key when a test file still has a top-level env:", () => {
-    expect(rejection("env: { A: b }\nsteps: []\n")).toContain(
-      "the top-level `env:` is now `vars:`"
-    );
-  });
-
   it("round-trips the file's vars and the references to them", () => {
     const flow = parseFlow(
       [
