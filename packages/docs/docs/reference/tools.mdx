@@ -481,24 +481,24 @@ With an active JavaScript window, the wait can reconnect to Metro and resume cap
 
 On success, pass `match.id` to `view-network-request-details`. Use the same target and port as the log for `match.layer`. Check `note` for gaps in capture. If `success` is false, check `cause`:
 
-- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched. With `absent`, `unmet` means that a forbidden request was sent.
-- `unreadable` means Argent could not verify capture near the deadline. Use the layer notes to restore capture, then repeat the action and wait.
+- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched. With `absent`, `unmet` means that the app sent a forbidden request.
+- `unreadable` means Argent could not verify capture near the deadline. With `absent`, it means that a layer could have missed requests in the window. Use the layer notes to restore capture, then repeat the action and wait.
 - `cancelled` means the client ended the wait. Retry if needed.
 
 `nearMisses` shows up to three observed requests and which criteria they missed. An `absent` wait returns no near misses. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
 
 #### Check that no request is sent
 
-With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action. A native layer can record a request that the app sent just before the start, so wait a second or two after the action before you start capture.
+With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action. A native layer can record a request that the app sent just before the start. Wait a second or two after the action before you start capture.
 
 - The wait returns `success: false` with `cause: "unmet"` at the first matching request. `match` holds that request.
 - The wait returns `success: true` after `timeoutMs` when no request matches.
-- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. For example, the layer was not armed, a JavaScript reload left requests out, or Argent could not read the layer at the end of the window. The note names the layer and the reason.
-- When capture is stopped on every layer and no request is open, the wait answers at once for the window between start and stop. A native layer that Argent never saw armed before the stop cannot confirm that window.
+- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. The note names the layer and the reason. For example, the layer was not armed, or a JavaScript reload left requests out. Argent also must read each running layer at the end of the window.
+- When capture is stopped on every layer and no request is open, the wait answers at once for the window between start and stop. A native layer that was not armed at the stop cannot confirm that window.
 
-The wait reads the JavaScript layer once more after `timeoutMs`. That read can take up to one second, or `pollIntervalMs` when it is longer. Thus `elapsed` can be larger than `timeoutMs`.
+The wait reads the JavaScript layer once more after `timeoutMs`. First, it lets a read that is in progress finish. Each read can take up to one second, or `pollIntervalMs` when that is longer. Thus `elapsed` can be larger than `timeoutMs`.
 
-Every layer that the start armed must record the whole window. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
+Each capture layer that the wait reads must record the whole window. A layer that is not armed when the wait reads it cannot confirm the window, even if it arms later. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
 
 ## Native devtools
 

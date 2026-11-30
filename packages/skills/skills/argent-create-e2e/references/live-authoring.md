@@ -157,7 +157,7 @@ A warning does not reject the step. If `e2e-finish-recording` reports dropped wa
 
 On iOS simulators, Android, Mac apps, and Chromium, use `e2e-add-step` to record `network-capture-start`, the action, `await-network-request`, and `network-capture-stop` in that order. Put capture start after launch and the first-screen wait. A start before `launch:` makes the test a fragment. Use [Inspect network requests](../../argent-metro-debugger/SKILL.md#inspect-network-requests) for platform setup.
 
-- To check that the app sends no matching request, pass `absent: true` with a `timeoutMs` that covers the time the app could send it. Call `network-capture-start` after the action that must stop the requests.
+- To check that the app sends no matching request, record the action first, then `network-capture-start`, then the wait with `absent: true`. Start a second or two after the action, and give a `timeoutMs` that covers the time the app could send the request.
 - Keep the wait as a raw `tool:` step. A log listing can pass with an empty log. Match a part of the URL that contains no secret. On Android, capture can slow the app: start just before the action and stop right after the wait. When collecting several related requests, stop after the last check.
 - If the recorder reports `NETWORK_CAPTURE_NOT_STARTED`, record the missing start, then repeat and record the action and the wait. Replay only uses recorded steps.
 - If the recorder saves a failed wait, inspect `toolResult.nearMisses` for an `unmet` wait, or `toolResult.match` for an `absent` wait. Restore capture and repeat the action for `unreadable`. Record a new wait if cancelled. Remove superseded steps after `e2e-finish-recording`.

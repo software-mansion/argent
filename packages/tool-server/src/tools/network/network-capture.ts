@@ -193,8 +193,9 @@ export interface CaptureStart {
   layers: ReadonlySet<CaptureLayer>;
   nativeFloor: number;
   /**
-   * The layers seen armed since the start: by the start, a wait's read, or a stop. A stopped
-   * layer is armed no more, so only this tells whether it recorded anything in the window.
+   * The layers seen armed since the start: by the start or a wait's read. A stop keeps a layer
+   * here only if it was armed at the stop. A stopped layer is armed no more, so only this tells
+   * whether it recorded the window.
    */
   armed: Set<CaptureLayer>;
 }
@@ -222,6 +223,21 @@ export function noteCaptureStart(
 /** Notes that a layer of the app's last start was seen armed. */
 export function noteLayerArmed(udid: string, bundleId: string, layer: CaptureLayer): void {
   lastStarts.get(appKey(udid, bundleId))?.armed.add(layer);
+}
+
+/**
+ * Notes whether a native layer was armed when network-capture-stop stopped it. A layer that was
+ * not may have missed requests before the stop, also after argent saw it armed.
+ */
+export function noteArmedAtStop(
+  udid: string,
+  bundleId: string,
+  layer: CaptureLayer,
+  armed: boolean
+): void {
+  const start = lastStarts.get(appKey(udid, bundleId));
+  if (armed) start?.armed.add(layer);
+  else start?.armed.delete(layer);
 }
 
 /** What the last start of the app marked, or undefined before its first start. */

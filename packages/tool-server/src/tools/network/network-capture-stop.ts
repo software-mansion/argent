@@ -40,7 +40,7 @@ import {
   isLiveService,
   jsNotReached,
   macosAppOfCall,
-  noteLayerArmed,
+  noteArmedAtStop,
   resolveJsRuntime,
   otherPortHint,
   requestedLayers,
@@ -361,8 +361,10 @@ async function stopIosLayer(
   if (!api.isNetworkCaptureStarted(bundleId) && !api.isNetworkCaptureStopped(bundleId)) {
     return { layer: "ios-native", armed: false, total: 0, reason: NOT_STARTED };
   }
-  if (api.networkRecords(bundleId)?.state().armed)
-    noteLayerArmed(device.id, bundleId, "ios-native");
+  if (!api.isNetworkCaptureStopped(bundleId)) {
+    const armed = api.networkRecords(bundleId)?.state().armed === true;
+    noteArmedAtStop(device.id, bundleId, "ios-native", armed);
+  }
   const { confirmed, reason } = await api.stopNetworkCapture(bundleId);
   return {
     layer: "ios-native",
@@ -382,7 +384,9 @@ async function stopMacosLayer(
   if (!app.isNetworkCaptureStarted() && !app.isNetworkCaptureStopped()) {
     return { layer: "macos-native", armed: false, total: 0, reason: NOT_STARTED };
   }
-  if (app.networkRecords().state().armed) noteLayerArmed(udid, bundleId, "macos-native");
+  if (!app.isNetworkCaptureStopped()) {
+    noteArmedAtStop(udid, bundleId, "macos-native", app.networkRecords().state().armed);
+  }
   const { confirmed, reason } = await app.stopNetworkCapture();
   return {
     layer: "macos-native",
@@ -431,9 +435,10 @@ async function stopAndroidLayer(
   if (!api.isStarted() && !api.isStopped()) {
     return { layer: "android-native", armed: false, total: 0, reason: NOT_STARTED };
   }
-  const state = api.state();
-  if (state.armed && state.capture?.state !== "unavailable") {
-    noteLayerArmed(device.id, bundleId, "android-native");
+  if (!api.isStopped()) {
+    const state = api.state();
+    const armed = state.armed && state.capture?.state !== "unavailable";
+    noteArmedAtStop(device.id, bundleId, "android-native", armed);
   }
   const { confirmed, reason } = await api.stopCapture();
   return {
