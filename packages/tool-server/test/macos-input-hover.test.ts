@@ -101,6 +101,24 @@ describe("gesture-hover on a Mac app", () => {
     expect(moves(calls).at(-1)).not.toEqual({ x: 0.7, y: 0.9 });
   });
 
+  it("stops the glide with MACOS_APP_POINTER_TAKEN_OVER once the user takes the pointer back", async () => {
+    // The user clicks in the app after the third move: the library ends the glide.
+    let sent = 0;
+    const { invoke, calls } = harness({
+      "Input.mouse": (p: Record<string, unknown>) =>
+        ++sent > 3 && p.continues === true ? { hover: true, takenOver: true } : { hover: true },
+    });
+    await invoke("gesture-hover", { x: 0.1, y: 0.1, durationMs: 0 });
+    calls.length = 0;
+    sent = 0;
+
+    const err = await errorOf(invoke("gesture-hover", { x: 0.9, y: 0.9, durationMs: 160 }));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.MACOS_APP_POINTER_TAKEN_OVER);
+    expect(err?.message).toContain("took the mouse pointer back");
+    // The first move starts a new hover; the glide's later moves say they continue it. None after the refusal.
+    expect(calls.map((c) => c.params.continues)).toEqual([undefined, true, true, true]);
+  });
+
   it("glides from where a scroll left argent's pointer", async () => {
     const { invoke, calls } = harness({
       ...hovering,

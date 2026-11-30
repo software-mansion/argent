@@ -82,6 +82,8 @@ type MacosMouseEvent = {
   clickCount?: number;
   /** The modifier keys held during the event. */
   modifiers?: MacosModifier[];
+  /** A move of a glide after its first: the library ends the glide once the user takes the pointer back. */
+  continues?: boolean;
 };
 
 /** Resolves with the library's reply. */
@@ -221,13 +223,23 @@ export async function macosHover(
       i === steps || !from
         ? { x, y }
         : { x: from.x + ((x - from.x) * i) / steps, y: from.y + ((y - from.y) * i) / steps };
-    const reply = await macosMouse<{ hover?: unknown } | undefined>(app, {
+    const reply = await macosMouse<{ hover?: unknown; takenOver?: unknown } | undefined>(app, {
       type: "move",
       ...point,
+      ...(i > 1 ? { continues: true } : {}),
     });
     // An older library moves the pointer without keeping a hover.
     if (i === 1 && reply?.hover !== true) {
       throw hoverUnsupported(app, "the pointer did not stay over the app");
+    }
+    if (reply?.takenOver === true) {
+      throw macosFailure(
+        `The user clicked, scrolled or typed in ${app.bundleId} during the hover and took the mouse ` +
+          `pointer back, so argent stopped moving it and hovers nothing. Hover again once the user is done.`,
+        FAILURE_CODES.MACOS_APP_POINTER_TAKEN_OVER,
+        "macos_hover",
+        "unknown"
+      );
     }
     if (i < steps) await sleep(HOVER_STEP_MS);
   }
@@ -235,7 +247,10 @@ export async function macosHover(
   await sleep(MACOS_HOVER_SETTLE_MS);
 }
 
-/** Moves argent's pointer out of every view, which ends a hover, then the settle wait. */
+/**
+ * Moves argent's pointer just out of the window, where it stays until the user takes it back, so nothing in the app
+ * is hovered, also under the user's pointer. Then the settle wait.
+ */
 export async function macosHoverLeave(app: MacosAppApi): Promise<void> {
   try {
     await app.call("Input.mouse", { type: "leave" });

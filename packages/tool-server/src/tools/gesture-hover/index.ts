@@ -78,8 +78,8 @@ export const gestureHoverTool: ToolDefinition<Params, Result> = {
   id: "gesture-hover",
   description: `Move argent's mouse pointer to a point of a Mac app. x/y are fractions of the area describe reports, as in gesture-tap.
 Use to check a hover effect: a highlighted row, a button that shows only on mouse-over. Not needed before gesture-tap, which moves the pointer to its point first.
-argent has one pointer in the app. It stays where the last gesture-hover, gesture-tap, gesture-drag or gesture-scroll put it, and the app shows the hover state of whatever is under it. Hover another point to move it there (the old point stops being hovered); leave: true moves it out of the window, so nothing is hovered. Check the effect in the returned element tree and screenshot, or with await-ui-element. Tooltips do not appear.
-When the user clicks, scrolls or types in the app, the pointer is theirs again; describe says so after a hover.
+argent has one pointer in the app. It stays where the last gesture-hover, gesture-tap, gesture-drag or gesture-scroll put it, and the app shows the hover state of whatever is under it. Hover another point to move it there (the old point stops being hovered); leave: true moves it out of the window, so nothing is hovered, also under the user's own pointer. Check the effect in the returned element tree and screenshot, or with await-ui-element. Tooltips do not appear.
+When the user clicks, scrolls or types in the app, the pointer is theirs again; describe says so after a hover. If they do it during the glide, the call fails with \`MACOS_APP_POINTER_TAKEN_OVER\`: hover again once they are done.
 Returns { hovered: true, timestampMs }, or { left: true, timestampMs } for leave. Fails with \`MACOS_APP_LIBRARY_OUTDATED\` when the app's argent library cannot hover: run restart-app, then hover again.`,
   zodSchema,
   searchHint:
