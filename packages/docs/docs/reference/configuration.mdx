@@ -159,7 +159,14 @@ An e2e step or a `keyboard` call can type a credential without the credential in
 - type: { into: { id: password }, text: "{{secret:APP_PASSWORD}}" }
 ```
 
-The tool-server replaces the placeholder when the step runs. The tool-server resolves the name on the machine that runs the tool-server. It takes the first source that defines the name:
+The tool-server replaces the placeholder when the step runs. The value comes from the place where the call starts:
+
+- For `argent e2e run` and the other CLI commands, the `argent` command looks up the name. It uses its working directory and its environment.
+- For an agent, the argent MCP server looks up the name. It uses the directory and the environment that the editor or agent gives it when it starts. A `cd` of the agent does not change this directory.
+
+The tool-server on your computer is shared by all projects. Thus it does not use its own directory or its own environment for a call that comes from your computer. The client sends the value of each name that the call contains, and the tool-server uses only these values. Two runs in two projects, or two runs with different environment variables, can type different values at the same time. This also applies to a remote simulator (`ios-remote`), because the tool-server on your computer types the value.
+
+The client takes the first source that defines the name:
 
 | Order | Source                                                  | Accepted keys                              |
 | ----- | ------------------------------------------------------- | ------------------------------------------ |
@@ -168,9 +175,15 @@ The tool-server replaces the placeholder when the step runs. The tool-server res
 | 3     | `<project-root>/.env.local`, then `<project-root>/.env` | Keys with the `ARGENT_SECRET_` prefix only |
 | 4     | `~/.argent/secrets.env`                                 | Every key, for every project               |
 
+The project root is the nearest parent directory of the client's working directory that contains `.argent`, `.git` or `package.json`. When the client finds no project root, it uses sources 1 and 4 only.
+
 A bare `NAME=value` line in `.env` or `.env.local` stays unresolved. Write `ARGENT_SECRET_NAME=value` in these files.
 
-A change in a secrets file applies to the next tool call. An environment variable reaches only a tool-server that started after you exported the variable.
+A change in a secrets file applies to the next tool call. An environment variable applies to each `argent` command that you start after you export the variable. For an agent, restart the editor or the agent after you set the variable, so that the MCP server starts with it.
+
+The client sends only the values of the names that the call contains. For an e2e test, this includes the names in the e2e test file, in its `run:` fragments and in its nested e2e tests. One call can send approximately 11 KiB of secret values. The client does not send a call with more, and the call fails.
+
+An older argent client does not send values. A call from an older client, or a direct call to the [tool-server API](/docs/reference/tool-server-api), uses the sources of the tool-server: its environment and the project root of its own working directory.
 
 A name that no source defines fails the step at run time. Argent redacts each resolved value in the reports and logs. Thus do not use a placeholder for content that a report must show.
 
@@ -180,9 +193,12 @@ A text field that is not secure shows the typed value on the screen. A tool that
 
 `view-network-logs`, `view-network-request-details`, `native-network-logs` and `await-network-request` show each secret value as its placeholder, on every capture layer. The values come from these places:
 
-- Every source in the table, also a value that an earlier source overrides.
-- The secrets that the client forwards with the call, for example in an e2e run with the `forward-secrets` flag.
+- Every source in the table on the computer of the tool-server, also a value that an earlier source overrides.
+- The secrets that the client sends with the call, for example in an e2e run.
+- The secrets that clients sent with earlier calls since the tool-server started, up to 256 values.
 - The values that `keyboard`, `fill` and `paste` typed since the tool-server started, up to 256 per device.
+
+A secret that no call sent and that no source of the tool-server defines stays visible.
 
 Argent finds a value in these forms:
 
@@ -197,7 +213,7 @@ Argent does not find a value that the app or a URL parser changed, for example a
 
 ### Secrets over a link
 
-With `argent link` or `ARGENT_TOOLS_URL`, the tool-server can run on a different computer, for example a hosted Mac. By default, that computer must define each secret. Enable the `forward-secrets` flag to use the secrets of the client instead:
+With `argent link` or `ARGENT_TOOLS_URL`, the tool-server can run on a different computer, for example a hosted Mac. By default, the client sends no values to a linked tool-server, and that computer must define each secret. Enable the `forward-secrets` flag to use the secrets of the client instead:
 
 ```bash
 argent enable forward-secrets
@@ -209,7 +225,7 @@ With the flag on, the client does these steps for each call to a linked tool-ser
 2. The client resolves each name with the sources in the table above, on the client computer. The client finds the project root from its own working directory.
 3. The client sends each value that it finds with the call, in the `x-argent-client-secrets` request header.
 
-The tool-server uses these values before its own sources. The tool-server resolves a name that the client does not define with its own sources. When neither the client nor the tool-server defines a name, the error says that the client did not provide the secret. Define the secret on the client computer. The tool-server does not store the values. A value that `paste` pastes stays on the clipboard of the device, as for a secret of the tool-server.
+The tool-server uses these values before its own sources. The tool-server resolves a name that the client does not define with its own sources. When neither the client nor the tool-server defines a name, the error says that the client did not provide the secret. Define the secret on the client computer. The tool-server keeps the values in memory only, to show them as placeholders in later network results. It does not write the values to a file or a log. A value that `paste` pastes stays on the clipboard of the device, as for a secret of the tool-server.
 
 The client sends a value only for a name that the call contains. The client reads the flag on the client computer. A tool-server that is older than this feature ignores the values and uses only its own sources.
 

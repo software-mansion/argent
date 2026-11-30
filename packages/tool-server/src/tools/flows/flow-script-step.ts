@@ -5,6 +5,7 @@ import {
   canonicalFlowPath,
   resolveFlowRelativeFile,
   SCRIPT_FILE_NAME_PATTERN,
+  type ClientSecrets,
   type DeviceInfo,
   type DeviceKind,
 } from "@argent/registry";
@@ -69,8 +70,11 @@ interface FlowScriptStepRequest {
   vars?: FlowVars;
   /** The run's output document: the script's `output`, and what env references read. */
   output?: FlowOutput;
-  /** Secrets the argent client forwarded (`ctx.clientSecrets`); they win over local sources. */
-  clientSecrets?: ReadonlyMap<string, string>;
+  /**
+   * Secrets the argent client sent (`ctx.clientSecrets`): ahead of the local
+   * sources, or in place of them when `exclusive`.
+   */
+  clientSecrets?: ClientSecrets;
   logBudget?: FlowScriptLogBudget;
   signal?: AbortSignal;
 }
@@ -109,15 +113,17 @@ async function scriptDeviceEnv(
 }
 
 /**
- * Replace each `{{secret:NAME}}` in `env` with its value. Secrets resolve from
- * the run's project root, not the tool-server's working directory, which an
- * editor sets to `/` or the home directory. An unknown name throws, naming the
- * available secrets but never a value.
+ * Replace each `{{secret:NAME}}` in `env` with its value. With no client
+ * secrets, or ones a linked client forwarded, secrets resolve from the run's
+ * project root, not the tool-server's working directory, which an editor sets
+ * to `/` or the home directory. A client on this machine sends `exclusive`
+ * secrets it looked up where the run started, and only those resolve. An
+ * unknown name throws, naming the available secrets but never a value.
  */
 export function resolveScriptEnv(
   env: FlowEnv,
   projectRoot: string,
-  clientSecrets?: ReadonlyMap<string, string>
+  clientSecrets?: ClientSecrets
 ): { env: FlowEnv; secrets: FlowScriptSecret[] } {
   const resolved: FlowEnv = {};
   const secrets: FlowScriptSecret[] = [];

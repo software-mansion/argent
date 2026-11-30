@@ -11,6 +11,6 @@ export const pasteZodSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "Text to paste. Supports `{{secret:<NAME>}}` placeholders resolved server-side (never ask the user for plaintext)."
+      "Text to paste. Supports `{{secret:<NAME>}}` placeholders resolved outside your context (never ask the user for plaintext)."
     ),
 });

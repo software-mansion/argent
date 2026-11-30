@@ -757,7 +757,7 @@ The `env` of a step takes the same names and values as `vars:`. Its values can a
 
 #### Secrets in the script environment
 
-Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. Argent looks up the name using the run's project root. See [Secrets](/docs/reference/configuration#secrets).
+Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. The client that starts the run looks up the name, as for a `type` step. The client is the `argent` command, or the MCP server of an agent. See [Secrets](/docs/reference/configuration#secrets).
 
 If a secret in the environment of a script step is missing, the step errors before it starts. If a var of the run (`--var` or the `vars` argument of `e2e-execute`) refers to a missing secret, Argent rejects the run before the first step.
 

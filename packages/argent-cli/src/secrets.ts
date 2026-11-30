@@ -30,18 +30,22 @@ function printUsage(): void {
 List the secrets a \`{{secret:<NAME>}}\` placeholder can resolve, and the sources
 they come from. Names only — a value is never printed.
 
-A name is resolved by the machine running the tool-server, taking the first
-source that defines it:
+A name is resolved where the call starts: by the \`argent\` command, in its
+directory and environment, or, for an agent, by the argent MCP server in the
+directory and environment its editor starts it with. The first source that
+defines the name wins:
 
   1. ${SECRET_ENV_PREFIX}<NAME> in the environment    prefixed variables only
   2. <project>/.argent/secrets.env             every key (gitignore this file)
   3. <project>/.env.local, then <project>/.env  only ${SECRET_ENV_PREFIX}-prefixed keys
   4. ~/.argent/secrets.env                     every key, any project
 
-A secrets file applies to the next tool call — no restart. An environment
-variable only reaches a tool-server started after it was exported.
+Run this command in the project to see what a call from there resolves. A
+secrets file applies to the next tool call, with no restart. For an agent, an
+environment variable reaches only an MCP server started after it was set.
 
-Over a link, \`argent enable forward-secrets\` makes each call send the value
+A linked tool-server (\`argent link\`, ARGENT_TOOLS_URL) resolves names on its
+own machine. \`argent enable forward-secrets\` makes each call send the value
 this machine has for each placeholder in the call, ahead of the tool-server's.
 
 Examples:

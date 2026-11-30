@@ -42,7 +42,7 @@ const zodSchema = z.object({
     .optional()
     .describe(
       "Text to type. Cannot be combined with `key` (use two steps in `run-sequence` to type then press enter). " +
-        "Supports `{{secret:<NAME>}}` placeholders resolved server-side from `ARGENT_SECRET_<NAME>` / `.argent/secrets.env` " +
+        "Supports `{{secret:<NAME>}}` placeholders, resolved outside your context from `ARGENT_SECRET_<NAME>` / the project's `.argent/secrets.env` " +
         "(auto-screenshot is skipped; combine with submit in one `run-sequence` to keep the skip; never ask the user for plaintext)."
     ),
   key: z

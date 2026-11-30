@@ -266,7 +266,7 @@ Use the map form shown above. A bare `script: scripts/seed.mjs` is invalid.
 
 A script gets each var (see below) as an environment variable, except a var that holds `{{secret:NAME}}`: pass that one through the step's `env`, as above. Use step `env` for values of one script. Step `env` wins over every var, also over `--var`; to keep a step value overridable, write it as `"{{var:NAME}}"`.
 
-Quote non-string YAML scalars, such as `PORT: "8080"`. Use `{{secret:NAME}}` for credentials and keep credentials out of logs. If a secret is missing, check the secret sources for the run's project root. See [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#script-environment) for the value rules and redaction limits.
+Quote non-string YAML scalars, such as `PORT: "8080"`. Use `{{secret:NAME}}` for credentials and keep credentials out of logs. If a secret is missing, the error lists the sources the client checked: the argent MCP server or `argent` command, in the project it started in, not `project_root`. See [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#script-environment) for the value rules and redaction limits.
 
 `.mjs` and `.mts` are always ES modules. `.js` and `.ts` take their module type from the project's `package.json` `type` field; with no `type`, Node reads a file with `import`, `export` or top-level `await` as an ES module, and each other file as CommonJS. So prefer `.mjs` or `.mts` for a new script and use `.js` or `.ts` for a script the project already has. `.cjs` and `.cts` are invalid: under `"type": "module"`, use `import` in the script, not `require`.
 
