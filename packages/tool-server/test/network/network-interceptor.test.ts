@@ -5198,6 +5198,56 @@ describe("makeNetworkWaitReadScript", () => {
   });
 });
 
+describe("makeNetworkWaitReadScript: requests the log dropped", () => {
+  const lostAfter = (rt: Runtime, mark: { install: string; lastId: number }): boolean =>
+    (JSON.parse(rt.run(makeNetworkWaitReadScript(mark, 8081)) as string) as { lost: boolean }).lost;
+
+  it("says the log evicted a request after the mark, and not one from before it", async () => {
+    const rt = createRuntime();
+    rt.install();
+    await xhrRoundTrip(rt, "https://api.test/before", "b");
+    const mark = markOf(rt);
+    // 50 MiB of bodies fill the log: the last one evicts the request from before the mark.
+    const body = "x".repeat(BODY_CAP);
+    for (let i = 0; i < 50; i++) await xhrRoundTrip(rt, `https://api.test/big/${i}`, body);
+    expect(rt.records()[0]!.request.url).toBe("https://api.test/big/0");
+    expect(lostAfter(rt, mark)).toBe(false);
+
+    await xhrRoundTrip(rt, "https://api.test/big/50", body);
+
+    expect(rt.records()[0]!.request.url).toBe("https://api.test/big/1");
+    expect(lostAfter(rt, mark)).toBe(true);
+  });
+
+  it("says a clear dropped the requests after the mark", async () => {
+    const rt = createRuntime();
+    rt.install();
+    await xhrRoundTrip(rt, "https://api.test/before", "b");
+    const mark = markOf(rt);
+    rt.run("__argent_network_clear()");
+    expect(lostAfter(rt, mark)).toBe(false);
+
+    await xhrRoundTrip(rt, "https://api.test/after", "a");
+    rt.run("__argent_network_clear()");
+
+    expect(lostAfter(rt, mark)).toBe(true);
+  });
+
+  it("finds a dropped request in the log of an interceptor that does not count them", async () => {
+    const rt = createRuntime();
+    rt.install();
+    rt.run("delete globalThis.__argent_network_lost_through");
+    const mark = markOf(rt);
+    await xhrRoundTrip(rt, "https://api.test/1", "1");
+    await xhrRoundTrip(rt, "https://api.test/2", "2");
+    expect(lostAfter(rt, mark)).toBe(false);
+
+    rt.run("__argent_network_log.shift()");
+
+    expect(lostAfter(rt, mark)).toBe(true);
+  });
+});
+
 describe("network read scripts", () => {
   it("distinguishes a missing interceptor from an unknown request", () => {
     const rt = createRuntime();
