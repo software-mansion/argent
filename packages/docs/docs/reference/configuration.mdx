@@ -260,6 +260,8 @@ Each directory has its own tool-server:
 - `argent server stop`, `argent update` and `argent uninstall` do not stop a tool-server of a different directory.
 - When a tool-server of a different directory uses the port, the start fails. Use `--port 0` to get a free port.
 
+On macOS and Linux, the tool-server does not start when the directory belongs to another user or when other users can write to it. This also applies to the default `~/.argent`. Do not use a shared folder such as `/tmp/argent` as the directory. Use `mktemp -d` or a directory in your home folder.
+
 Project-scope files in `<project-root>/.argent/` and screen recordings do not move. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
 
 ### Tool-server

@@ -18,6 +18,7 @@ afterAll(() => {
 let server: typeof import("../src/server.js").server;
 beforeAll(async () => {
   vi.stubEnv("HOME", home);
+  vi.stubEnv("ARGENT_HOME_DIR", "");
   try {
     ({ server } = await import("../src/server.js"));
   } finally {
@@ -71,6 +72,6 @@ describe("argent server start spawn failure", () => {
     );
     expect(process.listeners("SIGINT")).toEqual(onInt);
     expect(process.listeners("SIGTERM")).toEqual(onTerm);
-    expect(fs.readdirSync(home)).toEqual([]);
+    expect(fs.readdirSync(path.join(home, ".argent"))).toEqual([]);
   });
 });

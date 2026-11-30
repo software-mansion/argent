@@ -592,12 +592,6 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       ? new Set([...allowedHostnames, ...interfaceAddresses(), ...machineHostnames()])
       : allowedHostnames;
 
-  const homeId = argentHomeId();
-  app.use((req, res, next) => {
-    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
-    next();
-  });
-
   // Closes the DNS-rebinding bypass, where a public origin's hostname briefly
   // resolves to 127.0.0.1 and the browser forwards that origin's cookies/CSRF
   // state to us. Runs before the auth gate so a rebound public origin doesn't even
@@ -624,6 +618,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       });
       return;
     }
+    next();
+  });
+
+  // Sent on a 401 too, so the EADDRINUSE probe, which has no token, can tell
+  // whose peer holds the port.
+  const homeId = argentHomeId();
+  app.use((req, res, next) => {
+    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
     next();
   });
 
