@@ -41,6 +41,7 @@ jobs:
         packages/tool-server/src/tools/screenshot/index.ts
         packages/tool-server/src/tools/describe/platforms/vega/**
         packages/tool-server/src/tools/describe/platforms/vega.ts
+        packages/tool-server/src/tools/describe/format-tree.ts
         packages/tool-server/src/tools/devices/boot-device.ts
         packages/tool-server/src/tools/devices/list-devices.ts
         packages/tool-server/src/utils/vega-*.ts
