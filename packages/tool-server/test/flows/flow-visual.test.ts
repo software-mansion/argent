@@ -44,6 +44,8 @@ const h = vi.hoisted(() => ({
   /** What the waitForFrame mock resolves a cropOn selector to. */
   cropFrame: undefined as
     undefined | "aborted" | { x: number; y: number; width: number; height: number },
+  /** The warning the waitForFrame mock gives with the frame (a part match on a cut tree). */
+  cropWarning: undefined as undefined | string,
   /** When set, the waitForFrame mock rejects with this (a tree-source outage). */
   cropFrameError: null as null | Error,
   dimensionMismatch: null as null | {
@@ -52,16 +54,14 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../../src/tools/flows/flow-actions", async (importOriginal) => ({
-  // The real selectorMissReason: cropOn failures must surface the directives'
-  // standard not-found reason, so the tests assert against the real text.
-  selectorMissReason: (await importOriginal<typeof import("../../src/tools/flows/flow-actions")>())
-    .selectorMissReason,
+vi.mock("../../src/tools/flows/flow-actions", () => ({
   settleTree: vi.fn(async () => ({})),
   invokeOnDevice: vi.fn(async () => ({ image: { hostPath: h.shotPath } })),
   waitForFrame: vi.fn(async () => {
     if (h.cropFrameError) throw h.cropFrameError;
-    return h.cropFrame;
+    if (h.cropFrame === undefined) return { fail: { ok: false, reason: CROP_MISS } };
+    if (h.cropFrame === "aborted") return { fail: { ok: false, aborted: true } };
+    return { frame: h.cropFrame, ...(h.cropWarning ? { warning: h.cropWarning } : {}) };
   }),
 }));
 
@@ -90,6 +90,9 @@ vi.mock("../../src/tools/flows/flow-pixels", () => ({
   settlesOnPixels: vi.fn(async () => false),
   settleOnPixels: vi.fn(async () => "still"),
 }));
+
+/** The reason the waitForFrame mock gives for a cropOn miss. */
+const CROP_MISS = 'no visible element matched selector text="Header"';
 
 const env = {
   device: { platform: "ios", id: "SIM" },
@@ -573,6 +576,18 @@ describe("runSnapshot cropOn", () => {
   beforeEach(async () => {
     await writeRealPng(h.shotPath, 100, 200);
     h.cropFrame = frame;
+    h.cropWarning = undefined;
+  });
+
+  it("carries the crop element's warning onto the outcome", async () => {
+    h.cropWarning = "The UI tree was cut at a size limit, and ...";
+    await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
+    await writeRealPng(cropBaselinePath(), 50, 50);
+
+    const r = await runSnapshot(env, opts({ cropOn }));
+
+    expect(r.status).toBe("pass");
+    expect(r.warning).toBe(h.cropWarning);
   });
 
   it("stores the cropped region as the baseline, keyed by the full capture", async () => {
@@ -679,15 +694,14 @@ describe("runSnapshot cropOn", () => {
     expect(r.artifacts?.baseline).toMatchObject({ filename: `${cropKey}.png` });
   });
 
-  it("fails with the standard not-found reason without capturing when cropOn never resolves", async () => {
+  it("fails with the reason of the miss without capturing when cropOn never resolves", async () => {
     h.cropFrame = undefined;
     vi.mocked(invokeOnDevice).mockClear();
 
     const r = await runSnapshot(env, opts({ cropOn }));
 
     expect(r.status).toBe("fail");
-    expect(r.reason).toContain('no visible element matched selector text="Header"');
-    expect(r.reason).toContain("scroll-to");
+    expect(r.reason).toBe(CROP_MISS);
     expect(vi.mocked(invokeOnDevice)).not.toHaveBeenCalled();
   });
 
