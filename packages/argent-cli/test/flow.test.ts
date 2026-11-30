@@ -322,6 +322,21 @@ describe("parseRunArgs", () => {
     expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(/--var takes NAME=value/);
   });
 
+  it.each(["A={{var:B}}", "A={{output:x}}", "A=x{{secret:"])(
+    "refuses a --var value with a reference other than a whole secret: %s",
+    (entry) => {
+      expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(
+        /takes only literal text and \{\{secret:NAME\}\} placeholders/
+      );
+    }
+  );
+
+  it("accepts a --var value of literal text and whole secret placeholders", () => {
+    expect(
+      parseRunArgs(["checkout.yaml", "--var", "P={{secret:A}}-{{secret:B}}", "--var", "Q={x}"]).vars
+    ).toEqual({ P: "{{secret:A}}-{{secret:B}}", Q: "{x}" });
+  });
+
   it.each([
     [["checkout.yaml", "--env", "A=1"]],
     [["checkout.yaml", "--env=A=1"]],

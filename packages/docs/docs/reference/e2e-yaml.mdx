@@ -534,17 +534,17 @@ Vars are the inputs of an e2e test. Set their default values in the top-level `v
 
 ```yaml
 vars:
-  USER: alice
+  USER_NAME: alice
   PASSWORD: "{{secret:ALICE_PASSWORD}}"
 steps:
   - launch: com.example.app
-  - type: { into: { id: user }, text: "{{var:USER}}" }
+  - type: { into: { id: user }, text: "{{var:USER_NAME}}" }
   - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
 ```
 
 A run can replace the value of a var:
 
-- `argent e2e run login --var USER=bob --var PASSWORD='{{secret:BOB_PASSWORD}}'`
+- `argent e2e run login --var USER_NAME=bob --var PASSWORD='{{secret:BOB_PASSWORD}}'`
 - The `vars` argument of `e2e-execute`, also in a `tool: e2e-execute` step
 
 For each name, Argent applies values in this order. The last value wins.
@@ -563,7 +563,7 @@ Quote each YAML value that contains `{{var:NAME}}`. Argent resolves the referenc
 
 - A var reference works in the same fields as an [output reference](#fields-that-take-a-reference). Argent refuses a var reference in the fields that refuse an output reference.
 - Argent resolves var references first and output references second, in one pass. Argent does not read the inserted text for a reference.
-- A fallback works as for an output reference, for example `{{var:USER ?? guest}}`.
+- A fallback works as for an output reference, for example `{{var:USER_NAME ?? guest}}`.
 - When a tool argument is exactly one var reference, the argument is the text of the var. A fallback keeps its JSON type.
 - On Windows, the letter case of a name does not matter.
 
@@ -586,6 +586,7 @@ A literal credential in `--var` is not a secret. Your shell history keeps it, an
 - Pass `vars` to `e2e-start-recording` to set the defaults of the file. Starting again under the same name replaces the file and its defaults.
 - Call `e2e-set-vars` to update the defaults in an active recording. Use `null` to remove a name. If you remove the last name, Argent removes the top-level `vars` key.
 - `e2e-add-step` resolves var references against the defaults of the recording before it runs the call. The step keeps the references. A fragment that reads a var of its caller needs a fallback while you record it.
+- `e2e-add-step` with `e2e-execute` runs a fragment with the vars of the recording and records a `run:` step, as a replay runs it. A call that passes its own `vars` is recorded as a `tool: e2e-execute` step, which keeps them.
 
 Invalid input or an unresolved secret stops the call before it writes the vars.
 
@@ -728,7 +729,12 @@ On Chromium, Argent boots the app before step 1 only when the run has no `device
 
 ### Script environment
 
-Each script gets the vars of the test as environment variables. A var that holds a `{{secret:NAME}}` placeholder is the exception: a script gets it only through the `env` of its step. Use the `env` of the step to set or override environment variables for that script only, for example `env: { PORT: "{{var:PORT}}" }`.
+Each script gets the vars of the test as environment variables. Two kinds of var reach a script only through the `env` of its step:
+
+- A var that holds a `{{secret:NAME}}` placeholder.
+- A var with the name of a variable that the script gets from the tool-server, such as `PATH`, `HOME` or `USER`, or with a reserved name such as `NODE_OPTIONS`. The script keeps the value of the tool-server.
+
+Use the `env` of the step to set or override environment variables for that script only, for example `env: { PORT: "{{var:PORT}}" }`.
 
 ```yaml
 vars:
@@ -753,7 +759,7 @@ The `env` of the step replaces a var with the same name, also a value from `--va
 
 On Windows, variable names are case-insensitive.
 
-The `env` of a step takes the same names and values as `vars:`. Its values can also contain `{{var:NAME}}` and [output references](#script-output). The script runner rejects reserved names such as `NODE_OPTIONS` and lists them in the error. This also applies to a var with a reserved name that reaches a script.
+The `env` of a step takes the same names and values as `vars:`. Its values can also contain `{{var:NAME}}` and [output references](#script-output). The script runner rejects a reserved name such as `NODE_OPTIONS` in the `env` of a step and lists the reserved names in the error.
 
 #### Secrets in the script environment
 

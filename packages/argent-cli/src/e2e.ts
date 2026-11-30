@@ -370,11 +370,19 @@ function parseVarFlags(values: readonly string[]): Record<string, string> {
         `--var takes NAME=value with a name of letters, digits and _, not starting with a digit; got ${JSON.stringify(entry)}`
       );
     }
+    const value = entry.slice(eq + 1);
+    // The tool-server's rule (flowVarsProblem), checked once rather than once
+    // per test of a directory run.
+    if (value.replace(/\{\{secret:[A-Za-z_][A-Za-z0-9_]*\}\}/g, "").includes("{{")) {
+      throw new FlagParseException(
+        `--var ${name} takes only literal text and {{secret:NAME}} placeholders, not another reference; got ${JSON.stringify(value)}`
+      );
+    }
     // Deleted first, so a repeated flag moves to the end: on Windows the server
     // folds names case-insensitively in map order, and `--var MODE=a --var
     // mode=b --var MODE=c` must end on the last flag given.
     delete vars[name];
-    vars[name] = entry.slice(eq + 1);
+    vars[name] = value;
   }
   return vars;
 }

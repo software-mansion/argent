@@ -12,6 +12,7 @@ import { listVegaDevices } from "../../utils/vega-devices";
 import type { FlowEnv, FlowStep } from "./flow-utils";
 import {
   flowScriptExecutor,
+  isHostEnvName,
   mergeScriptEnv,
   type FlowScriptFailure,
   type FlowScriptFailureKind,
@@ -142,15 +143,20 @@ export function resolveScriptEnv(
 }
 
 /**
- * The vars every script receives as environment variables: those that hold no
- * `{{secret:NAME}}` placeholder. A var that holds one is there to be typed, and
- * reaches a script only through its step's `env:`, e.g.
- * `env: { PASSWORD: "{{var:PASSWORD}}" }`, so a script (and every package it
- * loads) gets only the secrets its step names.
+ * The vars every script receives as environment variables. Two kinds reach a
+ * script only through its step's `env:`, e.g. `env: { PASSWORD: "{{var:PASSWORD}}" }`:
+ *
+ * - A var that holds a `{{secret:NAME}}` placeholder is there to be typed, so a
+ *   script (and every package it loads) gets only the secrets its step names.
+ * - A var named like a variable the script gets from the host (`PATH`, `HOME`,
+ *   `USER`, ...) or one the runner reserves is a test input that happens to share
+ *   the name, and must not break every script of the test.
  */
 function exportedVars(vars: FlowVars): FlowVars {
   const placeholder = new RegExp(SECRET_PLACEHOLDER_RE.source);
-  return Object.fromEntries(Object.entries(vars).filter(([, value]) => !placeholder.test(value)));
+  return Object.fromEntries(
+    Object.entries(vars).filter(([name, value]) => !placeholder.test(value) && !isHostEnvName(name))
+  );
 }
 
 /**

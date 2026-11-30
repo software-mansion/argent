@@ -288,10 +288,10 @@ Vars are the test's inputs. Set defaults in top-level `vars:` and read them in a
 
 ```yaml
 vars:
-  USER: alice
+  USER_NAME: alice
   PASSWORD: "{{secret:ALICE_PASSWORD}}"
 steps:
-  - type: { into: { id: user }, text: "{{var:USER}}" }
+  - type: { into: { id: user }, text: "{{var:USER_NAME}}" }
   - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
 ```
 
