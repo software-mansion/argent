@@ -838,9 +838,10 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
        */
       if (err instanceof XcodeFirstLaunchPendingError) return;
       const lastError = err instanceof Error ? err.message : String(err);
-      const attempts = (initFailure?.attempts ?? 0) + 1;
       // A tool call can target a simulator before it boots, and booting it ends this refusal.
-      const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS && !simulatorNotBooted(err);
+      const notBooted = simulatorNotBooted(err);
+      const attempts = notBooted ? 1 : (initFailure?.attempts ?? 0) + 1;
+      const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
 
       const message = givenUp

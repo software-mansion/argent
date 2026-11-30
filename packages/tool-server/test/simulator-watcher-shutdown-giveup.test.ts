@@ -58,6 +58,7 @@ vi.mock("../src/utils/ios-device-sets", async () => {
 
 import { Registry, ServiceState, type DeviceInfo } from "@argent/registry";
 import {
+  MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
   nativeDevtoolsBlueprint,
   nativeDevtoolsRef,
   precheckNativeDevtools,
@@ -92,10 +93,12 @@ afterEach(async () => {
 });
 
 async function armWhileShutDown(): Promise<NativeDevtoolsApi> {
-  for (let i = 0; i < 3; i++) await watcher.armSimulator(SIMULATOR.id);
+  for (let i = 0; i <= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS; i++) {
+    await watcher.armSimulator(SIMULATOR.id);
+  }
   const ref = nativeDevtoolsRef(SIMULATOR);
   const service = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
-  expect(service.getInitFailure()).toMatchObject({ attempts: 3, givenUp: false });
+  expect(service.getInitFailure()).toMatchObject({ attempts: 1, givenUp: false });
   return service;
 }
 
