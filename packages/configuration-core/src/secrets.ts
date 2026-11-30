@@ -77,6 +77,12 @@ export interface SecretSource {
   needsPrefix?: boolean;
 }
 
+/**
+ * A source as an argent client describes it to the tool-server: everything an
+ * unknown-name error reports, never a value.
+ */
+export type SecretSourceSummary = Omit<SecretSource, "values">;
+
 /** Options for locating the scopes; `cwd`/`homeDir` let tests sandbox them. */
 export interface SecretSourceOptions extends ConfigPathOptions {
   /** Process environment to read `ARGENT_SECRET_*` from. Defaults to `process.env`. */
@@ -232,6 +238,59 @@ export function decodeClientSecrets(header: string): Map<string, string> {
   return values;
 }
 
+/** `sources` without their values, as a client sends them with a call. */
+export function summarizeSecretSources(sources: readonly SecretSource[]): SecretSourceSummary[] {
+  return sources.map(({ values: _values, ...summary }) => ({
+    ...summary,
+    names: [...summary.names],
+  }));
+}
+
+/** The wire form of `CLIENT_SECRET_SOURCES_HEADER`: base64 of a JSON array of summaries. */
+export function encodeSecretSourceSummaries(sources: readonly SecretSourceSummary[]): string {
+  return Buffer.from(JSON.stringify(sources), "utf8").toString("base64");
+}
+
+const SUMMARY_KINDS: ReadonlySet<string> = new Set(["env", "file", "client"]);
+
+/** Inverse of {@link encodeSecretSourceSummaries}; throws on anything it would not produce. */
+export function decodeSecretSourceSummaries(header: string): SecretSourceSummary[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(header, "base64").toString("utf8"));
+  } catch {
+    throw new Error("is not base64-encoded JSON");
+  }
+  if (!Array.isArray(parsed)) throw new Error("is not a JSON array");
+  return parsed.map((entry: unknown, i) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error(`has a source ${i} that is not a JSON object`);
+    }
+    const { label, kind, present, names, needsPrefix } = entry as Record<string, unknown>;
+    if (typeof label !== "string") throw new Error(`has a source ${i} with no label`);
+    if (typeof kind !== "string" || !SUMMARY_KINDS.has(kind)) {
+      throw new Error(`has a source ${i} of an unknown kind`);
+    }
+    if (typeof present !== "boolean") throw new Error(`has a source ${i} with no present flag`);
+    if (
+      !Array.isArray(names) ||
+      !names.every((n) => typeof n === "string" && SECRET_NAME_RE.test(n))
+    ) {
+      throw new Error(`has a source ${i} with invalid names`);
+    }
+    if (needsPrefix !== undefined && typeof needsPrefix !== "boolean") {
+      throw new Error(`has a source ${i} with an invalid needsPrefix flag`);
+    }
+    return {
+      label,
+      kind: kind as SecretSource["kind"],
+      present,
+      names: [...names] as string[],
+      ...(needsPrefix === true ? { needsPrefix: true } : {}),
+    };
+  });
+}
+
 /** The value of `name` in the first source that defines it, else undefined. */
 export function lookupSecret(name: string, sources: SecretSource[]): string | undefined {
   for (const source of sources) {
@@ -274,7 +333,7 @@ export function lookupPlaceholderSecret(
 }
 
 /** Every name any source defines, deduplicated and sorted. Names only, never values. */
-export function secretNames(sources: SecretSource[]): string[] {
+export function secretNames(sources: readonly SecretSourceSummary[]): string[] {
   const names = new Set<string>();
   for (const source of sources) for (const name of source.names) names.add(name);
   return [...names].sort();
@@ -285,7 +344,7 @@ export function secretNames(sources: SecretSource[]): string[] {
  * enough to see *why* a name did not resolve (file not where you thought, or
  * found but its keys need the prefix) without disclosing a single value.
  */
-export function describeSecretSources(sources: SecretSource[]): string {
+export function describeSecretSources(sources: readonly SecretSourceSummary[]): string {
   return sources
     .map((source, i) => {
       const count = `${source.names.length} secret${source.names.length === 1 ? "" : "s"}`;
@@ -314,6 +373,24 @@ export function secretPlacementAdvice(name: string, options: SecretSourceOptions
     `through \`argent link\` or ARGENT_TOOLS_URL, the user can instead define it on the client's machine ` +
     `and run \`argent enable forward-secrets\` there; \`argent secrets\` there lists the sources the ` +
     `client reads, which this list leaves out.`
+  );
+}
+
+/**
+ * Where to define a secret that an argent client on this machine looked up and
+ * did not find. The client is the `argent` command or the MCP server an
+ * agent's editor starts, so an environment variable must be set where that
+ * process starts, not where the tool-server did.
+ */
+export function callerSecretPlacementAdvice(name: string): string {
+  return (
+    `To make it available, ask the user to add \`${name}=…\` to \`.argent/${SECRETS_FILE_NAME}\` in the ` +
+    `project the call came from, or to ~/.argent/${SECRETS_FILE_NAME}, or \`${SECRET_ENV_PREFIX}${name}=…\` to the ` +
+    `project's .env / .env.local; a file applies to the next call. An environment variable ` +
+    `${SECRET_ENV_PREFIX}${name} must be set where the call starts: in the shell that runs \`argent\`, ` +
+    `or in the environment of the editor or agent that starts the argent MCP server, which then needs a ` +
+    `restart. \`argent secrets\`, run in the project, lists what a call there can resolve. Never ask the ` +
+    `user for the secret value itself.`
   );
 }
 

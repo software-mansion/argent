@@ -706,7 +706,7 @@ Invalid input or an unresolved secret stops the call before it writes the enviro
 
 #### Secrets in environment values
 
-Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. Argent looks up the name using the run's project root. See [Secrets](/docs/reference/configuration#secrets).
+Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. The client that starts the run looks up the name, as for a `type` step. The client is the `argent` command, or the MCP server of an agent. See [Secrets](/docs/reference/configuration#secrets).
 
 If a secret is missing from the file or step environment, the script step errors before it starts. If a run override refers to a missing secret, Argent rejects the run before the first step.
 

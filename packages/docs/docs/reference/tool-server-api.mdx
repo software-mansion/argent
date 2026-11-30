@@ -313,15 +313,42 @@ Keep the client and the tool-server at the same version.
 
 ## The `x-argent-client-secrets` header
 
-The client sends this header with a `POST /tools/<name>` call over a link when the `forward-secrets` flag is on and the call contains a `{{secret:NAME}}` placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link). The value is base64 text of a JSON object. Each key is a secret name, and each value is the secret value as a string:
+The client sends this header in these cases:
+
+- With each `POST /tools/<name>` call to a tool-server on the same computer, that is a call without the [`x-argent-linked` header](#the-x-argent-linked-header).
+- With a `POST /tools/<name>` call over a link, when the `forward-secrets` flag is on and the call contains a `{{secret:NAME}}` placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
+
+The value is base64 text of a JSON object. Each key is a secret name, and each value is the secret value as a string:
 
 ```text
 x-argent-client-secrets: eyJBUFBfUEFTU1dPUkQiOiJodW50ZXIyIn0=
 ```
 
-The object is empty when the client does not define any of the names. The tool-server then knows that the client forwards secrets. When a name resolves nowhere, the error says that the client did not provide the secret.
+The object holds only the names that the call contains, and is empty when the client does not define any of them.
 
-The tool-server resolves each placeholder of the call with these values first, then with its own sources. A sub-tool call of `run-sequence` or `e2e-execute` uses the same values. The tool-server accepts 16 KiB of request headers in total. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON object, a key is not a valid secret name, or a value is not a string.
+The tool-server resolves each placeholder of the call as follows:
+
+| Call                                        | Sources of the tool-server                                                    |
+| ------------------------------------------- | ----------------------------------------------------------------------------- |
+| With this header, without `x-argent-linked` | Only these values. The tool-server does not read its own environment or files |
+| With this header and `x-argent-linked`      | These values first, then its own sources                                      |
+| Without this header                         | Its own sources only                                                          |
+
+When a name resolves nowhere, the error says that the client did not provide the secret. A sub-tool call of `run-sequence` or `e2e-execute` uses the same values. The tool-server keeps the values in memory only, to show them as placeholders in later network results. The tool-server accepts 16 KiB of request headers in total. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON object, a key is not a valid secret name, or a value is not a string.
+
+## The `x-argent-client-secret-sources` header
+
+The client sends this header with the `x-argent-client-secrets` header on a call to a tool-server on the same computer, when the call contains a `{{secret:NAME}}` placeholder. The header describes the sources in which the client looked up the names. The value is base64 text of a JSON array. Each item has these keys:
+
+| Key           | Value                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| `label`       | The source, for example the path of a secrets file                  |
+| `kind`        | `env`, `file` or `client`                                           |
+| `present`     | `false` for a file that does not exist                              |
+| `names`       | The secret names that the source defines. It never holds a value    |
+| `needsPrefix` | `true` for a shared file that has no `ARGENT_SECRET_` key. Optional |
+
+The error for a name that the client does not define lists these sources. When the headers would be larger than 16 KiB, the client sends empty `names` lists, or no header. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON array of such items.
 
 ## Archive formats
 

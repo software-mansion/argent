@@ -403,7 +403,8 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   // prefixes a compare run reads, and whether a run of the call updates it.
   const baselineDirs = new Map<string, { prefixes: Set<string>; updates: boolean }>();
   const budget = { inline: 0 };
-  const logging = filesLogEnabled();
+  // A scan reads files to find the secrets they name and sends none of them.
+  const logging = filesLogEnabled() && opts.scanOnly !== true;
   const log = opts.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const emit = (member: FileInputMember, sent: string): void => {
     members.push(member);
@@ -449,6 +450,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * flow is not a file argument the runner reads for its tool.
    */
   async function toolFiles(step: { tool: string; args: Record<string, unknown> }): Promise<void> {
+    if (opts.scanOnly) return;
     if (canonicalToolId(step.tool) === "e2e-execute") return;
     for (const file of toolStepFiles(opts.toolFileInputs?.(step.tool), step.args)) {
       // An input whose superseding param is also set stays unread: the
@@ -596,6 +598,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * file argument of a `tool:` step is not sent twice.
    */
   async function sendBaselines(): Promise<void> {
+    if (opts.scanOnly) return;
     for (const [dir, { prefixes, updates }] of baselineDirs) {
       const real = (await landing(dir)).canonical;
       if (!roots.some((root) => isWithin(real, root))) continue;
@@ -650,7 +653,9 @@ export async function collectFlowMembers(
     FLOW_FILE_NAME_PATTERN
   );
   const collector = memberCollector(
-    await closureRoots(rootPath, canonical, args.project_root),
+    opts.scanOnly
+      ? [path.parse(path.resolve(rootPath)).root]
+      : await closureRoots(rootPath, canonical, args.project_root),
     opts
   );
   await collector.walk([
@@ -724,7 +729,9 @@ export async function collectStepMembers(
   }
   const recording = path.join(recordingDirFor(projectRoot), `${name}.yaml`);
   const collector = memberCollector(
-    await closureRoots(recording, (await landing(recording)).canonical, projectRoot),
+    opts.scanOnly
+      ? [path.parse(recording).root]
+      : await closureRoots(recording, (await landing(recording)).canonical, projectRoot),
     opts
   );
   await collector.toolFiles(step);
