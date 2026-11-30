@@ -511,19 +511,22 @@ For example, this check reads the `access_token` field of a JSON response, decod
 { "responseBody": { "path": "access_token", "claim": "consents.analytics", "equals": "false" } }
 ```
 
-The wait checks the bodies of a request only when the request meets every other criterion. The wait reads each body once. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+The wait checks the bodies of a request only when the request meets every other criterion. It reads a body again until the request ends, then keeps what it read. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. The value must be text, a number or a boolean. A JSON object or list fails the check. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+
+A failed request has no response body. A binary body fails every comparator except `exists`, which finds the body.
 
 Argent cannot check a body in these cases:
 
-- The capture kept only the start of the body. Each capture layer keeps up to 1 MiB of a body.
-- The body is binary. Only `exists` can pass for a binary body.
-- Argent cannot read the body, for example because the app no longer runs.
+- The capture kept only the start of the body. On iOS, Android and Mac apps, each capture layer keeps up to 1 MiB of a body. Argent also does not decode a body that decompresses to more than 16 MiB.
+- The JavaScript layer did not keep the body. For example, the app did not read the response, or sent `FormData` or a `Blob`.
+- Chrome did not report the request body. Chrome leaves out a large upload body.
+- Argent cannot read the body. For example, the app no longer runs, or the JavaScript runtime reloaded after the request.
 
-The wait does not match such a request. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match. On Chromium, Argent reads the request body that Chrome reports with the request. Chrome does not report a large upload body.
+The wait does not match such a request, and the near miss gives the reason. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match.
 
 #### Secrets in the criteria
 
-`url` and the `equals`, `contains` and `matches` values of a body check accept `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
+`url` and the `equals`, `contains` and `matches` values of a body check can contain `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
 
 #### Check that no request is sent
 

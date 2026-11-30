@@ -1233,6 +1233,92 @@ describe("body checks", () => {
     expect(result.values).toEqual({ requestBody: "1", responseBody: "false" });
   });
 
+  it("reads a JS body from the context that recorded it, after a reload reused its id", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    const profile = (name: string) => ({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: { method: "GET", url: `${API}/v1/profile`, headers: {} },
+      response: { status: 200, headers: {}, mimeType: "application/json" },
+      responseBody: JSON.stringify({ name }),
+    });
+    runtime.pushEntry(profile("Alice"));
+    // The app reloads; its new context records a new request, numbered from 1 again.
+    setTimeout(() => {
+      reload(runtime);
+      runtime.afterInstall = () => runtime.pushEntry(profile("Bob"));
+    }, 150);
+
+    const result = await wait({
+      url: "/v1/profile",
+      responseBody: { path: "name", equals: "Bob" },
+      timeoutMs: 1500,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.values).toEqual({ responseBody: "Bob" });
+  });
+
+  it("gives a failed request no response body, so an absence over it holds", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/track", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/v1/track",
+      responseBody: { contains: "consent=granted" },
+      absent: true,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("ends body reads shortly after the deadline", async () => {
+    await startIos();
+    for (let n = 11; n <= 14; n++) ios.add(n, { url: "/v1/feed", status: 200, responseBody: "x" });
+    const records = ios.networkRecords.bind(ios);
+    ios.networkRecords = () => ({ ...records(), responseBody: () => new Promise<never>(() => {}) });
+
+    const result = await wait({ url: "/v1/feed", responseBody: { contains: "y" }, timeoutMs: 300 });
+
+    expect(result.elapsed).toBeLessThan(2_000);
+    expect(result.nearMisses?.[0]?.reason).toContain("the wait ended before the body was read");
+  });
+
+  it("counts only a judgement of a record that still meets the other criteria", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const emit = (method: string, params: Record<string, unknown>) =>
+      (tab as unknown as { emit(m: string, p: Record<string, unknown>): void }).emit(
+        method,
+        params
+      );
+    emit("Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { method: "GET", url: `${API}/analytics/go` },
+      timestamp: 1,
+    });
+    // The request redirects away from the forbidden URL before its body could be read.
+    setTimeout(() => {
+      emit("Network.requestWillBeSent", {
+        requestId: "r1",
+        request: { method: "GET", url: `${API}/landing` },
+        redirectResponse: { status: 302 },
+        timestamp: 1.1,
+      });
+      emit("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+      emit("Network.loadingFinished", { requestId: "r1", timestamp: 1.2 });
+    }, 60);
+
+    const result = await wait(
+      { url: "/analytics", responseBody: { contains: "tracked" }, absent: true, timeoutMs: 400 },
+      CHROMIUM
+    );
+
+    expect(result.success).toBe(true);
+  });
+
   it("rejects a check with no comparator or two, a bad path, and a bad regex", async () => {
     await startIos();
     const problem = async (responseBody: Record<string, unknown>) =>

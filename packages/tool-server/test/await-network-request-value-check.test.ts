@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
 import {
   checkValue,
   jwtPayload,
   valueCheckOf,
   valueCheckSchema,
 } from "../src/tools/await-network-request/value-check";
+import { chromiumBodyText, jsBodyText } from "../src/tools/network/network-request";
+import { createNetworkManager } from "../src/chromium-server/network";
+import type { CDPClient } from "../src/utils/debugger/cdp-client";
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const token = `${part({ alg: "RS256" })}.${part({ sub: "u1", consents: { analytics: false } })}.sig`;
@@ -66,7 +70,10 @@ describe("checkValue", () => {
 
   it("passes exists on a binary body, and fails a text comparison on it", () => {
     const png = { kind: "binary" as const, mimeType: "image/png" };
-    expect(checkValue(check({ exists: true }), png, "response body").verdict).toBe("pass");
+    expect(checkValue(check({ exists: true }), png, "response body")).toMatchObject({
+      verdict: "pass",
+      value: "[binary image/png]",
+    });
     expect(checkValue(check({ contains: "x" }), png, "response body")).toEqual({
       verdict: "fail",
       reason: "response body is binary (image/png)",
@@ -83,10 +90,76 @@ describe("checkValue", () => {
     ).toEqual({ verdict: "unknown", reason: "response body: the response has not finished" });
   });
 
+  it("compares an integer too large for a number by the digits the server sent", () => {
+    const body = { kind: "text" as const, text: '{"id":12345678901234567890,"n":7,"x":1.5}' };
+    expect(checkValue(check({ path: "id", equals: "12345678901234567890" }), body, "b")).toEqual({
+      verdict: "pass",
+      reason: 'b.id is "12345678901234567890"',
+      value: "12345678901234567890",
+    });
+    expect(checkValue(check({ path: "n", equals: 7 }), body, "b").verdict).toBe("pass");
+    expect(checkValue(check({ path: "x", equals: "1.5" }), body, "b").verdict).toBe("pass");
+  });
+
   it("describes the check as written", () => {
     expect(check({ path: "a.0", claim: "b", equals: 3 }).description).toBe(
       'a.0 JWT claim b equals "3"'
     );
     expect(check({ exists: false }).description).toBe("is absent");
+  });
+});
+
+describe("body text", () => {
+  it("leaves a JS response body that the capture did not keep unjudged", () => {
+    const finished = { state: "finished", response: { status: 200, mimeType: "application/json" } };
+    expect(jsBodyText({ ...finished, encodedDataLength: 2 }, "response")).toEqual({
+      kind: "unknown",
+      reason: "the capture did not keep the response body",
+      final: true,
+    });
+    expect(jsBodyText({ ...finished, encodedDataLength: 0 }, "response")).toEqual({ kind: "none" });
+    expect(
+      jsBodyText({ state: "finished", response: { status: 204, mimeType: "" } }, "response")
+    ).toEqual({ kind: "none" });
+  });
+
+  it("does not judge what stands in for a JS request body that is not text", () => {
+    const sent = (postData: string, postDataShown: "form" | "blob" | "binary") =>
+      jsBodyText(
+        { request: { postData, postDataShown, headers: { "Content-Type": "image/png" } } },
+        "request"
+      );
+    expect(sent("[Blob 3 bytes]", "blob")).toMatchObject({ kind: "unknown", final: true });
+    expect(sent("[FormData] a=1", "form")).toMatchObject({ kind: "unknown", final: true });
+    expect(sent("[binary 12 bytes]", "binary")).toEqual({ kind: "binary", mimeType: "image/png" });
+    expect(jsBodyText({ request: { postData: "[Blob 3 bytes]" } }, "request")).toEqual({
+      kind: "text",
+      text: "[Blob 3 bytes]",
+    });
+  });
+
+  it("does not take a Chromium upload that Chrome left out of its event for no body", async () => {
+    const events = new EventEmitter();
+    const network = createNetworkManager({
+      cdp: { events, send: async () => ({}) } as unknown as CDPClient,
+    });
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "1",
+      request: { method: "POST", url: "https://api.test/upload", hasPostData: true },
+      timestamp: 1,
+    });
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "2",
+      request: { method: "GET", url: "https://api.test/feed" },
+      timestamp: 1,
+    });
+    const cdp = { send: async () => ({}) };
+
+    expect(await chromiumBodyText(cdp, network.get("1")!, "request")).toEqual({
+      kind: "unknown",
+      reason: "Chrome did not report the request body",
+      final: true,
+    });
+    expect(await chromiumBodyText(cdp, network.get("2")!, "request")).toEqual({ kind: "none" });
   });
 });

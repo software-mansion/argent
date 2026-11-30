@@ -814,11 +814,29 @@ async function decodedNativeText(
 /** A JS layer entry as the detail read gives it: the fields the body comes from. */
 export interface JsBodyEntry {
   state?: string;
-  request?: { postData?: string; postDataTruncated?: boolean };
-  response?: { mimeType?: string };
+  request?: {
+    method?: string;
+    headers?: Record<string, string>;
+    postData?: string;
+    postDataTruncated?: boolean;
+    /** What `postData` stands in for when the body was not text. */
+    postDataShown?: "form" | "blob" | "binary";
+  };
+  response?: { status?: number; mimeType?: string };
   responseBody?: string;
+  encodedDataLength?: number;
   bodyTruncated?: boolean;
   bodyOmitted?: boolean;
+}
+
+/** A response that carries no body, whatever the app did with it. */
+function bodiless(method: string | undefined, status: number | undefined): boolean {
+  return (
+    method?.toUpperCase() === "HEAD" ||
+    status === 204 ||
+    status === 304 ||
+    (status !== undefined && status >= 100 && status < 200)
+  );
 }
 
 /** The whole text of a JS layer entry's body, from `makeNetworkDetailReadScript`. */
@@ -826,6 +844,20 @@ export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
   if (kind === "request") {
     const post = entry.request?.postData;
     if (post == null) return { kind: "none" };
+    const shown = entry.request?.postDataShown;
+    if (shown === "binary") {
+      const type = Object.entries(entry.request?.headers ?? {}).find(
+        ([name]) => name.toLowerCase() === "content-type"
+      );
+      return { kind: "binary", mimeType: type?.[1] ?? "" };
+    }
+    if (shown === "form" || shown === "blob") {
+      return {
+        kind: "unknown",
+        reason: `the app sent a ${shown === "form" ? "FormData" : "Blob"} body, which the capture keeps only as a description`,
+        final: true,
+      };
+    }
     if (entry.request?.postDataTruncated) {
       return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
     }
@@ -836,7 +868,17 @@ export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
   }
   if (entry.bodyOmitted) return { kind: "binary", mimeType: entry.response?.mimeType ?? "" };
   if (entry.bodyTruncated) return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
-  if (entry.responseBody == null) return { kind: "none" };
+  if (entry.responseBody == null) {
+    if (bodiless(entry.request?.method, entry.response?.status) || entry.encodedDataLength === 0) {
+      return { kind: "none" };
+    }
+    // The app did not read the body, or read it in a form the interceptor does not keep.
+    return {
+      kind: "unknown",
+      reason: "the capture did not keep the response body",
+      final: true,
+    };
+  }
   return { kind: "text", text: entry.responseBody };
 }
 
@@ -847,7 +889,11 @@ export async function chromiumBodyText(
   kind: BodyKind
 ): Promise<BodyText> {
   if (kind === "request") {
-    return rec.postData == null ? { kind: "none" } : { kind: "text", text: rec.postData };
+    if (rec.postData != null) return { kind: "text", text: rec.postData };
+    // Chrome leaves a large or streamed upload out of its event.
+    return rec.hasPostData
+      ? { kind: "unknown", reason: "Chrome did not report the request body", final: true }
+      : { kind: "none" };
   }
   if (!rec.finished || rec.failed) {
     return { kind: "unknown", reason: "the response has not finished", final: false };

@@ -36,6 +36,7 @@ import {
   firstMatch,
   nearMisses,
   mismatches,
+  withoutStart,
   type BodyCriterion,
   type BodyJudgement,
   type LayerRecord,
@@ -50,7 +51,8 @@ const DEFAULT_POLL_INTERVAL_MS = 400;
 /** A read of the JS layer waits on the app's JS thread; it gets at least this long per poll. */
 const MIN_JS_READ_MS = 1_000;
 /** A body read gets at least this long, also at the deadline, and at most the longest an agent takes. */
-const MIN_BODY_READ_MS = 1_000;
+/** Body reads may run this long past the deadline, so a body of a request near it is judged. */
+const BODY_READ_GRACE_MS = 1_000;
 const MAX_BODY_READ_MS = 10_000;
 /** A value the result shows is cut to this many chars. */
 const SHOWN_VALUE_CHARS = 200;
@@ -330,7 +332,8 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
       };
 
       const bodyChecks = BODY_CRITERIA.filter((name) => criteria[name] !== undefined);
-      const keyOf = (record: WaitRecord) => `${record.layer} ${record.id}`;
+      // A JS runtime that reloads counts its request ids from 1 again: the install tells them apart.
+      const keyOf = (record: LayerRecord) => `${record.layer} ${record.install ?? ""} ${record.id}`;
       /** Body reads that a later read cannot change: of an ended record, or final. */
       const bodies = new Map<string, BodyText>();
       /** The latest body judgement of each record that met every other criterion. */
@@ -342,16 +345,34 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
 
       const readBody = async (
         layer: MarkedLayer,
-        record: WaitRecord,
+        record: LayerRecord,
         kind: BodyKind
       ): Promise<BodyText> => {
         const key = `${keyOf(record)} ${kind}`;
         const kept = bodies.get(key);
         if (kept) return kept;
-        const budget = Math.min(
-          MAX_BODY_READ_MS,
-          Math.max(MIN_BODY_READ_MS, deadline - Date.now())
-        );
+        if (kind === "response" && record.state === "failed") {
+          // A request error ends the response before any whole body.
+          bodies.set(key, { kind: "none" });
+          return { kind: "none" };
+        }
+        if (kind === "response" && record.state === "lost") {
+          const lost: BodyText = {
+            kind: "unknown",
+            reason: "argent lost sight of the request before it ended",
+            final: true,
+          };
+          bodies.set(key, lost);
+          return lost;
+        }
+        const budget = Math.min(MAX_BODY_READ_MS, deadline + BODY_READ_GRACE_MS - Date.now());
+        if (budget <= 0) {
+          return {
+            kind: "unknown",
+            reason: "the wait ended before the body was read",
+            final: false,
+          };
+        }
         const settled = await settleWithin(layer.body(record, kind, budget), budget, signal);
         const body: BodyText =
           settled.type === "value"
@@ -371,7 +392,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
       };
 
       /** Judges the body checks of a record that meets every other criterion. */
-      const judge = async (layer: MarkedLayer, record: WaitRecord) => {
+      const judge = async (layer: MarkedLayer, record: LayerRecord) => {
         const verdicts: Array<{ name: BodyCriterion; verdict: ValueVerdict }> = [];
         for (const name of bodyChecks) {
           const kind: BodyKind = name === "requestBody" ? "request" : "response";
@@ -415,10 +436,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         for (const record of records) {
           if (mismatches(criteria, record).length > 0) continue;
           const { mismatch, values } = await judge(layer, record);
-          if (mismatch.length === 0) {
-            const { startedAt: _, ...shown } = record;
-            return { record: shown, values };
-          }
+          if (mismatch.length === 0) return { record: withoutStart(record), values };
           if (signal?.aborted) return undefined;
         }
         return undefined;
@@ -496,7 +514,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
             }
             if (pending.type === "value") {
               keep(pending.value);
-              const match = firstMatch(criteria, pending.value.records);
+              const match = await matchIn(js, pending.value.records);
               if (match) return found(match);
             }
           }
@@ -625,12 +643,15 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
           }
         }
         // A record that meets the other criteria and whose body argent could not read whole may be one.
-        const seen = new Set(
-          [...latestReadable.values()].flatMap((read) => read.records.map(keyOf))
+        const candidates = [...latestReadable.values()].flatMap((read) =>
+          read.records.filter((record) => mismatches(criteria, record).length === 0)
         );
-        for (const [key, judgement] of judged) {
-          if (judgement.unknown && seen.has(key)) {
-            unproven.push(`${key}: ${redact(judgement.reason ?? "its body was not read")}`);
+        for (const record of candidates) {
+          const judgement = judged.get(keyOf(record));
+          if (judgement?.unknown) {
+            unproven.push(
+              `${record.layer} ${record.id}: ${redact(judgement.reason ?? "its body was not read")}`
+            );
           }
         }
         const summaries = layerSummaries();

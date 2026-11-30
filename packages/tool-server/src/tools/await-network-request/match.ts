@@ -33,9 +33,12 @@ export interface WaitRecord {
  */
 export interface LayerRecord extends WaitRecord {
   startedAt?: number;
+  /** The JS interceptor that recorded the request: a reload counts its ids from 1 again. */
+  install?: string;
 }
 
-function withoutStart({ startedAt: _, ...record }: LayerRecord): WaitRecord {
+/** A record as the result shows it. */
+export function withoutStart({ startedAt: _, install: __, ...record }: LayerRecord): WaitRecord {
   return record;
 }
 
