@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createCallLog } from "../src/call-log.js";
+import { createCallLog, rotate } from "../src/call-log.js";
 
 let dir: string;
 let file: string;
@@ -83,5 +83,31 @@ describe("createCallLog", () => {
       { event: "a", i: 1 },
       { event: "b", i: 5 },
     ]);
+  });
+
+  it("keeps a full .1 when another process rotated between the stat and the rename", () => {
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, '{"event":"full"}\n'.repeat(10));
+    const measured = fs.statSync(file);
+    // Another process moves the full log to .1, and a third starts a fresh one.
+    fs.renameSync(file, `${file}.1`);
+    fs.writeFileSync(file, '{"event":"fresh"}\n');
+
+    rotate(file, measured);
+
+    expect(entries(`${file}.1`)).toHaveLength(10);
+    expect(entries(file)).toEqual([{ event: "fresh" }]);
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual(["mcp-calls.log", "mcp-calls.log.1"]);
+  });
+
+  it("leaves a log its owner made read-only alone", async () => {
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, '{"event":"old"}\n');
+    fs.chmodSync(file, 0o444);
+
+    await createCallLog(file)({ event: "new" });
+
+    expect(modeOf(file)).toBe(0o400);
+    expect(entries(file)).toEqual([{ event: "old" }]);
   });
 });

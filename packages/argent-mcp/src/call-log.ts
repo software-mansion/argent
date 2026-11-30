@@ -1,4 +1,14 @@
-import { chmodSync, mkdirSync, renameSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  type Stats,
+} from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -23,12 +33,7 @@ export function createCallLog(file: string, maxBytes = CALL_LOG_MAX_BYTES) {
   let estimate = 0;
   let sinceStat = 0;
 
-  // Narrows the mode and rotates the file when it is at the cap. Several MCP
-  // servers share the file. The stat and the rename run back to back without
-  // yielding, so this process renames a fresh, small file over the `.1` of
-  // another process only if that process rotates and some process creates the
-  // fresh file in the microseconds between the two calls. ENOENT on the rename
-  // means another process rotated first.
+  // Narrows the mode and rotates the file when it is at the cap.
   function check(): void {
     sinceStat = 0;
     estimate = 0;
@@ -36,7 +41,9 @@ export function createCallLog(file: string, maxBytes = CALL_LOG_MAX_BYTES) {
     if (!st) return;
     if (st.mode & 0o077) {
       try {
-        chmodSync(file, 0o600);
+        // Drops group and other bits only, so a log its owner made read-only
+        // stays read-only.
+        chmodSync(file, st.mode & 0o700);
       } catch {
         /* not our file: keep logging */
       }
@@ -45,11 +52,7 @@ export function createCallLog(file: string, maxBytes = CALL_LOG_MAX_BYTES) {
       estimate = st.size;
       return;
     }
-    try {
-      renameSync(file, `${file}.1`);
-    } catch {
-      /* another process rotated it */
-    }
+    rotate(file, st);
   }
 
   return async function write(entry: Record<string, unknown>): Promise<void> {
@@ -71,4 +74,47 @@ export function createCallLog(file: string, maxBytes = CALL_LOG_MAX_BYTES) {
       /* non-fatal */
     }
   };
+}
+
+/**
+ * Moves the full log `measured` to `<file>.1`. Several MCP servers share the
+ * file, so another one may rotate it between our stat and our rename, and the
+ * path may then name a fresh, small file. The file is first moved aside and
+ * checked to be the one measured; a fresh file is put back, so it never
+ * replaces the full `.1`. Exported for tests.
+ */
+export function rotate(file: string, measured: Stats): void {
+  const aside = `${file}.${process.pid}.rotating`;
+  try {
+    renameSync(file, aside);
+  } catch {
+    return; // ENOENT: another process rotated it
+  }
+  let moved: Stats;
+  try {
+    moved = statSync(aside);
+  } catch {
+    return;
+  }
+  if (moved.ino === measured.ino && moved.dev === measured.dev) {
+    try {
+      renameSync(aside, `${file}.1`);
+    } catch {
+      /* the lines stay in the aside file */
+    }
+    return;
+  }
+  // A link fails instead of replacing a file another process created
+  // meanwhile; its lines then go after that file's. The aside name is removed
+  // only once its lines are back in the log.
+  try {
+    linkSync(aside, file);
+  } catch {
+    try {
+      appendFileSync(file, readFileSync(aside), { mode: 0o600 });
+    } catch {
+      return;
+    }
+  }
+  rmSync(aside, { force: true });
 }
