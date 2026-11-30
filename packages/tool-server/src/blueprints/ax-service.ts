@@ -96,9 +96,11 @@ export interface AXTreeResponse {
   nodes: AXTreeNode[];
   /**
    * A cap cut the walk short, so a node past the cut is absent. A cut of the
-   * app under a system alert is not in it: every node of that app is covered.
+   * app under a system alert is not in it: see `coveredTruncated`.
    */
   truncated: boolean;
+  /** A cap cut the walk of the app under a system alert, every node of which is covered. */
+  coveredTruncated?: boolean;
   foregroundApp?: string;
   /**
    * 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId.
@@ -813,6 +815,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
           interfaceOrientation: asUiOrientation(result.interfaceOrientation),
           nodes: result.nodes ?? [],
           truncated: result.truncated === true,
+          coveredTruncated: result.coveredTruncated === true,
           foregroundApp: result.foregroundApp,
           treeVersion: result.treeVersion,
         };

@@ -189,15 +189,17 @@ export function adaptAxTree(response: AXTreeResponse): UiTree {
     (parent ? parent.children : roots).push(node);
   }
   for (const root of roots) markHidden(root, FULL_SCREEN);
+  // The tree holds the covered app too, so either cut leaves a node out.
+  const truncated = response.truncated || response.coveredTruncated === true;
   return {
     schemaVersion: 1,
     source: "ax-service",
     screen: response.screenFrame && uiScreenSize(response.screenFrame, orientation),
     roots,
-    truncated: response.truncated,
+    truncated,
     alertVisible: response.alertVisible,
     // A truncated walk may have cut the keyboard, so absence is unknown there.
-    keyboardVisible: keyboardVisible || (response.truncated ? undefined : false),
+    keyboardVisible: keyboardVisible || (truncated ? undefined : false),
     foregroundApp: response.foregroundApp,
     interfaceOrientation: asUiOrientation(response.interfaceOrientation),
     unsupportedFields: unsupportedFields(response.treeVersion),

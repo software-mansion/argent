@@ -285,20 +285,24 @@ function treeUnavailable(device: DeviceInfo, err: unknown): Error {
  * flows (`AX_TREE_UNSUPPORTED`, also when it serves a tree without
  * `foregroundApp` or `interfaceOrientation`), a simulator the service cannot
  * reach, a read that timed out. Flows on a simulator have no other tree source.
+ * `flowTruncated` is `truncated` less a cut of the app a system alert covers:
+ * the flow tree holds none of that app's nodes.
  */
 export async function readIosSimulatorUiTree(
   registry: Registry,
   device: DeviceInfo
-): Promise<UiTree & { degraded: boolean }> {
+): Promise<UiTree & { degraded: boolean; flowTruncated: boolean }> {
   const ref = axServiceRef(device);
   let ax: AXServiceApi;
   let tree: UiTree;
+  let flowTruncated: boolean;
   try {
     ax = await registry.resolveService<AXServiceApi>(ref.urn, ref.options);
     const response = await ax.tree();
     // As `readIosUiTree` does: the next touch need not ask for the orientation.
     noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
     tree = adaptAxTree(response);
+    flowTruncated = response.truncated;
   } catch (err) {
     throw treeUnavailable(device, err);
   }
@@ -311,7 +315,7 @@ export async function readIosSimulatorUiTree(
         `orientation. ${UPDATE_REMEDY}`
     );
   }
-  return { ...tree, degraded: ax.degraded };
+  return { ...tree, degraded: ax.degraded, flowTruncated };
 }
 
 /**
@@ -372,7 +376,7 @@ export async function queryIosSimulatorFlowTree(
       : {}),
     source: "ax-service",
     screen: tree.screen,
-    ...(tree.truncated ? { truncated: true } : {}),
+    ...(tree.flowTruncated ? { truncated: true } : {}),
   };
 }
 

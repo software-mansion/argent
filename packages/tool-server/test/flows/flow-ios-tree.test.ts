@@ -783,6 +783,14 @@ describe("queryIosSimulatorFlowTree", () => {
     );
   });
 
+  it("is not truncated by a cut of the app under a system alert, which it leaves out", async () => {
+    const data = await queryIosSimulatorFlowTree(
+      registryWith(screen({ alertVisible: true, coveredTruncated: true })),
+      device
+    );
+    expect(data.truncated).toBeUndefined();
+  });
+
   it("refuses a blind read, naming the boot remedy on a simulator without the pre-boot accessibility settings", async () => {
     const empty = reply([{ index: 0, label: "App", bundleId: "com.example.app" }]);
     await expect(queryIosSimulatorFlowTree(registryWith(empty, true), device)).rejects.toThrow(

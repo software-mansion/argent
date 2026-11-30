@@ -81,6 +81,12 @@ describe("ui-tree iOS adapter", () => {
     expect(plain!.editable).toBeUndefined();
   });
 
+  it("reports a cut of the app under a system alert as truncated", () => {
+    const tree = adaptAxTree(reply([{ index: 0 }], { alertVisible: true, coveredTruncated: true }));
+    expect(tree.truncated).toBe(true);
+    expect(tree.keyboardVisible).toBeUndefined();
+  });
+
   it("reports the keyboard and truncation, and names what it cannot report", () => {
     expect(adaptAxTree(reply([{ index: 0 }])).keyboardVisible).toBe(false);
     expect(adaptAxTree(reply([{ index: 0 }], { truncated: true })).keyboardVisible).toBeUndefined();
