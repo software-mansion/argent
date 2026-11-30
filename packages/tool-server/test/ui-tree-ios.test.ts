@@ -100,6 +100,7 @@ describe("ui-tree iOS adapter", () => {
       "bundleId",
       "foregroundApp",
       "interfaceOrientation",
+      "obscured",
     ]);
   });
 
@@ -114,12 +115,14 @@ describe("ui-tree iOS adapter", () => {
       "bundleId",
       "foregroundApp",
       "interfaceOrientation",
+      "obscured",
     ];
     expect(fields(undefined)).toEqual(legacy);
     expect(fields(1)).toEqual(legacy);
-    expect(fields(2)).toEqual(["interfaceOrientation"]);
-    expect(fields(3)).toEqual([]);
+    expect(fields(2)).toEqual(["interfaceOrientation", "obscured"]);
+    expect(fields(3)).toEqual(["obscured"]);
     expect(fields(4)).toEqual([]);
+    expect(fields(5)).toEqual([]);
   });
 
   it("reads the interface orientation as UIKit names it, and drops an unknown name", () => {

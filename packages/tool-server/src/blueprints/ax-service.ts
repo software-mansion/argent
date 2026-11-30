@@ -84,6 +84,12 @@ export interface AXTreeNode extends Omit<AXDescribeElement, "hint"> {
   placeholder?: string;
   /** The input shows its placeholder: it holds no text, and `value` is the placeholder. */
   hintShowing?: boolean;
+  /**
+   * Web content AX reports as not visible although its frame is on screen: no
+   * point of it shows, because a CSS `overflow` clips it or something covers it.
+   * Sent from `treeVersion` 4, for uncovered nodes under a web view only.
+   */
+  obscured?: boolean;
   /** Roots only. */
   bundleId?: string;
 }
@@ -99,6 +105,7 @@ export interface AXTreeResponse {
   /**
    * 2 and up: nodes carry elementType, placeholder, hintShowing and root bundleId.
    * 3 and up: the response carries interfaceOrientation.
+   * 4 and up: web nodes AX reports as not visible carry obscured.
    */
   treeVersion?: number;
 }

@@ -95,7 +95,8 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
  * focus — and for a scrolling container. An identifier shields hoisted text
  * to the nearest identified ancestor; a password never contributes its value.
  * A web view's content is unbounded: WebKit's frames do not nest, so the
- * clip checks each of its nodes on its own (`unboundedDescendants`).
+ * clip checks each of its nodes on its own (`unboundedDescendants`), and the
+ * daemon's `obscured` says which of them no point of shows.
  *
  * With `quoted` the node is projected as a result may quote it, on a device a
  * secret was typed on (see `utils/typed-secrets`): a text input's value is the
@@ -154,6 +155,7 @@ function projectAxNode(node: UiTreeNode, quoted?: (text: string) => string): Fla
     },
     scrolls: scrollable,
     unboundedDescendants: node.type === "WebView",
+    obscured: node.obscured === true,
   };
 }
 

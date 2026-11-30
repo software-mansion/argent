@@ -327,6 +327,50 @@ describe("iOS simulator flow tree projection", () => {
     expect(findAll(tree, { text: "Paragraph 155" })).toHaveLength(1);
   });
 
+  it("hides what an overflow: hidden block above the web view clips, but keeps its fixed child", () => {
+    // Measured on iOS 26.5: an `overflow: hidden` block scrolled away above the
+    // web view, with an absolutely positioned button that it clips. WebKit
+    // reports the button where it is laid out, on screen, as it reports the
+    // fixed child of "Top block"; only AX's visibility tells them apart.
+    const nodes = scrolledPage(58, [
+      { index: 9, parentIndex: 3, label: "Clip box", frame: frame(0.04, -5.02, 0.92, 0.05) },
+      {
+        index: 10,
+        parentIndex: 9,
+        label: "Clipped button",
+        frame: frame(0.04, 0.46, 0.25, 0.05),
+        obscured: true,
+      },
+    ]);
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes, { treeVersion: 4 })));
+    const matches = (text: string) => findAll(tree, { text });
+
+    expect(evaluateCondition("hidden", undefined, matches("Clipped button"))).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches("Fixed in block"))).toBe(true);
+    expect(tree.children.at(-1)!.subtreeText).toBe("Paragraph 155 Fixed banner Fixed in block");
+  });
+
+  it("leaves web content the frames alone keep, even when AX finds it obscured", () => {
+    // A page that is not scrolled: nothing in it is outside the web view, so the
+    // frames are trusted and the flatten keeps what it kept before the flag, a
+    // paragraph under a fixed banner included.
+    const nodes: AXTreeNode[] = [
+      app,
+      { index: 1, parentIndex: 0, elementType: 58, frame: frame(0, 0.11, 1, 0.89) },
+      { index: 2, parentIndex: 1, frame: frame(0, 0.11, 1, 2) },
+      {
+        index: 3,
+        parentIndex: 2,
+        label: "Paragraph 0",
+        frame: frame(0.04, 0.12, 0.23, 0.03),
+        obscured: true,
+      },
+    ];
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes, { treeVersion: 4 })));
+
+    expect(leaves(tree)).toEqual(["Paragraph 0", "AXGroup"]);
+  });
+
   it("clamps frames to the screen, drops the value of a password and keeps states", () => {
     const tree = adaptIosUiTreeForFlows(
       adaptAxTree(

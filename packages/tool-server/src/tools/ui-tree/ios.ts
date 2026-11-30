@@ -16,6 +16,7 @@ const FIELD_SINCE_TREE_VERSION: Record<string, number> = {
   bundleId: 2,
   foregroundApp: 2,
   interfaceOrientation: 3,
+  obscured: 4,
 };
 
 function unsupportedFields(treeVersion = 1): string[] {
@@ -124,7 +125,9 @@ function intersect(a: DescribeFrame, b: DescribeFrame): DescribeFrame | undefine
 /**
  * A node is hidden when no part of its frame is on screen inside every framed
  * ancestor: scrolled out, or clipped by a scroll view. AX's own visibility
- * attribute costs the app milliseconds per node, and it agrees with this.
+ * attribute costs the app milliseconds per node, and outside web content it
+ * agrees with this. WebKit frames ignore CSS clipping, so the daemon asks it
+ * for the web nodes on screen and marks the ones it finds `obscured`.
  */
 function markHidden(node: UiTreeNode, clip: DescribeFrame | undefined): void {
   let inner = clip;
@@ -184,6 +187,7 @@ export function adaptAxTree(response: AXTreeResponse): UiTree {
       node.checked = raw.value === "1";
     }
     if (raw.covered) node.covered = true;
+    if (raw.obscured) node.obscured = true;
     const parent = raw.parentIndex === undefined ? undefined : byIndex.get(raw.parentIndex);
     byIndex.set(raw.index, node);
     (parent ? parent.children : roots).push(node);
