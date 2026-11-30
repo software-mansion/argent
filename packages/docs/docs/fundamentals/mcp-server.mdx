@@ -81,7 +81,7 @@ Run `argent server status` to see the state of the local tool-server. Run `argen
 
 ## Configure the MCP server
 
-Environment variables in the MCP server entry configure the MCP server. `ARGENT_TOOLS_URL` selects the tool-server that receives the tool calls. `ARGENT_MCP_LOG` selects the file where the MCP server writes its log of tool calls. See [Configuration](/docs/reference/configuration#mcp-server) for the list of variables.
+Environment variables in the MCP server entry configure the MCP server. `ARGENT_TOOLS_URL` selects the tool-server that receives the tool calls. `ARGENT_MCP_LOG` selects the file where the MCP server writes its log of tool calls. Only the user can read this log. At 10 MiB, the MCP server moves the log to `<log>.1` and starts a new log. See [Configuration](/docs/reference/configuration#mcp-server) for the list of variables.
 
 ## Tools
 
