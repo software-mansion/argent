@@ -397,8 +397,8 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
       expectArmed(service);
     });
 
-    // No poll runs during the outage, so the first one after it only finds the
-    // simulator and takes up the service, and the next one arms it.
+    // No poll runs during the outage, so the first one after it takes up the
+    // service and arms it.
     it("arms a service someone else resolved during the outage, attempting nothing until it ends", async () => {
       pending.value = true;
       const { ready, stop } = startSimulatorWatcher(realRegistry);

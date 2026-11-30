@@ -167,6 +167,6 @@ describe.each(tools)("$name on an iOS simulator", ({ run, ok }) => {
 
     await expect(run()).resolves.toEqual(ok);
 
-    expect(foregroundApp).not.toHaveBeenCalled();
+    expect(events).not.toContain("ax");
   });
 });
