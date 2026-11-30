@@ -183,7 +183,7 @@ A change in a secrets file applies to the next tool call. An environment variabl
 
 The client sends only the values of the names that the call contains. For an e2e test, this includes the names in the e2e test file, in its `run:` fragments and in its nested e2e tests. One call can send approximately 11 KiB of secret values. The client does not send a call with more, and the call fails.
 
-An older argent client does not send values. A call from an older client, or a direct call to the [tool-server API](/docs/reference/tool-server-api), uses the sources of the tool-server: its environment and the project root of its own working directory.
+An older argent client does not send values. A call from an older client, or a direct call to the [tool-server API](/docs/reference/tool-server-api), uses the sources of the tool-server: its environment, its `~/.argent/secrets.env`, and a project. For the script steps and vars of an e2e test, the project is the `project_root` of the call. For any other placeholder, it is the project of the tool-server's working directory.
 
 A name that no source defines fails the step at run time. Argent redacts each resolved value in the reports and logs. Thus do not use a placeholder for content that a report must show.
 

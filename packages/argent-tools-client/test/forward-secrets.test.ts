@@ -72,6 +72,8 @@ beforeEach(async () => {
           },
           { name: "e2e-add-script", description: "", inputSchema: {} },
           { name: "e2e-add-step", description: "", inputSchema: {} },
+          { name: "e2e-start-recording", description: "", inputSchema: {} },
+          { name: "e2e-finish-recording", description: "", inputSchema: {} },
         ],
       });
     }
@@ -615,5 +617,21 @@ describe("a call to a tool-server on this machine", () => {
     });
 
     expect(lastSecrets()).toEqual({ PASSWORD: "pa55" });
+  });
+
+  it("reads the shutdown of each fragment a recording ran, which a recorder call runs deferred", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "TOKEN=t0k\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(
+      join(e2e, "login.yaml"),
+      'steps:\n  - echo: in\nshutdown:\n  - script: { path: out.mjs, env: { TOKEN: "{{secret:TOKEN}}" } }\n'
+    );
+    writeFileSync(join(e2e, "t.yaml"), "steps:\n  - run: login.yaml\n");
+
+    for (const tool of ["e2e-finish-recording", "e2e-start-recording", "e2e-add-step"]) {
+      await client(false).callTool(tool, { name: "t", project_root: project, command: "echo" });
+      expect(lastSecrets(), tool).toEqual({ TOKEN: "t0k" });
+    }
   });
 });

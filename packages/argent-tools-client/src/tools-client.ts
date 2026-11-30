@@ -515,11 +515,12 @@ async function placeholderNamesIn(args: unknown): Promise<Set<string>> {
 /**
  * The call as a tool-server on this machine will read it, for its
  * placeholders only: each e2e test a `collect` argument runs, with the files
- * of its closure ({@link PrepareFileInputsOptions.scanOnly}), and the
- * recording file a recorder call resolves `{{var:...}}` against: the `vars:`
- * of the recording reach the script an `e2e-add-script` call runs and the
- * tool an `e2e-add-step` call runs. The co-located call sends paths, so
- * without this the client would see none of the placeholders in those files.
+ * of its closure ({@link PrepareFileInputsOptions.scanOnly}), and, for a
+ * recorder call, the recording file with the e2e tests its `run:` steps
+ * reach. A recorder call resolves `{{var:...}}` against the recording's
+ * `vars:`, and runs the deferred `shutdown:` of each fragment the recording
+ * ran. The co-located call sends paths, so without this the client would see
+ * none of the placeholders in those files.
  */
 async function localScanArgs(
   meta: ToolMeta | null,
@@ -528,39 +529,33 @@ async function localScanArgs(
 ): Promise<unknown> {
   const scanned: unknown[] = [args];
   const collecting = meta?.fileInputs?.filter((spec) => spec.collect !== undefined) ?? [];
+  if (meta && RECORDING_TOOLS.has(canonicalToolId(meta.name))) {
+    collecting.push(RECORDING_FILE_INPUT);
+  }
   if (collecting.length > 0) {
     // What does not read here is the tool-server's to report.
     scanned.push(await prepare(collecting).catch(() => undefined));
   }
-  if (meta && RECORDING_VARS_TOOLS.has(canonicalToolId(meta.name))) {
-    scanned.push(await recordingTexts(args));
-  }
   return scanned;
 }
 
-/** The recorder tools that resolve `{{var:...}}` against the recording's `vars:`. */
-const RECORDING_VARS_TOOLS = new Set(["e2e-add-script", "e2e-add-step"]);
+/** The recorder tools that read the recording file of their `name` and `project_root`. */
+const RECORDING_TOOLS = new Set([
+  "e2e-start-recording",
+  "e2e-add-script",
+  "e2e-add-step",
+  "e2e-finish-recording",
+]);
 
-/** The text of each file an active recording named by `args` may be in. */
-async function recordingTexts(args: unknown): Promise<unknown[]> {
-  if (!isRecord(args)) return [];
-  const { name, project_root: projectRoot } = args;
-  if (typeof name !== "string" || typeof projectRoot !== "string") return [];
-  if (!path.isAbsolute(projectRoot) || /[\\/]/.test(name)) return [];
-  const texts: unknown[] = [];
-  for (const dir of E2E_DIRS) {
-    const text = await readFile(path.join(projectRoot, dir, `${name}.yaml`), "utf8").catch(
-      () => undefined
-    );
-    if (text === undefined) continue;
-    try {
-      texts.push(parseYaml(flowYamlSource(text), { logLevel: "error" }));
-    } catch {
-      // A file that does not parse fails on the tool-server too.
-    }
-  }
-  return texts;
-}
+/** The recording of a recorder call, collected as `e2e-execute` collects the test it runs. */
+const RECORDING_FILE_INPUT: FileInputSpec = {
+  target: "__recording",
+  path: `\${project_root}/${E2E_DIRS[0]!.split(path.sep).join("/")}/\${name}.yaml`,
+  paths: E2E_DIRS.map((dir) => `\${project_root}/${dir.split(path.sep).join("/")}/\${name}.yaml`),
+  kind: "file",
+  optional: true,
+  collect: "flow",
+};
 
 /**
  * Why `forward-secrets` may not send values to `url`, and how to fix it; else
