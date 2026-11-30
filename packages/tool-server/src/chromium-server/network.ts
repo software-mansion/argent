@@ -117,17 +117,18 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
   const bodyBytesLeft = new WeakMap<NetworkRequestRecord, number>();
   /**
    * The request headers of each hop (a redirect starts the next one under the same
-   * requestId): the ones the page set, from requestWillBeSent, and the ones sent on
-   * the wire, from the ExtraInfo event of the same hop. Either event may come first,
-   * so the n-th of each kind belongs to the n-th hop. `none`: the response said no
-   * ExtraInfo comes, as for one from the cache.
+   * requestId): `set`, the ones the page set, from each requestWillBeSent, and `wire`,
+   * the ones sent on the wire, from each ExtraInfo event, both in arrival order. Either
+   * may come first. The hops in `noWire` never reached the network, as an internal
+   * HSTS redirect, so get no ExtraInfo; the others get one each, in order. `none`: the
+   * response said no ExtraInfo comes, as for one from the cache.
    */
   const hopsOf = new WeakMap<
     NetworkRequestRecord,
     {
-      hops: Array<{ set?: Record<string, string>; wire?: Record<string, string> }>;
-      sent: number;
-      given: number;
+      set: Array<Record<string, string>>;
+      wire: Array<Record<string, string>>;
+      noWire: Set<number>;
       none?: true;
     }
   >();
@@ -139,24 +140,26 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
       | { kind: "wire"; headers: Record<string, string> | undefined }
       | { kind: "none" | "ended" }
   ): void {
-    const of = hopsOf.get(rec) ?? { hops: [], sent: 0, given: 0 };
+    const of = hopsOf.get(rec) ?? { set: [], wire: [], noWire: new Set<number>() };
     hopsOf.set(rec, of);
-    if (change.kind === "set" || change.kind === "wire") {
-      const index = change.kind === "set" ? of.sent++ : of.given++;
-      // A hop that never reached the network, as an internal HSTS redirect, gets no
-      // ExtraInfo: the next one Chrome sends belongs to this hop.
-      if (change.kind === "set" && change.previousHasWire === false && of.given === index - 1) {
-        of.given = index;
-      }
-      const hop = (of.hops[index] ??= {});
-      hop[change.kind] = change.headers ?? {};
-      const latest = of.hops.at(-1)!;
-      rec.requestHeaders = { ...latest.set, ...latest.wire };
+    if (change.kind === "set") {
+      of.set.push(change.headers ?? {});
+      if (change.previousHasWire === false) of.noWire.add(of.set.length - 2);
+    } else if (change.kind === "wire") {
+      of.wire.push(change.headers ?? {});
     } else if (change.kind === "none") {
       of.none = true;
     }
+    // Only the hop whose request event came, which the record's URL names: an
+    // ExtraInfo event that came first waits for its hop.
+    const hop = of.set.length - 1;
+    if (hop < 0) return;
+    let index = hop;
+    for (const skipped of of.noWire) if (skipped < hop) index--;
+    const wire = of.wire[index];
+    rec.requestHeaders = { ...of.set[hop], ...wire };
     // A request that ended gets no more of them, whatever it was owed.
-    const pending = !rec.finished && !rec.failed && !of.none && of.given < of.sent;
+    const pending = !rec.finished && !rec.failed && !of.none && wire === undefined;
     if (pending) rec.wireHeadersPending = true;
     else delete rec.wireHeadersPending;
   }

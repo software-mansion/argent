@@ -1767,6 +1767,51 @@ describe("header checks", () => {
     expect((await secure({ name: "cookie", exists: true })).match?.id).toBe("r2");
   });
 
+  it("pairs Chrome's URL and headers of one hop, in either event order", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const emit = (requestId: string, method: string, params: Record<string, unknown> = {}) =>
+      events.emit("event", method, { requestId, ...params });
+    const hop = (requestId: string, url: string, more: Record<string, unknown> = {}) =>
+      emit(requestId, "Network.requestWillBeSent", {
+        request: { method: "GET", url, headers: {} },
+        timestamp: 1,
+        ...more,
+      });
+    const redirect = { redirectResponse: { status: 302, headers: {} } };
+    const sentTo = (url: string, header: Record<string, unknown>) =>
+      wait({ url, outcome: "sent", header }, CHROMIUM);
+
+    // The destination's ExtraInfo comes before its request event: until that comes,
+    // the record names the source, which was sent with its own headers only.
+    hop("e1", "https://a.example/start");
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "a.example" } });
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    expect((await sentTo("a.example/start", { name: "host", equals: "b.example" })).success).toBe(
+      false
+    );
+    expect((await sentTo("a.example/start", { name: "host", equals: "a.example" })).success).toBe(
+      true
+    );
+    hop("e1", "https://b.example/landing", redirect);
+    expect((await sentTo("b.example/landing", { name: "host", equals: "b.example" })).success).toBe(
+      true
+    );
+
+    // A source hop with no ExtraInfo, and the destination's ExtraInfo before its request event.
+    hop("e2", "http://c.example/secure");
+    emit("e2", "Network.requestWillBeSentExtraInfo", { headers: { Cookie: "c=1" } });
+    hop("e2", "https://c.example/secure", { ...redirect, redirectHasExtraInfo: false });
+    const secure = await sentTo("https://c.example/secure", { name: "cookie", exists: true });
+    expect(secure.success).toBe(true);
+    expect(secure.match?.id).toBe("e2");
+    emit("e2", "Network.loadingFinished", { timestamp: 2 });
+    expect(
+      (await sentTo("https://c.example/secure", { name: "cookie", exists: false })).success
+    ).toBe(false);
+  });
+
   it("waits for the Android agent's wire headers before it judges a header", async () => {
     await startIos();
     ios.add(11, { url: "/v1/me", state: "pending", layer: "android-native" });
