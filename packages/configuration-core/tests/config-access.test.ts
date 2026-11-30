@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -14,6 +14,7 @@ import {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
@@ -198,6 +199,21 @@ describe("autoUpdate.enabled", () => {
       ConfigScopeError
     );
   });
+
+  it("keeps a ~/.argent opt-out when ARGENT_HOME_DIR moves the home", () => {
+    const movedHome = path.join(homeDir, "moved-home");
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("ARGENT_HOME_DIR", movedHome);
+    try {
+      setConfigValue("autoUpdate.enabled", true, "global");
+      expect(isAutoUpdateEnabled()).toBe(true);
+      setConfigValue("autoUpdate.enabled", false, "global", { homeDir });
+      expect(isAutoUpdateEnabled()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("listConfig", () => {
@@ -334,6 +350,16 @@ describe("ios.additionalDeviceSets — additive union across scopes", () => {
       path.join(projectDir, "device-sets/e2e"),
       path.resolve("/abs/set"),
     ]);
+  });
+
+  it("adds Radon IDE's device set when it exists, without duplicating a configured entry", () => {
+    const radonSet = path.join(homeDir, "Library/Caches/com.swmansion.radon-ide/Devices/iOS");
+    fs.mkdirSync(radonSet, { recursive: true });
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([radonSet]);
+    setConfigValue("ios.additionalDeviceSets", ["/abs/set", radonSet], "global", opts());
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([path.resolve("/abs/set"), radonSet]);
+    // The config value itself stays exactly what the user set.
+    expect(getConfigValueByKey("ios.additionalDeviceSets", opts())).toEqual(["/abs/set", radonSet]);
   });
 
   it("drops duplicates that only converge after normalization", () => {
