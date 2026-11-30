@@ -66,6 +66,13 @@ export interface FlatNode<T> {
    * self-identified component in it.
    */
   shield: boolean;
+  /**
+   * A cut of the source's walk left out text of this node's subtree
+   * (Chromium's `cutInside`): the text holds only what came before the cut.
+   * Carried to the node's leaf, with or without `subtreeText`; the source
+   * marks the nearest ancestor leaf too.
+   */
+  cutInside?: boolean;
 }
 
 /**
@@ -187,6 +194,8 @@ export function flattenHoisting<T>(
     // Against the leaf's own text, not `ownText`: a projection may leave part
     // of it out (a toggle's 0/1), and the text check must then read the rest.
     if (subtree && subtree !== nodeText(view.leaf)) view.leaf.subtreeText = subtree;
+    // Also with no hoisted text: the cut can have dropped all of it.
+    if (view.cutInside) view.leaf.cutInside = true;
     out.push(view.leaf);
   }
   return view.shield ? "" : subtree;

@@ -675,7 +675,26 @@ async function probeAgainstRunnerTree(
               `than the recorder waits — the source is slow, not down`
             : `reading the runner's tree failed: ${settled.error}`,
         };
-  if (outcome.ok) return {};
+  // The loop warns only about a cut tree: its result can rest on what the cut left out.
+  if (outcome.ok) {
+    return outcome.warning === undefined
+      ? {}
+      : {
+          warning:
+            `the tree the RUNNER reads was cut at a size limit, so its re-probe of this check ` +
+            `is no proof: ${outcome.warning}`,
+        };
+  }
+  if (!outcome.indeterminate && outcome.warning !== undefined) {
+    return {
+      warning:
+        `this check did not hold against the tree the RUNNER reads ` +
+        `(${cappedReason(outcome.reason ?? "no match")}), but that tree was cut at a size ` +
+        `limit: ${outcome.warning} Whether it would convert to \`await:\`/\`assert:\` is ` +
+        `UNKNOWN, not known-bad; reduce what the screen shows before this step, or settle the ` +
+        `conversion by putting the directive in an e2e test and running \`e2e-execute\`.`,
+    };
+  }
   if (outcome.indeterminate) {
     return {
       // Deliberately NOT joined with treeDivergenceFor/runnerSideReadClause.
