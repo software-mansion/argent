@@ -2035,7 +2035,8 @@ describe("NETWORK_INTERCEPTOR_SCRIPT", () => {
         url: "https://api.test/bytes",
         headers: {},
         postData: "[binary 12 bytes]",
-        postDataShown: "binary",
+        // This runtime has no TextDecoder, so the bytes may be text.
+        postDataShown: "bytes",
       });
       expect(blobRecord!.request).toMatchObject({
         postData: "[Blob 3 bytes]",

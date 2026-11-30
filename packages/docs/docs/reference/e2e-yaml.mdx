@@ -448,10 +448,11 @@ To check a request header, add `header` with the header `name`. With `claim`, Ar
 
 `url`, the body checks and the header check can contain `{{secret:NAME}}` placeholders. See [Check a body](/docs/reference/tools#check-a-body) and [Check a header](/docs/reference/tools#check-a-header) for the keys.
 
-To check that an action sends no request, add `absent: true`. This step fails if the app sends an analytics request in the 10 seconds after the tap:
+To check that an action sends no request, add `absent: true`. This step fails if Argent captures an analytics request in the window that starts at `network-capture-start` and lasts 10 seconds. It also fails if a capture layer could have missed a request. The `await` step gives requests that the tap sent time to reach capture before the start:
 
 ```yaml
 - tap: { id: revoke-consent }
+- await: { visible: { id: consent-revoked } }
 - tool: network-capture-start
   args: { bundleId: com.example.app }
 - tool: await-network-request

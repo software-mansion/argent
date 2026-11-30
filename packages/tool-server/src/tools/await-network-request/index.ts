@@ -109,7 +109,7 @@ const zodSchema = z
       .boolean()
       .optional()
       .describe(
-        "true: pass only if no matching request is captured for the whole `timeoutMs`; fails at the first one."
+        "true: pass only if no matching request is captured since the capture start, watched for `timeoutMs`; fails at the first one, and is `unreadable` when a capture layer may have missed requests."
       ),
     timeoutMs: z
       .number()
@@ -218,8 +218,8 @@ export function createAwaitNetworkRequestTool(
     // A literal, so scripts/extract-tools.mjs finds the description it scores.
     id: "await-network-request",
     description: `Check for a matching HTTP request in the latest \`network-capture-start\` window (unsupported on physical iPhones and Vega; Chromium matches post-redirect URL/method).
-Use when asserting or synchronizing on an API call after triggering a UI action, or with \`absent: true\` that no such call is sent for \`timeoutMs\`.
-Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`; \`values\` holds what body checks compared). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
+Use when asserting or synchronizing on an API call after triggering a UI action, or, with \`absent: true\`, when asserting that no such call is sent.
+Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`; \`values\` holds what the body checks compared). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",
@@ -365,9 +365,17 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         const kept = bodies.get(key);
         if (kept) return kept;
         if (kind === "response" && record.state === "failed") {
-          // A request error ends the response before any whole body.
-          bodies.set(key, { kind: "none" });
-          return { kind: "none" };
+          // A request error before any response leaves no body; one after it leaves part of one.
+          const failed: BodyText =
+            record.status === undefined
+              ? { kind: "none" }
+              : {
+                  kind: "unknown",
+                  reason: "the request failed after its response began, so its body is not whole",
+                  final: true,
+                };
+          bodies.set(key, failed);
+          return failed;
         }
         if (kind === "response" && record.state === "lost") {
           const lost: BodyText = {

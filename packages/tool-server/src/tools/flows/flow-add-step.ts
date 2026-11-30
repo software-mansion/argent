@@ -505,7 +505,7 @@ const UNMET_NETWORK_WAIT_WARNING =
   "record the wait again. Delete the failed step after `e2e-finish-recording`, not mid-recording";
 
 const UNREADABLE_NETWORK_WAIT_WARNING =
-  "recorded, but a capture layer could not be read through the window, so whether the request " +
+  "recorded, but a capture layer or a body could not be read through the window, so whether the request " +
   "is sent is UNKNOWN: `toolResult.note` and `toolResult.layers` say why. Get the layer back (for " +
   "example call network-capture-start again once the app's JavaScript has loaded) and record the " +
   "wait again. Do not delete the step on this warning alone";

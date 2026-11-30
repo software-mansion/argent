@@ -151,11 +151,13 @@ Argent can remove a flag from the recognized set. `argent flags` shows a flag th
 
 ## Secrets
 
-An e2e step or a `keyboard` call can type a credential without the credential in the file or in the agent context. `await-network-request` can also check a request against a secret. See [Secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria). The step contains a placeholder:
+An e2e step or a `keyboard` call can type a credential without the credential in the file or in the agent context. The step contains a placeholder:
 
 ```yaml
 - type: { into: { id: password }, text: "{{secret:APP_PASSWORD}}" }
 ```
+
+`await-network-request` can also check a request against a secret. See [Secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria).
 
 The tool-server replaces the placeholder when the step runs. The tool-server resolves the name on the machine that runs the tool-server. It takes the first source that defines the name:
 

@@ -1014,7 +1014,46 @@ describe("absent: no matching request may be sent", () => {
     const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
 
     expect(result.cause).toBe("unreadable");
-    expect(result.note).toContain("before argent saw it armed");
+    expect(result.note).toContain("not armed when network-capture-stop stopped it");
+  });
+
+  it("cannot vouch for a stopped native layer that disarmed before the stop", async () => {
+    registry.registerTool(createNetworkCaptureStopTool(registry));
+    const udid = "33333333-4444-5555-6666-0000000000a4";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    // The app's connection drops: its requests go unrecorded until the stop.
+    ios.armed = false;
+    await registry.invokeTool("network-capture-stop", { udid, bundleId: APP, layer: "native" });
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("not armed when network-capture-stop stopped it");
+  });
+
+  it("keeps the requests a wait's install missed out of every later absence", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a5";
+    registry.registerTool(createNetworkCaptureStartTool(registry));
+    const runtime = new FakeRuntime();
+    // The app's JavaScript has not loaded at the start.
+    runtime.context = createContext({});
+    metro.set(jsCapturePayload(PORT, udid), runtime);
+    registry.registerBlueprint(
+      fakeBlueprint("NetworkInspector", (payload) => ({
+        cdp: { evaluate: (expr: string) => metro.get(payload)!.evaluate(expr) },
+      }))
+    );
+    await registry.invokeTool("network-capture-start", { udid, bundleId: APP, layer: "js" });
+    // The JavaScript loads, and a first wait installs the interceptor.
+    runInContext(XHR_BUNDLE, runtime.context);
+    await wait({ url: "/v1/config", timeoutMs: 300 }, udid);
+    expect(hasInterceptor(runtime)).toBe(true);
+
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("so the wait installed it");
   });
 
   it("vouches for a stopped native layer that armed after the start", async () => {
@@ -1278,6 +1317,24 @@ describe("body checks", () => {
     });
 
     expect(result.success).toBe(true);
+  });
+
+  it("does not take the body of a request that failed after its response began for none", async () => {
+    await startIos();
+    ios.add(11, { url: "/stream", status: 200, state: "failed", errorText: "connection reset" });
+    ios.add(12, { url: "/stream", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/stream",
+      responseBody: { contains: "secret" },
+      absent: true,
+    });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-t7-11: response body: the request failed after its response began"
+    );
+    expect(result.note).not.toContain("ios-t7-12");
   });
 
   it("ends body reads shortly after the deadline", async () => {

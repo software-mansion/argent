@@ -819,8 +819,8 @@ export interface JsBodyEntry {
     headers?: Record<string, string>;
     postData?: string;
     postDataTruncated?: boolean;
-    /** What `postData` stands in for when the body was not text. */
-    postDataShown?: "form" | "blob" | "binary";
+    /** What `postData` stands in for when the body was not text, or was not decoded. */
+    postDataShown?: "form" | "blob" | "binary" | "bytes";
   };
   response?: { status?: number; mimeType?: string };
   responseBody?: string;
@@ -828,6 +828,9 @@ export interface JsBodyEntry {
   bodyTruncated?: boolean;
   bodyOmitted?: boolean;
 }
+
+/** What the JS interceptor writes for a request body that is not text. */
+const PLACEHOLDER_BODY = /^\[(FormData\]|Blob \d+ bytes\]$|binary \d+ bytes\]$)/;
 
 /** A response that carries no body, whatever the app did with it. */
 function bodiless(method: string | undefined, status: number | undefined): boolean {
@@ -844,17 +847,28 @@ export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
   if (kind === "request") {
     const post = entry.request?.postData;
     if (post == null) return { kind: "none" };
-    const shown = entry.request?.postDataShown;
+    // An interceptor from before postDataShown describes such a body the same way, unflagged.
+    const shown =
+      entry.request?.postDataShown ?? (PLACEHOLDER_BODY.test(post) ? "described" : undefined);
     if (shown === "binary") {
       const type = Object.entries(entry.request?.headers ?? {}).find(
         ([name]) => name.toLowerCase() === "content-type"
       );
       return { kind: "binary", mimeType: type?.[1] ?? "" };
     }
-    if (shown === "form" || shown === "blob") {
+    if (shown === "form" || shown === "blob" || shown === "described") {
+      const what =
+        shown === "form" ? "a FormData body" : shown === "blob" ? "a Blob body" : "a body";
       return {
         kind: "unknown",
-        reason: `the app sent a ${shown === "form" ? "FormData" : "Blob"} body, which the capture keeps only as a description`,
+        reason: `the app sent ${what} that the capture keeps only as a description`,
+        final: true,
+      };
+    }
+    if (shown === "bytes") {
+      return {
+        kind: "unknown",
+        reason: "the app sent the body as bytes, which the capture did not decode",
         final: true,
       };
     }
@@ -872,11 +886,12 @@ export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
     if (bodiless(entry.request?.method, entry.response?.status) || entry.encodedDataLength === 0) {
       return { kind: "none" };
     }
-    // The app did not read the body, or read it in a form the interceptor does not keep.
+    // The app did not read the body (yet: a later read stores it), or read it in a form the
+    // interceptor does not keep. A known size means the response was read.
     return {
       kind: "unknown",
       reason: "the capture did not keep the response body",
-      final: true,
+      final: entry.encodedDataLength !== undefined,
     };
   }
   return { kind: "text", text: entry.responseBody };

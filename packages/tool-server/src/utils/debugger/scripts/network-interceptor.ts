@@ -242,7 +242,8 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
       // Expo hands its native request the body as bytes: they show as text when they are UTF-8.
       var post = utf8Text(entry.postBytes);
       entry.request.postData = post === undefined ? '[binary ' + entry.postSize + ' bytes]' : post;
-      if (post === undefined) entry.request.postDataShown = 'binary';
+      // Without a decoder, the bytes may be text.
+      if (post === undefined) entry.request.postDataShown = typeof TextDecoder === 'function' ? 'binary' : 'bytes';
       if (post !== undefined && entry.postSize > BODY_CAP) entry.request.postDataTruncated = true;
       delete entry.postBytes;
       delete entry.postSize;
@@ -275,7 +276,8 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
       else if (typeof Uint8Array === 'function' && body instanceof Uint8Array) return { bytes: keepBytes(body), size: body.byteLength };
       else if (typeof ArrayBuffer === 'function' && (body instanceof ArrayBuffer || ArrayBuffer.isView(body))) {
         text = '[binary ' + body.byteLength + ' bytes]';
-        shown = 'binary';
+        // Bytes the interceptor does not read, which may be text.
+        shown = 'bytes';
       }
     } catch (e) {}
     if (text === undefined) return undefined;

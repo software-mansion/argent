@@ -118,13 +118,15 @@ describe("body text", () => {
       final: true,
     });
     expect(jsBodyText({ ...finished, encodedDataLength: 0 }, "response")).toEqual({ kind: "none" });
+    // With no size, the app may still read the body, which the capture then stores.
+    expect(jsBodyText(finished, "response")).toMatchObject({ kind: "unknown", final: false });
     expect(
       jsBodyText({ state: "finished", response: { status: 204, mimeType: "" } }, "response")
     ).toEqual({ kind: "none" });
   });
 
   it("does not judge what stands in for a JS request body that is not text", () => {
-    const sent = (postData: string, postDataShown: "form" | "blob" | "binary") =>
+    const sent = (postData: string, postDataShown: "form" | "blob" | "binary" | "bytes") =>
       jsBodyText(
         { request: { postData, postDataShown, headers: { "Content-Type": "image/png" } } },
         "request"
@@ -132,9 +134,18 @@ describe("body text", () => {
     expect(sent("[Blob 3 bytes]", "blob")).toMatchObject({ kind: "unknown", final: true });
     expect(sent("[FormData] a=1", "form")).toMatchObject({ kind: "unknown", final: true });
     expect(sent("[binary 12 bytes]", "binary")).toEqual({ kind: "binary", mimeType: "image/png" });
-    expect(jsBodyText({ request: { postData: "[Blob 3 bytes]" } }, "request")).toEqual({
+    expect(sent("[binary 12 bytes]", "bytes")).toMatchObject({ kind: "unknown", final: true });
+    // An older interceptor gives the same description with no flag.
+    expect(jsBodyText({ request: { postData: "[Blob 3 bytes]" } }, "request")).toMatchObject({
+      kind: "unknown",
+      final: true,
+    });
+    expect(jsBodyText({ request: { postData: "[FormData] a=1" } }, "request")).toMatchObject({
+      kind: "unknown",
+    });
+    expect(jsBodyText({ request: { postData: '{"a":"[Blob 3 bytes]"}' } }, "request")).toEqual({
       kind: "text",
-      text: "[Blob 3 bytes]",
+      text: '{"a":"[Blob 3 bytes]"}',
     });
   });
 

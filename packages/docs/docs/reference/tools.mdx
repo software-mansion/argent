@@ -484,22 +484,22 @@ With an active JavaScript window, the wait can reconnect to Metro and resume cap
 
 On success, pass `match.id` to `view-network-request-details`. Use the same target and port as the log for `match.layer`. Check `note` for gaps in capture. If `success` is false, check `cause`:
 
-- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched. With `absent`, `unmet` means that a forbidden request was sent.
-- `unreadable` means Argent could not verify capture near the deadline. Use the layer notes to restore capture, then repeat the action and wait.
+- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched. With `absent`, `unmet` means that the app sent a forbidden request.
+- `unreadable` means Argent could not verify capture near the deadline. With `absent`, it means that a layer could have missed requests in the window. Use the layer notes to restore capture, then repeat the action and wait.
 - `cancelled` means the client ended the wait. Retry if needed.
 
 `nearMisses` shows up to three observed requests and which criteria they missed. An `absent` wait returns no near misses. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
 
 #### Check a body
 
-`requestBody` and `responseBody` each take one comparator. The comparators compare the value as case-sensitive text:
+`requestBody` and `responseBody` each take one comparator. A comparator compares the value as case-sensitive text:
 
-| Key        | Holds when                                                              |
-| ---------- | ----------------------------------------------------------------------- |
-| `equals`   | The value is the given text. A number or a boolean is compared as text. |
-| `contains` | The value contains the given text.                                      |
-| `matches`  | The value matches a JavaScript regular expression.                      |
-| `exists`   | `true`: the value is present. `false`: the value is missing or `null`.  |
+| Comparator | Holds when                                                                  |
+| ---------- | --------------------------------------------------------------------------- |
+| `equals`   | The value is the given text. Argent compares a number or a boolean as text. |
+| `contains` | The value contains the given text.                                          |
+| `matches`  | The value matches a JavaScript regular expression.                          |
+| `exists`   | `true`: the value is present. `false`: the value is missing or `null`.      |
 
 Without other keys, the comparator checks the whole body text. Two keys select a value in the body:
 
@@ -512,15 +512,20 @@ For example, this check reads the `access_token` field of a JSON response, decod
 { "responseBody": { "path": "access_token", "claim": "consents.analytics", "equals": "false" } }
 ```
 
-The wait checks the bodies of a request only when the request meets every other criterion. It reads a body again until the request ends, then keeps what it read. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. The value must be text, a number or a boolean. A JSON object or list fails the check. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+The wait reads the bodies of a request only when the request meets every other criterion. It reads a body again until the request ends, then keeps what it read. Body reads can continue up to one second after `timeoutMs`. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`.
 
-A failed request has no response body. A binary body fails every comparator except `exists`, which finds the body.
+The value must be text, a number or a boolean. On a JSON object or list, only `exists` can hold. A binary body holds only `exists` without `path` and `claim`. A request that failed before its response has no response body.
+
+`values` holds the value that each check compared, cut to 200 characters. It is in a match, and in the forbidden request of an `absent` wait. A near miss names the missed check in `mismatch`. Its `reason` gives the value.
 
 Argent cannot check a body in these cases:
 
 - The capture kept only the start of the body. On iOS, Android and Mac apps, each capture layer keeps up to 1 MiB of a body. Argent also does not decode a body that decompresses to more than 16 MiB.
 - The JavaScript layer did not keep the body. For example, the app did not read the response, or sent `FormData` or a `Blob`.
 - Chrome did not report the request body. Chrome leaves out a large upload body.
+- The response has not finished. Argent reads the body again at the next poll.
+- The request failed after its response began, or Argent lost the request before it ended.
+- The JavaScript layer got the request body as bytes, and the app has no `TextDecoder` to decode them.
 - Argent cannot read the body. For example, the app no longer runs, or the JavaScript runtime reloaded after the request.
 
 The wait does not match such a request, and the near miss gives the reason. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match.
@@ -545,16 +550,16 @@ The check reads the headers sent on the wire when the capture layer reports them
 
 #### Check that no request is sent
 
-With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action. A native layer can record a request that the app sent just before the start, so wait a second or two after the action before you start capture.
+With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action. A native layer can record a request that the app sent just before the start. Wait a second or two after the action before you start capture.
 
 - The wait returns `success: false` with `cause: "unmet"` at the first matching request. `match` holds that request.
 - The wait returns `success: true` after `timeoutMs` when no request matches.
-- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. For example, the layer was not armed, a JavaScript reload left requests out, or Argent could not read the layer at the end of the window. The note names the layer and the reason.
-- When capture is stopped on every layer and no request is open, the wait answers at once for the window between start and stop. A native layer that Argent never saw armed before the stop cannot confirm that window.
+- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. The note names the layer and the reason. For example, the layer was not armed, or a JavaScript reload left requests out. Argent also must read each running layer at the end of the window.
+- When capture is stopped on every layer and no request is open, the wait answers at once for the window between start and stop. A native layer that was not armed at the stop cannot confirm that window.
 
-The wait reads the JavaScript layer once more after `timeoutMs`. That read can take up to one second, or `pollIntervalMs` when it is longer. Thus `elapsed` can be larger than `timeoutMs`.
+The wait reads the JavaScript layer once more after `timeoutMs`. First, it lets a read that is in progress finish. Each read can take up to one second, or `pollIntervalMs` when that is longer. Thus `elapsed` can be larger than `timeoutMs`.
 
-Every layer that the start armed must record the whole window. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
+Each capture layer that the wait reads must record the whole window. A layer that is not armed when the wait reads it cannot confirm the window, even if it arms later. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
 
 ## Native devtools
 
