@@ -461,16 +461,17 @@ If iOS native devtools blocks a read, follow the recovery action in `message` be
 
 Call `network-capture-start`, trigger the request, then call `await-network-request`. The wait can match a request that has already finished since the latest capture start. It works on the same targets as start, including Chromium. On Chromium, match the final URL, method, and status after redirects.
 
-| Parameter          | Meaning                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `udid`, `bundleId` | Use the device and app IDs from start. The wait reuses the Metro target from that call.                                                |
-| `url`              | URL text or a regular expression. Match a part that contains no secrets. The wait rejects secret placeholders.                         |
-| `urlMatch`         | `contains` (default) and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression with no implicit anchors. |
-| `method`           | HTTP method, matched without regard to case.                                                                                           |
-| `status`           | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.           |
-| `outcome`          | `complete` (default) accepts a finished response, including HTTP errors. `failed` accepts a request error. `any` accepts either.       |
-| `timeoutMs`        | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                           |
-| `pollIntervalMs`   | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                   |
+| Parameter          | Meaning                                                                                                                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `udid`, `bundleId` | Use the device and app IDs from start. The wait reuses the Metro target from that call.                                                                                                                                                 |
+| `url`              | URL text or a regular expression. Match a part that contains no secrets. The wait rejects secret placeholders.                                                                                                                          |
+| `urlMatch`         | `contains` (default) and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression with no implicit anchors.                                                                                                  |
+| `method`           | HTTP method, matched without regard to case.                                                                                                                                                                                            |
+| `status`           | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.                                                                                                            |
+| `outcome`          | `complete` accepts a finished response, including HTTP errors. `failed` accepts a request error. `any` accepts either. `sent` accepts a request in any state, also an open request. The default is `complete`, or `sent` with `absent`. |
+| `absent`           | `true` checks that no matching request is sent. See [Check that no request is sent](#check-that-no-request-is-sent).                                                                                                                    |
+| `timeoutMs`        | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                                                                                                                            |
+| `pollIntervalMs`   | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                                                                                                                    |
 
 The wait uses retained requests that started inside the latest capture window. Its JavaScript search requires that the start included JavaScript. A native layer already recording can also supply requests that started after the latest start. Clearing the native log listing leaves those records available to the wait. The wait can search a stopped window while the records remain available. For stopped JS capture, the wait needs an existing debugger connection. Requests that are still open or whose outcome Argent missed cannot match.
 
@@ -485,6 +486,17 @@ On success, pass `match.id` to `view-network-request-details`. Use the same targ
 - `cancelled` means the client ended the wait. Retry if needed.
 
 `nearMisses` shows up to three observed requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
+
+#### Check that no request is sent
+
+With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action.
+
+- The wait returns `success: false` with `cause: "unmet"` at the first matching request. `match` holds that request.
+- The wait returns `success: true` after `timeoutMs` when no request matches.
+- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. For example, the layer was not armed, a JavaScript reload left requests out, or Argent did not read the layer near the deadline. The note names the layer and the reason.
+- When capture is stopped on every layer, the wait answers at once for the window between start and stop.
+
+Every layer that the start armed must record the whole window. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
 
 ## Native devtools
 

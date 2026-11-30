@@ -50,6 +50,7 @@ import {
 import type { NativeNetworkRecord, NativeRecordState } from "../src/utils/native-network-record";
 import { resolveDevice } from "../src/utils/device-info";
 import { AWAIT_NETWORK_REQUEST_TOOL_ID } from "../src/utils/wait-result";
+import { toolResultVerdict } from "../src/utils/tool-result-verdict";
 
 // The sim-remote tunnel that the JS layer of a remote simulator opens to Metro before it connects.
 const tunnel = vi.hoisted(() => ({
@@ -725,6 +726,154 @@ describe("await-network-request", () => {
     expect(result.note).toBe(
       "js: the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing"
     );
+  });
+});
+
+describe("absent: no matching request may be sent", () => {
+  it("passes after the whole timeout when an armed layer captured no matching request", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/config", status: 200 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(true);
+    expect(result.elapsed).toBeGreaterThanOrEqual(150);
+    expect(result.match).toBeUndefined();
+    expect(result.note).toBe(
+      'No forbidden request was captured since network-capture-start, watched for 150 ms (forbidden: URL containing "/analytics", sent (in any state)). Requests since the start: ios-native 1.'
+    );
+    expect(result.layers).toEqual([
+      { layer: "ios-native", armed: true, readable: true, requests: 1 },
+    ]);
+  });
+
+  it("fails at the first matching request, also one sent while it waits", async () => {
+    await startIos();
+    setTimeout(() => ios.add(11, { url: "/analytics/collect", status: 204 }), 100);
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+
+    expect(result.success).toBe(false);
+    expect(result.cause).toBe("unmet");
+    expect(result.elapsed).toBeLessThan(1000);
+    expect(result.match).toMatchObject({ id: "ios-t7-11", url: `${API}/analytics/collect` });
+    expect(result.note).toBe(
+      `A request that must not be sent was captured since network-capture-start (forbidden: URL containing "/analytics", sent (in any state)): GET ${API}/analytics/collect 204 complete [ios-native ios-t7-11].`
+    );
+  });
+
+  it("counts a request that is still open, failed or lost, unless the outcome narrows it", async () => {
+    await startIos();
+    ios.add(11, { url: "/a/open", state: "pending" });
+    ios.add(12, { url: "/a/failed", state: "failed", errorText: "offline" });
+    ios.add(13, { url: "/a/lost", state: "failed", errorText: STOPPED_BEFORE_FINISH });
+
+    for (const url of ["/a/open", "/a/failed", "/a/lost"]) {
+      expect((await wait({ url, absent: true })).cause).toBe("unmet");
+    }
+    expect((await wait({ url: "/a/open", absent: true, outcome: "complete" })).success).toBe(true);
+    expect((await wait({ url: "/a/failed", absent: true, outcome: "complete" })).success).toBe(
+      true
+    );
+  });
+
+  it("keeps the other criteria: a request of another method or status breaks nothing", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/track", status: 500 });
+
+    expect((await wait({ url: "/v1/track", status: "2xx", absent: true })).success).toBe(true);
+    expect((await wait({ url: "/v1/track", method: "POST", absent: true })).success).toBe(true);
+    expect((await wait({ url: "/v1/track", status: 500, absent: true })).cause).toBe("unmet");
+  });
+
+  it("is unreadable, never a pass, when a marked layer did not record", async () => {
+    await startIos();
+    ios.armed = false;
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(false);
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("so the absence is not proven: ios-native: not connected yet.");
+  });
+
+  it("is unreadable when a layer armed only during the wait, as it missed the requests before", async () => {
+    await startIos();
+    ios.armed = false;
+    setTimeout(() => (ios.armed = true), 60);
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 300 });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.layers?.[0]).toMatchObject({ layer: "ios-native", armed: true });
+  });
+
+  it("is unreadable when the JS layer missed requests, though the native layer saw none", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    // The mark is of a context before a reload: the requests up to the reinstall are missing.
+    await startJs(runtime, { install: "a-context-before-the-reload", lastId: 50 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "js: the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing"
+    );
+  });
+
+  it("passes when the JS layer and the native layer both recorded the whole window", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.push(1, "/v1/config");
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(true);
+    expect(result.note).toContain("Requests since the start: ios-native 0, js 1.");
+  });
+
+  it("finds a request the JS layer recorded, and only it", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.push(1, "/analytics/collect", 204);
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unmet");
+    expect(result.match).toMatchObject({ id: "rn-net-1", layer: "js" });
+  });
+
+  it("answers at once over the window of a stopped capture", async () => {
+    await startIos();
+    ios.stopped = true;
+    ios.add(11, { url: "/v1/config", status: 200 });
+
+    const held = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+    expect(held.success).toBe(true);
+    expect(held.elapsed).toBeLessThan(1000);
+    expect(held.note).toContain("between network-capture-start and network-capture-stop");
+
+    ios.add(12, { url: "/analytics/collect", status: 204 });
+    const broken = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+    expect(broken.cause).toBe("unmet");
+    expect(broken.match?.id).toBe("ios-t7-12");
+  });
+
+  it("is a failed e2e step and run-sequence step on a request it forbids", async () => {
+    await startIos();
+    ios.add(11, { url: "/analytics/collect", status: 204 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(toolResultVerdict(AWAIT_NETWORK_REQUEST_TOOL_ID, result)).toEqual({
+      status: "fail",
+      reason: expect.stringContaining(
+        "await-network-request condition not met: A request that must not be sent was captured"
+      ),
+    });
   });
 });
 

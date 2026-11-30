@@ -514,10 +514,17 @@ const CANCELLED_NETWORK_WAIT_WARNING =
   "recorded, but this wait was cancelled before its deadline, so whether the request is sent is " +
   "UNKNOWN: record the step again to find out";
 
-function unmetNetworkWaitWarningFor(cause: UnmetWaitCause): string {
+/** An `absent` wait that a request broke: the request was sent, so the matcher is not the fault. */
+const FORBIDDEN_REQUEST_SENT_WARNING =
+  "recorded, but a request that this `absent` wait forbids was sent: `await-network-request` " +
+  "returned success:false, and at replay the step FAILS the same way. `toolResult.match` is that " +
+  "request. If the app must not send it, the test found a real failure. Otherwise narrow the " +
+  "criteria or call network-capture-start after the action, then record the wait again";
+
+function unmetNetworkWaitWarningFor(cause: UnmetWaitCause, absent: boolean): string {
   if (cause === "unreadable") return UNREADABLE_NETWORK_WAIT_WARNING;
   if (cause === "cancelled") return CANCELLED_NETWORK_WAIT_WARNING;
-  return UNMET_NETWORK_WAIT_WARNING;
+  return absent ? FORBIDDEN_REQUEST_SENT_WARNING : UNMET_NETWORK_WAIT_WARNING;
 }
 
 // The indeterminate reason is quoted verbatim, and it carries whatever recovery
@@ -1859,7 +1866,7 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         waitWarning = {
           warning:
             command === AWAIT_NETWORK_REQUEST_TOOL_ID
-              ? unmetNetworkWaitWarningFor(cause)
+              ? unmetNetworkWaitWarningFor(cause, args.absent === true)
               : unmetWaitWarningFor(cause, block),
           kind: "wait",
         };
