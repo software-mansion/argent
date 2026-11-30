@@ -177,7 +177,7 @@ describe("queryChromiumTree", () => {
     expect("truncated" in data).toBe(false);
   });
 
-  it("carries a cut container's mark to the leaf its text gives, and only there", () => {
+  it("carries a cut element's mark to its leaf, also with no hoisted text", () => {
     const tree = adaptChromiumTreeForFlows(
       el({
         role: "html",
@@ -189,7 +189,7 @@ describe("queryChromiumTree", () => {
             frame: { x: 0, y: 0.5, width: 1, height: 0.2 },
             children: [el({ value: "Alpha", frame: { x: 0, y: 0.55, width: 1, height: 0.05 } })],
           }),
-          // Marked, but all its text is its own: no subtreeText to cut.
+          // Marked with no hoisted text: the cut dropped all the text of its children.
           el({
             identifier: "own",
             label: "Total",
@@ -206,7 +206,8 @@ describe("queryChromiumTree", () => {
     );
     const leaf = (id: string) => findAll(tree, { identifier: id })[0]!;
     expect(leaf("box")).toMatchObject({ subtreeText: "Alpha", cutInside: true });
-    expect(leaf("own").cutInside).toBeUndefined();
+    expect(leaf("own")).toMatchObject({ cutInside: true });
+    expect(leaf("own").subtreeText).toBeUndefined();
     expect(leaf("whole").cutInside).toBeUndefined();
   });
 });

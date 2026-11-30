@@ -1005,9 +1005,11 @@ async function scrollToVisible(
   let cutRead = false;
   // On a cut tree, the target's text matched only a part of its element.
   let partWarning: string | undefined;
+  // The same for the `within` container, kept once a round used it.
+  let withinWarning: string | undefined;
   const found = (frame: DescribeFrame): ScrollResolve => ({
     frame,
-    ...warnedBy(warning, partWarning),
+    ...warnedBy(warning, withinWarning, partWarning),
   });
   // The target never showed: say so when it looks stale, or that the tree was cut.
   // `end`: the scroll stopped moving, which a cut tree cannot vouch for.
@@ -1018,7 +1020,7 @@ async function scrollToVisible(
           `the element matching ${describeSelector(target)} was under the on-screen keyboard, ` +
           `and scrolling ${direction} did not bring it above the keyboard. Close the keyboard ` +
           `before this step`,
-        ...warnedBy(warning),
+        ...warnedBy(warning, withinWarning),
       };
     }
     const stale = await staleSelectorReason(env, target, reason, {
@@ -1027,7 +1029,7 @@ async function scrollToVisible(
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
-    return { reason: stale ?? (cutRead ? cut : reason), ...warnedBy(warning) };
+    return { reason: stale ?? (cutRead ? cut : reason), ...warnedBy(warning, withinWarning) };
   };
   for (let i = 0; i < MAX_SCROLL_ITERATIONS; i++) {
     if (env.signal?.aborted) return { aborted: true };
@@ -1050,14 +1052,16 @@ async function scrollToVisible(
     // container still cuts is scrolled as an uncut one: the window leaves out boxes
     // inside its scroller that clip without scrolling natively (one moved by its own
     // wheel listener), and a wheel at the anchor carries such a box along.
-    const container = within ? flowSelectorToNode(tree, within) : undefined;
+    const containerPick = within ? flowSelectorPick(tree, within) : undefined;
+    const container = containerPick?.node;
     if (within && !container) {
       const missedWithin = `scroll container ${describeSelector(within)} is not visible`;
       // On a cut tree, a cover the read found still explains the miss.
       if (!cutRead) return { reason: missedWithin };
       const cover = coverReason(env, within, missedWithin, {});
-      return { reason: cover ?? cutMissReason(missedWithin) };
+      return { reason: cover ?? cutMissReason(missedWithin), ...warnedBy(withinWarning) };
     }
+    if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
     // Not a key: one that matches would end the scroll before the target shows.
     // Nor in view while the keyboard covers it: a tap there would press a key.
     const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
@@ -1153,7 +1157,7 @@ async function scrollToVisible(
           `which the on-screen keyboard covers, so the swipe would land on the keyboard. Close ` +
           `the keyboard before this step, or name in within: a scroll container whose centre ` +
           `is above the keyboard`,
-        ...warnedBy(warning),
+        ...warnedBy(warning, withinWarning),
       };
     }
     try {
@@ -1169,7 +1173,7 @@ async function scrollToVisible(
           `nothing scrolls at the centre of ${within ? describeSelector(within) : "the screen"}, ` +
           `so ${describeSelector(target)} cannot be scrolled into view; name its scroll ` +
           "container in within:",
-        ...warnedBy(warning),
+        ...warnedBy(warning, withinWarning),
       };
     }
   }
@@ -2324,13 +2328,12 @@ async function runType(
  *
  * No element before the cut matched: the absence warning, for a `hidden` that
  * passes and a `when:` guard that is not met (`absence`). A `text` check: the
- * container warning, when the result rests on `subtreeText`, which holds only
- * the elements before the cut: an `equals` or `matches` that passes on it and
- * not on the element's own text, or a check that fails on it. A `contains` that
- * passes stays true whatever the cut left out. On Chromium the walk marks each
- * container whose text the cut shortened (`cutInside`), so only those warn;
- * the native walkers have one flag for many cut points, so there each
- * container warns.
+ * container warning, unless it passes on the element's own text. The rest of
+ * the text holds only the elements before the cut, and a `contains` can pass
+ * on two parts the cut was between. On Chromium the walk marks each element
+ * whose text the cut shortened (`cutInside`), so only those warn, with or
+ * without hoisted text; the native walkers have one flag for many cut points,
+ * so there each container (`subtreeText`) warns.
  */
 function cutConditionWarning(
   data: DescribeTreeData,
@@ -2348,11 +2351,11 @@ function cutConditionWarning(
   if (!data.truncated) return undefined;
   if (!matches.some(isVisible)) return absence ? cutAbsenceWarning(step.selector) : undefined;
   if (step.condition !== "text" || step.expectedText === undefined) return undefined;
-  const mode = step.textMatch ?? "contains";
-  if (passed && mode === "contains") return undefined;
   const node = textCheckTarget(matches, macos);
-  if (node?.subtreeText === undefined || macFieldText(node, macos) !== undefined) return undefined;
-  if (data.source === "cdp-dom" && node.cutInside !== true) return undefined;
+  if (node === undefined || macFieldText(node, macos) !== undefined) return undefined;
+  const cut = data.source === "cdp-dom" ? node.cutInside === true : node.subtreeText !== undefined;
+  if (!cut) return undefined;
+  const mode = step.textMatch ?? "contains";
   if (passed && textMatches(nodeText(node), step.expectedText, mode)) return undefined;
   return cutContainerWarning(step.selector);
 }
