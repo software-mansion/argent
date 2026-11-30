@@ -422,7 +422,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
               verdict: record.headersPending
                 ? {
                     verdict: "unknown",
-                    reason: `header ${criteria.header!.name}: the headers sent on the wire have not arrived yet`,
+                    reason: `header ${criteria.header!.name}: the headers sent on the wire are not known yet`,
                   }
                 : checkHeader(criteria.header!, record.requestHeaders),
             });

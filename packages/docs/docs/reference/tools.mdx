@@ -544,7 +544,7 @@ Argent hides the value of a sensitive header, for example `Authorization`, `Cook
 
 The check reads the headers sent on the wire when the capture layer reports them, then the headers that the app set. Without the wire headers, a header that the HTTP stack adds, for example `Cookie`, is missing.
 
-The Chromium and Android native layers report the wire headers after the request. Until they arrive, the check does not judge the request. With `outcome: sent`, the wait can see the request before its wire headers.
+The Chromium and Android native layers report the wire headers after the request. Until they arrive, the check does not judge the request. With `outcome: sent`, the wait can see the request before its wire headers. On Chromium, a redirect can start a new hop of the same request. Thus the check also waits for the response or the next redirect, which tells which hop sent the wire headers.
 
 #### Secrets in the criteria
 

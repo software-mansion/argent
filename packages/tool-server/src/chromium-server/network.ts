@@ -19,7 +19,8 @@ export interface NetworkRequestRecord {
   /**
    * The headers Chrome sent on the wire for the latest hop (Cookie and the
    * others the page does not set) may still come in a requestWillBeSentExtraInfo
-   * event, so `requestHeaders` may lack them.
+   * event, or the one that came may belong to the next hop, so `requestHeaders`
+   * may not be the ones this hop sent.
    */
   wireHeadersPending?: boolean;
   responseHeaders?: Record<string, string>;
@@ -120,8 +121,10 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
    * requestId): `set`, the ones the page set, from each requestWillBeSent, and `wire`,
    * the ones sent on the wire, from each ExtraInfo event, both in arrival order. Either
    * may come first. The hops in `noWire` never reached the network, as an internal
-   * HSTS redirect, so get no ExtraInfo; the others get one each, in order. `none`: the
-   * response said no ExtraInfo comes, as for one from the cache.
+   * HSTS redirect, so get no ExtraInfo; the others get one each, in order. Whether the
+   * latest hop reached the network is known only from its response (`responded`,
+   * `none` when it said no ExtraInfo comes, as for one from the cache) or its end:
+   * until then, an ExtraInfo event may belong to the hop after it.
    */
   const hopsOf = new WeakMap<
     NetworkRequestRecord,
@@ -129,6 +132,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
       set: Array<Record<string, string>>;
       wire: Array<Record<string, string>>;
       noWire: Set<number>;
+      responded?: true;
       none?: true;
     }
   >();
@@ -138,7 +142,8 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
     change:
       | { kind: "set"; headers: Record<string, string> | undefined; previousHasWire?: boolean }
       | { kind: "wire"; headers: Record<string, string> | undefined }
-      | { kind: "none" | "ended" }
+      | { kind: "response"; hasExtraInfo: boolean | undefined }
+      | { kind: "ended" }
   ): void {
     const of = hopsOf.get(rec) ?? { set: [], wire: [], noWire: new Set<number>() };
     hopsOf.set(rec, of);
@@ -147,8 +152,9 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
       if (change.previousHasWire === false) of.noWire.add(of.set.length - 2);
     } else if (change.kind === "wire") {
       of.wire.push(change.headers ?? {});
-    } else if (change.kind === "none") {
-      of.none = true;
+    } else if (change.kind === "response") {
+      of.responded = true;
+      if (change.hasExtraInfo === false) of.none = true;
     }
     // Only the hop whose request event came, which the record's URL names: an
     // ExtraInfo event that came first waits for its hop.
@@ -159,7 +165,8 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
     const wire = of.wire[index];
     rec.requestHeaders = { ...of.set[hop], ...wire };
     // A request that ended gets no more of them, whatever it was owed.
-    const pending = !rec.finished && !rec.failed && !of.none && wire === undefined;
+    const ended = rec.finished || rec.failed;
+    const pending = !ended && !of.none && (wire === undefined || !of.responded);
     if (pending) rec.wireHeadersPending = true;
     else delete rec.wireHeadersPending;
   }
@@ -228,7 +235,10 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         if (resp.headers) rec.responseHeaders = { ...(rec.responseHeaders ?? {}), ...resp.headers };
         rec.fromCache = resp.fromDiskCache;
         rec.resourceType = (params.type as string) ?? rec.resourceType;
-        if (params.hasExtraInfo === false) noteHeaders(rec, { kind: "none" });
+        noteHeaders(rec, {
+          kind: "response",
+          hasExtraInfo: params.hasExtraInfo as boolean | undefined,
+        });
         // Only a fetch(): Chrome reads the body of any other request itself.
         const length = params.type === "Fetch" ? unreadBodyLength(resp.headers) : undefined;
         if (length !== undefined) bodyBytesLeft.set(rec, length);

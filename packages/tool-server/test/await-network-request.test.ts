@@ -1667,7 +1667,14 @@ describe("header checks", () => {
         },
         CHROMIUM
       );
-    const pendingReason = "header cookie: the headers sent on the wire have not arrived yet";
+    const pendingReason = "header cookie: the headers sent on the wire are not known yet";
+
+    const responded = (requestId: string) =>
+      events.emit("event", "Network.responseReceived", {
+        requestId,
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
 
     // The Cookie comes in the ExtraInfo event, after a poll read the request.
     sent("c1");
@@ -1677,6 +1684,7 @@ describe("header checks", () => {
       requestId: "c1",
       headers: { cookie: "session=1" },
     });
+    responded("c1");
     const sentCookie = await pending;
     expect(sentCookie.success).toBe(false);
     expect(sentCookie.nearMisses?.[0]).toMatchObject({
@@ -1703,9 +1711,12 @@ describe("header checks", () => {
     });
     expect((await noCookie("c2")).match?.id).toBe("c2");
 
-    // An ExtraInfo event may come before its request.
+    // An ExtraInfo event may come before its request. Until the response, it may also
+    // belong to a hop after this one.
     events.emit("event", "Network.requestWillBeSentExtraInfo", { requestId: "c3", headers: {} });
     sent("c3");
+    expect((await noCookie("c3")).nearMisses?.[0]?.reason).toBe(pendingReason);
+    responded("c3");
     expect((await noCookie("c3")).match?.id).toBe("c3");
 
     // A request that failed before it went out gets none.
@@ -1734,6 +1745,7 @@ describe("header checks", () => {
       timestamp: 2,
     });
     emit("Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    emit("Network.responseReceived", { response: { status: 200 }, hasExtraInfo: true });
 
     const landing = (header: Record<string, unknown>) =>
       wait({ url: "b.example/landing", outcome: "sent", header }, CHROMIUM);
@@ -1758,11 +1770,16 @@ describe("header checks", () => {
     const secure = (header: Record<string, unknown>) =>
       wait({ url: "https://c.example/secure", outcome: "sent", header }, CHROMIUM);
     expect((await secure({ name: "cookie", exists: false })).nearMisses?.[0]?.reason).toBe(
-      "header cookie: the headers sent on the wire have not arrived yet"
+      "header cookie: the headers sent on the wire are not known yet"
     );
     events.emit("event", "Network.requestWillBeSentExtraInfo", {
       requestId: "r2",
       headers: { Cookie: "c=1" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "r2",
+      response: { status: 200 },
+      hasExtraInfo: true,
     });
     expect((await secure({ name: "cookie", exists: true })).match?.id).toBe("r2");
   });
@@ -1782,19 +1799,23 @@ describe("header checks", () => {
     const redirect = { redirectResponse: { status: 302, headers: {} } };
     const sentTo = (url: string, header: Record<string, unknown>) =>
       wait({ url, outcome: "sent", header }, CHROMIUM);
+    const unknown = "the headers sent on the wire are not known yet";
+    const responded = (requestId: string) =>
+      emit(requestId, "Network.responseReceived", {
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
 
     // The destination's ExtraInfo comes before its request event: until that comes,
-    // the record names the source, which was sent with its own headers only.
+    // the record names the source and never pairs it with the destination's headers.
     hop("e1", "https://a.example/start");
     emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "a.example" } });
     emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
-    expect((await sentTo("a.example/start", { name: "host", equals: "b.example" })).success).toBe(
-      false
-    );
-    expect((await sentTo("a.example/start", { name: "host", equals: "a.example" })).success).toBe(
-      true
-    );
+    const source = await sentTo("a.example/start", { name: "host", equals: "b.example" });
+    expect(source.success).toBe(false);
+    expect(source.nearMisses?.[0]?.reason).toContain(unknown);
     hop("e1", "https://b.example/landing", redirect);
+    responded("e1");
     expect((await sentTo("b.example/landing", { name: "host", equals: "b.example" })).success).toBe(
       true
     );
@@ -1802,7 +1823,12 @@ describe("header checks", () => {
     // A source hop with no ExtraInfo, and the destination's ExtraInfo before its request event.
     hop("e2", "http://c.example/secure");
     emit("e2", "Network.requestWillBeSentExtraInfo", { headers: { Cookie: "c=1" } });
+    // The ExtraInfo may belong to a later hop until a response or a redirect says.
+    const early = await sentTo("http://c.example/secure", { name: "cookie", exists: true });
+    expect(early.success).toBe(false);
+    expect(early.nearMisses?.[0]?.reason).toBe(`header cookie: ${unknown}`);
     hop("e2", "https://c.example/secure", { ...redirect, redirectHasExtraInfo: false });
+    responded("e2");
     const secure = await sentTo("https://c.example/secure", { name: "cookie", exists: true });
     expect(secure.success).toBe(true);
     expect(secure.match?.id).toBe("e2");
@@ -1819,7 +1845,7 @@ describe("header checks", () => {
       wait({ url, outcome: "sent", header: { name: "cookie", exists: false } });
 
     expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
-      "header cookie: the headers sent on the wire have not arrived yet"
+      "header cookie: the headers sent on the wire are not known yet"
     );
 
     ios.records[0]!.request.wireHeaders = { cookie: "session=1" };
