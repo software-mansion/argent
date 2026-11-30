@@ -12,7 +12,7 @@ Argent Cloud has three parts. The `sim-remote` CLI runs on your computer. The Ar
 
 A Mac has four sessions. A session is one isolated part of a Mac, with its own macOS user, disk volume and resources. `sim-remote login` reserves a session for you, and `sim-remote release` gives it back. See [Manage sessions](/docs/cloud/guides/sessions).
 
-A Mac runs up to six booted simulators at the same time, shared by its four sessions. A session stays responsive with up to two booted simulators. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+A Mac runs at most six booted simulators at the same time, shared by its four sessions. Keep at most two booted simulators in each session, including the pre-booted simulator, so that the session stays responsive. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
 
 ## Simulator control
 
