@@ -1346,6 +1346,15 @@ async function captureRunTarget(
   if (name === undefined) {
     return { warning: "e2e-execute call had no e2e test name; kept the raw step" };
   }
+  // A `run:` step takes the recording's own vars, not a call's: recorded as
+  // one, these would run live and be lost at replay.
+  if (args.vars !== undefined) {
+    return {
+      warning:
+        "kept the raw e2e-execute step — a `run:` step gets the vars of the e2e test that runs " +
+        "it, so the call's own `vars` would be lost at replay",
+    };
+  }
   try {
     assertSafeFlowName(name);
     // The live invoke resolved `name` under the CALL's project_root; a recorded
@@ -1757,7 +1766,13 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         prepared = await prepareToolStepInputs(registry, project, params.command, args);
         const nestedFromClient =
           command === RUN_TARGET_COMMAND && prepared.fileInputs !== undefined;
-        toolResult = await invokeSubTool(registry, ctx, params.command, prepared.args, {
+        // A call recorded as `run:` runs with the recording's vars, which the
+        // fragment gets from the e2e test that runs it at replay.
+        const invokeArgs =
+          runTarget?.flow && session.flow.vars
+            ? { ...prepared.args, vars: session.flow.vars }
+            : prepared.args;
+        toolResult = await invokeSubTool(registry, ctx, params.command, invokeArgs, {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // A nested run whose flow came from the client gets a run stack even
           // with no enclosing run, which marks it as nested: its refusals name

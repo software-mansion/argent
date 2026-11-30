@@ -34,7 +34,7 @@ const VAR_SYNTAX: ReferenceSyntax = {
   name: VAR_NAME_RE,
   grammar:
     "write `{{var:NAME}}` or `{{var:NAME ?? FALLBACK}}`, where NAME is a var of the e2e test, " +
-    "e.g. `{{var:USER}}` or `{{var:USER ?? guest}}`",
+    "e.g. `{{var:USER_NAME}}` or `{{var:USER_NAME ?? guest}}`",
 };
 
 /** A reference the run's vars cannot resolve, or a var value that cannot go where it was put. */
@@ -112,17 +112,39 @@ function resolveRef(ref: Reference, vars: FlowVars): { value: unknown; text: str
   throw new VarReferenceError(`${ref.source} has no value: ${missingVarReason(ref.path, vars)}`);
 }
 
-/** `text` with each var reference replaced by its value. */
+/**
+ * `text` with each var reference replaced by its value. A `{{secret:NAME}}`
+ * placeholder must sit whole inside one var's value or whole in the text
+ * around the references: one that the values form with each other or with the
+ * text is refused, since a var can be filled from a script's output (a nested
+ * run's `vars`), and an output never names a secret.
+ */
 export function resolveVarText(text: string, vars: FlowVars): string {
   if (!holdsVarMarker(text)) return text;
   const refs = scanReferences(text, VAR_SYNTAX);
   let resolved = "";
   let copied = 0;
+  const spans: Array<{ from: number; to: number; ref: Reference }> = [];
   for (const ref of refs) {
-    resolved += text.slice(copied, ref.start) + resolveRef(ref, vars).text;
+    resolved += text.slice(copied, ref.start);
+    const value = resolveRef(ref, vars).text;
+    spans.push({ from: resolved.length, to: resolved.length + value.length, ref });
+    resolved += value;
     copied = ref.end;
   }
-  return resolved + text.slice(copied);
+  resolved += text.slice(copied);
+  for (const match of resolved.matchAll(SECRET_PLACEHOLDER_RE)) {
+    const from = match.index;
+    const to = from + match[0].length;
+    const touching = spans.filter((s) => s.from < to && s.to > from);
+    if (touching.length === 0) continue;
+    if (touching.length === 1 && touching[0]!.from <= from && touching[0]!.to >= to) continue;
+    throw new VarReferenceError(
+      `${touching[0]!.ref.source} would form a {{secret:...}} placeholder with the text or ` +
+        "the var next to it. Write the whole placeholder in one var's value or in the e2e test file"
+    );
+  }
+  return resolved;
 }
 
 /**

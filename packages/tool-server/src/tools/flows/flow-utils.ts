@@ -3372,7 +3372,7 @@ function nameMapProblem(value: unknown, example: string): string | undefined {
  * only literal text and `{{secret:NAME}}` placeholders.
  */
 export function flowVarsProblem(value: unknown): string | undefined {
-  const problem = nameMapProblem(value, "`vars: { USER: alice }`");
+  const problem = nameMapProblem(value, "`vars: { USER_NAME: alice }`");
   if (problem) return problem;
   for (const [name, entry] of Object.entries(value as FlowVars)) {
     const valueProblem = varValueProblem(entry);

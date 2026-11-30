@@ -1222,6 +1222,25 @@ function setEnvName(env: NodeJS.ProcessEnv, name: string, value: string): void {
   env[name] = value;
 }
 
+/**
+ * Whether a script gets `name` from the host or the runner steers itself by it:
+ * an allowlisted name, a prefixed one, or a reserved one. A run's vars skip
+ * these (see `exportedVars`), so a test input named `USER` or `PATH` never
+ * replaces what the script needs from the host; a step's own `env:` still can.
+ */
+export function isHostEnvName(name: string): boolean {
+  const caseInsensitive = process.platform === "win32";
+  const key = caseInsensitive ? name.toLowerCase() : name;
+  const matches = (candidate: string) =>
+    (caseInsensitive ? candidate.toLowerCase() : candidate) === key;
+  return (
+    ALLOWED_ENV_NAMES.some(matches) ||
+    ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+    RESERVED_ENV_NAMES.some(matches) ||
+    reservedNpmConfigName(name) !== undefined
+  );
+}
+
 function buildChildEnv(overrides: Record<string, string> | undefined): NodeJS.ProcessEnv {
   // Windows environment names are case-insensitive, so a host may surface any
   // of these under non-canonical casing; POSIX names are exact.
