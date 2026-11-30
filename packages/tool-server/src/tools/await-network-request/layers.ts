@@ -105,7 +105,7 @@ const CAPTURE_ENDED =
 const SWEEP_UNDER_WAY =
   "stop-all-simulator-servers or the tool-server's exit is ending the app's capture";
 const STOPPED_UNARMED =
-  "network-capture-stop stopped the layer before argent saw it armed, so it may have recorded none of the window's requests";
+  "the layer was not armed when network-capture-stop stopped it, so it may have missed requests in the window";
 const CAPTURE_CHANGED =
   "the app's capture changed during the read (a network-capture-start or -stop, or a teardown of the device), so the read left the app's JS runtime as it was";
 
@@ -198,7 +198,7 @@ export async function markedLayers(
         if (armedNow) noteLayerArmed(device.id, bundleId, layer);
         return armedNow;
       }
-      // A stop disarms the layer: it recorded the window only if it armed before the stop.
+      // A stop disarms the layer: it recorded the window only if it was armed at the stop.
       return lastCaptureStart(device.id, bundleId)?.armed.has(layer) === true;
     },
   };
@@ -608,14 +608,11 @@ function jsLayer(
           );
           if ("note" in installed) return unreadable("js", installed.note);
           const install = installed.value;
-          return unreadable(
-            "js",
-            install.installed
-              ? "the app's JS runtime had no interceptor (it reloaded, or its JavaScript had not loaded at the start), so the wait installed it: requests from now on are recorded, earlier ones in that runtime are missing"
-              : `the interceptor did not install: ${install.reason}`,
-            false,
-            install.installed
-          );
+          const note = install.installed
+            ? "the app's JS runtime had no interceptor (it reloaded, or its JavaScript had not loaded at the start), so the wait installed it: requests from now on are recorded, earlier ones in that runtime are missing"
+            : `the interceptor did not install: ${install.reason}`;
+          if (install.installed) capture.missed = note;
+          return unreadable("js", note, false, install.installed);
         }
         let note: string | undefined;
         let gap = false;
@@ -630,6 +627,7 @@ function jsLayer(
             ? "a stop's pause was still in the app's JS runtime, so the wait resumed the capture: requests sent while it was paused are missing"
             : `a stop's pause is still in the app's JS runtime, and the wait could not resume it: ${install.reason}`;
           gap = install.installed;
+          if (install.installed) capture.missed = note;
           if (!install.installed) {
             return {
               layer: "js",
@@ -643,6 +641,10 @@ function jsLayer(
         } else if (mark.install !== null && answer.token !== mark.install) {
           note =
             "the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing";
+          gap = true;
+        } else if (capture.missed !== undefined) {
+          // An earlier read of this window installed or resumed the interceptor.
+          note = capture.missed;
           gap = true;
         } else if (pauseMissed) {
           note =
