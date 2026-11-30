@@ -489,7 +489,7 @@ On success, pass `match.id` to `view-network-request-details`. Use the same targ
 
 #### Check that no request is sent
 
-With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action.
+With `absent: true`, the wait checks that no request matches the criteria for the whole `timeoutMs`. The wait searches the same window as a match: the requests since the latest capture start. To check only the requests after an action, call `network-capture-start` after the action. A native layer can record a request that the app sent just before the start, so wait a second or two after the action before you start capture.
 
 - The wait returns `success: false` with `cause: "unmet"` at the first matching request. `match` holds that request.
 - The wait returns `success: true` after `timeoutMs` when no request matches.
