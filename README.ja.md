@@ -1,5 +1,3 @@
-<br/>
-
 [![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
 
 <p align="center"><a href="README.md">English</a> | <b>日本語</b> | <a href="README.zh-CN.md">简体中文</a></p>
