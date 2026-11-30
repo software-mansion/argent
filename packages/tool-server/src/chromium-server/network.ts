@@ -57,6 +57,8 @@ export interface NetworkManager {
   requests(): NetworkRequestRecord[];
   /** The kept records created after sequence number `seq`, oldest first, each with its number. */
   requestsAfter(seq: number): Array<{ seq: number; record: NetworkRequestRecord }>;
+  /** The sequence number of the newest record evicted, 0 before the first: every record up to it is gone. */
+  evictedThrough(): number;
   get(requestId: string): NetworkRequestRecord | undefined;
   /** Marks where a capture starts: the records created from now on come after it. */
   startCapture(): ChromiumCaptureMark;
@@ -107,6 +109,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
   // The sequence number of each kept record, in creation order.
   const seqOf = new Map<string, number>();
   let lastSeq = 0;
+  let evictedSeq = 0;
   let mark: ChromiumCaptureMark | undefined;
   let conditions: CdpNetworkConditions | null = null;
   /** The bytes of each declared body that the page has not got yet. */
@@ -140,6 +143,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
       if (order.length > MAX_RECORDS) {
         const evicted = order.shift();
         if (evicted) {
+          evictedSeq = seqOf.get(evicted) ?? evictedSeq;
           byId.delete(evicted);
           seqOf.delete(evicted);
         }
@@ -266,6 +270,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         const rec = byId.get(id);
         return at !== undefined && at > seq && rec ? [{ seq: at, record: rec }] : [];
       }),
+    evictedThrough: () => evictedSeq,
     get: (requestId: string) => byId.get(requestId),
     startCapture: () => (mark = { lastSeq }),
     stopCapture: () => {
