@@ -40,6 +40,7 @@ import {
   withCaptureSweep,
 } from "../src/tools/network/network-capture";
 import { createNetworkCaptureStartTool } from "../src/tools/network/network-capture-start";
+import { createNetworkCaptureStopTool } from "../src/tools/network/network-capture-stop";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 import type { CDPClient } from "../src/utils/debugger/cdp-client";
 import {
@@ -178,6 +179,15 @@ class FakeIos {
   }
   isNetworkCaptureStopped(): boolean {
     return this.stopped;
+  }
+  isNetworkCaptureStarted(): boolean {
+    return this.mark !== undefined && !this.stopped;
+  }
+  /** network-capture-stop: the app records nothing more, and is armed no more. */
+  async stopNetworkCapture() {
+    this.stopped = true;
+    this.armed = false;
+    return { confirmed: true };
   }
   networkRecords() {
     return {
@@ -708,6 +718,32 @@ describe("await-network-request", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.NETWORK_CAPTURE_NOT_STARTED);
   });
 
+  it("tells a reload from the interceptor that the start installed itself", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a3";
+    registry.registerTool(createNetworkCaptureStartTool(registry));
+    const runtime = new FakeRuntime();
+    // The app's JavaScript loaded, but no interceptor runs in it yet.
+    reload(runtime);
+    metro.set(jsCapturePayload(PORT, udid), runtime);
+    registry.registerBlueprint(
+      fakeBlueprint("NetworkInspector", (payload) => ({
+        cdp: { evaluate: (expr: string) => metro.get(payload)!.evaluate(expr) },
+      }))
+    );
+    await registry.invokeTool("network-capture-start", { udid, bundleId: APP, layer: "js" });
+    expect(hasInterceptor(runtime)).toBe(true);
+    // The app reloads, and a wait installs the interceptor again.
+    reload(runtime);
+    await wait({ url: "/v1/config", timeoutMs: 300 }, udid);
+    expect(hasInterceptor(runtime)).toBe(true);
+
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    // The requests between the reload and the reinstall are missing.
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("reloaded after the start");
+  });
+
   it("keeps the window of the last start when a later start fails", async () => {
     const udid = "33333333-4444-5555-6666-000000000004";
     registry.registerTool(createNetworkCaptureStartTool(registry));
@@ -916,19 +952,85 @@ describe("absent: no matching request may be sent", () => {
   });
 
   it("answers at once over the window of a stopped capture", async () => {
-    await startIos();
+    const udid = "33333333-4444-5555-6666-0000000000a0";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
     ios.stopped = true;
     ios.add(11, { url: "/v1/config", status: 200 });
 
-    const held = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+    const held = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
     expect(held.success).toBe(true);
     expect(held.elapsed).toBeLessThan(1000);
     expect(held.note).toContain("between network-capture-start and network-capture-stop");
 
     ios.add(12, { url: "/analytics/collect", status: 204 });
-    const broken = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+    const broken = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
     expect(broken.cause).toBe("unmet");
     expect(broken.match?.id).toBe("ios-t7-12");
+  });
+
+  it("reads the JS layer at the end of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    // After the last poll before the deadline.
+    setTimeout(() => runtime.push(1, "/analytics/collect", 204), 900);
+
+    const result = await wait({
+      url: "/analytics",
+      absent: true,
+      timeoutMs: 1000,
+      pollIntervalMs: 400,
+    });
+
+    expect(result.cause).toBe("unmet");
+    expect(result.match?.id).toBe("rn-net-1");
+  });
+
+  it("cannot vouch for a JS layer that does not answer at the end of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    setTimeout(() => {
+      runtime.latencyMs = 5_000;
+    }, 700);
+
+    const result = await wait({
+      url: "/analytics",
+      absent: true,
+      timeoutMs: 1000,
+      pollIntervalMs: 400,
+    });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("js: ");
+  });
+
+  it("cannot vouch for a stopped native layer that argent never saw armed", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a1";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: false }], 10);
+    ios.armed = false;
+    ios.stopped = true;
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("before argent saw it armed");
+  });
+
+  it("vouches for a stopped native layer that armed after the start", async () => {
+    registry.registerTool(createNetworkCaptureStopTool(registry));
+    const udid = "33333333-4444-5555-6666-0000000000a2";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: false }], 10);
+    // The app connects after the start, and the stop finds it armed.
+    ios.armed = true;
+    await registry.invokeTool("network-capture-stop", { udid, bundleId: APP, layer: "native" });
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+
+    expect(ios.stopped).toBe(true);
+    expect(result.success).toBe(true);
+    expect(result.elapsed).toBeLessThan(1000);
   });
 
   it("is a failed e2e step and run-sequence step on a request it forbids", async () => {
@@ -1135,6 +1237,92 @@ describe("body checks", () => {
 
     expect(result.match).toMatchObject({ id: "rn-net-1", layer: "js" });
     expect(result.values).toEqual({ requestBody: "1", responseBody: "false" });
+  });
+
+  it("reads a JS body from the context that recorded it, after a reload reused its id", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    const profile = (name: string) => ({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: { method: "GET", url: `${API}/v1/profile`, headers: {} },
+      response: { status: 200, headers: {}, mimeType: "application/json" },
+      responseBody: JSON.stringify({ name }),
+    });
+    runtime.pushEntry(profile("Alice"));
+    // The app reloads; its new context records a new request, numbered from 1 again.
+    setTimeout(() => {
+      reload(runtime);
+      runtime.afterInstall = () => runtime.pushEntry(profile("Bob"));
+    }, 150);
+
+    const result = await wait({
+      url: "/v1/profile",
+      responseBody: { path: "name", equals: "Bob" },
+      timeoutMs: 1500,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.values).toEqual({ responseBody: "Bob" });
+  });
+
+  it("gives a failed request no response body, so an absence over it holds", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/track", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/v1/track",
+      responseBody: { contains: "consent=granted" },
+      absent: true,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("ends body reads shortly after the deadline", async () => {
+    await startIos();
+    for (let n = 11; n <= 14; n++) ios.add(n, { url: "/v1/feed", status: 200, responseBody: "x" });
+    const records = ios.networkRecords.bind(ios);
+    ios.networkRecords = () => ({ ...records(), responseBody: () => new Promise<never>(() => {}) });
+
+    const result = await wait({ url: "/v1/feed", responseBody: { contains: "y" }, timeoutMs: 300 });
+
+    expect(result.elapsed).toBeLessThan(2_000);
+    expect(result.nearMisses?.[0]?.reason).toContain("the wait ended before the body was read");
+  });
+
+  it("counts only a judgement of a record that still meets the other criteria", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const emit = (method: string, params: Record<string, unknown>) =>
+      (tab as unknown as { emit(m: string, p: Record<string, unknown>): void }).emit(
+        method,
+        params
+      );
+    emit("Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { method: "GET", url: `${API}/analytics/go` },
+      timestamp: 1,
+    });
+    // The request redirects away from the forbidden URL before its body could be read.
+    setTimeout(() => {
+      emit("Network.requestWillBeSent", {
+        requestId: "r1",
+        request: { method: "GET", url: `${API}/landing` },
+        redirectResponse: { status: 302 },
+        timestamp: 1.1,
+      });
+      emit("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+      emit("Network.loadingFinished", { requestId: "r1", timestamp: 1.2 });
+    }, 60);
+
+    const result = await wait(
+      { url: "/analytics", responseBody: { contains: "tracked" }, absent: true, timeoutMs: 400 },
+      CHROMIUM
+    );
+
+    expect(result.success).toBe(true);
   });
 
   it("rejects a check with no comparator or two, a bad path, and a bad regex", async () => {

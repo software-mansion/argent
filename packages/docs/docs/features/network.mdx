@@ -39,7 +39,7 @@ Stopping capture keeps the requests already recorded. Read any Android native bo
 
 Ask the agent to check that an action sends the expected request. For example, check that tapping Sign In sends a POST and receives a successful response. The agent starts capture before the action and can find the response even if it has already finished. If the check misses, Argent can show requests with a different status or URL. You can record the check in an [e2e test](/docs/features/e2e).
 
-The check can also read a value in a request header or in a request or response body, such as a field of a JSON body or a claim of a JWT. For example, check that a token refresh returns a token whose claims show that analytics is off.
+The check can also read a value in a request header or body, or in a response body, such as a JSON field or a JWT claim. For example, check that a token refresh returns a token that has analytics turned off.
 
 The agent can also check that an action sends no request to an address. For example, check that the app sends no analytics request for 10 seconds after the user turns off consent. The check fails at the first matching request. It also fails when Argent cannot confirm that capture recorded the whole time.
 

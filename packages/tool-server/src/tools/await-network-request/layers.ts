@@ -46,6 +46,7 @@ import {
   jsNotReached,
   captureSweepUnderWay,
   lastCaptureStart,
+  noteLayerArmed,
   resolveJsRuntime,
   withCaptureLock,
 } from "../network/network-capture";
@@ -81,7 +82,7 @@ export interface MarkedLayer {
    * read. Never rejects. Only the JS layer waits on the app's JS thread, at
    * most `budgetMs`; a native layer may ask the app's agent for the body.
    */
-  body(record: WaitRecord, kind: BodyKind, budgetMs: number): Promise<BodyText>;
+  body(record: LayerRecord, kind: BodyKind, budgetMs: number): Promise<BodyText>;
 }
 
 function unknownBody(reason: string, final = false): BodyText {
@@ -103,6 +104,8 @@ const CAPTURE_ENDED =
   "its capture ended after the start (stop-all-simulator-servers, a stop of the device's services, or a tool-server restart); call network-capture-start again";
 const SWEEP_UNDER_WAY =
   "stop-all-simulator-servers or the tool-server's exit is ending the app's capture";
+const STOPPED_UNARMED =
+  "network-capture-stop stopped the layer before argent saw it armed, so it may have recorded none of the window's requests";
 const CAPTURE_CHANGED =
   "the app's capture changed during the read (a network-capture-start or -stop, or a teardown of the device), so the read left the app's JS runtime as it was";
 
@@ -196,6 +199,14 @@ export async function markedLayers(
   const startWindow: Window = {
     current: (layer, stopped) => !start || start.layers.has(layer) || (layer !== "js" && !stopped),
     floor: (mark) => Math.max(mark.lastRecord, start?.nativeFloor ?? 0),
+    armed: (layer, stopped, armedNow) => {
+      if (!stopped) {
+        if (armedNow) noteLayerArmed(device.id, bundleId, layer);
+        return armedNow;
+      }
+      // A stop disarms the layer: it recorded the window only if it armed before the stop.
+      return lastCaptureStart(device.id, bundleId)?.armed.has(layer) === true;
+    },
   };
   const native =
     device.platform === "chromium"
@@ -219,6 +230,8 @@ interface Window {
   current(layer: WaitLayer, stopped: boolean): boolean;
   /** The record number after which a native layer's requests count. */
   floor(mark: { lastRecord: number }): number;
+  /** Whether a native layer records, or recorded until its stop, given whether it is armed now. */
+  armed(layer: WaitLayer, stopped: boolean, armedNow: boolean): boolean;
 }
 
 async function iosLayer(
@@ -245,7 +258,7 @@ async function iosLayer(
       const stopped = api.isNetworkCaptureStopped(bundleId);
       const store = api.networkRecords(bundleId);
       const state = store?.state();
-      const armed = stopped || state?.armed === true;
+      const armed = startWindow.armed("ios-native", stopped, state?.armed === true);
       return {
         layer: "ios-native",
         readable: true,
@@ -257,7 +270,11 @@ async function iosLayer(
         ),
         ...(armed
           ? {}
-          : { note: state?.note ?? "the app has not connected yet; capture arms when it does" }),
+          : {
+              note: stopped
+                ? STOPPED_UNARMED
+                : (state?.note ?? "the app has not connected yet; capture arms when it does"),
+            }),
       };
     },
   };
@@ -287,7 +304,11 @@ async function androidLayer(
       const stopped = api.isStopped();
       const state = api.state();
       // An agent that acknowledged Network.enable hooks no client while its capture is unavailable.
-      const armed = stopped || (state.armed && state.capture?.state !== "unavailable");
+      const armed = startWindow.armed(
+        "android-native",
+        stopped,
+        state.armed && state.capture?.state !== "unavailable"
+      );
       return {
         layer: "android-native",
         readable: true,
@@ -300,11 +321,12 @@ async function androidLayer(
         ...(armed
           ? {}
           : {
-              note:
-                state.note ??
-                state.capture?.detail ??
-                api.unavailableReason() ??
-                "the app's agent has not armed yet",
+              note: stopped
+                ? STOPPED_UNARMED
+                : (state.note ??
+                  state.capture?.detail ??
+                  api.unavailableReason() ??
+                  "the app's agent has not armed yet"),
             }),
       };
     },
@@ -333,7 +355,7 @@ async function macosLayer(
       const stopped = app.isNetworkCaptureStopped();
       const store = app.networkRecords();
       const state = store.state();
-      const armed = stopped || state.armed;
+      const armed = startWindow.armed("macos-native", stopped, state.armed);
       return {
         layer: "macos-native",
         readable: true,
@@ -343,7 +365,13 @@ async function macosLayer(
           store.records(mark.metroPort, { includeHidden: true }),
           startWindow.floor(mark)
         ),
-        ...(armed ? {} : { note: state.note ?? "the app has not connected to argent yet" }),
+        ...(armed
+          ? {}
+          : {
+              note: stopped
+                ? STOPPED_UNARMED
+                : (state.note ?? "the app has not connected to argent yet"),
+            }),
       };
     },
   };
@@ -425,7 +453,10 @@ interface WaitReadAnswer {
   }>;
 }
 
-function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRecord {
+function fromJs(
+  entry: NonNullable<WaitReadAnswer["entries"]>[number],
+  install: string | null | undefined
+): LayerRecord {
   const state =
     entry.state === "finished"
       ? "complete"
@@ -445,6 +476,7 @@ function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRec
     ...(entry.errorText ? { errorText: entry.errorText } : {}),
     ...(typeof entry.timestamp === "number" ? { startedAt: entry.timestamp * 1000 } : {}),
     ...("headers" in entry ? { requestHeaders: [entry.headers ?? {}] } : {}),
+    ...(install ? { install } : {}),
   };
 }
 
@@ -467,7 +499,7 @@ function jsLayer(
   if (!startWindow.current("js", found.capture.intent === "stopped")) return undefined;
   return {
     layer: "js",
-    async body(record, kind, budgetMs) {
+    async body(record: LayerRecord, kind, budgetMs) {
       const found = findJsCaptureOfDevice(device.id, bundleId);
       if (!found?.capture.mark) return unknownBody(CAPTURE_ENDED);
       const physical = found.capture.physicalDeviceId ?? device.id;
@@ -479,13 +511,21 @@ function jsLayer(
       }
       try {
         const dbg = await registry.resolveService<JsRuntimeDebuggerApi>(urn);
+        // Only the context that recorded the request holds its body under that id.
+        const read = makeNetworkDetailReadScript(record.id);
+        const script =
+          record.install === undefined
+            ? read
+            : `(globalThis.__argent_network_install === ${JSON.stringify(record.install)} ? ${read} : JSON.stringify({ reloaded: true }))`;
         const answer = JSON.parse(
-          String(
-            await dbg.cdp.evaluate(makeNetworkDetailReadScript(record.id), {
-              timeout: Math.max(1, budgetMs),
-            })
-          )
-        ) as JsBodyEntry | { error: string };
+          String(await dbg.cdp.evaluate(script, { timeout: Math.max(1, budgetMs) }))
+        ) as JsBodyEntry | { error: string } | { reloaded: true };
+        if ("reloaded" in answer) {
+          return unknownBody(
+            "the app's JS runtime reloaded since the request, which cleared its body",
+            true
+          );
+        }
         // The interceptor keeps a bounded log, so an old entry can be gone.
         if ("error" in answer) return unknownBody(`the app's JS runtime: ${answer.error}`, true);
         return jsBodyText(answer, kind);
@@ -607,7 +647,7 @@ function jsLayer(
               readable: true,
               armed: false,
               stopped,
-              records: (answer.entries ?? []).map(fromJs),
+              records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
               note,
             };
           }
@@ -624,7 +664,7 @@ function jsLayer(
           readable: true,
           armed: true,
           stopped,
-          records: (answer.entries ?? []).map(fromJs),
+          records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
           ...(note ? { note } : {}),
           ...(gap ? { gap: true as const } : {}),
         };

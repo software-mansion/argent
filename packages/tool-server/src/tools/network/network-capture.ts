@@ -192,6 +192,11 @@ export function nativeUnavailableReason(udid: string, bundleId: string): string 
 export interface CaptureStart {
   layers: ReadonlySet<CaptureLayer>;
   nativeFloor: number;
+  /**
+   * The layers seen armed since the start: by the start, a wait's read, or a stop. A stopped
+   * layer is armed no more, so only this tells whether it recorded anything in the window.
+   */
+  armed: Set<CaptureLayer>;
 }
 
 const lastStarts = new Map<string, CaptureStart>();
@@ -202,10 +207,21 @@ export function noteCaptureStart(
   layers: readonly StartedLayer[],
   nativeFloor: number
 ): void {
+  const named = new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer));
+  // A layer the start left as it was keeps what earlier reads saw of it.
+  const kept = [...(lastStarts.get(appKey(udid, bundleId))?.armed ?? [])].filter(
+    (layer) => !named.has(layer)
+  );
   lastStarts.set(appKey(udid, bundleId), {
-    layers: new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer)),
+    layers: named,
     nativeFloor,
+    armed: new Set([...kept, ...layers.filter((entry) => entry.armed).map((entry) => entry.layer)]),
   });
+}
+
+/** Notes that a layer of the app's last start was seen armed. */
+export function noteLayerArmed(udid: string, bundleId: string, layer: CaptureLayer): void {
+  lastStarts.get(appKey(udid, bundleId))?.armed.add(layer);
 }
 
 /** What the last start of the app marked, or undefined before its first start. */

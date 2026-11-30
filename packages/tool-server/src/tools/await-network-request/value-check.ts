@@ -242,6 +242,23 @@ export type ValueVerdict =
   | { verdict: "unknown"; reason: string };
 
 /** The text of a looked-up value, for the result. */
+type SourceReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
+
+/**
+ * JSON text as values, where an integer too large for a number keeps its digits as a
+ * string, so that a comparison sees the number the server sent.
+ */
+function parseJson(text: string): unknown {
+  const keepDigits: SourceReviver = (_key, value, context) =>
+    typeof value === "number" &&
+    context?.source !== undefined &&
+    /^-?\d+$/.test(context.source) &&
+    String(value) !== context.source
+      ? context.source
+      : value;
+  return (JSON.parse as (text: string, reviver: SourceReviver) => unknown)(text, keepDigits);
+}
+
 function textOf(hit: Lookup): string {
   if (!hit.found) return "";
   return typeof hit.value === "string" ? hit.value : JSON.stringify(hit.value);
@@ -261,7 +278,7 @@ export function checkValue(check: ValueCheck, source: BodyText, label: string): 
   } else if (source.kind === "binary") {
     hit =
       check.path === undefined && check.claim === undefined
-        ? { found: true, value: {} }
+        ? { found: true, value: `[binary${source.mimeType ? ` ${source.mimeType}` : ""}]` }
         : {
             found: false,
             why: `${label} is binary${source.mimeType ? ` (${source.mimeType})` : ""}`,
@@ -275,7 +292,7 @@ export function checkValue(check: ValueCheck, source: BodyText, label: string): 
   } else if (check.path !== undefined) {
     let json: unknown;
     try {
-      json = JSON.parse(source.text);
+      json = parseJson(source.text);
       hit = lookupPath(json, check.path, label);
       at = `${label}.${check.path}`;
     } catch {

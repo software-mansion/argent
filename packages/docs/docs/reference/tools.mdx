@@ -363,7 +363,7 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `view-network-request-details` | Get full details of one request by its `requestId` from `view-network-logs`, or by an `ios-`, `android-` or `macos-` ID from `native-network-logs` |
 | `network-capture-start`        | Start network capture or mark the start of a Chromium capture window                                                                               |
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                  |
-| `await-network-request`        | Wait for a matching request to finish in the current capture window                                                                                |
+| `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                              |
 
 When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise.
 
@@ -476,7 +476,7 @@ Call `network-capture-start`, trigger the request, then call `await-network-requ
 | `timeoutMs`        | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                                                                                                                            |
 | `pollIntervalMs`   | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                                                                                                                    |
 
-The wait uses retained requests that started inside the latest capture window. Its JavaScript search requires that the start included JavaScript. A native layer already recording can also supply requests that started after the latest start. Clearing the native log listing leaves those records available to the wait. The wait can search a stopped window while the records remain available. For stopped JS capture, the wait needs an existing debugger connection. Requests that are still open or whose outcome Argent missed cannot match.
+The wait uses retained requests that started inside the latest capture window. Its JavaScript search requires that the start included JavaScript. A native layer already recording can also supply requests that started after the latest start. Clearing the native log listing leaves those records available to the wait. The wait can search a stopped window while the records remain available. For stopped JS capture, the wait needs an existing debugger connection. Requests that are still open or whose outcome Argent missed match only `outcome: "sent"`.
 
 On Chromium, Chrome reports the end of a `fetch()` response with `Cache-Control: no-store` only after the page reads its body. Argent marks such a request complete when the tab receives every byte that `Content-Length` declares. Thus the wait can match before the page reads the body, or when the page never reads it. `view-network-request-details` returns that body. A compressed response, a response with `Transfer-Encoding` or a response without `Content-Length` stays open until the page reads the body.
 
@@ -484,11 +484,11 @@ With an active JavaScript window, the wait can reconnect to Metro and resume cap
 
 On success, pass `match.id` to `view-network-request-details`. Use the same target and port as the log for `match.layer`. Check `note` for gaps in capture. If `success` is false, check `cause`:
 
-- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched.
+- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched. With `absent`, `unmet` means that a forbidden request was sent.
 - `unreadable` means Argent could not verify capture near the deadline. Use the layer notes to restore capture, then repeat the action and wait.
 - `cancelled` means the client ended the wait. Retry if needed.
 
-`nearMisses` shows up to three observed requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
+`nearMisses` shows up to three observed requests and which criteria they missed. An `absent` wait returns no near misses. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
 
 #### Check a body
 
@@ -512,15 +512,18 @@ For example, this check reads the `access_token` field of a JSON response, decod
 { "responseBody": { "path": "access_token", "claim": "consents.analytics", "equals": "false" } }
 ```
 
-The wait checks the bodies of a request only when the request meets every other criterion. The wait reads each body once. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+The wait checks the bodies of a request only when the request meets every other criterion. It reads a body again until the request ends, then keeps what it read. Argent compares the whole body, without the 1,000-character cut of `view-network-request-details`. The value must be text, a number or a boolean. A JSON object or list fails the check. On success, `values` holds the value that each check compared, cut to 200 characters. A near miss names the body check it missed in `mismatch` and gives the value in `reason`.
+
+A failed request has no response body. A binary body fails every comparator except `exists`, which finds the body.
 
 Argent cannot check a body in these cases:
 
-- The capture kept only the start of the body. Each capture layer keeps up to 1 MiB of a body.
-- The body is binary. Only `exists` can pass for a binary body.
-- Argent cannot read the body, for example because the app no longer runs.
+- The capture kept only the start of the body. On iOS, Android and Mac apps, each capture layer keeps up to 1 MiB of a body. Argent also does not decode a body that decompresses to more than 16 MiB.
+- The JavaScript layer did not keep the body. For example, the app did not read the response, or sent `FormData` or a `Blob`.
+- Chrome did not report the request body. Chrome leaves out a large upload body.
+- Argent cannot read the body. For example, the app no longer runs, or the JavaScript runtime reloaded after the request.
 
-The wait does not match such a request. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match. On Chromium, Argent reads the request body that Chrome reports with the request. Chrome does not report a large upload body.
+The wait does not match such a request, and the near miss gives the reason. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match.
 
 #### Check a header
 
@@ -538,7 +541,7 @@ The check reads the headers sent on the wire when the capture layer reports them
 
 #### Secrets in the criteria
 
-`url` and the `equals`, `contains` and `matches` values of a body check or a header check accept `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
+`url` and the `equals`, `contains` and `matches` values of a body check or a header check can contain `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
 
 #### Check that no request is sent
 
@@ -546,8 +549,10 @@ With `absent: true`, the wait checks that no request matches the criteria for th
 
 - The wait returns `success: false` with `cause: "unmet"` at the first matching request. `match` holds that request.
 - The wait returns `success: true` after `timeoutMs` when no request matches.
-- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. For example, the layer was not armed, a JavaScript reload left requests out, or Argent did not read the layer near the deadline. The note names the layer and the reason.
-- When capture is stopped on every layer, the wait answers at once for the window between start and stop.
+- The wait returns `success: false` with `cause: "unreadable"` when a layer cannot confirm the whole window. For example, the layer was not armed, a JavaScript reload left requests out, or Argent could not read the layer at the end of the window. The note names the layer and the reason.
+- When capture is stopped on every layer and no request is open, the wait answers at once for the window between start and stop. A native layer that Argent never saw armed before the stop cannot confirm that window.
+
+The wait reads the JavaScript layer once more after `timeoutMs`. That read can take up to one second, or `pollIntervalMs` when it is longer. Thus `elapsed` can be larger than `timeoutMs`.
 
 Every layer that the start armed must record the whole window. To check only native traffic, start capture with `layer: "native"`. By default, `absent` counts a request in any state: open, complete, failed, or a request whose end Argent did not see. Set `outcome` to count only some of them.
 

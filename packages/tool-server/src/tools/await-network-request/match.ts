@@ -38,12 +38,15 @@ export interface LayerRecord extends WaitRecord {
    * first, then the ones the app set. They stay out of the result.
    */
   requestHeaders?: Array<Record<string, string>>;
+  /** The JS interceptor that recorded the request: a reload counts its ids from 1 again. */
+  install?: string;
 }
 
 /** The record as the result shows it, without what only the matcher reads. */
 export function withoutStart({
   startedAt: _,
   requestHeaders: __,
+  install: ___,
   ...record
 }: LayerRecord): WaitRecord {
   return record;
