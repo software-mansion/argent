@@ -36,6 +36,7 @@ import { runFlowScriptStep, type ScriptRan } from "./flow-script-step";
 import { InvalidToolInputError } from "../../utils/capability";
 import { mergeScriptEnv, utf8SafeCut } from "./script/flow-script-executor";
 import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
+import { resolveDevice } from "../../utils/device-info";
 
 const OUTPUT_RENDER_LIMIT_BYTES = 64 * 1024;
 
@@ -161,6 +162,13 @@ const zodSchema = z.object({
     .describe(
       "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown entries."
     ),
+  udid: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device."
+    ),
 });
 
 export const flowAddScriptTool: ToolDefinition<
@@ -247,12 +255,16 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
     //
     // The test's env: as it stands, under the step's own: what a replay
     // without run values gives the step.
+    //
+    // `udid` stays out of the recorded step: a replay hands the script the
+    // device of that run instead.
     const env: FlowEnv = mergeScriptEnv(await recordedFileEnv(session), step.env);
     const ranAgainst = recordingOutput(session, block);
     const { outcome, result, ran } = await runFlowScriptStep({
       flowDir,
       step,
       projectRoot: params.project_root,
+      ...(params.udid !== undefined ? { device: resolveDevice(params.udid) } : {}),
       env,
       output: ranAgainst,
       ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),

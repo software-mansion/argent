@@ -376,7 +376,8 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     if (token) {
       process.stderr.write(
         `Note: tool-server will be reachable on ${flags.host}:${port} over plain HTTP ` +
-          `(bearer-token auth, no TLS). Keep it to a trusted network or VPN.\n`
+          `(bearer-token auth, no TLS). Clients on other machines need the token for ` +
+          `every route, including /preview. Keep it to a trusted network or VPN.\n`
       );
     } else {
       process.stderr.write(
