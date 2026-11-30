@@ -781,6 +781,41 @@ describe("formatDescribeTree", () => {
     expect(raw).toHaveLength(9);
   });
 
+  it("prunes the label and the inner switch of an iOS switch row, as it does for a button row", () => {
+    // Settings > Accessibility > Display & Text Size on iOS 26.5: the row is a
+    // switch, with its label and the switch itself inside it.
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXSwitch",
+          label: "On/Off Labels",
+          value: "0",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.05, y: 0.335, width: 0.9, height: 0.059 },
+        }),
+        leaf({
+          role: "AXSwitch",
+          label: "On/Off Labels",
+          value: "0",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.744, y: 0.349, width: 0.157, height: 0.032 },
+        }),
+        leaf({
+          role: "AXStaticText",
+          label: "On/Off Labels",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.09, y: 0.353, width: 0.262, height: 0.023 },
+        }),
+      ],
+    };
+
+    expect(elementLines(formatDescribeTree(root, { source: "ax-service" }))).toEqual([
+      '  AXSwitch "On/Off Labels" value="0" id="ON_OFF_LABELS" (0.05,0.335,0.9,0.059)',
+    ]);
+  });
+
   it("drops redundant child Image matching its clickable parent label in nested mode unless raw: true", () => {
     const root: DescribeNode = {
       role: "Screen",

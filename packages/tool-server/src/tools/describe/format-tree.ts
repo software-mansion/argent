@@ -154,6 +154,11 @@ function normalizeLabel(s: string | undefined): string {
 
 const DECORATIVE_CHEVRON_RE = /^(chevron(\.(right|left|forward|backward))?|disclosure)$/i;
 
+// A switch carries the button trait too, so it gets the rules of a button.
+function isButtonRole(role: string): boolean {
+  return role === "AXButton" || role === "AXSwitch";
+}
+
 /**
  * Drops redundant flat iOS elements whose content and tap target are already
  * represented by an enclosing control:
@@ -164,6 +169,7 @@ const DECORATIVE_CHEVRON_RE = /^(chevron(\.(right|left|forward|backward))?|discl
  * - Non-interactive `AXStaticText`/`AXImage` nodes whose text is already
  *   contained in an enclosing `AXButton`/`AXGroup`/`AXLink` label (unless they
  *   carry a distinct identifier, value, hint, or state flag).
+ * An `AXSwitch` counts as an `AXButton` in each rule.
  */
 function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
   const drop = new Set<number>();
@@ -199,7 +205,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
       // Outer AXGroup cell shadowing an identical interactive button/link.
       if (
         a.role === "AXGroup" &&
-        (b.role === "AXButton" || b.role === "AXLink") &&
+        (isButtonRole(b.role) || b.role === "AXLink") &&
         !a.value &&
         !a.hint &&
         !a.disabled &&
@@ -216,7 +222,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
 
       // Decorative disabled disclosure chevron inside a button row.
       if (
-        a.role === "AXButton" &&
+        isButtonRole(a.role) &&
         b.disabled &&
         !b.value &&
         !b.identifier &&
@@ -233,7 +239,7 @@ function pruneFlatDuplicates(nodes: DescribeNode[]): DescribeNode[] {
 
   for (let i = 0; i < stage1.length; i++) {
     const a = stage1[i]!;
-    if ((a.role !== "AXButton" && a.role !== "AXGroup" && a.role !== "AXLink") || !a.label) {
+    if ((!isButtonRole(a.role) && a.role !== "AXGroup" && a.role !== "AXLink") || !a.label) {
       continue;
     }
     const aNorm = normalizeLabel(a.label);
