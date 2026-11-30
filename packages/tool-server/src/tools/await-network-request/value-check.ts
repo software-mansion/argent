@@ -33,7 +33,10 @@ export const valueCheckSchema = z
       .describe("Exact, case-sensitive text match."),
     contains: z.string().optional().describe("Case-sensitive substring."),
     matches: z.string().optional().describe("JavaScript regular expression."),
-    exists: z.boolean().optional().describe("true: the value is present; false: it is absent."),
+    exists: z
+      .boolean()
+      .optional()
+      .describe("true: the value is present; false: it is missing or null."),
   })
   .strict()
   .superRefine((check, ctx) => {

@@ -352,9 +352,17 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         const kept = bodies.get(key);
         if (kept) return kept;
         if (kind === "response" && record.state === "failed") {
-          // A request error ends the response before any whole body.
-          bodies.set(key, { kind: "none" });
-          return { kind: "none" };
+          // A request error before any response leaves no body; one after it leaves part of one.
+          const failed: BodyText =
+            record.status === undefined
+              ? { kind: "none" }
+              : {
+                  kind: "unknown",
+                  reason: "the request failed after its response began, so its body is not whole",
+                  final: true,
+                };
+          bodies.set(key, failed);
+          return failed;
         }
         if (kind === "response" && record.state === "lost") {
           const lost: BodyText = {

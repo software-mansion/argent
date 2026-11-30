@@ -1313,6 +1313,24 @@ describe("body checks", () => {
     expect(result.success).toBe(true);
   });
 
+  it("does not take the body of a request that failed after its response began for none", async () => {
+    await startIos();
+    ios.add(11, { url: "/stream", status: 200, state: "failed", errorText: "connection reset" });
+    ios.add(12, { url: "/stream", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/stream",
+      responseBody: { contains: "secret" },
+      absent: true,
+    });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-t7-11: response body: the request failed after its response began"
+    );
+    expect(result.note).not.toContain("ios-t7-12");
+  });
+
   it("ends body reads shortly after the deadline", async () => {
     await startIos();
     for (let n = 11; n <= 14; n++) ios.add(n, { url: "/v1/feed", status: 200, responseBody: "x" });
