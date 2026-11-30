@@ -8,13 +8,7 @@ import type { DescribeFrame, UiOrientation } from "../describe/contract";
 import { isIosSimulator } from "../../utils/device-info";
 import { readUiOrientation } from "../../utils/ios-ui-orientation";
 import { nativePointToUi } from "../../utils/ui-orientation";
-import {
-  settleTree,
-  invokeOnDevice,
-  waitForFrame,
-  selectorMissReason,
-  type ActionEnv,
-} from "./flow-actions";
+import { settleTree, invokeOnDevice, waitForFrame, type ActionEnv } from "./flow-actions";
 import {
   authoringPlatform,
   describeSelector,
@@ -273,13 +267,11 @@ export async function runSnapshot(
   let cropWarning: string | undefined;
   if (opts.cropOn !== undefined) {
     const frame = await waitForFrame(env, opts.cropOn);
-    if (frame === "aborted") {
-      return { status: "skip", reason: "run aborted while resolving cropOn" };
-    }
-    if (frame === undefined) {
-      const miss = await selectorMissReason(env, opts.cropOn);
-      if (miss.aborted) return { status: "skip", reason: "run aborted while resolving cropOn" };
-      return { status: "fail", reason: miss.reason };
+    if ("fail" in frame) {
+      if (frame.fail.aborted) {
+        return { status: "skip", reason: "run aborted while resolving cropOn" };
+      }
+      return { status: "fail", reason: frame.fail.reason };
     }
     cropFrame = frame.frame;
     cropWarning = frame.warning;

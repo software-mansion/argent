@@ -54,16 +54,13 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../../src/tools/flows/flow-actions", async (importOriginal) => ({
-  // The real selectorMissReason: cropOn failures must surface the directives'
-  // standard not-found reason, so the tests assert against the real text.
-  selectorMissReason: (await importOriginal<typeof import("../../src/tools/flows/flow-actions")>())
-    .selectorMissReason,
+vi.mock("../../src/tools/flows/flow-actions", () => ({
   settleTree: vi.fn(async () => ({})),
   invokeOnDevice: vi.fn(async () => ({ image: { hostPath: h.shotPath } })),
   waitForFrame: vi.fn(async () => {
     if (h.cropFrameError) throw h.cropFrameError;
-    if (h.cropFrame === undefined || h.cropFrame === "aborted") return h.cropFrame;
+    if (h.cropFrame === undefined) return { fail: { ok: false, reason: CROP_MISS } };
+    if (h.cropFrame === "aborted") return { fail: { ok: false, aborted: true } };
     return { frame: h.cropFrame, ...(h.cropWarning ? { warning: h.cropWarning } : {}) };
   }),
 }));
@@ -93,6 +90,9 @@ vi.mock("../../src/tools/flows/flow-pixels", () => ({
   settlesOnPixels: vi.fn(async () => false),
   settleOnPixels: vi.fn(async () => "still"),
 }));
+
+/** The reason the waitForFrame mock gives for a cropOn miss. */
+const CROP_MISS = 'no visible element matched selector text="Header"';
 
 const env = {
   device: { platform: "ios", id: "SIM" },
@@ -694,15 +694,14 @@ describe("runSnapshot cropOn", () => {
     expect(r.artifacts?.baseline).toMatchObject({ filename: `${cropKey}.png` });
   });
 
-  it("fails with the standard not-found reason without capturing when cropOn never resolves", async () => {
+  it("fails with the reason of the miss without capturing when cropOn never resolves", async () => {
     h.cropFrame = undefined;
     vi.mocked(invokeOnDevice).mockClear();
 
     const r = await runSnapshot(env, opts({ cropOn }));
 
     expect(r.status).toBe("fail");
-    expect(r.reason).toContain('no visible element matched selector text="Header"');
-    expect(r.reason).toContain("scroll-to");
+    expect(r.reason).toBe(CROP_MISS);
     expect(vi.mocked(invokeOnDevice)).not.toHaveBeenCalled();
   });
 

@@ -222,6 +222,31 @@ describe.concurrent("a step on a cut Android tree", () => {
     expect(cut.steps[0].warning).toBeUndefined();
   });
 
+  it(
+    "warns a next: scope that matched a part of a label",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      const screen = [
+        appWindow([textView("Wi-Fi Assist", 200), button("Toggle A", 300), button("Dismiss", 700)]),
+      ];
+      const { cut, cutSim } = await both(
+        sims(screen),
+        serial(9),
+        [
+          tap({ role: "Button", next: { text: "Wi-Fi" } } as FlowSelector),
+          tap({ role: "Button", next: { text: "Wi-Fi Assist" } } as FlowSelector),
+        ],
+        expect
+      );
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${CUT}, and the next scope text="Wi-Fi" matched only a part of the text ` +
+          '"Wi-Fi Assist". An exact match can be past the cut. Use the full text or the id.',
+        "pass:",
+      ]);
+      expect(cutSim.tools).toEqual(["gesture-tap", "gesture-tap"]);
+    }
+  );
+
   it("fails a tap miss with the miss text", { timeout: 20_000 }, async ({ expect }) => {
     const { cut, whole } = await both(
       sims(LOGIN_SCREEN),
@@ -593,6 +618,90 @@ describe.concurrent("a step on a cut Chromium tree", () => {
         reason: 'scroll container text="Orders" is not visible',
         warning: part('text="Orders"', "Archived Orders"),
       });
+    }
+  );
+
+  it(
+    "warns a within: scope that matched a part of a label, not an exact one",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      const region = (label: string, y: number, button: string) =>
+        el({
+          role: "region",
+          label,
+          frame: { x: 0, y, width: 1, height: 0.2 },
+          children: [el({ role: "button", clickable: true, label: button, frame: row(y + 0.05) })],
+        });
+      const page = el({
+        role: "html",
+        children: [
+          region("Settings for Bob", 0.1, "Save"),
+          region("Profile", 0.4, "Edit"),
+          region("Settings", 0.7, "Reset"),
+        ],
+      });
+      const make = (cut: boolean) => chromium(page, cut ? { truncated: true } : {});
+      const { cut } = await both(
+        make,
+        port(12),
+        [
+          tap({ text: "Save", within: { text: "Settings" } }),
+          tap({ text: "Save", within: { text: "Settings for Bob" } }),
+          tap({ text: "Edit", within: { text: "Profile" } }),
+          // An exact "Settings" that does not hold "Save" leaves the part match.
+          tap({ text: "Save", within: { text: "Settings" } }),
+        ],
+        expect
+      );
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${CUT}, and the within scope text="Settings" matched only a part of the text ` +
+          '"Settings for Bob". An exact match can be past the cut. Use the full text or the id.',
+        "pass:",
+        "pass:",
+        `pass:${CUT}, and the within scope text="Settings" matched only a part of the text ` +
+          '"Settings for Bob". An exact match can be past the cut. Use the full text or the id.',
+      ]);
+    }
+  );
+
+  it(
+    "names the scope that needs a part match when a selector has two",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      // An exact "Settings" holds the button, so `within` needs no part match;
+      // only "Wi-Fi Assist" precedes it, so `next` does.
+      const page = el({
+        role: "html",
+        children: [
+          el({
+            role: "region",
+            label: "Settings",
+            frame: { x: 0, y: 0.1, width: 1, height: 0.6 },
+            children: [
+              el({
+                role: "region",
+                label: "Settings panel",
+                frame: { x: 0, y: 0.2, width: 1, height: 0.4 },
+                children: [
+                  el({ value: "Wi-Fi Assist", frame: row(0.25) }),
+                  el({ role: "button", clickable: true, label: "Save", frame: row(0.35) }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      const make = (cut: boolean) => chromium(page, cut ? { truncated: true } : {});
+      const { cut } = await both(
+        make,
+        port(13),
+        [tap({ text: "Save", within: { text: "Settings" }, next: { text: "Wi-Fi" } })],
+        expect
+      );
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${CUT}, and the next scope text="Wi-Fi" matched only a part of the text ` +
+          '"Wi-Fi Assist". An exact match can be past the cut. Use the full text or the id.',
+      ]);
     }
   );
 
