@@ -145,7 +145,7 @@ export function headerCheckOf(
  * The value of header `name` in `headers`, the first map that has it winning.
  * whatwg-fetch gives a `[name, value]` pair as `"0": "name,value"`.
  */
-export function headerIn(
+function headerIn(
   headers: ReadonlyArray<Record<string, string>>,
   name: string
 ): string | undefined {

@@ -219,7 +219,7 @@ export function createAwaitNetworkRequestTool(
     id: "await-network-request",
     description: `Check for a matching HTTP request in the latest \`network-capture-start\` window (unsupported on physical iPhones and Vega; Chromium matches post-redirect URL/method).
 Use when asserting or synchronizing on an API call after triggering a UI action, or, with \`absent: true\`, when asserting that no such call is sent.
-Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`; \`values\` holds what the body checks compared). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
+Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`; \`values\` holds what the body and header checks compared). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",
