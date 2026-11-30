@@ -158,8 +158,22 @@ describe("ARGENT_UDID in argent run", () => {
       "process.exit:2"
     );
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
-    expect(stderr()).toContain("Error: missing required flag --udid");
+    expect(stderr()).toContain(
+      "Error: missing required flag --udid (--udid can come from ARGENT_UDID)"
+    );
   });
+
+  it.each(["--device-id", "--deviceId", "--UDID"])(
+    "refuses the mistyped device flag %s",
+    async (flag) => {
+      toolsClientMock.fetchTool.mockResolvedValue(debuggerStatus);
+      await expect(invoke(["debugger-status", flag, "emulator-5554"])).rejects.toThrow(
+        "process.exit:2"
+      );
+      expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+      expect(stderr()).toContain(`Error: unknown flag ${flag} (did you mean --device_id?)`);
+    }
+  );
 });
 
 describe("applyDeviceFromEnv", () => {
