@@ -49,7 +49,7 @@ const OUTPUT_SYNTAX: ReferenceSyntax = {
 export class StepReferenceError extends Error {}
 
 /** An `{{output:...}}` reference that cannot resolve, or a value that cannot go where it was put. */
-export class OutputReferenceError extends StepReferenceError {}
+class OutputReferenceError extends StepReferenceError {}
 
 export interface Reference {
   start: number;
