@@ -10,7 +10,7 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** は、Claude Code、Codex、Cursor などの AI コーディングエージェント向けに、MCP サーバー、CLI、スキルを提供します。エージェントは iOS シミュレーターと実機、Android エミュレーターと実機、HarmonyOS 端末、テレビ（Apple TV、Android TV、Fire TV）を操作できます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。ボタンのタップや画面のプロファイリング、バグの再現をエージェントに依頼できます。
+**[Argent](https://argent.swmansion.com)** は、Claude Code、Codex、Cursor などの AI コーディングエージェント向けの MCP サーバーで、CLI と一連のスキルも備えています。エージェントは iOS シミュレーターと実機、Android エミュレーターと実機、HarmonyOS 端末、テレビ（Apple TV、Android TV、Fire TV）を操作できます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。ボタンのタップや画面のプロファイリング、バグの再現をエージェントに依頼できます。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
