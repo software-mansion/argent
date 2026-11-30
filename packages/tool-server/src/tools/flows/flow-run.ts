@@ -49,7 +49,6 @@ import {
   precedesLeadingLaunch,
   resolveStepReferences,
   unsetVarProblem,
-  RETIRED_ENV_PARAM,
   runTargetName,
   type BlockStep,
   type FlowFile,
@@ -1671,7 +1670,6 @@ const zodSchema = z
       .describe(
         "Set true to confirm a fragment's `executionPrerequisite` is met; otherwise returns the prerequisite text without running. Not a dry run: a test with no prerequisite runs in full (read `executionPrerequisite` in the YAML to inspect without running)."
       ),
-    env: RETIRED_ENV_PARAM,
     vars: z
       .record(z.string(), z.string())
       .optional()

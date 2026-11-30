@@ -15,7 +15,6 @@ export const TOOL_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   "flow-finish-recording": "e2e-finish-recording",
   "flow-read-prerequisite": "e2e-read-prerequisite",
   "flow-execute": "e2e-execute",
-  "e2e-set-env": "e2e-set-vars",
 });
 
 /** The current id of a tool named by a former id; any other id unchanged. */
