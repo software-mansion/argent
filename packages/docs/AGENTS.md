@@ -44,6 +44,13 @@ To add a product:
 Links between pages are absolute from the site root: `/docs/...` for the toolkit and
 `/docs/cloud/...` for Argent Cloud.
 
+## Which toolkit pages to update
+
+- MCP tools, CLI, config keys, or e2e test files: update the matching page in
+  `docs/reference/`. If the user-facing capability changes, also update `docs/features/`.
+- Install, platforms, editor setup, or telemetry: update `docs/fundamentals/`.
+- New capability: add a `docs/features/` page and a `docs/reference/` entry.
+
 ## Writing style
 
 All prose in `docs/` is written in **Simplified Technical English (ASD-STE100)**:
@@ -103,7 +110,7 @@ installed on the machine. Layout, colours and blur live as constants at the top 
 
 ## Checks
 
-Run `bunx docusaurus build` after editing docs. It fails on broken internal links, which is
+Run `bunx docusaurus build` in `packages/docs/` after editing docs. It fails on broken internal links, which is
 the main thing to catch after moving or renaming a page (also update any `/docs/...` links
 that pointed at the old path).
 
