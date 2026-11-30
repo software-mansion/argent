@@ -294,8 +294,8 @@ describe.concurrent("a step on a cut Android tree", () => {
       );
       expect(cut.steps.map((s) => s.status)).toEqual(["pass", "pass"]);
       expect(cut.steps[0].warning).toBe(container('id="box"'));
-      // A passing `contains` holds whatever the cut left out.
-      expect(cut.steps[1].warning).toBeUndefined();
+      // A passing `contains` too: on Android the cut can be between the parts it matched.
+      expect(cut.steps[1].warning).toBe(container('id="box"'));
     }
   );
 
@@ -444,6 +444,111 @@ describe.concurrent("a step on a cut Chromium tree", () => {
         expect
       );
       expect(cut.steps[0]).toMatchObject({ status: "fail", warning: container('id="box"') });
+    }
+  );
+
+  it(
+    "warns a contains that can span the cut, not one in the own text",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      // The walk skipped a deep "not" between the two and went on to "ready".
+      const page = chromiumPage(true);
+      page.children.push(
+        el({
+          identifier: "order",
+          cutInside: true,
+          frame: { x: 0, y: 0.86, width: 1, height: 0.1 },
+          children: [
+            el({ value: "Order", frame: row(0.87) }),
+            el({ value: "ready", frame: row(0.92) }),
+          ],
+        })
+      );
+      const make = (cut: boolean) => chromium(page, cut ? { depthCut: true } : {});
+      const contains = (id: string, expectedText: string): Step => ({
+        kind: "assert",
+        condition: "text",
+        selector: { identifier: id },
+        expectedText,
+      });
+      const { cut } = await both(
+        make,
+        port(8),
+        [contains("order", "Order ready"), contains("own", "Tot")],
+        expect
+      );
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${container('id="order"')}`,
+        "pass:",
+      ]);
+      // A container the walk did not mark gets none.
+      const unmarked = await both(sims(false), port(9), [contains("box", "Alpha")], expect);
+      expect(unmarked.cut.steps[0].warning).toBeUndefined();
+    }
+  );
+
+  it(
+    "warns a check on an element whose whole text is past the cut",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      // The walk kept div#status and cut its only child, which held the text.
+      const page = chromiumPage(false);
+      page.children.push(
+        el({
+          identifier: "status",
+          cutInside: true,
+          frame: { x: 0, y: 0.86, width: 1, height: 0.1 },
+        })
+      );
+      const make = (cut: boolean) => chromium(page, cut ? { truncated: true } : {});
+      const { cut } = await both(
+        make,
+        port(10),
+        [
+          {
+            kind: "assert",
+            condition: "text",
+            selector: { identifier: "status" },
+            expectedText: "Ready",
+          },
+        ],
+        expect
+      );
+      expect(cut.steps[0]).toMatchObject({ status: "fail", warning: container('id="status"') });
+    }
+  );
+
+  it(
+    "carries the part warning of a scroll-to container",
+    { timeout: 30_000 },
+    async ({ expect }) => {
+      // The exact "Orders" list is past the cut; "Archived Orders" is the only match.
+      const page = chromiumPage(false);
+      page.children.push(
+        el({
+          role: "list",
+          label: "Archived Orders",
+          frame: { x: 0, y: 0.86, width: 1, height: 0.12 },
+          children: [el({ identifier: "order-1", value: "Order 1", frame: row(0.88) })],
+        })
+      );
+      const make = (cut: boolean) => chromium(page, cut ? { truncated: true } : {});
+      const within = { text: "Orders" };
+      const { cut, cutSim } = await both(
+        make,
+        port(11),
+        [
+          { kind: "scroll-to", target: { identifier: "order-1" }, direction: "down", within },
+          { kind: "scroll-to", target: { identifier: "order-9" }, direction: "down", within },
+        ],
+        expect
+      );
+      const warning = part('text="Orders"', "Archived Orders");
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${warning}`,
+        `fail:${warning}`,
+      ]);
+      expect(cutSim.tools).toContain("gesture-scroll");
     }
   );
 
