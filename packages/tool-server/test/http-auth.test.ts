@@ -119,6 +119,26 @@ describe("Authorization gate", () => {
     expect(res.status).not.toBe(401);
   });
 
+  it("refuses tokenless /preview through a proxy (forwarded = remote)", async () => {
+    // ngrok/cloudflared connect from loopback; the forwarding header marks the
+    // request as remote, so the local-client exemption must not apply.
+    const res = await request(handle.app).get("/preview/").set("X-Forwarded-For", "203.0.113.9");
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/through a proxy/);
+    const ok = await request(handle.app)
+      .get("/preview/")
+      .set("X-Forwarded-For", "203.0.113.9")
+      .set("Authorization", `Bearer ${TOKEN}`);
+    expect(ok.status).not.toBe(401);
+  });
+
+  it("refuses a cross-site POST to /preview (CSRF)", async () => {
+    const res = await request(handle.app)
+      .post("/preview/shutdown/emulator-5554")
+      .set("Origin", "https://evil.example");
+    expect(res.status).toBe(403);
+  });
+
   it("does NOT exempt a non-/preview/ path that merely starts with 'preview' (footgun closed)", async () => {
     // Guards the tightened exemption: a bare startsWith('/preview') used to
     // leave a route like /preview-status silently unauthenticated.
