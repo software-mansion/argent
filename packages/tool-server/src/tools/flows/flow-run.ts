@@ -1674,7 +1674,7 @@ const zodSchema = z
       .record(z.string(), z.string())
       .optional()
       .describe(
-        "Var overrides for this run (also for `run:` fragments): `{{var:NAME}}` reads them, and scripts get them as env. Values may hold `{{secret:NAME}}`."
+        "Var overrides for this run (also for `run:` fragments): `{{var:NAME}}` reads them. Values may hold `{{secret:NAME}}`. Scripts get them as env, except a var holding `{{secret:NAME}}` or named like a host variable (`PATH`, `USER`, ...); a script step's `env:` passes those."
       ),
   })
   .superRefine((params, ctx) => {

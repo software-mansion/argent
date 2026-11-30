@@ -22,7 +22,7 @@ import {
   type ToolsClient,
   type ToolsServerPaths,
 } from "@argent/tools-client";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import { isFeatureEnabled, SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
 import { FlagParseException } from "./flag-parser.js";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import {
@@ -243,9 +243,10 @@ Options (run):
                          also those of tests that tool: e2e-execute steps run,
                          unless such a step sets updateBaselines
   --var NAME=value       Set a var of the test for this run: steps read it as
-                         {{var:NAME}}, scripts as an environment variable.
-                         Repeatable. Write a credential as {{secret:NAME}},
-                         never as the value itself
+                         {{var:NAME}}, scripts as an environment variable
+                         unless it holds a secret. Repeatable. Write a
+                         credential as {{secret:NAME}}, never as the value
+                         itself
   --output <dir>         Also write failed snapshot images (baseline/current/diff)
                          and failed-step screenshots (step-<n>-screen.png)
                          under <dir>/<test>/ — a stable path for CI artifact
@@ -373,7 +374,7 @@ function parseVarFlags(values: readonly string[]): Record<string, string> {
     const value = entry.slice(eq + 1);
     // The tool-server's rule (flowVarsProblem), checked once rather than once
     // per test of a directory run.
-    if (value.replace(/\{\{secret:[A-Za-z_][A-Za-z0-9_]*\}\}/g, "").includes("{{")) {
+    if (value.replace(SECRET_PLACEHOLDER_RE, "").includes("{{")) {
       throw new FlagParseException(
         `--var ${name} takes only literal text and {{secret:NAME}} placeholders, not another reference; got ${JSON.stringify(value)}`
       );

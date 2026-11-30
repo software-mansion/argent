@@ -63,7 +63,7 @@ const zodSchema = z.object({
   vars: nameRecordSchema(z.string(), "vars")
     .optional()
     .describe(
-      "Top-level var defaults: the test's inputs, read as `{{var:NAME}}` and by scripts as env. Supports `{{secret:NAME}}`."
+      "Top-level var defaults: the test's inputs, read as `{{var:NAME}}`. Supports `{{secret:NAME}}`. Scripts get them as env, except a var holding `{{secret:NAME}}` or named like a host variable (`PATH`, `USER`, ...); a script step's `env:` passes those."
     ),
 });
 

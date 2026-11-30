@@ -13,7 +13,7 @@ import { SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
  * refused, so the syntax cannot grow into an expression language by accident.
  */
 
-const OUTPUT_REFERENCE_MARKER = "{{output:";
+export const OUTPUT_REFERENCE_MARKER = "{{output:";
 
 /** The values the script steps of one run returned. */
 export type FlowOutput = Record<string, unknown>;
@@ -49,7 +49,7 @@ const OUTPUT_SYNTAX: ReferenceSyntax = {
 export class StepReferenceError extends Error {}
 
 /** An `{{output:...}}` reference that cannot resolve, or a value that cannot go where it was put. */
-export class OutputReferenceError extends StepReferenceError {}
+class OutputReferenceError extends StepReferenceError {}
 
 export interface Reference {
   start: number;

@@ -732,7 +732,7 @@ On Chromium, Argent boots the app before step 1 only when the run has no `device
 Each script gets the vars of the test as environment variables. Two kinds of var reach a script only through the `env` of its step:
 
 - A var that holds a `{{secret:NAME}}` placeholder.
-- A var with the name of a variable that the script gets from the tool-server, such as `PATH`, `HOME` or `USER`, or with a reserved name such as `NODE_OPTIONS`. The script keeps the value of the tool-server.
+- A var with the name of a variable that the script gets from the tool-server, such as `PATH`, `HOME` or `USER`, or with a reserved name such as `NODE_OPTIONS`. The script keeps the value of the tool-server, and gets no reserved variable at all.
 
 Use the `env` of the step to set or override environment variables for that script only, for example `env: { PORT: "{{var:PORT}}" }`.
 

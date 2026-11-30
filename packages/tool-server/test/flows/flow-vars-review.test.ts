@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import { Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
+import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import {
   __resetRecordingsForTesting,
   flowVarsProblem,
@@ -149,5 +150,88 @@ describe("recording a fragment through e2e-execute", () => {
       name: "e2e-execute",
       args: { vars: { WHO: "bob" } },
     });
+  });
+});
+
+describe("a var next to text that spells an output reference", () => {
+  it("is inserted as text, not read as an {{output:...}} reference", () => {
+    const step = parseFlow("steps:\n  - assert: { output: a, equals: '{{var:X}}{output:u}}' }\n")
+      .steps[0]!;
+    expect(() => resolveStepReferences(step, { a: "A", u: "U" }, { X: "{" })).toThrow(
+      /would form an \{\{output:\.\.\.\}\} reference/
+    );
+    // A var beside a whole reference the file wrote still resolves both.
+    const beside = parseFlow("steps:\n  - assert: { output: a, equals: '{{var:X}}{{output:u}}' }\n")
+      .steps[0]!;
+    expect(
+      (
+        resolveStepReferences(beside, { a: "A", u: "U" }, { X: "{" }) as unknown as {
+          check: { expected: string };
+        }
+      ).check.expected
+    ).toBe("{U");
+  });
+});
+
+describe("the former `env` name of vars", () => {
+  /** The e2e tools with one booted device, so a fragment has a device to run on. */
+  function e2eRegistry(): Registry {
+    const registry = new Registry();
+    registry.registerTool(flowStartRecordingTool);
+    registry.registerTool(flowSetVarsTool);
+    registry.registerTool(createRunFlowTool(registry));
+    registry.registerTool({
+      id: "list-devices",
+      services: () => ({}),
+      execute: async () => ({
+        devices: [
+          { platform: "ios", udid: "00000000-0000-0000-0000-0000000000ab", state: "Booted" },
+        ],
+      }),
+    });
+    return registry;
+  }
+
+  async function fragment(): Promise<void> {
+    await write("print.mjs", 'console.log("WHO=" + process.env.WHO_ENV);');
+    await write(
+      ".argent/e2e/frag.yaml",
+      'steps:\n  - script: { path: ../../print.mjs, env: { WHO_ENV: "{{var:WHO}}" } }\n'
+    );
+  }
+
+  it("still sets the vars of an e2e-execute call and of a saved tool: e2e-execute step", async () => {
+    await fragment();
+    await write(
+      ".argent/e2e/outer.yaml",
+      `steps:\n  - tool: e2e-execute\n    args: { name: frag, project_root: ${root}, env: { WHO: carol } }\n`
+    );
+    const registry = e2eRegistry();
+
+    const call = (await registry.invokeTool("e2e-execute", {
+      name: "frag",
+      project_root: root,
+      env: { WHO: "bob" },
+    })) as FlowRunResult;
+    expect(call.steps[0]!.scriptLog!.trim()).toBe("WHO=bob");
+
+    const saved = (await registry.invokeTool("e2e-execute", {
+      name: "outer",
+      project_root: root,
+    })) as FlowRunResult & { steps: Array<{ result?: FlowRunResult }> };
+    expect(saved.ok).toBe(true);
+    expect(JSON.stringify(saved)).toContain("WHO=carol");
+  });
+
+  it("still sets the vars of a recording through e2e-start-recording and e2e-set-env", async () => {
+    const registry = e2eRegistry();
+    await registry.invokeTool("e2e-start-recording", {
+      name: "t",
+      project_root: root,
+      env: { A: "1" },
+    });
+    await registry.invokeTool("e2e-set-env", { name: "t", project_root: root, env: { B: "2" } });
+    const yaml = await fs.readFile(path.join(root, ".argent/e2e/t.yaml"), "utf8");
+    expect(parseFlow(yaml).vars).toEqual({ A: "1", B: "2" });
   });
 });
