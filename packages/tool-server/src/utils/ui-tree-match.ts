@@ -442,13 +442,73 @@ export function findAll(
   selector: Selector,
   matchFieldValues = false
 ): DescribeNode[] {
+  return resolveSelector(allNodes(root), selector, matchFieldValues);
+}
+
+/** Every node under `root`, in tree order, without the root itself. */
+function allNodes(root: DescribeNode): DescribeNode[] {
   const all: DescribeNode[] = [];
   const collect = (node: DescribeNode): void => {
     all.push(node);
     for (const child of node.children) collect(child);
   };
   for (const child of root.children) collect(child);
-  return resolveSelector(all, selector, matchFieldValues);
+  return all;
+}
+
+/**
+ * When `node` matches `selector` only through a scope (`within`, `after`,
+ * `next`) whose text matched a part of a label or value: that scope, its
+ * relation, and the anchor it matched when one can be named. Undefined when `node` also matches
+ * with each scope's text matched whole ({@link matchesWholeText}).
+ */
+export function partScopeAnchor(
+  root: DescribeNode,
+  selector: Selector,
+  node: DescribeNode,
+  matchFieldValues = false
+): PartScope | undefined {
+  if (!SELECTOR_RELATIONS.some((relation) => selector[relation] !== undefined)) return undefined;
+  const all = allNodes(root);
+  if (resolveSelector(all, selector, matchFieldValues, true).includes(node)) return undefined;
+  return partAnchorIn(all, selector, node);
+}
+
+interface PartScope {
+  scope: Selector;
+  relation: SelectorRelation;
+  anchor?: DescribeNode;
+}
+
+function partAnchorIn(
+  all: DescribeNode[],
+  selector: Selector,
+  node: DescribeNode
+): PartScope | undefined {
+  let first: PartScope | undefined;
+  for (const relation of SELECTOR_RELATIONS) {
+    const scope = selector[relation];
+    if (scope === undefined) continue;
+    const whole = wholeAnchors(all, scope);
+    for (const anchor of resolveSelector(all, scope)) {
+      if (whole.includes(anchor)) continue;
+      if (!RELATION_RESOLVERS[relation]([node], [anchor]).includes(node)) continue;
+      // The anchor's own text is whole: the part match is in its own scope.
+      if (matchesWholeText(anchor, scope)) {
+        const inner = partAnchorIn(all, scope, anchor);
+        if (inner) return inner;
+        continue;
+      }
+      return { scope, relation, anchor };
+    }
+    first ??= { scope, relation };
+  }
+  return first;
+}
+
+/** The matches of a scope with its text, and the texts of its own scopes, matched whole. */
+function wholeAnchors(all: DescribeNode[], scope: Selector): DescribeNode[] {
+  return resolveSelector(all, scope, false, true).filter((n) => matchesWholeText(n, scope));
 }
 
 /**
@@ -514,7 +574,9 @@ const RELATION_RESOLVERS: Record<
 function resolveSelector(
   all: DescribeNode[],
   selector: Selector,
-  matchFieldValues = false
+  matchFieldValues = false,
+  // Keep only the scope matches whose text is matched whole (see `partScopeAnchor`).
+  wholeScopes = false
 ): DescribeNode[] {
   const regex = selectorTextRegex(selector);
   let matches = all.filter(
@@ -527,7 +589,8 @@ function resolveSelector(
   for (const relation of SELECTOR_RELATIONS) {
     const scope = selector[relation];
     if (scope === undefined) continue;
-    matches = RELATION_RESOLVERS[relation](matches, resolveSelector(all, scope));
+    const anchors = wholeScopes ? wholeAnchors(all, scope) : resolveSelector(all, scope);
+    matches = RELATION_RESOLVERS[relation](matches, anchors);
   }
   return matches;
 }

@@ -24,6 +24,7 @@ import {
   underKeyboard,
   matchNode,
   matchesWholeText,
+  partScopeAnchor,
   textMatches,
   type Selector,
   type WaitCondition,
@@ -478,14 +479,23 @@ function flowSelectorPick(
   tree: DescribeNode,
   sel: FlowSelector,
   matchFieldValues = false
-): { node: DescribeNode; alt: Selector } | undefined {
-  let key: { node: DescribeNode; alt: Selector } | undefined;
+): SelectorPick | undefined {
+  let key: SelectorPick | undefined;
   for (const alt of selectorAlternatives(sel)) {
     const node = selectorToNode(tree, alt, matchFieldValues);
-    if (node !== undefined && node.keyboard !== true) return { node, alt };
-    if (node !== undefined) key ??= { node, alt };
+    const pick = node && { node, alt, tree, matchFieldValues };
+    if (pick !== undefined && pick.node.keyboard !== true) return pick;
+    key ??= pick;
   }
   return key;
+}
+
+/** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
+interface SelectorPick {
+  node: DescribeNode;
+  alt: Selector;
+  tree: DescribeNode;
+  matchFieldValues: boolean;
 }
 
 const TREE_CUT = "The UI tree was cut at a size limit";
@@ -523,29 +533,40 @@ const CUT_SCROLL_END =
  * On a cut tree, the warning for an action whose target's text matched only a
  * part of the picked node's label or value: an exact match can be past the
  * cut. Only the text fields of the alternative that gave the node count
- * ({@link matchesWholeText}), so a selector with no text gets none.
+ * ({@link matchesWholeText}), so a selector with no text gets none. The same
+ * for a scope of the selector (`within`, `after`, `next`) that found the node
+ * only through such a part match ({@link partScopeAnchor}).
  */
 function partMatchWarning(
   env: ActionEnv,
   data: DescribeTreeData,
   sel: FlowSelector,
-  pick: { node: DescribeNode; alt: Selector } | undefined
+  pick: SelectorPick | undefined
 ): string | undefined {
   if (!data.truncated || pick === undefined) return undefined;
   const { node, alt } = pick;
-  if (alt.text === undefined && alt.textMatches === undefined) return undefined;
-  if (matchesWholeText(node, alt)) return undefined;
-  const textOnly: Selector = { text: alt.text, textMatches: alt.textMatches };
-  // The field the text matched in, label first as matching tries it.
-  const field = (n: DescribeNode): string =>
+  const advice = `An exact match can be past the cut. Use the full text or the id.`;
+  if ((alt.text !== undefined || alt.textMatches !== undefined) && !matchesWholeText(node, alt)) {
+    const text = quotedText(data, env.device.id, node, matchedField(alt));
+    return `${TREE_CUT}, and ${describeSelector(sel)} matched only a part of the text "${text}". ${advice}`;
+  }
+  const part = partScopeAnchor(pick.tree, alt, node, pick.matchFieldValues);
+  if (part === undefined) return undefined;
+  const scope = `the ${part.relation} scope ${describeSelector(part.scope)}`;
+  const text =
+    part.anchor === undefined
+      ? "a text"
+      : `the text "${quotedText(data, env.device.id, part.anchor, matchedField(part.scope))}"`;
+  return `${TREE_CUT}, and ${scope} matched only a part of ${text}. ${advice}`;
+}
+
+/** The field a selector's text matched in, label first as matching tries it. */
+function matchedField(sel: Selector): (n: DescribeNode) => string {
+  const textOnly: Selector = { text: sel.text, textMatches: sel.textMatches };
+  return (n) =>
     n.label !== undefined && matchNode({ ...n, value: undefined }, textOnly)
       ? n.label
       : (n.value ?? n.label ?? "");
-  const text = quotedText(data, env.device.id, node, field);
-  return (
-    `${TREE_CUT}, and ${describeSelector(sel)} matched only a part of the text "${text}". ` +
-    `An exact match can be past the cut. Use the full text or the id.`
-  );
 }
 
 /**
@@ -690,28 +711,27 @@ export async function settleTree(
  * never takes another match in its place.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
- * element (see {@link partMatchWarning}).
+ * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
+ * the last tree the miss was judged on.
  */
 async function waitForFrames(
   env: ActionEnv,
   selectors: readonly (FlowSelector | undefined)[],
   matchFieldValues = false,
   touched: readonly boolean[] = []
-): Promise<
-  | { frames: (DescribeFrame | undefined)[]; warning?: string }
-  | "aborted"
-  | { unresolved: FlowSelector; covered: boolean }
-> {
+): Promise<{ frames: (DescribeFrame | undefined)[]; warning?: string } | "aborted" | FramesMiss> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
   if (pending.length === 0) return { frames: selectors.map(() => undefined) };
   const deadline = Date.now() + DEFAULT_ACTION_TIMEOUT_MS;
   let unresolved = pending[0].selector;
   let covered = false;
+  let truncated: boolean | undefined;
   for (;;) {
     if (env.signal?.aborted) return "aborted";
     const settled = await settleTree(env);
     if (settled) {
       const tree = settled.tree;
+      truncated = settled.truncated === true;
       const picks = selectors.map((s) =>
         s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
       );
@@ -730,7 +750,7 @@ async function waitForFrames(
     } else if (env.signal?.aborted) {
       return "aborted"; // settleTree bailed on the abort, not on a blank read
     }
-    if (Date.now() >= deadline) return { unresolved, covered };
+    if (Date.now() >= deadline) return { unresolved, covered, truncated };
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
   }
@@ -750,10 +770,19 @@ export async function waitForFrame(
   env: ActionEnv,
   selector: FlowSelector,
   matchFieldValues = false
-): Promise<{ frame: DescribeFrame; warning?: string } | "aborted" | undefined> {
+): Promise<{ frame: DescribeFrame; warning?: string } | { fail: DirectiveOutcome }> {
   const frames = await waitForFrames(env, [selector], matchFieldValues);
-  if (frames === "aborted") return "aborted";
-  return "frames" in frames ? { frame: frames.frames[0]!, ...warned(frames) } : undefined;
+  if (frames === "aborted") return { fail: ABORTED_OUTCOME };
+  if ("frames" in frames) return { frame: frames.frames[0]!, ...warned(frames) };
+  return { fail: await targetMissReason(env, frames) };
+}
+
+/** What {@link waitForFrames} returns when a selector did not resolve in time. */
+interface FramesMiss {
+  unresolved: FlowSelector;
+  covered: boolean;
+  /** The source cut the last tree the miss was judged on. */
+  truncated?: boolean;
 }
 
 /**
@@ -1440,20 +1469,23 @@ function fieldTextReason(env: ActionEnv, sel: FlowSelector, missed: string): str
 
 /**
  * Why a selector step found no element: the stale reason when one shows (a
- * cover the last read found among them), else, when the last read was cut at
- * a size limit, that the element can be past the cut, else the scroll-to hint.
- * An action targets keys, so a key that carries the id counts here.
+ * cover the last read found among them), else, when the tree the miss was
+ * judged on was cut at a size limit (`cut`), that the element can be past the
+ * cut, else the scroll-to hint. Not the run's last read: when a settle runs
+ * out of time, it can be a failed read after the tree that was judged. An
+ * action targets keys, so a key that carries the id counts here.
  */
-export async function selectorMissReason(
+async function selectorMissReason(
   env: ActionEnv,
-  sel: FlowSelector
+  sel: FlowSelector,
+  cut: boolean | undefined
 ): Promise<DirectiveOutcome> {
   const stale = await staleSelectorReason(env, sel);
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   return {
     ok: false,
-    reason: env.lastRead?.truncated
+    reason: cut
       ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
       : offscreenHint(sel),
   };
@@ -1463,11 +1495,8 @@ export async function selectorMissReason(
  * Why an action's target did not resolve: the on-screen keyboard covered it
  * (see {@link waitForFrames}), or {@link selectorMissReason}.
  */
-async function targetMissReason(
-  env: ActionEnv,
-  miss: { unresolved: FlowSelector; covered: boolean }
-): Promise<DirectiveOutcome> {
-  if (!miss.covered) return await selectorMissReason(env, miss.unresolved);
+async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
+  if (!miss.covered) return await selectorMissReason(env, miss.unresolved, miss.truncated);
   return {
     ok: false,
     reason:

@@ -2455,3 +2455,46 @@ describe("a flow-directive name points at the tool that records it", () => {
     expect(await recordedSteps("hints")).toEqual([]);
   });
 });
+
+describe("a recorded wait re-probed on a cut runner tree", () => {
+  const cutTree = () => {
+    fetchRunnerTree = async () => ({
+      tree: iosRunnerTree([iosLabel("Continue")]),
+      source: "ax-service",
+      screen: { width: 402, height: 874 },
+      truncated: true,
+    });
+  };
+  const absence = (sel: string) =>
+    `The UI tree was cut at a size limit, and no element before the cut matched ${sel}. An ` +
+    "element past the cut is not in the tree, so this result does not prove that the element " +
+    "is absent.";
+
+  it("passes on it, and says the pass is not proof", async () => {
+    cutTree();
+    await startRecording("cuthidden");
+    const result = await recordWait("cuthidden", {
+      condition: "hidden",
+      selector: { text: "Spinner" },
+    });
+    const warning = warningOf(result, "cuthidden");
+    expect(warning).toContain(absence('text="Spinner"'));
+    expect(warning).toContain("the tree the RUNNER reads was cut at a size limit");
+    expect(await recordedSteps("cuthidden")).toHaveLength(1);
+  });
+
+  it("misses on it, and calls the conversion unknown, not known-bad", async () => {
+    cutTree();
+    await startRecording("cutvisible");
+    const result = await recordWait("cutvisible", {
+      condition: "visible",
+      selector: { text: "Checkout" },
+    });
+    const warning = warningOf(result, "cutvisible");
+    expect(warning).toContain(absence('text="Checkout"'));
+    expect(warning).toContain("UNKNOWN, not known-bad");
+    expect(warning).not.toContain("does NOT hold");
+    expect(warning).not.toContain("retarget the DIRECTIVE");
+    expect(await recordedSteps("cutvisible")).toHaveLength(1);
+  });
+});
