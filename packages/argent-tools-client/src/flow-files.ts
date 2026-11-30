@@ -496,6 +496,23 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   }
 
   /**
+   * The run of the flow a nested step names by `e2e_test_path`, read only in a
+   * scan: a local runner runs it from its path, while an upload carries only
+   * the flows a nested step names by `name`.
+   */
+  async function pathRun(
+    target: Extract<NestedFlowTarget, { kind: "e2e_test_path" }>,
+    hop: number,
+    updates: boolean,
+    platform: string | undefined
+  ): Promise<MemberRun | undefined> {
+    const { member, text } = await flow(path.dirname(target.path), path.basename(target.path));
+    if (text === undefined || hop >= MAX_RUN_DEPTH) return undefined;
+    const flowName = path.basename(target.path, ".yaml");
+    return { canonical: member.canonical!, text, flowName, hop, updates, platform };
+  }
+
+  /**
    * A `run:` target beside the file that names it, or, when nothing is there,
    * in the first other e2e test dir of the project that has it
    * ({@link e2eRunFallbackDirs}), as the runner resolves it.
@@ -520,8 +537,9 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * ({@link MAX_RUN_DEPTH}, nested runs counted). Every branch of a `when:`
    * counts, since which one runs is decided on the device. The file
    * arguments of the `tool:` steps of those files, and the flow each nested
-   * `tool: flow-execute` step names by `name` (the one form the runner runs),
-   * whose run is walked the same way. The snapshots of a run key the
+   * `tool: e2e-execute` step names by `name`, whose run is walked the same
+   * way. A scan also walks the flow a nested step names by `e2e_test_path`
+   * ({@link pathRun}). The snapshots of a run key the
    * baselines of that run, sent by {@link sendBaselines}.
    */
   async function walk(start: MemberRun[]): Promise<void> {
@@ -557,13 +575,13 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         // The runner binds its own device into a nested step, so the nested
         // run compares on the platform of the run that starts it.
         for (const { target, args } of requests.nested) {
-          if (target.kind !== "name") continue;
-          const next = await nestedRun(
-            target,
-            file.hop + 1,
-            nestedRunUpdates(run.updates, args),
-            run.platform
-          );
+          const updates = nestedRunUpdates(run.updates, args);
+          const next =
+            target.kind === "name"
+              ? await nestedRun(target, file.hop + 1, updates, run.platform)
+              : opts.scanOnly
+                ? await pathRun(target, file.hop + 1, updates, run.platform)
+                : undefined;
           if (next !== undefined) queue.push(next);
         }
       }

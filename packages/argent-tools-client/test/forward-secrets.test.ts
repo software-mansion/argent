@@ -588,6 +588,20 @@ describe("a call to a tool-server on this machine", () => {
     }
   });
 
+  it("reads the names in a test a nested tool: e2e-execute step runs by its path", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "PIN=4321\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    const child = join(e2e, "child.yaml");
+    writeFileSync(child, 'steps:\n  - type: { into: { id: pin }, text: "{{secret:PIN}}" }\n');
+    const parent = join(e2e, "parent.yaml");
+    writeFileSync(parent, `steps:\n  - tool: e2e-execute\n    args: { e2e_test_path: ${child} }\n`);
+
+    await client(false).callTool("run-flow", { e2e_test_path: parent, project_root: project });
+
+    expect(lastSecrets()).toEqual({ PIN: "4321" });
+  });
+
   it("reads the vars of the recording an e2e-add-script call runs a script under", async () => {
     writeFileSync(join(project, ".argent", "secrets.env"), "TOKEN=t0k\nUNUSED=never-sent\n");
     const e2e = join(project, ".argent", "e2e");
