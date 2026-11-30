@@ -182,7 +182,9 @@ export interface DescribeTreeData {
   // The source cut its walk short (a node, depth or time cap): what it found is
   // real, but an element past the cut reads as absent. Set by the flow trees
   // of the iOS simulator, a physical iPhone (its node cap only), Android,
-  // Chromium and Mac apps. The describe tool does not send it.
+  // Chromium and Mac apps. The describe tool does not send it. On the iOS
+  // simulator a cut of the app under a system alert is not in it: the flow
+  // tree leaves that app out.
   truncated?: boolean;
   // What may hide a selector's target from `tree`, for the wording of a miss
   // only: never matched, never quoted. Set by the iOS simulator and Android
