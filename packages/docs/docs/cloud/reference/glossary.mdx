@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: book-a
 ---
 
-The Argent Cloud docs use each term below with one meaning only.
+The Argent Cloud docs use each term below with one meaning only. The CLI still says "machine" in `list-machines`, `<MACHINE_ID>` and its output. There, a machine is a session.
 
 ## Terms
 
@@ -25,15 +25,3 @@ The Argent Cloud docs use each term below with one meaning only.
 | Reverse tunnel       | A connection that lets the simulator reach a server on your computer, for example Metro. See [Reverse tunnels](/docs/cloud/guides/local-servers#reverse-tunnels)                                                                                                    |
 | Forward tunnel       | A connection that lets your computer reach a server that your session started on the Mac. See [Forward tunnels](/docs/cloud/guides/local-servers#forward-tunnels)                                                                                                   |
 | Shims                | Stand-in tools, such as `xcrun` and `xcodebuild`, that `sim-remote install-shims` writes. Maestro and Appium call them, and they pass the calls to `sim-remote`. See [Test driver shims](/docs/cloud/reference/shims)                                               |
-
-## Words to avoid
-
-| Avoid                      | Use instead                                                                                                                                         |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| machine                    | Mac for the hosted computer, session for one of its four parts. Keep "machine" only in CLI literals: `list-machines`, `<MACHINE_ID>` and CLI output |
-| host, host machine         | Mac                                                                                                                                                 |
-| runner, for the Mac        | Mac. "Runner" means a GitHub Actions runner                                                                                                         |
-| slot                       | session                                                                                                                                             |
-| lease                      | hold, reserve or release a session                                                                                                                  |
-| session, for the CLI login | login                                                                                                                                               |
-| local machine              | your computer                                                                                                                                       |

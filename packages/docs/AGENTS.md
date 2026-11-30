@@ -33,9 +33,19 @@ Argent Cloud uses `fundamentals/`, `guides/`, `integrations/`, and `reference/`:
 - `integrations/` holds one page per external tool (Argent, Maestro, Appium, GitHub
   Actions) that mixes the concept with the exact options of that tool.
 
-Argent Cloud pages use the terms in `docs/cloud/reference/glossary.mdx` and none of its
-words to avoid. When a change adds a term or changes its meaning, update the glossary in
-the same pull request.
+Argent Cloud pages use the terms in `docs/cloud/reference/glossary.mdx`. When a change adds
+a term or changes its meaning, update the glossary in the same pull request. Do not use these
+words in Argent Cloud prose:
+
+| Avoid                      | Use instead                                                                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| machine                    | Mac for the hosted computer, session for one of its four parts. Keep "machine" only in CLI literals: `list-machines`, `<MACHINE_ID>` and CLI output |
+| host, host machine         | Mac                                                                                                                                                 |
+| runner, for the Mac        | Dedicated Mac where a page introduces it, Mac after that. "Runner" means a test runner or a GitHub Actions runner                                   |
+| slot                       | session                                                                                                                                             |
+| lease                      | hold, reserve or release a session                                                                                                                  |
+| session, for the CLI login | login                                                                                                                                               |
+| local machine              | your computer                                                                                                                                       |
 
 To add a product:
 
