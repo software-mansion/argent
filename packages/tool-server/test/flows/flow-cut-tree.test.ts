@@ -664,6 +664,47 @@ describe.concurrent("a step on a cut Chromium tree", () => {
     }
   );
 
+  it(
+    "names the scope that needs a part match when a selector has two",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      // An exact "Settings" holds the button, so `within` needs no part match;
+      // only "Wi-Fi Assist" precedes it, so `next` does.
+      const page = el({
+        role: "html",
+        children: [
+          el({
+            role: "region",
+            label: "Settings",
+            frame: { x: 0, y: 0.1, width: 1, height: 0.6 },
+            children: [
+              el({
+                role: "region",
+                label: "Settings panel",
+                frame: { x: 0, y: 0.2, width: 1, height: 0.4 },
+                children: [
+                  el({ value: "Wi-Fi Assist", frame: row(0.25) }),
+                  el({ role: "button", clickable: true, label: "Save", frame: row(0.35) }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      const make = (cut: boolean) => chromium(page, cut ? { truncated: true } : {});
+      const { cut } = await both(
+        make,
+        port(13),
+        [tap({ text: "Save", within: { text: "Settings" }, next: { text: "Wi-Fi" } })],
+        expect
+      );
+      expect(cut.steps.map((s) => `${s.status}:${s.warning ?? ""}`)).toEqual([
+        `pass:${CUT}, and the next scope text="Wi-Fi" matched only a part of the text ` +
+          '"Wi-Fi Assist". An exact match can be past the cut. Use the full text or the id.',
+      ]);
+    }
+  );
+
   it("fails a tap miss with the miss text", { timeout: 20_000 }, async ({ expect }) => {
     const { cut } = await both(sims(), port(7), [tap({ text: "Checkout" })], expect);
     expect(cut.steps[0].reason).toBe(

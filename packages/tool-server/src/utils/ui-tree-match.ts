@@ -471,7 +471,7 @@ export function partScopeAnchor(
   if (!SELECTOR_RELATIONS.some((relation) => selector[relation] !== undefined)) return undefined;
   const all = allNodes(root);
   if (resolveSelector(all, selector, matchFieldValues, true).includes(node)) return undefined;
-  return partAnchorIn(all, selector, node);
+  return partAnchorIn(all, selector, node, matchFieldValues);
 }
 
 interface PartScope {
@@ -483,12 +483,19 @@ interface PartScope {
 function partAnchorIn(
   all: DescribeNode[],
   selector: Selector,
-  node: DescribeNode
+  node: DescribeNode,
+  matchFieldValues = false
 ): PartScope | undefined {
+  const scoped = SELECTOR_RELATIONS.filter((relation) => selector[relation] !== undefined);
+  // The scopes the node needs a part match in: with that scope alone matched
+  // whole, the node no longer resolves. All of them when no one scope alone
+  // loses it.
+  const needPart = scoped.filter(
+    (relation) => !resolveSelector(all, selector, matchFieldValues, relation).includes(node)
+  );
   let first: PartScope | undefined;
-  for (const relation of SELECTOR_RELATIONS) {
-    const scope = selector[relation];
-    if (scope === undefined) continue;
+  for (const relation of needPart.length > 0 ? needPart : scoped) {
+    const scope = selector[relation]!;
     const whole = wholeAnchors(all, scope);
     for (const anchor of resolveSelector(all, scope)) {
       if (whole.includes(anchor)) continue;
@@ -575,8 +582,9 @@ function resolveSelector(
   all: DescribeNode[],
   selector: Selector,
   matchFieldValues = false,
-  // Keep only the scope matches whose text is matched whole (see `partScopeAnchor`).
-  wholeScopes = false
+  // Keep only the scope matches whose text is matched whole (see
+  // `partScopeAnchor`): in every scope, or in the named one.
+  wholeScopes: boolean | SelectorRelation = false
 ): DescribeNode[] {
   const regex = selectorTextRegex(selector);
   let matches = all.filter(
@@ -589,7 +597,8 @@ function resolveSelector(
   for (const relation of SELECTOR_RELATIONS) {
     const scope = selector[relation];
     if (scope === undefined) continue;
-    const anchors = wholeScopes ? wholeAnchors(all, scope) : resolveSelector(all, scope);
+    const whole = wholeScopes === true || wholeScopes === relation;
+    const anchors = whole ? wholeAnchors(all, scope) : resolveSelector(all, scope);
     matches = RELATION_RESOLVERS[relation](matches, anchors);
   }
   return matches;
