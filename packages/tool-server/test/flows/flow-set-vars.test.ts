@@ -35,15 +35,17 @@ async function write(relative: string, contents: string): Promise<void> {
 
 const flowFile = (name: string) => path.join(root, ".argent", "e2e", `${name}.yaml`);
 
-async function onWin32<T>(run: () => Promise<T>): Promise<T> {
+async function onPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
   const real = process.platform;
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
   try {
     return await run();
   } finally {
     Object.defineProperty(process, "platform", { value: real, configurable: true });
   }
 }
+
+const onWin32 = <T>(run: () => Promise<T>) => onPlatform("win32", run);
 
 async function onDisk(name: string) {
   return parseFlow(await fs.readFile(path.join(root, ".argent", "e2e", `${name}.yaml`), "utf8"));
@@ -115,8 +117,15 @@ describe("e2e-set-vars", () => {
       { name: "t", project_root: root, vars: { Team: "blue" } }
     );
 
-    expect((await setVars("t", { TEAM: "red" })).vars).toEqual({ Team: "blue", TEAM: "red" });
-    expect((await setVars("t", { team: null })).vars).toEqual({ Team: "blue", TEAM: "red" });
+    const onLinux = <T>(run: () => Promise<T>) => onPlatform("linux", run);
+    expect((await onLinux(() => setVars("t", { TEAM: "red" }))).vars).toEqual({
+      Team: "blue",
+      TEAM: "red",
+    });
+    expect((await onLinux(() => setVars("t", { team: null }))).vars).toEqual({
+      Team: "blue",
+      TEAM: "red",
+    });
     expect((await onDisk("t")).vars).toEqual({ Team: "blue", TEAM: "red" });
   });
 
