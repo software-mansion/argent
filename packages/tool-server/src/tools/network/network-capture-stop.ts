@@ -40,6 +40,7 @@ import {
   isLiveService,
   jsNotReached,
   macosAppOfCall,
+  noteLayerArmed,
   resolveJsRuntime,
   otherPortHint,
   requestedLayers,
@@ -120,7 +121,7 @@ Returns \`{ status: "ok", layers }\` with \`armed\` and any \`reason\`. Fails on
           ...(run.native
             ? [
                 app
-                  ? stopMacosLayer(app, port)
+                  ? stopMacosLayer(app, device.id, params.bundleId, port)
                   : device.platform === "android"
                     ? stopAndroidLayer(registry, device, params.bundleId, port)
                     : stopIosLayer(registry, device, params.bundleId, port),
@@ -360,6 +361,8 @@ async function stopIosLayer(
   if (!api.isNetworkCaptureStarted(bundleId) && !api.isNetworkCaptureStopped(bundleId)) {
     return { layer: "ios-native", armed: false, total: 0, reason: NOT_STARTED };
   }
+  if (api.networkRecords(bundleId)?.state().armed)
+    noteLayerArmed(device.id, bundleId, "ios-native");
   const { confirmed, reason } = await api.stopNetworkCapture(bundleId);
   return {
     layer: "ios-native",
@@ -370,10 +373,16 @@ async function stopIosLayer(
 }
 
 /** A Mac app's native layer, in the app's own service. */
-async function stopMacosLayer(app: MacosAppApi, port: number): Promise<StoppedLayer> {
+async function stopMacosLayer(
+  app: MacosAppApi,
+  udid: string,
+  bundleId: string,
+  port: number
+): Promise<StoppedLayer> {
   if (!app.isNetworkCaptureStarted() && !app.isNetworkCaptureStopped()) {
     return { layer: "macos-native", armed: false, total: 0, reason: NOT_STARTED };
   }
+  if (app.networkRecords().state().armed) noteLayerArmed(udid, bundleId, "macos-native");
   const { confirmed, reason } = await app.stopNetworkCapture();
   return {
     layer: "macos-native",
@@ -421,6 +430,10 @@ async function stopAndroidLayer(
   // A start that found the app unavailable leaves nothing to stop.
   if (!api.isStarted() && !api.isStopped()) {
     return { layer: "android-native", armed: false, total: 0, reason: NOT_STARTED };
+  }
+  const state = api.state();
+  if (state.armed && state.capture?.state !== "unavailable") {
+    noteLayerArmed(device.id, bundleId, "android-native");
   }
   const { confirmed, reason } = await api.stopCapture();
   return {

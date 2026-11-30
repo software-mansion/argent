@@ -195,7 +195,8 @@ function isOpen(record: WaitRecord): boolean {
 }
 
 /** A read and when it settled. */
-type TimedRead = LayerRead & { at: number };
+/** A read, with when it was sent (`from`) and answered (`at`). */
+type TimedRead = LayerRead & { from: number; at: number };
 
 export function createAwaitNetworkRequestTool(
   registry: Registry
@@ -317,9 +318,10 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
       let jsRead: Promise<TimedRead> | undefined;
       const readJs = (layer: MarkedLayer, budgetMs: number): Promise<TimedRead> => {
         if (jsRead) return jsRead;
+        const from = Date.now();
         const read = layer
           .read(budgetMs)
-          .then((answer) => ({ ...answer, at: Date.now() }))
+          .then((answer) => ({ ...answer, from, at: Date.now() }))
           .finally(() => {
             if (jsRead === read) jsRead = undefined;
           });
@@ -469,16 +471,36 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         // The native layers are read in memory, so they come first and cost the app nothing.
         const reads: TimedRead[] = [];
         for (const layer of native) {
-          const read = { ...(await layer.read(0)), at: Date.now() };
+          const from = Date.now();
+          const read = { ...(await layer.read(0)), from, at: Date.now() };
           keep(read);
           reads.push(read);
           const match = await matchIn(layer, read.records);
           if (match) return found(match);
         }
         const remaining = deadline - Date.now();
-        // The pass at the deadline reads only the native layers: a JS read there gets no time to answer.
-        if (js && (remaining > 0 || !latest.has("js"))) {
-          const bound = Math.min(jsBound, Math.max(1, remaining));
+        // The pass at the deadline reads only the native layers: a JS read there gets no time to
+        // answer. An absence needs the JS layer read to the end of the window, so it waits for one.
+        const lastAbsentRead = params.absent === true && remaining <= 0;
+        if (js && (remaining > 0 || !latest.has("js") || lastAbsentRead)) {
+          if (lastAbsentRead && jsRead) {
+            // A read sent before the deadline cannot vouch for its end: it finishes, then one more is sent.
+            const pending = await settleWithin(jsRead, jsBound, signal);
+            if (pending.type === "aborted") {
+              return {
+                success: false,
+                elapsed: elapsed(),
+                note: CANCELLED_NOTE,
+                cause: "cancelled",
+              };
+            }
+            if (pending.type === "value") {
+              keep(pending.value);
+              const match = firstMatch(criteria, pending.value.records);
+              if (match) return found(match);
+            }
+          }
+          const bound = lastAbsentRead ? jsBound : Math.min(jsBound, Math.max(1, remaining));
           const settled = await settleWithin(readJs(js, bound), bound, signal);
           if (settled.type === "aborted") {
             return { success: false, elapsed: elapsed(), note: CANCELLED_NOTE, cause: "cancelled" };
@@ -496,6 +518,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
                 ? `the app's JS runtime did not answer within ${bound} ms`
                 : `the read of the app's JS runtime failed: ${settled.error}`;
             const read: TimedRead = {
+              from: Date.now() - bound,
               layer: "js",
               readable: false,
               armed: false,
@@ -584,8 +607,6 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
        */
       function absenceVerdict(allStopped: boolean): WaitResult {
         readSecretsAgain();
-        const now = Date.now();
-        const tolerance = darkTailToleranceMs(pollIntervalMs);
         const unproven: string[] = [];
         for (const { layer } of layers) {
           const read = latestReadable.get(layer);
@@ -596,15 +617,11 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
               `${layer}: never read (${redact(latest.get(layer)?.note ?? "no answer")})`
             );
           else if (!read.armed) unproven.push(`${layer}: not armed`);
-          else if (!read.stopped) {
-            // A stopped layer's records are final; a running one must have been read recently.
-            const bound =
-              layer === "js" ? Math.max(tolerance, jsBound + pollIntervalMs) : tolerance;
-            if (now - read.at > bound) {
-              unproven.push(
-                `${layer}: last read ${now - read.at} ms before the end (${redact(latest.get(layer)?.note ?? "no answer since")})`
-              );
-            }
+          else if (!read.stopped && !allStopped && read.from < deadline) {
+            // A stopped layer's records are final; a running one must be read at the end of the window.
+            unproven.push(
+              `${layer}: last read ${deadline - read.from} ms before the end of the window (${redact(latest.get(layer)?.note ?? "no answer since")})`
+            );
           }
         }
         // A record that meets the other criteria and whose body argent could not read whole may be one.
