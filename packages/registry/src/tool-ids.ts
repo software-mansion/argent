@@ -15,6 +15,7 @@ export const TOOL_ID_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   "flow-finish-recording": "e2e-finish-recording",
   "flow-read-prerequisite": "e2e-read-prerequisite",
   "flow-execute": "e2e-execute",
+  "e2e-set-env": "e2e-set-vars",
 });
 
 /** The current id of a tool named by a former id; any other id unchanged. */
@@ -30,7 +31,13 @@ export function canonicalToolId(id: string): string {
  */
 export const TOOL_PARAM_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   Object.freeze({
-    "e2e-execute": Object.freeze({ flow_path: "e2e_test_path", flow_file: "e2e_test_file" }),
+    "e2e-execute": Object.freeze({
+      flow_path: "e2e_test_path",
+      flow_file: "e2e_test_file",
+      env: "vars",
+    }),
+    "e2e-start-recording": Object.freeze({ env: "vars" }),
+    "e2e-set-vars": Object.freeze({ env: "vars" }),
     "e2e-read-prerequisite": Object.freeze({
       flow_path: "e2e_test_path",
       flow_file: "e2e_test_file",

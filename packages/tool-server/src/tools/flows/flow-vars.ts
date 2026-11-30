@@ -1,5 +1,6 @@
 import { SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
 import {
+  OUTPUT_REFERENCE_MARKER,
   scanReferences,
   StepReferenceError,
   type Reference,
@@ -10,7 +11,8 @@ import {
  * `{{var:NAME}}` and `{{var:NAME ?? FALLBACK}}` references to the vars of a
  * run: the inputs of an e2e test. The file's `vars:` sets defaults, and the run
  * (`--var`, the `vars` argument of `e2e-execute`) overrides them. Every script
- * step also receives them as environment variables.
+ * step also receives them as environment variables, except those `exportedVars`
+ * in flow-script-step.ts leaves out.
  *
  * A var's value is literal text or `{{secret:NAME}}` placeholders, never
  * another reference, so substitution is a single pass. A var may hold a
@@ -117,7 +119,9 @@ function resolveRef(ref: Reference, vars: FlowVars): { value: unknown; text: str
  * placeholder must sit whole inside one var's value or whole in the text
  * around the references: one that the values form with each other or with the
  * text is refused, since a var can be filled from a script's output (a nested
- * run's `vars`), and an output never names a secret.
+ * run's `vars`), and an output never names a secret. An `{{output:...}}`
+ * reference a value takes part in is refused too: outputs resolve after vars,
+ * and a value is inserted as text, never read for a reference.
  */
 export function resolveVarText(text: string, vars: FlowVars): string {
   if (!holdsVarMarker(text)) return text;
@@ -143,6 +147,21 @@ export function resolveVarText(text: string, vars: FlowVars): string {
       `${touching[0]!.ref.source} would form a {{secret:...}} placeholder with the text or ` +
         "the var next to it. Write the whole placeholder in one var's value or in the e2e test file"
     );
+  }
+  for (
+    let at = resolved.indexOf(OUTPUT_REFERENCE_MARKER);
+    at !== -1;
+    at = resolved.indexOf(OUTPUT_REFERENCE_MARKER, at + 1)
+  ) {
+    const close = resolved.indexOf("}}", at + OUTPUT_REFERENCE_MARKER.length);
+    const end = close === -1 ? resolved.length : close + 2;
+    const touching = spans.find((s) => s.from < end && s.to > at);
+    if (touching) {
+      throw new VarReferenceError(
+        `${touching.ref.source} would form an {{output:...}} reference with the text or the ` +
+          "var next to it. A var's value is inserted as text, never read for a reference"
+      );
+    }
   }
   return resolved;
 }
