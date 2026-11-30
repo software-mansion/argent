@@ -400,8 +400,12 @@ function projectIosDeviceNode(node: DescribeNode): FlatNode<DescribeNode> {
     // subtree exactly as the simulator and Android projections do.
     rect: { x: node.frame.x, y: node.frame.y, w: node.frame.width, h: node.frame.height },
     scrolls: node.scrollable === true,
-    // The runner names a web view by its XCUIElementType (see `RUNNER_TYPE_TO_ROLE`).
-    unboundedDescendants: node.role === "WebView",
+    // No `unboundedDescendants` for a web view here, unlike the simulator: the
+    // runner never sends WebKit's off-screen node at the top of a scrolled
+    // page, and it has no visibility signal like the daemon's `obscured`. A
+    // child of a block it keeps above the web view may be a fixed element that
+    // shows or one the block's `overflow: hidden` clips; the frames cannot
+    // tell, so the block takes its subtree with it, as for native content.
   };
 }
 
