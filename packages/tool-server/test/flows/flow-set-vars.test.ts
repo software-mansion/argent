@@ -94,6 +94,32 @@ describe("e2e-set-vars", () => {
     expect((await onDisk("t")).vars).toEqual({ KEEP: "x" });
   });
 
+  it("on Windows, edits and removes a var under any casing of its name", async () => {
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { Team: "blue", Keep: "k" } }
+    );
+
+    const updated = await onWin32(() => setVars("t", { TEAM: "red" }));
+    expect(updated.vars).toEqual({ TEAM: "red", Keep: "k" });
+    expect((await onDisk("t")).vars).toEqual({ TEAM: "red", Keep: "k" });
+
+    const removed = await onWin32(() => setVars("t", { team: null }));
+    expect(removed.vars).toEqual({ Keep: "k" });
+    expect((await onDisk("t")).vars).toEqual({ Keep: "k" });
+  });
+
+  it("elsewhere, keeps names that differ only in case apart", async () => {
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { Team: "blue" } }
+    );
+
+    expect((await setVars("t", { TEAM: "red" })).vars).toEqual({ Team: "blue", TEAM: "red" });
+    expect((await setVars("t", { team: null })).vars).toEqual({ Team: "blue", TEAM: "red" });
+    expect((await onDisk("t")).vars).toEqual({ Team: "blue", TEAM: "red" });
+  });
+
   it("removes a name spelled like an Object.prototype member", async () => {
     await flowStartRecordingTool.execute(
       {},

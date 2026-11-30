@@ -85,6 +85,13 @@ function lookupVar(vars: FlowVars, name: string): string | undefined {
   return match === undefined ? undefined : vars[match];
 }
 
+/** The names in `vars` that `name` refers to: itself, or on Windows any casing of it. */
+export function namesOfVar(vars: FlowVars, name: string): string[] {
+  if (process.platform !== "win32") return Object.hasOwn(vars, name) ? [name] : [];
+  const lower = name.toLowerCase();
+  return Object.keys(vars).filter((key) => key.toLowerCase() === lower);
+}
+
 export function varIsSet(vars: FlowVars, name: string): boolean {
   return lookupVar(vars, name) !== undefined;
 }

@@ -65,6 +65,7 @@ import {
   requiredVarNames,
   resolveVarText,
   resolveVarValue,
+  namesOfVar,
   secretVarNames,
   VAR_NAME_RE,
   VarReferenceError,
@@ -4935,8 +4936,9 @@ export async function setRecordingVars(
   const apply = (flow: FlowFile): FlowFile => {
     const vars: FlowVars = { ...flow.vars };
     for (const [name, value] of Object.entries(changes)) {
-      if (value === null) delete vars[name];
-      else vars[name] = value;
+      // On Windows a change replaces the var under any casing of its name, as lookups find it.
+      for (const existing of namesOfVar(vars, name)) delete vars[existing];
+      if (value !== null) vars[name] = value;
     }
     const next: FlowFile = { ...flow, vars };
     if (Object.keys(vars).length === 0) delete next.vars;
