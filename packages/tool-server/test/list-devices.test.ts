@@ -1295,7 +1295,7 @@ describe("list-devices — platform reach notes", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    deviceClaims.claim("a", ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]);
+    await deviceClaims.claim("a", ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]);
     try {
       const claimOf = async (session?: string) => {
         const ctx = session ? ({ session } as ToolContext) : undefined;

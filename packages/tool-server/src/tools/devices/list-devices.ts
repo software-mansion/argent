@@ -499,9 +499,9 @@ function listedDeviceId(device: ListedDevice): string | undefined {
   return undefined;
 }
 
-function withClaim(device: ListedDevice, session: string | undefined): ListedDevice {
+async function withClaim(device: ListedDevice, session: string | undefined): Promise<ListedDevice> {
   const id = listedDeviceId(device);
-  const claim = id === undefined ? undefined : deviceClaims.ownerOf(claimKey(id), session);
+  const claim = id === undefined ? undefined : await deviceClaims.ownerOf(claimKey(id), session);
   return claim ? { ...device, claim } : device;
 }
 
@@ -747,7 +747,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ...external.map(toListedExternal),
     ];
     devices.sort((a, b) => readinessRank(a) - readinessRank(b));
-    const listed = devices.map((device) => withClaim(device, ctx?.session));
+    const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
 
     const [localIos, androidSdk] = await Promise.all([
       xcodeInstallPending.includes("simctl") ? true : canRunLocalIos(ios.simulators.length > 0),

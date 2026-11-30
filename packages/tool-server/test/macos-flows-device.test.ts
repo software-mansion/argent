@@ -516,11 +516,14 @@ describe("raw tool steps on a Mac app", () => {
       );
     try {
       await runAs("a");
-      expect(deviceClaims.ownerOf(claimKey(MAC_DEVICE), "a")).toBe("this session");
+      expect(await deviceClaims.ownerOf(claimKey(MAC_DEVICE), "a")).toBe("this session");
       await expect(runAs("b")).rejects.toThrow(/in use by another Argent session/);
-      expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
+      expect(deviceClaims.release("a")).toEqual([claimKey(MAC_DEVICE)]);
+      await runAs("b");
+      expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(2);
     } finally {
       deviceClaims.release("a");
+      deviceClaims.release("b");
     }
   });
 

@@ -1,10 +1,14 @@
 import { FAILURE_CODES, isValidSession } from "@argent/registry";
+import { ensureCdpReachable } from "../chromium-server/cdp-session";
+import { adbShell } from "./adb";
+import { runEmuConsole } from "./emulator-console";
 import { InvalidToolInputError } from "./capability";
 import { canonicalDeviceId } from "./debugger/device-alias";
+import { classifyDevice, isAndroidEmulatorSerial, parseChromiumCdpPort } from "./device-info";
 import { externalNativeId } from "./external-devices";
 
-const CLAIM_IDLE_MINUTES = 10;
-const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_MINUTES * 60_000;
+const CLAIM_IDLE_SECONDS = 60;
+const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
 
@@ -17,11 +21,46 @@ function foldCase(device: string): string {
 
 export type ClaimOwner = "this session" | "another session";
 
+/** Tells apart two boots behind one device id; `null` when there is no answer. */
+export type BootIdentity = (device: string) => Promise<string | null>;
+
+function androidBootId(serial: string): Promise<string | null> {
+  return adbShell(serial, "cat /proc/sys/kernel/random/boot_id", { timeoutMs: 5_000 }).then(
+    (out) => out.trim() || null,
+    () => null
+  );
+}
+
+/** The emulator's discovery file names its process, which a snapshot restore does not repeat. */
+function emulatorProcessId(serial: string): Promise<string | null> {
+  return runEmuConsole(serial, ["avd", "discoverypath"]).then(
+    (out) => out.split("\n")[0]?.trim() || null,
+    () => null
+  );
+}
+
+function chromiumBrowserId(port: number): Promise<string | null> {
+  return ensureCdpReachable(port, AbortSignal.timeout(2_000)).then(
+    (version) => version.webSocketDebuggerUrl ?? null,
+    () => null
+  );
+}
+
+/** Android reuses serials and Chromium reuses ports, so a claim checks which boot it holds. */
+function bootIdentity(device: string): Promise<string | null> {
+  const port = parseChromiumCdpPort(device);
+  if (port !== null) return chromiumBrowserId(port);
+  if (isAndroidEmulatorSerial(device)) return emulatorProcessId(device);
+  if (classifyDevice(device) === "android") return androidBootId(device);
+  return Promise.resolve(null);
+}
+
 interface Claim {
   device: string;
   session: string;
   lastUsedAt: number;
   activeCalls: number;
+  boot: Promise<string | null>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
 }
@@ -31,26 +70,29 @@ export type ClaimResult = { ok: true; done: () => void } | { ok: false; device: 
 /**
  * Which session drives each device. A claim lasts while its session keeps
  * calling: it ends on release, or once the device has had no call in flight
- * for {@link CLAIM_IDLE_TIMEOUT_MS}.
+ * for {@link CLAIM_IDLE_TIMEOUT_MS}, or once its id names another boot.
  */
 export class DeviceClaims {
   private readonly claims = new Map<string, Claim>();
 
   constructor(
     private readonly idleTimeoutMs = CLAIM_IDLE_TIMEOUT_MS,
-    private readonly now: () => number = () => Date.now()
+    private readonly now: () => number = () => Date.now(),
+    private readonly identify: BootIdentity = bootIdentity
   ) {}
 
   /**
    * Claims every device for `session` for the length of one call, or names the
    * first one another session holds. Call `done` when the call ends.
    */
-  claim(session: string, devices: readonly string[]): ClaimResult {
-    const busy = devices.find((device) => {
+  async claim(session: string, devices: readonly string[]): Promise<ClaimResult> {
+    for (const device of devices) {
       const claim = this.liveClaim(device);
-      return claim !== undefined && claim.session !== session;
-    });
-    if (busy !== undefined) return { ok: false, device: busy };
+      if (claim === undefined || claim.session === session) continue;
+      if (!(await this.isAnotherBoot(claim))) return { ok: false, device };
+      this.drop(claim);
+      return this.claim(session, devices);
+    }
 
     const held = devices.map((device) => this.hold(device, session));
     return {
@@ -59,7 +101,8 @@ export class DeviceClaims {
         for (const claim of held) {
           claim.activeCalls -= 1;
           claim.lastUsedAt = this.now();
-          if (claim.released && claim.activeCalls === 0) this.claims.delete(foldCase(claim.device));
+          claim.boot = this.identify(claim.device);
+          if (claim.released && claim.activeCalls === 0) this.drop(claim);
         }
       },
     };
@@ -83,10 +126,25 @@ export class DeviceClaims {
     return released;
   }
 
-  ownerOf(device: string, session: string | undefined): ClaimOwner | undefined {
+  async ownerOf(device: string, session: string | undefined): Promise<ClaimOwner | undefined> {
     const claim = this.liveClaim(device);
     if (!claim) return undefined;
-    return claim.session === session ? "this session" : "another session";
+    if (claim.session === session) return "this session";
+    if (!(await this.isAnotherBoot(claim))) return "another session";
+    this.drop(claim);
+    return undefined;
+  }
+
+  private async isAnotherBoot(claim: Claim): Promise<boolean> {
+    const seen = claim.lastUsedAt;
+    const [claimed, current] = await Promise.all([claim.boot, this.identify(claim.device)]);
+    if (claim.activeCalls > 0 || claim.lastUsedAt !== seen) return false;
+    return claimed !== null && current !== null && claimed !== current;
+  }
+
+  private drop(claim: Claim): void {
+    const key = foldCase(claim.device);
+    if (this.claims.get(key) === claim) this.claims.delete(key);
   }
 
   private liveClaim(device: string): Claim | undefined {
@@ -101,7 +159,13 @@ export class DeviceClaims {
 
   private hold(device: string, session: string): Claim {
     const existing = this.liveClaim(device);
-    const claim = existing ?? { device, session, lastUsedAt: this.now(), activeCalls: 0 };
+    const claim = existing ?? {
+      device,
+      session,
+      lastUsedAt: this.now(),
+      activeCalls: 0,
+      boot: this.identify(device),
+    };
     claim.activeCalls += 1;
     claim.lastUsedAt = this.now();
     claim.released = false;
@@ -151,14 +215,17 @@ export function parseSession(header: string | undefined): string | null | undefi
 export function deviceInUseMessage(device: string): string {
   return (
     `Device ${device} is in use by another Argent session. Pick another device from list-devices, ` +
-    `or wait: the claim ends when that session releases it, disconnects, or makes no call to it for ${CLAIM_IDLE_MINUTES} minutes.`
+    `retry after ${CLAIM_IDLE_SECONDS} s (the claim ends once the device is idle that long), or ask the user.`
   );
 }
 
 /** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
-export function claimPickedDevice(session: string | undefined, deviceId: string): () => void {
+export async function claimPickedDevice(
+  session: string | undefined,
+  deviceId: string
+): Promise<() => void> {
   if (!session) return () => {};
-  const claim = deviceClaims.claim(session, [claimKey(deviceId)]);
+  const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
     throw new InvalidToolInputError(deviceInUseMessage(claim.device), {
       error_code: FAILURE_CODES.DEVICE_IN_USE,

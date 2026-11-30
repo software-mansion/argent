@@ -9,6 +9,20 @@ import { releaseDeviceTool } from "../src/tools/devices/release-device";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
 const OTHER_SIM = "AAAAAAAA-2222-3333-4444-555555555555";
+const EMU = "emulator-5556";
+
+const CHROMIUM = "chromium-cdp-9333";
+
+const emulatorBoot = vi.hoisted(() => ({ id: "" }));
+const browser = vi.hoisted(() => ({ url: "" }));
+vi.mock("../src/chromium-server/cdp-session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/chromium-server/cdp-session")>()),
+  ensureCdpReachable: async () => ({ webSocketDebuggerUrl: browser.url }),
+}));
+vi.mock("../src/utils/emulator-console", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/emulator-console")>()),
+  runEmuConsole: async () => `${emulatorBoot.id}\nOK\n`,
+}));
 
 let finishHold = (): void => {};
 
@@ -69,16 +83,37 @@ describe("device claims over HTTP", () => {
     expect((await tap(server, SIM, "session-alpha")).status).toBe(200);
   });
 
-  it("frees a device 10 minutes after the last call of its session ended", async () => {
+  it("frees a device 60 s after the last call of its session ended", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const server = app();
     await tap(server, SIM, "a");
     await new Promise((resolve) => setImmediate(resolve));
-    vi.advanceTimersByTime(10 * 60_000);
+    vi.advanceTimersByTime(60_000);
     expect((await tap(server, SIM, "b")).status).toBe(409);
     await new Promise((resolve) => setImmediate(resolve));
-    vi.advanceTimersByTime(10 * 60_000 + 1);
+    vi.advanceTimersByTime(60_000 + 1);
     expect((await tap(server, SIM, "b")).status).toBe(200);
+  });
+
+  it("lets another session drive a new emulator on the serial of a claimed one", async () => {
+    const server = app();
+    emulatorBoot.id = "/avd/running/pid_100.ini";
+    expect((await tap(server, EMU, "a")).status).toBe(200);
+    expect((await tap(server, EMU, "b")).status).toBe(409);
+
+    emulatorBoot.id = "/avd/running/pid_200.ini";
+    expect((await tap(server, EMU, "b")).status).toBe(200);
+    expect((await tap(server, EMU, "a")).status).toBe(409);
+  });
+
+  it("lets another session drive a new Chromium instance on the port of a claimed one", async () => {
+    const server = app();
+    browser.url = "ws://127.0.0.1:9333/devtools/browser/first";
+    expect((await tap(server, CHROMIUM, "a")).status).toBe(200);
+    expect((await tap(server, CHROMIUM, "b")).status).toBe(409);
+
+    browser.url = "ws://127.0.0.1:9333/devtools/browser/second";
+    expect((await tap(server, CHROMIUM, "b")).status).toBe(200);
   });
 
   it("lets a caller without a session drive a claimed device and claims nothing for it", async () => {
@@ -125,7 +160,7 @@ describe("device claims over HTTP", () => {
       body: JSON.stringify({ udid: SIM }),
       signal: abort.signal,
     }).catch(() => undefined);
-    await vi.waitFor(() => expect(deviceClaims.ownerOf(SIM, "a")).toBe("this session"));
+    await vi.waitFor(async () => expect(await deviceClaims.ownerOf(SIM, "a")).toBe("this session"));
     abort.abort();
     await held;
     await new Promise((resolve) => setImmediate(resolve));

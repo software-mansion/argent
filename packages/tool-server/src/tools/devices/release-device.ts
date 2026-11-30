@@ -21,10 +21,8 @@ interface ReleaseDeviceResult {
 
 export const releaseDeviceTool: ToolDefinition<Params, ReleaseDeviceResult> = {
   id: RELEASE_DEVICE_TOOL_ID,
-  description:
-    "End this session's claim on a device, so that another session can drive it. Without udid, ends every claim of the session.",
+  description: "Release a device you are done with, so that another Argent session can use it.",
   zodSchema,
-  hideFromMcp: true,
   interaction: {
     startedMsg: () => "Releasing devices",
     completedMsg: ({ result }) =>

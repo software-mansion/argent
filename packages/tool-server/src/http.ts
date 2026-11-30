@@ -1151,7 +1151,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
       let endClaim: (() => void) | undefined;
       if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
-        const claim = deviceClaims.claim(session, claimTargets(parsedData));
+        const claim = await deviceClaims.claim(session, claimTargets(parsedData));
         if (!claim.ok) {
           emitHttpFailure(
             {
@@ -1170,6 +1170,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         endClaim = claim.done;
+        if (callerGone) {
+          endClaim();
+          return;
+        }
       }
 
       const controller = new AbortController();

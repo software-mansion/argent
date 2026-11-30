@@ -905,7 +905,10 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   }
   // Recorded before the next await so a cancelled run still reclaims it.
   state.owned.push(booted);
-  state.endClaims.set(booted.deviceId, claimPickedDevice(state.ctx?.session, booted.deviceId));
+  state.endClaims.set(
+    booted.deviceId,
+    await claimPickedDevice(state.ctx?.session, booted.deviceId)
+  );
   state.device = resolveDevice(booted.deviceId);
 
   await frontChromiumPage(registry, state.device);
@@ -1919,7 +1922,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       let endClaim: (() => void) | undefined;
       try {
         endClaim =
-          device && !params.device ? claimPickedDevice(ctx?.session, device.id) : undefined;
+          device && !params.device ? await claimPickedDevice(ctx?.session, device.id) : undefined;
       } catch (error) {
         if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
         throw error;

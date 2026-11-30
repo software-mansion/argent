@@ -237,7 +237,9 @@ describe("flow-execute chromium boot", () => {
     const owners: Array<Array<string | undefined>> = [];
     bootElectronApp.mockImplementation(async (opts) => {
       owners.push(
-        ["chromium-cdp-12345", "chromium-cdp-12346"].map((id) => deviceClaims.ownerOf(id, "a"))
+        await Promise.all(
+          ["chromium-cdp-12345", "chromium-cdp-12346"].map((id) => deviceClaims.ownerOf(id, "a"))
+        )
       );
       return defaultBoot(opts);
     });
@@ -254,8 +256,8 @@ describe("flow-execute chromium boot", () => {
 
     expect(result.ok).toBe(true);
     expect(owners[2]).toEqual(["this session", "this session"]);
-    expect(deviceClaims.ownerOf("chromium-cdp-12345", "a")).toBeUndefined();
-    expect(deviceClaims.ownerOf("chromium-cdp-12346", "a")).toBeUndefined();
+    expect(await deviceClaims.ownerOf("chromium-cdp-12345", "a")).toBeUndefined();
+    expect(await deviceClaims.ownerOf("chromium-cdp-12346", "a")).toBeUndefined();
   });
 
   it("ends the claim on an instance a relaunch retires, before the run ends", async () => {
@@ -263,7 +265,7 @@ describe("flow-execute chromium boot", () => {
     bootElectronApp.mockImplementation(async (opts) => {
       const boots = bootElectronApp.mock.calls.length;
       if (boots > 1) {
-        const claim = deviceClaims.claim("b", [`chromium-cdp-${12345 + boots - 2}`]);
+        const claim = await deviceClaims.claim("b", [`chromium-cdp-${12345 + boots - 2}`]);
         otherSessionClaims.push(claim.ok);
         if (claim.ok) claim.done();
       }
@@ -289,7 +291,7 @@ describe("flow-execute chromium boot", () => {
   });
 
   it("tears down the instance it booted when another session holds its id", async () => {
-    claimPickedDevice("b", "chromium-cdp-12345")();
+    (await claimPickedDevice("b", "chromium-cdp-12345"))();
     const flowFile = await writeFlow("steps:\n  - launch: { chromium: ./app }\n");
     try {
       await expect(
