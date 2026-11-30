@@ -10,7 +10,7 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** 是一款面向 Claude Code、Codex、Cursor 等 AI 编程智能体的 MCP 服务器，同时提供 CLI 和一组技能。智能体可以操控 iOS 和 Android 的模拟器及真机、HarmonyOS 设备和电视（Apple TV、Android TV 和 Fire TV），也可以操控 Electron 应用、Chromium 应用和原生 Mac 应用。你可以让智能体点按按钮、分析页面性能或复现问题。
+**[Argent](https://argent.swmansion.com)** 是一款让 AI 编程智能体操控应用和设备的 MCP 服务器，同时提供 CLI 和一组技能。Claude Code、Codex、Cursor 等智能体可以操控 iOS 和 Android 的模拟器及真机、HarmonyOS 设备和电视（Apple TV、Android TV 和 Fire TV），也可以操控 Electron 应用、Chromium 应用和原生 Mac 应用。你可以让智能体点按按钮、分析页面性能或复现问题。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
