@@ -339,6 +339,8 @@ function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
+    // Text the user can't see must not label a row (see `computeNodeOutput`).
+    if (x.attrs["visible-to-user"] === "false") continue;
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
@@ -475,12 +477,16 @@ function computeNodeOutput(
     if (c.tag !== "node") continue;
     const kids = outputs.get(c);
     if (!kids) continue;
+    // The helper keeps a view the user can't see (alpha 0, or scrolled out) and
+    // marks it; `uiautomator dump` leaves out its subtree. Drop it the same
+    // way, still counting what a scroll would reveal.
+    const hidden = c.attrs["visible-to-user"] === "false";
     for (const kid of kids) {
       if (scrollClip && kid.pixelBounds && rectFullyOutside(kid.pixelBounds, scrollClip)) {
         hiddenInScroll += 1;
         continue;
       }
-      keptChildren.push(kid);
+      if (!hidden) keptChildren.push(kid);
     }
   }
 
@@ -711,7 +717,7 @@ export function parseUiAutomatorDump(
   const opts: PruneOptions = { screenW, screenH, includeSystem };
   const topChildren: DescribeNode[] = [];
   for (const c of root.children) {
-    if (c.tag !== "node") continue;
+    if (c.tag !== "node" || c.attrs["visible-to-user"] === "false") continue;
     const ui = pruneSubtree(c, opts);
     for (const n of ui) {
       const dn = describeFromUiTree(n, screenW, screenH);
