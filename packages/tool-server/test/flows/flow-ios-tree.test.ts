@@ -956,10 +956,7 @@ describe("queryIosSimulatorFlowTree", () => {
     });
 
     it.each([
-      [
-        true,
-        /did not start, although this simulator's pre-boot accessibility settings are in place/,
-      ],
+      [true, /The accessibility service did not start\. Run the e2e test again, and if it fails/],
       [false, /Boot the simulator with `boot-device`/],
     ])("with the pre-boot settings in place: %s", async (enabled, remedy) => {
       prefsEnabled = enabled;

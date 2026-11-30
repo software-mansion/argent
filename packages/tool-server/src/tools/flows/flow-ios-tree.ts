@@ -263,12 +263,13 @@ const DAEMON_STOPPED_REMEDY =
   "The accessibility service stopped. Argent starts it again at the next read: run the e2e " +
   "test again. If it stops again, report the error.";
 
-// A start that failed with the settings verified: `describe` does not
-// prescribe a reboot there either (see `axStartFailureDegraded`).
+// A start that failed with the settings read as present: `describe` does not
+// prescribe a reboot there either (see `axStartFailureDegraded`). The read
+// sees the defaults as they are now, not whether SpringBoard had them at boot,
+// so the text does not rule a reboot out.
 const START_FAILED_REMEDY =
-  "The accessibility service did not start, although this simulator's pre-boot accessibility " +
-  "settings are in place, so a reboot does not fix it: run the e2e test again, and if it fails " +
-  "the same way, report the error.";
+  "The accessibility service did not start. Run the e2e test again, and if it fails the same " +
+  "way, report the error.";
 
 function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -325,9 +326,11 @@ function treeUnavailable(device: DeviceInfo, err: unknown): Error {
   }
   // Some errors end with a period of their own.
   const unreadable = `the accessibility tree of ${device.id} could not be read: ${errMsg(err).replace(/\.$/, "")}.`;
-  // Errors that already name their cause and remedy: the provider did not
+  // Errors that already name their cause and remedy: Xcode's component install
+  // is pending (boot-device is refused the same way), the provider did not
   // grant ax-service or withdrew the device, or a TCP artifact is not built.
   if (
+    code === FAILURE_CODES.TOOL_XCODE_FIRST_LAUNCH_PENDING ||
     code === FAILURE_CODES.EXTERNAL_DEVICE_CAPABILITY_DENIED ||
     code === FAILURE_CODES.EXTERNAL_DEVICE_UNAVAILABLE ||
     tcpArtifactHint(err) !== undefined
