@@ -38,32 +38,6 @@ export const TOOL_PARAM_ALIASES: Readonly<Record<string, Readonly<Record<string,
     }),
   });
 
-const ENV_IS_NOW_VARS =
-  "`env` is now `vars`. A script gets each var as an environment variable, except a var " +
-  "holding a {{secret:NAME}} or named like a host variable such as PATH: pass those through " +
-  "the `env:` of the script step";
-
-/**
- * Former param names a current one does not fully replace, by the current id of
- * the tool that took them, each with what to do instead. Every entry point of a
- * call refuses them ({@link canonicalToolArgs}), so a value is never dropped,
- * or passed on with another meaning, without a word.
- */
-const REMOVED_TOOL_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> =
-  Object.freeze({
-    "e2e-execute": Object.freeze({ env: ENV_IS_NOW_VARS }),
-    "e2e-start-recording": Object.freeze({ env: ENV_IS_NOW_VARS }),
-    "e2e-set-vars": Object.freeze({ env: ENV_IS_NOW_VARS }),
-  });
-
-/** A call that sets a param the tool no longer takes. */
-export class RemovedToolParamError extends Error {
-  constructor(tool: string, param: string, advice: string) {
-    super(`${tool} takes no \`${param}\`: ${advice}.`);
-    this.name = "RemovedToolParamError";
-  }
-}
-
 /** A call that sets a param under both its former and its current name. */
 export class ToolParamAliasError extends Error {
   constructor(former: string, current: string) {
@@ -80,17 +54,11 @@ export function toolParamAliases(tool: string): Readonly<Record<string, string>>
 
 /**
  * `args` of `tool` with each former param name renamed to the current one; any
- * other value unchanged. Throws {@link ToolParamAliasError} when both names are
- * set, and {@link RemovedToolParamError} for a param the tool no longer takes.
+ * other value unchanged. Throws {@link ToolParamAliasError} when both names are set.
  */
 export function canonicalToolArgs<T>(tool: string, args: T): T {
   if (typeof args !== "object" || args === null || Array.isArray(args)) return args;
   const record = args as Record<string, unknown>;
-  const id = canonicalToolId(tool);
-  const removed = Object.hasOwn(REMOVED_TOOL_PARAMS, id) ? REMOVED_TOOL_PARAMS[id]! : {};
-  for (const [param, advice] of Object.entries(removed)) {
-    if (record[param] !== undefined) throw new RemovedToolParamError(id, param, advice);
-  }
   let out: Record<string, unknown> | undefined;
   for (const [former, current] of Object.entries(toolParamAliases(tool))) {
     if (record[former] === undefined) continue;
