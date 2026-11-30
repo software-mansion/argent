@@ -200,6 +200,18 @@ function transportError(cmd: string, apiUrl: string, detail: string): FailureErr
   );
 }
 
+function connectionRefusedError(cmd: string, detail: string): FailureError {
+  return new FailureError(
+    `simulator-server did not accept the '${cmd}' command: ${detail}. ` +
+      `The command was NOT delivered to the device. The next call connects to a new simulator-server.`,
+    COMMAND_TRANSPORT_FAILURE
+  );
+}
+
+function isConnectionRefused(err: Error): boolean {
+  return (err as NodeJS.ErrnoException).code === "ECONNREFUSED";
+}
+
 /**
  * The MoQ twin of `transportError`: the send itself rejected, so the input was
  * never written to the remote simulator.
@@ -290,6 +302,11 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
   // their ack timeout instead of failing at once.
   ws.on("error", (err: Error) => {
     connections.delete(key);
+    if (isConnectionRefused(err)) {
+      failAllPending(conn, (cmd) => connectionRefusedError(cmd, err.message));
+      api.onConnectionRefused?.();
+      return;
+    }
     failAllPending(conn, (cmd) => transportError(cmd, key, err.message));
   });
   ws.on("close", () => {
