@@ -1047,3 +1047,127 @@ describe("queryAndroidFullHierarchy", () => {
     expect("truncated" in data).toBe(false);
   });
 });
+
+// Window roots as helper 0.5.0 writes them (1080x2400, API 36), cut to the
+// attributes the parsers read. Roots are topmost first.
+const SYSTEM_UI_W = 1080;
+const SYSTEM_UI_H = 2400;
+
+function windows(...roots: string[]): string {
+  return `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+${roots.join("\n")}
+</hierarchy>`;
+}
+
+// The notification shade, pulled down: one focused systemui window.
+const SHADE = `<node index="0" resource-id="com.android.systemui:id/legacy_window_root" class="android.widget.FrameLayout" package="com.android.systemui" bounds="[0,0][1080,2400]" window-type="3" window-focused="true">
+    <node index="0" text="Internet, AndroidWifi" class="android.widget.Button" package="com.android.systemui" content-desc="Internet,AndroidWifi" clickable="true" bounds="[42,136][529,294]" />
+    <node index="1" text="Clear all" resource-id="com.android.systemui:id/dismiss_text" class="android.widget.Button" package="com.android.systemui" content-desc="Clear all notifications." clickable="true" bounds="[759,1147][996,1273]" />
+    <node index="2" class="android.widget.FrameLayout" package="com.android.systemui" clickable="true" bounds="[42,700][1038,900]">
+      <node index="0" text="Build finished" class="android.widget.TextView" package="com.acme.app" bounds="[84,720][700,780]" />
+    </node>
+    <node index="3" class="android.widget.LinearLayout" package="com.android.systemui" clickable="true" bounds="[551,136][1038,294]">
+      <node index="0" text="Bluetooth" resource-id="com.android.systemui:id/tile_label" class="android.widget.TextView" package="com.android.systemui" bounds="[600,150][900,200]" />
+      <node index="1" text="Off" resource-id="com.android.systemui:id/app_label" class="android.widget.TextView" package="com.android.systemui" bounds="[600,210][900,260]" />
+    </node>
+  </node>`;
+
+// A heads-up notification: a band at the top, but its root is full screen and
+// it holds the quick settings tiles the user cannot see.
+const HEADS_UP = SHADE.replace('window-focused="true"', 'window-focused="false"');
+
+const STATUS_BAR = `<node index="0" class="android.widget.FrameLayout" package="com.android.systemui" bounds="[0,0][1080,63]" window-type="3" window-focused="false">
+    <node index="0" text="10:39" resource-id="com.android.systemui:id/clock" class="android.widget.TextView" package="com.android.systemui" bounds="[42,0][160,63]" />
+  </node>`;
+
+const APP = `<node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,2400]" window-type="1" window-focused="true">
+    <node index="0" resource-id="android:id/statusBarBackground" class="android.view.View" package="com.acme.app" bounds="[0,0][1080,63]" />
+    <node index="1" text="Home" class="android.widget.Button" package="com.acme.app" clickable="true" bounds="[40,200][400,280]" />
+  </node>`;
+const APP_UNFOCUSED = APP.replace('window-focused="true"', 'window-focused="false"');
+
+function runnerLabels(xml: string): string[] {
+  return adaptFullAndroidHierarchyToDescribeResult(xml, SYSTEM_UI_W, SYSTEM_UI_H).children.map(
+    (c) => [c.label, c.value].filter(Boolean).join(" ")
+  );
+}
+
+function describeLabels(xml: string, includeSystem = false): string[] {
+  const out: string[] = [];
+  const walk = (n: DescribeNode) => {
+    if (n.label) out.push(n.label);
+    n.children.forEach(walk);
+  };
+  walk(parseUiAutomatorDump(xml, SYSTEM_UI_W, SYSTEM_UI_H, { includeSystem }));
+  return out;
+}
+
+describe("Android system UI windows in the runner tree and describe", () => {
+  it("keeps the system UI window that has input focus, with an app's notification in it", () => {
+    const xml = windows(SHADE);
+    expect(runnerLabels(xml)).toEqual(
+      expect.arrayContaining([
+        "Internet,AndroidWifi Internet, AndroidWifi",
+        "Clear all notifications. Clear all",
+        "Build finished",
+        // A tile with no label of its own borrows the systemui text in it.
+        "Bluetooth / Off",
+      ])
+    );
+    expect(describeLabels(xml)).toEqual(
+      expect.arrayContaining(["Internet,AndroidWifi", "Clear all notifications.", "Build finished"])
+    );
+    const tree = adaptFullAndroidHierarchyToDescribeResult(xml, SYSTEM_UI_W, SYSTEM_UI_H);
+    const clearAll = findAll(tree, { text: "Clear all" });
+    expect(evaluateCondition("visible", undefined, clearAll)).toBe(true);
+    expect(evaluateCondition("hidden", undefined, clearAll)).toBe(false);
+  });
+
+  it("drops a heads-up notification window, which never has focus, over a focused app", () => {
+    const xml = windows(HEADS_UP, APP);
+    expect(runnerLabels(xml)).toEqual(["Home"]);
+    expect(describeLabels(xml)).toEqual(["Home"]);
+  });
+
+  it("drops the status bar window and the app's status bar background, not the app", () => {
+    const xml = windows(STATUS_BAR, APP);
+    expect(runnerLabels(xml)).toEqual(["Home"]);
+    expect(describeLabels(xml)).toEqual(["Home"]);
+    expect(ids(adaptFullAndroidHierarchyToDescribeResult(xml, SYSTEM_UI_W, SYSTEM_UI_H))).toEqual(
+      []
+    );
+  });
+
+  it("keeps the shade and drops the status bar in one read", () => {
+    const xml = windows(STATUS_BAR, SHADE, APP_UNFOCUSED);
+    expect(runnerLabels(xml)).toContain("Clear all notifications. Clear all");
+    expect(runnerLabels(xml)).not.toContain("10:39");
+    expect(describeLabels(xml)).not.toContain("10:39");
+  });
+
+  it("drops system UI from a root with no window-focused, as an older helper writes it", () => {
+    const xml = windows(SHADE.replace(' window-focused="true"', ""));
+    expect(runnerLabels(xml)).toEqual([]);
+    expect(describeLabels(xml)).toEqual([]);
+  });
+
+  it("keeps every window in describe with includeSystem", () => {
+    expect(describeLabels(windows(STATUS_BAR, APP), true)).toEqual(
+      expect.arrayContaining(["10:39", "Home"])
+    );
+  });
+
+  it("keeps in the runner tree each label describe shows", () => {
+    for (const xml of [windows(STATUS_BAR, SHADE, APP_UNFOCUSED), windows(HEADS_UP, APP)]) {
+      const runner = adaptFullAndroidHierarchyToDescribeResult(xml, SYSTEM_UI_W, SYSTEM_UI_H);
+      const runnerLabelSet = new Set<string>();
+      const walk = (n: DescribeNode) => {
+        if (n.label) runnerLabelSet.add(n.label);
+        n.children.forEach(walk);
+      };
+      walk(runner);
+      for (const label of describeLabels(xml)) expect(runnerLabelSet).toContain(label);
+    }
+  });
+});
