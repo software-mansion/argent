@@ -4,6 +4,7 @@ import { InvalidToolInputError } from "../../utils/capability";
 import {
   flowVarsProblem,
   nameRecordSchema,
+  RETIRED_ENV_PARAM,
   requireRecordingSession,
   setRecordingVars,
   PROJECT_ROOT_INPUT,
@@ -15,6 +16,7 @@ import { resolveScriptEnv } from "./flow-script-step";
 const zodSchema = z.object({
   name: z.string().describe("Test name passed to e2e-start-recording."),
   project_root: z.string().describe("Absolute project root passed to e2e-start-recording."),
+  env: RETIRED_ENV_PARAM,
   vars: nameRecordSchema(z.string().nullable(), "vars").describe(
     "Var names to update. A null value removes that name. Omitted names keep their values. Use {{secret:NAME}} for credentials."
   ),
