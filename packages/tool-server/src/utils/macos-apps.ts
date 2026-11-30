@@ -86,7 +86,7 @@ export function assertLaunchTargetsDevice(bundleId: string, device: DeviceInfo):
   );
 }
 
-/** `~/.argent/macos`: listening sockets, app logs and the staged library. Private to the user (0700). */
+/** `<argent-home>/macos`: listening sockets, app logs and the staged library. Private to the user (0700). */
 function macosArgentDir(): string {
   return path.join(argentHomeDir(), "macos");
 }
@@ -99,14 +99,15 @@ const BOOTSTRAP_NAME = "libArgentInjectionBootstrap.dylib";
 const LIBRARY_NAME = "libNativeDevtoolsMacos.dylib";
 
 /**
- * Copies the bootstrap and the library to `~/.argent/macos/lib/<hash>/`, or to
+ * Copies the bootstrap and the library to `<argent-home>/macos/lib/<hash>/`, or to
  * `<hash>-<teamId>/` for a copy the user signs with that team, and returns the
  * copied bootstrap, the value for `--insert-library`.
  *
  * dyld reads the bootstrap as the app, and the app may not read a
  * privacy-protected folder (`~/Desktop`, `~/Documents`, iCloud Drive), where
- * argent can be installed or built; `~/.argent` is not protected. Both files
- * share a directory because the bootstrap loads the library from its own.
+ * argent can be installed or built and a moved home can live; the default home
+ * `~/.argent` is outside them. Both files share a directory because the
+ * bootstrap loads the library from its own.
  *
  * The directory is named after the files' contents, so a new release gets a
  * new directory and a running app keeps the files it has mapped. The files of

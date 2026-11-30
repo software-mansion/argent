@@ -78,7 +78,7 @@ function printUsage(): void {
   argent telemetry enable  [--scope global|project]   Enable telemetry
   argent telemetry disable [--scope global|project]   Disable telemetry
 
-The default scope is global (~/.argent/config.json). \`--scope project\` writes
+The default scope is global (<argent-home>/config.json). \`--scope project\` writes
 <project-root>/.argent/config.json instead — commit it and telemetry stays off
 for everyone who clones the repository. \`false\` in either scope wins.
 `);

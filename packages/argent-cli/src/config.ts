@@ -347,7 +347,7 @@ function printUsage(): void {
 
 Manage argent configuration. Values are stored at two scopes and merged per the
 configuration's policy:
-  ~/.argent/config.json                 (global, default)
+  <argent-home>/config.json             (global, default)
   <project-root>/.argent/config.json    (project, with --scope project)
 
 Commands:

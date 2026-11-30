@@ -125,7 +125,7 @@ function printLinkHelp(): void {
   console.log(`Usage: argent link [<target>] [flags]
 
 Route argent client requests (argent tools / run / mcp) to a remote tool-server
-instead of auto-spawning a local one. The target is persisted to ~/.argent/link.json
+instead of auto-spawning a local one. The target is persisted to <argent-home>/link.json
 and survives shell restarts.
 
 <target> may be:
@@ -142,7 +142,7 @@ For a tunnel, point at its public URL and pass the server's token:
 
 Resolution order for the tool-server URL:
   1. ARGENT_TOOLS_URL environment variable (highest precedence)
-  2. ~/.argent/link.json (this command)
+  2. <argent-home>/link.json (this command)
   3. Auto-spawn a local tool-server (default)
 
 Flags:
@@ -188,7 +188,7 @@ Notes:
 function printUnlinkHelp(): void {
   console.log(`Usage: argent unlink [flags]
 
-Remove the persisted remote tool-server link (~/.argent/link.json) and return
+Remove the persisted remote tool-server link (<argent-home>/link.json) and return
 to default local auto-spawn behaviour.
 
 Flags:

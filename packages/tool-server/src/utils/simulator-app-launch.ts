@@ -24,7 +24,7 @@ type Verdict = "runs" | "crashes";
 // instead of each crashing the app once.
 const launchLocks = new Map<string, Promise<unknown>>();
 
-function verdictFilePath(): string {
+export function verdictFilePath(): string {
   return path.join(argentHomeDir(), "simulator-app-launch.json");
 }
 
@@ -102,7 +102,7 @@ async function survivesLaunch(executable: string): Promise<boolean> {
  * watched for {@link LAUNCH_WATCH_MS}, and an app whose process is gone by then
  * is recorded as crashing. A launch while any Simulator.app is already running
  * is not watched. Records live in
- * `~/.argent/simulator-app-launch.json`; delete it to retry. Returns false when the app is on record as crashing at
+ * {@link verdictFilePath}; delete it to retry. Returns false when the app is on record as crashing at
  * launch: the launch was skipped, or this one has just been recorded so.
  */
 export function launchSimulatorApp(

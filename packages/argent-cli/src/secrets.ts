@@ -36,7 +36,7 @@ source that defines it:
   1. ${SECRET_ENV_PREFIX}<NAME> in the environment    prefixed variables only
   2. <project>/.argent/secrets.env             every key (gitignore this file)
   3. <project>/.env.local, then <project>/.env  only ${SECRET_ENV_PREFIX}-prefixed keys
-  4. ~/.argent/secrets.env                     every key, any project
+  4. <argent-home>/secrets.env                 every key, any project
 
 A secrets file applies to the next tool call — no restart. An environment
 variable only reaches a tool-server started after it was exported.
@@ -45,8 +45,8 @@ Over a link, \`argent enable forward-secrets\` makes each call send the value
 this machine has for each placeholder in the call, ahead of the tool-server's.
 
 Examples:
-  echo 'APP_PASSWORD=…' >> ~/.argent/secrets.env   # available in every project
-  argent secrets                                   # check it is picked up`);
+  echo 'APP_PASSWORD=…' >> "\${ARGENT_HOME_DIR:-$HOME/.argent}/secrets.env"   # available in every project
+  argent secrets                                                             # check it is picked up`);
 }
 
 async function cmdList(argv: string[]): Promise<void> {

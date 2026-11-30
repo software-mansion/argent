@@ -142,7 +142,7 @@ describe("argent secrets", () => {
   it("documents where to add a secret in --help", async () => {
     await secrets(["--help"]);
     const out = output();
-    expect(out).toContain("~/.argent/secrets.env");
+    expect(out).toContain("<argent-home>/secrets.env");
     expect(out).toContain("ARGENT_SECRET_");
     expect(out).toContain("gitignore this file");
   });

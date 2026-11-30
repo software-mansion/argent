@@ -480,12 +480,6 @@ export function start(): void {
           /* swallow */
         }
       });
-      // EADDRINUSE means another server owns HOST:PORT; crashing on it feeds a
-      // supervisor respawn → re-bind → crash loop (a real 0.16.0 restart-loop
-      // population). If a healthy argent peer answers there, this instance is
-      // redundant: exit 0 and defer to it. A foreign or wedged holder still
-      // crashes, so a genuinely stuck port stays visible. Every other bind error
-      // is a genuine fault → crashShutdown.
       const bindSignal: FailureSignal = {
         error_code: FAILURE_CODES.ARGENT_UNCLASSIFIED_FAILURE,
         failure_stage: "toolserver_bind",

@@ -79,7 +79,7 @@ ${summary}
 ${formatAvailableFlags(registry)}
 
 Storage:
-  ~/.argent/flags.json                 (global, default)
+  <argent-home>/flags.json             (global, default)
   <project-root>/.argent/flags.json    (project, with --scope project)
 
 Options:
