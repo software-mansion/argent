@@ -301,7 +301,7 @@ More rules:
 
 - A `text` condition on a container warns also for a `contains` check that passes. The cut can be between the two parts of the text that the check matched. A check that passes on the own text of the element gets no warning.
 - On Chromium, only an element whose text the cut shortened gets the container warning. This includes an element whose cut left out all the text of its children. On the other platforms, each container on a cut tree gets it.
-- When the `within` selector of a `scroll-to` matches only a part of a label, the step gets the part warning. The step keeps the warning after the step finds its target.
+- When the `within` selector of a `scroll-to` matches only a part of a label, the step gets the part warning. The step keeps the warning when it later finds its target, and when a later read no longer shows the container.
 - An exact match of a `text` selector gets no warning. A second exact match past the cut is not in the tree.
 - When a dialog, a sheet or an alert covers the target, the reason says that the target is covered, not that the tree was cut.
 - A version 1 e2e test on an iOS simulator does not get these warnings.

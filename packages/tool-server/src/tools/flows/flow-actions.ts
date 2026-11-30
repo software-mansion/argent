@@ -1056,10 +1056,12 @@ async function scrollToVisible(
     const container = containerPick?.node;
     if (within && !container) {
       const missedWithin = `scroll container ${describeSelector(within)} is not visible`;
+      // An earlier round may have scrolled a container this read no longer shows.
+      const warned = warnedBy(warning, withinWarning);
       // On a cut tree, a cover the read found still explains the miss.
-      if (!cutRead) return { reason: missedWithin };
+      if (!cutRead) return { reason: missedWithin, ...warned };
       const cover = coverReason(env, within, missedWithin, {});
-      return { reason: cover ?? cutMissReason(missedWithin), ...warnedBy(withinWarning) };
+      return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
     if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
     // Not a key: one that matches would end the scroll before the target shows.
