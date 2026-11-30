@@ -60,7 +60,7 @@ import {
   UNHINTED_DIRECTIVE_KEYS,
 } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
-import { flowSetEnvTool } from "../../src/tools/flows/flow-set-env";
+import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import {
   __resetRecordingsForTesting,
@@ -1933,7 +1933,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     );
   });
 
-  it("drops the moved verdict when e2e-set-env is the call that re-reads the edit", async () => {
+  it("drops the moved verdict when e2e-set-vars is the call that re-reads the edit", async () => {
     await startRecording("envtwins");
     serveTree(iosRunnerTree([iosLabel("Ready marker")]));
     await recordWait("envtwins", { condition: "visible", selector: { text: "Ready marker" } });
@@ -1947,7 +1947,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     parsed.steps = [parsed.steps[0], parsed.steps[2]];
     await fs.writeFile(file, serializeFlow(parsed), "utf8");
 
-    await flowSetEnvTool.execute({}, { name: "envtwins", project_root: tmpDir, env: { A: "1" } });
+    await flowSetVarsTool.execute({}, { name: "envtwins", project_root: tmpDir, vars: { A: "1" } });
     const finished = await flowFinishRecordingTool.execute(
       {},
       { name: "envtwins", project_root: tmpDir }

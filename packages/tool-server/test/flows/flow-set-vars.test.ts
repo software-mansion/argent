@@ -2,18 +2,24 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ArtifactStore, CLIENT_FILE_MARKER, type ToolContext } from "@argent/registry";
+import {
+  ArtifactStore,
+  CLIENT_FILE_MARKER,
+  type Registry,
+  type ToolContext,
+} from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowSetEnvTool } from "../../src/tools/flows/flow-set-env";
+import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
 import { createRegistry } from "../../src/utils/setup-registry";
 
 /**
- * The recording side of environment values: `e2e-set-env` edits the test's
- * top-level `env:`, `e2e-start-recording` seeds it, and `e2e-add-script` runs
- * its script with it and records the step's own `env`.
+ * The recording side of vars: `e2e-set-vars` edits the test's top-level
+ * `vars:`, `e2e-start-recording` seeds it, and `e2e-add-script` runs its script
+ * with them and records the step's own `env`.
  */
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -43,12 +49,12 @@ async function onDisk(name: string) {
   return parseFlow(await fs.readFile(path.join(root, ".argent", "e2e", `${name}.yaml`), "utf8"));
 }
 
-const setEnv = (name: string, env: Record<string, string | null>, ctx?: ToolContext) =>
-  flowSetEnvTool.execute({}, { name, project_root: root, env }, ctx);
+const setVars = (name: string, vars: Record<string, string | null>, ctx?: ToolContext) =>
+  flowSetVarsTool.execute({}, { name, project_root: root, vars }, ctx);
 
 beforeEach(async () => {
   __resetRecordingsForTesting();
-  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "flow-set-env-")));
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "flow-set-vars-")));
   await write(".argent/secrets.env", `API_KEY=${SECRET}\n`);
 });
 afterEach(async () => {
@@ -56,50 +62,59 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-describe("e2e-set-env", () => {
-  it("merges names into the file's env:, removes a null one, and drops an empty map", async () => {
+describe("e2e-set-vars", () => {
+  it("merges names into the file's vars:, removes a null one, and drops an empty map", async () => {
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
     await flowInsertEchoTool.execute({}, { name: "t", project_root: root, message: "hi" });
 
-    const first = await setEnv("t", { A: "1", KEY: "{{secret:API_KEY}}" });
-    expect(first.env).toEqual({ A: "1", KEY: "{{secret:API_KEY}}" });
-    const second = await setEnv("t", { A: null, B: "2" });
-    expect(second.env).toEqual({ KEY: "{{secret:API_KEY}}", B: "2" });
-    expect((await onDisk("t")).env).toEqual({ KEY: "{{secret:API_KEY}}", B: "2" });
+    const first = await setVars("t", { A: "1", KEY: "{{secret:API_KEY}}" });
+    expect(first.vars).toEqual({ A: "1", KEY: "{{secret:API_KEY}}" });
+    const second = await setVars("t", { A: null, B: "2" });
+    expect(second.vars).toEqual({ KEY: "{{secret:API_KEY}}", B: "2" });
+    expect((await onDisk("t")).vars).toEqual({ KEY: "{{secret:API_KEY}}", B: "2" });
+    expect(await fs.readFile(flowFile("t"), "utf8")).toMatch(/^vars:/m);
     // The steps recorded so far stay.
     expect((await onDisk("t")).steps).toEqual([{ kind: "echo", message: "hi" }]);
 
-    await setEnv("t", { KEY: null, B: null });
-    expect((await onDisk("t")).env).toBeUndefined();
+    await setVars("t", { KEY: null, B: null });
+    expect((await onDisk("t")).vars).toBeUndefined();
   });
 
   it.each([
-    ["an invalid name", { "1X": "a" }, /invalid variable name/],
+    ["an invalid name", { "1X": "a" }, /invalid name/],
     ["a missing secret", { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" }, /NOT_DEFINED_ANYWHERE_42/],
-  ])("refuses %s and leaves the file as it was", async (_label, env, message) => {
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root, env: { KEEP: "x" } });
-    await expect(setEnv("t", env)).rejects.toThrow(message);
-    expect((await onDisk("t")).env).toEqual({ KEEP: "x" });
+    ["a reference in a value", { K: "{{var:OTHER}}" }, /only literal text and \{\{secret:NAME\}\}/],
+    ["an output reference in a value", { K: "{{output:id}}" }, /not another reference/],
+  ])("refuses %s and leaves the file as it was", async (_label, vars, message) => {
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { KEEP: "x" } }
+    );
+    await expect(setVars("t", vars)).rejects.toThrow(message);
+    expect((await onDisk("t")).vars).toEqual({ KEEP: "x" });
   });
 
   it("removes a name spelled like an Object.prototype member", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "t", project_root: root, env: { toString: "x", valueOf: "y" } }
+      { name: "t", project_root: root, vars: { toString: "x", valueOf: "y" } }
     );
-    expect((await setEnv("t", { toString: null, valueOf: null })).env).toEqual({});
+    expect((await setVars("t", { toString: null, valueOf: null })).vars).toEqual({});
   });
 
   it("refuses __proto__ through the registry, whose schema would otherwise drop it", async () => {
     const registry = createRegistry();
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root, env: { KEEP: "x" } });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { KEEP: "x" } }
+    );
     await write("scripts/noop.mjs", "");
     // JSON.parse keeps __proto__ as an own key, the way a request body arrives.
     const env = JSON.parse('{"__proto__": "x", "A": "1"}') as Record<string, string>;
 
     await expect(
-      registry.invokeTool("e2e-set-env", { name: "t", project_root: root, env })
-    ).rejects.toThrow(/__proto__/);
+      registry.invokeTool("e2e-set-vars", { name: "t", project_root: root, vars: env })
+    ).rejects.toThrow(/vars cannot set __proto__/);
     await expect(
       registry.invokeTool("e2e-add-script", {
         name: "t",
@@ -109,14 +124,14 @@ describe("e2e-set-env", () => {
       })
     ).rejects.toThrow(/__proto__/);
     await expect(
-      registry.invokeTool("e2e-start-recording", { name: "t", project_root: root, env })
+      registry.invokeTool("e2e-start-recording", { name: "t", project_root: root, vars: env })
     ).rejects.toThrow(/__proto__/);
-    expect((await onDisk("t")).env).toEqual({ KEEP: "x" });
+    expect((await onDisk("t")).vars).toEqual({ KEEP: "x" });
     expect((await onDisk("t")).steps).toEqual([]);
   });
 
   it("refuses a test with no recording in progress", async () => {
-    await expect(setEnv("never-started", { A: "1" })).rejects.toThrow(/recording/i);
+    await expect(setVars("never-started", { A: "1" })).rejects.toThrow(/recording/i);
   });
 
   it("returns the updated YAML to a client that keeps the file", async () => {
@@ -129,39 +144,39 @@ describe("e2e-set-env", () => {
     };
     await flowStartRecordingTool.execute({}, { name: "remote", project_root: clientRoot }, ctx);
 
-    const result = await flowSetEnvTool.execute(
+    const result = await flowSetVarsTool.execute(
       {},
-      { name: "remote", project_root: clientRoot, env: { A: "1" } },
+      { name: "remote", project_root: clientRoot, vars: { A: "1" } },
       ctx
     );
 
     expect(result.savedTo).toMatchObject({ [CLIENT_FILE_MARKER]: true });
-    expect(parseFlow((result.savedTo as { content: string }).content).env).toEqual({ A: "1" });
+    expect(parseFlow((result.savedTo as { content: string }).content).vars).toEqual({ A: "1" });
     await expect(fs.stat(clientRoot)).rejects.toThrow();
   });
 });
 
-describe("e2e-start-recording with env", () => {
-  it("writes the env: it is given, and a restart without it drops it", async () => {
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root, env: { A: "1" } });
-    expect((await onDisk("t")).env).toEqual({ A: "1" });
+describe("e2e-start-recording with vars", () => {
+  it("writes the vars: it is given, and a restart without them drops them", async () => {
+    await flowStartRecordingTool.execute({}, { name: "t", project_root: root, vars: { A: "1" } });
+    expect((await onDisk("t")).vars).toEqual({ A: "1" });
 
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    expect((await onDisk("t")).env).toBeUndefined();
+    expect((await onDisk("t")).vars).toBeUndefined();
   });
 
   it("refuses a relative project_root before it looks up a secret", async () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "t", project_root: ".", env: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" } }
+        { name: "t", project_root: ".", vars: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" } }
       )
     ).rejects.toThrow(/project_root must be an absolute path/);
   });
 });
 
 describe("e2e-add-script with env", () => {
-  it("runs the script with the file's env: under its own, records only its own", async () => {
+  it("runs the script with the file's vars: under its own env, records only its own", async () => {
     await write(
       "scripts/print.mjs",
       [
@@ -172,7 +187,7 @@ describe("e2e-add-script with env", () => {
     );
     await flowStartRecordingTool.execute(
       {},
-      { name: "t", project_root: root, env: { A: "file", B: "file" } }
+      { name: "t", project_root: root, vars: { A: "file", B: "file" } }
     );
 
     const result = await flowAddScriptTool.execute(
@@ -198,6 +213,67 @@ describe("e2e-add-script with env", () => {
     ]);
   });
 
+  it("resolves {{var:...}} in its env over the test's vars, and its own env beats a same-named var", async () => {
+    await write(
+      "scripts/print.mjs",
+      `console.log(JSON.stringify({ X: process.env.X, MODE: process.env.MODE, V: process.env.V }));`
+    );
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { V: "from-vars", MODE: "var" } }
+    );
+
+    const result = await flowAddScriptTool.execute(
+      {},
+      {
+        name: "t",
+        project_root: root,
+        path: "../../scripts/print.mjs",
+        env: { X: "got {{var:V}}", MODE: "step" },
+      }
+    );
+
+    expect(result.status).toBe("pass");
+    expect(JSON.parse(result.log!.trim())).toEqual({
+      X: "got from-vars",
+      MODE: "step",
+      V: "from-vars",
+    });
+    // The step keeps the reference, not the value it resolved to.
+    expect((await onDisk("t")).steps).toEqual([
+      {
+        kind: "script",
+        path: "../../scripts/print.mjs",
+        env: { X: "got {{var:V}}", MODE: "step" },
+      },
+    ]);
+  });
+
+  it("gives a script a var that holds a secret only through its own env", async () => {
+    await write(
+      "scripts/print.mjs",
+      `console.log(JSON.stringify({ KEY: process.env.KEY ?? null, MINE: process.env.MINE ?? null }));`
+    );
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { KEY: "{{secret:API_KEY}}" } }
+    );
+
+    const result = await flowAddScriptTool.execute(
+      {},
+      {
+        name: "t",
+        project_root: root,
+        path: "../../scripts/print.mjs",
+        env: { MINE: "{{var:KEY}}" },
+      }
+    );
+
+    expect(result.status).toBe("pass");
+    expect(result.log).not.toContain(SECRET);
+    expect(JSON.parse(result.log!.trim())).toEqual({ KEY: null, MINE: "{{secret:API_KEY}}" });
+  });
+
   it("redacts a secret the script used as a property name of its output", async () => {
     await write(
       "scripts/keyed.mjs",
@@ -221,16 +297,16 @@ describe("e2e-add-script with env", () => {
     expect(Object.values(JSON.parse(result.outputJson!) as object)).toEqual([true, [1]]);
   });
 
-  it("runs nothing when a hand edit leaves the file's env: unreadable", async () => {
+  it("runs nothing when a hand edit leaves the file's vars: unreadable", async () => {
     await write(
       "scripts/mark.mjs",
       `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(path.join(root, "MARK"))}, String(process.env.MODE));`
     );
     await flowStartRecordingTool.execute(
       {},
-      { name: "t", project_root: root, env: { MODE: "original" } }
+      { name: "t", project_root: root, vars: { MODE: "original" } }
     );
-    await fs.writeFile(flowFile("t"), "env:\n  MODE: 1\nsteps: []\n", "utf8");
+    await fs.writeFile(flowFile("t"), "vars:\n  MODE: 1\nsteps: []\n", "utf8");
 
     await expect(
       flowAddScriptTool.execute(
@@ -266,10 +342,9 @@ describe("e2e-add-script with env", () => {
       `console.log(JSON.stringify(Object.entries(process.env).filter(([n]) => n.toLowerCase() === "api_url")));`
     );
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    // A secret this host does not define, replaced by the step's own value.
     await fs.writeFile(
       flowFile("t"),
-      `env:\n  API_URL: "{{secret:NOT_DEFINED_ANYWHERE_42}}"\nsteps: []\n`,
+      `vars:\n  API_URL: https://file.example\nsteps: []\n`,
       "utf8"
     );
 
@@ -305,6 +380,68 @@ describe("e2e-add-script with env", () => {
 
     expect(result.status).toBe("error");
     expect(result.reason).toContain("NOT_DEFINED_ANYWHERE_42");
+    expect((await onDisk("t")).steps).toEqual([]);
+  });
+});
+
+describe("e2e-add-step with {{var:...}}", () => {
+  const invokeTool = vi.fn(async (_id: string, _args?: unknown) => ({ ok: true }));
+  const registry = {
+    invokeTool,
+    getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+    resolveService: vi.fn(async () => ({
+      isConnected: () => true,
+      listConnectedBundleIds: () => [],
+    })),
+  } as unknown as Registry;
+  const addStep = (command: string, args: Record<string, unknown>) =>
+    createFlowAddStepTool(registry).execute(
+      {},
+      { name: "t", project_root: root, command, args: JSON.stringify(args) }
+    );
+  const calls = (id: string) =>
+    invokeTool.mock.calls.filter(([called]) => called === id).map(([, args]) => args);
+
+  beforeEach(() => invokeTool.mockClear());
+
+  it("runs the call with the recording's vars and records the reference", async () => {
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { USER: "alice" } }
+    );
+
+    await addStep("probe-tool", { v: "hi {{var:USER}}", n: "{{var:MISSING ?? 3}}" });
+
+    expect(calls("probe-tool")).toEqual([{ v: "hi alice", n: 3 }]);
+    const [step] = (await onDisk("t")).steps;
+    expect(step).toMatchObject({
+      kind: "tool",
+      name: "probe-tool",
+      args: { v: "hi {{var:USER}}", n: "{{var:MISSING ?? 3}}" },
+    });
+  });
+
+  it("hands the tool a var's secret placeholder, never its value, and records the reference", async () => {
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "t", project_root: root, vars: { PASSWORD: "{{secret:API_KEY}}" } }
+    );
+
+    await addStep("probe-tool", { text: "{{var:PASSWORD}}" });
+
+    expect(calls("probe-tool")).toEqual([{ text: "{{secret:API_KEY}}" }]);
+    const yaml = await fs.readFile(flowFile("t"), "utf8");
+    expect(yaml).toContain("{{var:PASSWORD}}");
+    expect(yaml).not.toContain(SECRET);
+  });
+
+  it("refuses a var the recording does not set, and runs and records nothing", async () => {
+    await flowStartRecordingTool.execute({}, { name: "t", project_root: root, vars: { A: "1" } });
+
+    await expect(addStep("probe-tool", { v: "{{var:USER}}" })).rejects.toThrow(
+      /Nothing ran and no step was recorded: \{\{var:USER\}\} has no value: the run sets no var USER \(vars: A\)/
+    );
+    expect(calls("probe-tool")).toEqual([]);
     expect((await onDisk("t")).steps).toEqual([]);
   });
 });

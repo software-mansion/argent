@@ -257,16 +257,16 @@ A `run:` target is a YAML path resolved against the directory of the test file c
 ```yaml
 - script: { path: ../../scripts/seed-order.mjs }
 - script: { path: ../../scripts/seed-order.mjs, timeout: 60000 }
-- script: { path: ../../scripts/seed-order.mjs, env: { API_TOKEN: "{{secret:API_TOKEN}}" } }
+- script: { path: ../../scripts/seed-order.mjs, env: { API_TOKEN: "{{var:API_TOKEN}}" } }
 ```
 
 Use the map form shown above. A bare `script: scripts/seed.mjs` is invalid.
 
 `path` is relative to the test file that contains the step. Use an `.mjs` or `.js` file, or an `.mts` or `.ts` file for TypeScript, and match the file name's letter case. `timeout` is in milliseconds, as in `e2e-add-script`.
 
-Use top-level `env` for script defaults, step `env` for one script, and `--env NAME=value` or `e2e-execute.env` for run overrides. The last layer to set a name wins. A `run:` fragment fills missing defaults. Pass overrides explicitly to a separate `tool: e2e-execute` run.
+A script gets each var (see below) as an environment variable, except a var that holds `{{secret:NAME}}`: pass that one through the step's `env`, as above. Use step `env` for values of one script. Step `env` wins over every var, also over `--var`; to keep a step value overridable, write it as `"{{var:NAME}}"`.
 
-Quote non-string YAML scalars, such as `PORT: "8080"`. Use `{{secret:NAME}}` for credentials and keep credentials out of logs. If a secret is missing, check the secret sources for the run's project root. See [Environment values](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#environment-values) for the value rules and redaction limits.
+Quote non-string YAML scalars, such as `PORT: "8080"`. Use `{{secret:NAME}}` for credentials and keep credentials out of logs. If a secret is missing, check the secret sources for the run's project root. See [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#script-environment) for the value rules and redaction limits.
 
 `.mjs` and `.mts` are always ES modules. `.js` and `.ts` take their module type from the project's `package.json` `type` field; with no `type`, Node reads a file with `import`, `export` or top-level `await` as an ES module, and each other file as CommonJS. So prefer `.mjs` or `.mts` for a new script and use `.js` or `.ts` for a script the project already has. `.cjs` and `.cts` are invalid: under `"type": "module"`, use `import` in the script, not `require`.
 
@@ -282,9 +282,27 @@ A script reads the run's device from three environment variables: `ARGENT_DEVICE
 
 Over a link (`argent link` or `ARGENT_TOOLS_URL`, also to 127.0.0.1), `e2e-add-script` refuses the call, and a replay rejects a test with a `script:` step. Record and replay a test with a script without a link.
 
+### Vars
+
+Vars are the test's inputs. Set defaults in top-level `vars:` and read them in any step with `"{{var:NAME}}"` or `"{{var:NAME ?? fallback}}"`. A run overrides them with `--var NAME=value` or `e2e-execute.vars`; a `run:` fragment's `vars:` fills only names its callers did not set. A separate `tool: e2e-execute` run gets only its own `vars` argument.
+
+```yaml
+vars:
+  USER: alice
+  PASSWORD: "{{secret:ALICE_PASSWORD}}"
+steps:
+  - type: { into: { id: user }, text: "{{var:USER}}" }
+  - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
+```
+
+- A var value is literal text or `{{secret:NAME}}` placeholders, nothing else. Write a credential as a placeholder, never as a literal `--var` value: the shell history and the printed `re-run:` command keep it.
+- A var holding a secret works in typed text and tool arguments and stays hidden. Selectors, compared text and output checks refuse it.
+- `{{var:...}}` goes in the same fields as `{{output:...}}`. A reference to an unset var with no fallback rejects the run before step 1 (a fragment's: its `run:` step).
+- While recording, pass `vars` to `e2e-start-recording` or call `e2e-set-vars`. `e2e-add-step` resolves var references against them, so a fragment that reads its caller's var needs a fallback while you record it.
+
 ### Pass values between steps
 
-Save JSON data to the global `output`, for example `output.user = { id: "user-7" }`. Record scripts one at a time so each starts with the previous output. Inspect `e2e-add-script.outputJson` before writing a reference. A `run:` fragment shares output. For a separate `tool: e2e-execute` run, pass inputs through `env`.
+Save JSON data to the global `output`, for example `output.user = { id: "user-7" }`. Record scripts one at a time so each starts with the previous output. Inspect `e2e-add-script.outputJson` before writing a reference. A `run:` fragment shares output. For a separate `tool: e2e-execute` run, pass inputs through `vars`.
 
 Quote references in YAML, such as `"{{output:user.id}}"`. Use dotted keys and indexes (`items.0.id`). If a script may be skipped, guard the use with an output check or provide a literal fallback, such as `"{{output:user.id ?? guest}}"`. For a required check, use `assert: { output: user.id, exists: true }`.
 
@@ -292,7 +310,7 @@ Use references in selectors, typed text, equality or contains checks, tool argum
 
 ## Snapshots and CLI runs
 
-`argent e2e run <name> [--device <id>] [--platform ios|android|chromium|vega|macos|ios-remote] [--update-baselines] [--env NAME=value] [--output <dir>] [--json]` runs without an LLM and exits non-zero on failure.
+`argent e2e run <name> [--device <id>] [--platform ios|android|chromium|vega|macos|ios-remote] [--update-baselines] [--var NAME=value] [--output <dir>] [--json]` runs without an LLM and exits non-zero on failure.
 
 A screenshot is human evidence. A `snapshot:` is executable visual verification. A missing baseline or excessive mismatch fails. A `cropOn` size change also fails. Use snapshots for color, layout, size, spacing, typography, clipping, overflow, images, icons, or stable component appearance. Use full screen for global changes and `cropOn` for one component.
 
