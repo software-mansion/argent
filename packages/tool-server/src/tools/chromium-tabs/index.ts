@@ -66,6 +66,7 @@ Use when switching between multiple tabs/windows or opening/closing pages.
 Returns \`{ tabs: [{ tabId, targetId, title, url, active, label? }] }\`. Fails on non-Chromium targets or unknown tab ids.`,
   zodSchema,
   searchHint: "tab tabs window windows switch select close new open multi-tab chromium electron",
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => tabAction[params.action].started(params),
     completedMsg: ({ params, result }) => tabAction[params.action].completed(params, result),

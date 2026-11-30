@@ -1707,6 +1707,8 @@ Returns a per-step report (\`ok: false\` on step failure). A main-step failure s
 Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the test, \`run:\` fragments, baselines, and absolute \`.png\`/\`.yaml\` args; steps needing other client files (e.g. \`script:\`, recording tools, directories) fail before step 1. Fails if the YAML is invalid, no unique matching device is booted, or pre-step link validation fails.`,
     zodSchema,
     aliases: ["flow-execute"],
+    destructive: true,
+    openWorld: true,
     interaction: {
       startedMsg: ({ params }) => `Running e2e test ${displayFlowName(params)}`,
       completedMsg: ({ params }) => `Ran e2e test ${displayFlowName(params)}`,

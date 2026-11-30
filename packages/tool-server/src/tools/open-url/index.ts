@@ -64,6 +64,7 @@ export const openUrlTool: ToolDefinition<Params, OpenUrlResult> = {
 Use when navigating to a web page or deep-linking into an app (prefer custom schemes or \`launch-app\` over \`https://\` Universal/App Links). On Chromium, navigates the primary page (non-page schemes like \`tel:\`/\`mailto:\` fail). On physical iOS, the receiving app becomes active for automation.<flag:harmonyos> HarmonyOS opens URIs via \`aa start -U\`.</flag:harmonyos>
 Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmonyos> (iOS/Android/HarmonyOS)</flag:harmonyos> or Chromium rejects navigation.`,
   zodSchema,
+  openWorld: true,
   interaction: {
     startedMsg: ({ params }) => `Opening ${safeDestination(params.url)}`,
     completedMsg: ({ params }) => `Opened ${safeDestination(params.url)}`,

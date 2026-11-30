@@ -833,6 +833,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           longRunning?: boolean;
           hideFromMcp?: boolean;
           readOnly?: boolean;
+          destructive: boolean;
+          openWorld: boolean;
           aliasOf?: string;
         } = {
           name: def.id,
@@ -841,6 +843,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             def.inputSchema ?? { type: "object", properties: {} },
             isFlagOffered
           ),
+          // Always sent, so the MCP adapter can tell `false` from a tool-server
+          // that predates these fields.
+          destructive: def.destructive === true,
+          openWorld: def.openWorld === true,
         };
         if (def.outputHint) entry.outputHint = renderFlagGated(def.outputHint, isFlagOffered);
         if (def.fileInputs && def.fileInputs.length > 0) {

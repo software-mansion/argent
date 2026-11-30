@@ -180,6 +180,8 @@ export const flowAddScriptTool: ToolDefinition<
 Use when the user requests a local script in an open recording (output is available to later steps via \`{{output:PATH}}\`).
 Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed script returns \`status: "fail"\` or \`"error"\` without recording (check \`reason\` and affected state before retrying). Fails on invalid input, no open recording, or recording over a link.`,
   zodSchema,
+  destructive: true,
+  openWorld: true,
   fileInputs: PROJECT_ROOT_INPUT,
   aliases: ["flow-add-script"],
   interaction: {

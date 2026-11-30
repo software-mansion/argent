@@ -2930,6 +2930,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
     alwaysLoad: true,
     searchHint:
       "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot",
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) =>
         `${params.prepareOnly ? "Preparing" : "Starting"} ${bootTarget(params)}`,

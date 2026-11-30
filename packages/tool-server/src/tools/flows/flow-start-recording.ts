@@ -86,6 +86,8 @@ Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-a
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
   zodSchema,
   aliases: ["flow-start-recording"],
+  destructive: true,
+  openWorld: true,
   interaction: {
     // Name the flow: concurrent recordings interleave in one log, and "flow
     // recording" would not say which.

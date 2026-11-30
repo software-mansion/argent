@@ -11,8 +11,9 @@ Only part of a definition reaches the agent, and each file keeps that part in on
   above the factory function that returns it (`paste` and `shake` keep theirs in `schema.ts`).
 - The first keys of the definition, in the order of an MCP `tools/list` entry: `id`,
   `description` and `zodSchema`; then `alwaysLoad` and `searchHint`, which only Claude Code
-  reads, and `readOnly`, sent as the `readOnlyHint` annotation; then `hideFromMcp`,
-  `featureFlag` and `hideWhen`, which decide whether the tool is listed at all.
+  reads, and `readOnly`, `destructive`, and `openWorld`, sent as the `readOnlyHint`,
+  `destructiveHint`, and `openWorldHint` annotations; then `hideFromMcp`, `featureFlag`,
+  and `hideWhen`, which decide whether the tool is listed at all.
 
 The rest of the definition (`interaction`, `capability`, `services`, `execute`, ...) never
 reaches the agent. Messages from `.refine()` and thrown errors reach it only when a call fails.

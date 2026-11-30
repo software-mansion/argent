@@ -103,6 +103,8 @@ function stubRegistry(): Registry {
           id: "boot-tool",
           description: "Boot tool",
           inputSchema: { type: "object", properties: {} },
+          destructive: true,
+          openWorld: true,
           capability: { apple: { simulator: true }, android: { emulator: true } },
           services: () => ({}),
           execute: async () => ({}),
@@ -155,6 +157,16 @@ describe("GET /tools progressive-loading metadata", () => {
 
     expect(byName.get("hinted-tool")).toMatchObject({ readOnly: true });
     expect(byName.get("plain-tool")).not.toHaveProperty("readOnly");
+  });
+
+  it("sends destructive and openWorld as booleans on every /tools entry", async () => {
+    const res = await request(handle.app).get("/tools").expect(200);
+    const byName = new Map<string, Record<string, unknown>>(
+      (res.body.tools as Record<string, unknown>[]).map((t) => [t.name as string, t])
+    );
+
+    expect(byName.get("boot-tool")).toMatchObject({ destructive: true, openWorld: true });
+    expect(byName.get("plain-tool")).toMatchObject({ destructive: false, openWorld: false });
   });
 
   it("lists the archive formats POST /upload accepts", async () => {

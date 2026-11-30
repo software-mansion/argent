@@ -50,12 +50,30 @@ describe("toMcpTool — MCP _meta forwarding", () => {
     expect(result).not.toHaveProperty("_meta");
   });
 
-  it("forwards readOnly as annotations.readOnlyHint", () => {
-    const result = toMcpTool({ ...base, readOnly: true });
-    expect(result.annotations).toEqual({ readOnlyHint: true });
+  it("sends all three hints when the tool-server declares destructive and openWorld", () => {
+    expect(toMcpTool({ ...base, destructive: true, openWorld: false }).annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+    expect(toMcpTool({ ...base, destructive: false, openWorld: true }).annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: true,
+    });
   });
 
-  it("omits annotations when readOnly is unset or false", () => {
+  it("never marks a read-only tool destructive", () => {
+    const result = toMcpTool({ ...base, readOnly: true, destructive: true, openWorld: false });
+    expect(result.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+  });
+
+  it("sends only readOnlyHint for a tool-server without destructive and openWorld", () => {
+    expect(toMcpTool({ ...base, readOnly: true }).annotations).toEqual({ readOnlyHint: true });
     expect(toMcpTool(base)).not.toHaveProperty("annotations");
     expect(toMcpTool({ ...base, readOnly: false })).not.toHaveProperty("annotations");
   });

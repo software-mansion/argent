@@ -230,6 +230,7 @@ export function createReactProfilerStartTool(
 Returns \`{ started_at, startedAtEpochMs, hermes_version, detected_architecture }\` or \`{ already_running: true, mine, owner, … }\` (ask approval before \`force: true\`). On iOS and Android, a warning names the apps with native network capture on.
 Fails if Hermes or Metro CDP is unreachable.`,
     zodSchema,
+    destructive: true,
     interaction: {
       startedMsg: () => "Starting React profiler",
       completedMsg: ({ result }) =>

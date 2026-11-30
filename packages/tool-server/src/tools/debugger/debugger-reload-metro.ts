@@ -31,6 +31,7 @@ export const debuggerReloadMetroTool: ToolDefinition<
   description: `Restart the Metro JS bundle in the connected React Native app without restarting the native process.
 Use when you want to apply code changes or reset JS state. Returns { reloaded, port, method (cdp or http), deviceName, appName, logicalDeviceId }. Fails if Metro is not running on the given port.<flag:macos-apps> A Mac app reload targets only that app. If it fails, restart the app. A shared Metro reload would also reload other apps.</flag:macos-apps>`,
   zodSchema,
+  destructive: true,
   interaction: {
     startedMsg: () => "Reloading the app through Metro",
     completedMsg: () => "Reloaded the app through Metro",
