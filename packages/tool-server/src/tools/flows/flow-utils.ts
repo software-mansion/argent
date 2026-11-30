@@ -4504,8 +4504,9 @@ export function parseFlow(content: string): FlowFile {
   const unknownTop = Object.keys(parsed).filter((k) => !topKeys.includes(k));
   if (unknownTop.includes("env")) {
     throw new FailureError(
-      "Invalid e2e test file: the top-level `env:` is now `vars:`. Rename the key; a script " +
-        "step still receives each var as an environment variable",
+      "Invalid e2e test file: the top-level `env:` is now `vars:`. Rename the key. A script " +
+        "gets each var as an environment variable, except a var holding a {{secret:NAME}} or " +
+        "named like a host variable such as PATH: pass those through the `env:` of the script step",
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",

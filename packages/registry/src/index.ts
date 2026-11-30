@@ -95,6 +95,7 @@ export {
   TOOL_ID_ALIASES,
   TOOL_PARAM_ALIASES,
   ToolParamAliasError,
+  RemovedToolParamError,
   canonicalToolArgs,
   canonicalToolId,
   toolParamAliases,
