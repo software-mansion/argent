@@ -273,6 +273,56 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
     expect(findAll(tree, { text: "Continue" })).toHaveLength(1);
   });
 
+  /**
+   * A scrolled web view the way the runner reports it: it drops the nodes off
+   * the screen and the unlabelled ones, and hangs their children on the
+   * nearest node it keeps. A labelled block on the screen above the web view
+   * still arrives, holding a child inside the web view: a fixed element, or one
+   * the block's `overflow: hidden` clips, which the frames cannot tell apart.
+   */
+  it("removes a block above a web view with its subtree, as it does for a native scroller", async () => {
+    for (const type of ["WebView", "ScrollView"]) {
+      const tree = await flowTree([
+        node({ index: 0, depth: 0, type: "Application" }),
+        node({
+          index: 1,
+          depth: 1,
+          parentIndex: 0,
+          type,
+          rect: { x: 0, y: 96, width: 390, height: 748 },
+        }),
+        node({
+          index: 2,
+          depth: 2,
+          parentIndex: 1,
+          type: "StaticText",
+          label: "Paragraph 155",
+          rect: { x: 16, y: 300, width: 90, height: 24 },
+        }),
+        node({
+          index: 3,
+          depth: 2,
+          parentIndex: 1,
+          label: "Top block",
+          rect: { x: 0, y: 20, width: 390, height: 40 },
+        }),
+        node({
+          index: 4,
+          depth: 3,
+          parentIndex: 3,
+          type: "Button",
+          label: "Clipped in block",
+          rect: { x: 16, y: 400, width: 94, height: 44 },
+        }),
+      ]);
+
+      expect(tree.children.map((c) => c.label ?? c.role)).toEqual(["Paragraph 155", type]);
+      expect(
+        evaluateCondition("hidden", undefined, findAll(tree, { text: "Clipped in block" }))
+      ).toBe(true);
+    }
+  });
+
   it("carries the runner's keyboard mark into the flow tree, never into describe's", async () => {
     const nodes = [
       ...snapshot(),

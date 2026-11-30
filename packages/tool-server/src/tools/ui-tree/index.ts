@@ -36,6 +36,7 @@ export type UiTreeNode = Pick<
   placeholder?: string;
   hintShowing?: boolean;
   hidden?: boolean;
+  obscured?: boolean;
   children: UiTreeNode[];
 };
 

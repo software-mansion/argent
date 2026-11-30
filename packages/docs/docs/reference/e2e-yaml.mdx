@@ -256,6 +256,7 @@ On an iOS simulator, a version 1 e2e test resolves selectors on the native view 
 On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. Copy ids, text and roles from `describe`. On an iOS simulator, a toggle has the role `AXSwitch` in e2e tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
 
 - The runner removes the elements that are scrolled or clipped out of view.
+- In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
 - The runner removes the elements under an alert, a sheet, a popover or a system alert. When one of these covers the target of a step, the reason of the failed step says that the target is covered.
 - The runner keeps the unlabeled scrolling containers that `describe` does not show.
 - The runner keeps the unlabeled containers that carry an id. `describe` does not show them.

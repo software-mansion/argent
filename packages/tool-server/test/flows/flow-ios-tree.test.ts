@@ -253,6 +253,124 @@ describe("iOS simulator flow tree projection", () => {
     expect(list.subtreeText).toBe("Row 1");
   });
 
+  /**
+   * A web view scrolled five screens down, as WebKit reports it (measured on
+   * iOS 26.5 and 27): a screen-sized node at the top of the page, far above the
+   * web view, holds the document, which covers the whole page. `container`
+   * is the element type of the scroller that holds it: 58 is a WebView.
+   */
+  function scrolledPage(container: number, extra: AXTreeNode[] = []): AXTreeNode[] {
+    return [
+      app,
+      { index: 1, parentIndex: 0, elementType: container, frame: frame(0, 0.11, 1, 0.89) },
+      { index: 2, parentIndex: 1, frame: frame(0, -5.15, 1, 0.886) },
+      { index: 3, parentIndex: 2, frame: frame(0, -5.15, 1, 10.49) },
+      { index: 4, parentIndex: 3, label: "Paragraph 10", frame: frame(0.04, -4, 0.23, 0.03) },
+      { index: 5, parentIndex: 3, label: "Paragraph 155", frame: frame(0.04, 0.35, 0.23, 0.03) },
+      // position: fixed, at the top of the web view.
+      { index: 6, parentIndex: 3, label: "Fixed banner", frame: frame(0, 0.12, 0.23, 0.02) },
+      // A block on the screen, but above the web view, with a fixed child in it.
+      { index: 7, parentIndex: 3, label: "Top block", frame: frame(0, 0.02, 1, 0.05) },
+      { index: 8, parentIndex: 7, label: "Fixed in block", frame: frame(0, 0.95, 0.24, 0.02) },
+      ...extra,
+    ];
+  }
+
+  it("keeps the on-screen content of a scrolled web view, and only that", () => {
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(scrolledPage(58))));
+
+    expect(leaves(tree)).toEqual(["Paragraph 155", "Fixed banner", "Fixed in block", "AXGroup"]);
+    expect(findAll(tree, { text: "Top block" })).toEqual([]);
+    expect(evaluateCondition("visible", undefined, findAll(tree, { text: "Paragraph 155" }))).toBe(
+      true
+    );
+    const webView = tree.children.at(-1)!;
+    expect(webView.scrollable).toBe(true);
+    expect(webView.subtreeText).toBe("Paragraph 155 Fixed banner Fixed in block");
+  });
+
+  it("still removes what a native scroller has scrolled away, with its subtree", () => {
+    // The same shape in a ScrollView (46): today's rule, frames there nest.
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(scrolledPage(46))));
+
+    expect(leaves(tree)).toEqual(["AXGroup"]);
+    expect(tree.children[0]!.subtreeText).toBeUndefined();
+  });
+
+  it("removes a web scroller outside the web view with its subtree, as it clips its content", () => {
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply(
+          scrolledPage(58, [
+            // An `overflow: auto` panel above the web view whose content runs
+            // past the panel's bottom, across the web view's top edge.
+            { index: 9, parentIndex: 3, elementType: 46, frame: frame(0, 0.02, 1, 0.05) },
+            { index: 10, parentIndex: 9, label: "Panel row", frame: frame(0, 0.05, 1, 0.1) },
+          ])
+        )
+      )
+    );
+
+    expect(findAll(tree, { text: "Panel row" })).toEqual([]);
+    expect(findAll(tree, { text: "Paragraph 155" })).toHaveLength(1);
+  });
+
+  it("keeps covered web content aside, checked as in place", () => {
+    const nodes = scrolledPage(58).map((n) =>
+      n.index === 7 || n.index === 8 ? { ...n, covered: true } : n
+    );
+    const covered: DescribeNode[] = [];
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes)), undefined, covered);
+
+    expect(covered.map((c) => c.label)).toEqual(["Fixed in block"]);
+    expect(findAll(tree, { text: "Fixed in block" })).toEqual([]);
+    expect(findAll(tree, { text: "Paragraph 155" })).toHaveLength(1);
+  });
+
+  it("hides what an overflow: hidden block above the web view clips, but keeps its fixed child", () => {
+    // Measured on iOS 26.5: an `overflow: hidden` block scrolled away above the
+    // web view, with an absolutely positioned button that it clips. WebKit
+    // reports the button where it is laid out, on screen, as it reports the
+    // fixed child of "Top block"; only AX's visibility tells them apart.
+    const nodes = scrolledPage(58, [
+      { index: 9, parentIndex: 3, label: "Clip box", frame: frame(0.04, -5.02, 0.92, 0.05) },
+      {
+        index: 10,
+        parentIndex: 9,
+        label: "Clipped button",
+        frame: frame(0.04, 0.46, 0.25, 0.05),
+        obscured: true,
+      },
+    ]);
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes, { treeVersion: 4 })));
+    const matches = (text: string) => findAll(tree, { text });
+
+    expect(evaluateCondition("hidden", undefined, matches("Clipped button"))).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches("Fixed in block"))).toBe(true);
+    expect(tree.children.at(-1)!.subtreeText).toBe("Paragraph 155 Fixed banner Fixed in block");
+  });
+
+  it("leaves web content the frames alone keep, even when AX finds it obscured", () => {
+    // A page that is not scrolled: nothing in it is outside the web view, so the
+    // frames are trusted and the flatten keeps what it kept before the flag, a
+    // paragraph under a fixed banner included.
+    const nodes: AXTreeNode[] = [
+      app,
+      { index: 1, parentIndex: 0, elementType: 58, frame: frame(0, 0.11, 1, 0.89) },
+      { index: 2, parentIndex: 1, frame: frame(0, 0.11, 1, 2) },
+      {
+        index: 3,
+        parentIndex: 2,
+        label: "Paragraph 0",
+        frame: frame(0.04, 0.12, 0.23, 0.03),
+        obscured: true,
+      },
+    ];
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes, { treeVersion: 4 })));
+
+    expect(leaves(tree)).toEqual(["Paragraph 0", "AXGroup"]);
+  });
+
   it("clamps frames to the screen, drops the value of a password and keeps states", () => {
     const tree = adaptIosUiTreeForFlows(
       adaptAxTree(

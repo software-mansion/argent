@@ -73,6 +73,11 @@ export interface UiTreeNode {
   hintShowing?: boolean;
   /** No part of the frame is on screen inside its ancestors: scrolled out or clipped. */
   hidden?: boolean;
+  /**
+   * iOS web content only: the frame is on screen, but AX finds no point of it
+   * showing, because a CSS `overflow` clips it or something covers it.
+   */
+  obscured?: boolean;
   children: UiTreeNode[];
 }
 
