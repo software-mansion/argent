@@ -23,6 +23,7 @@ import type { NetworkRequestRecord } from "../../chromium-server";
 import {
   NOT_RECONNECTED,
   PROCESS_ENDED,
+  recordNumber,
   type NativeNetworkRecord,
 } from "../../utils/native-network-record";
 import { metroPort } from "../../utils/debugger/metro-port";
@@ -47,6 +48,7 @@ import {
   captureSweepUnderWay,
   lastCaptureStart,
   noteLayerArmed,
+  noteLayerUnarmed,
   resolveJsRuntime,
   withCaptureLock,
 } from "../network/network-capture";
@@ -106,6 +108,9 @@ const SWEEP_UNDER_WAY =
   "stop-all-simulator-servers or the tool-server's exit is ending the app's capture";
 const STOPPED_UNARMED =
   "the layer was not armed when network-capture-stop stopped it, so it may have missed requests in the window";
+const EVICTED =
+  "its history is full, so it dropped requests sent since the start; call network-capture-start again closer to the action";
+const JS_EVICTED = `the app's JS log is full, so it dropped requests sent since the start; call network-capture-start again closer to the action`;
 const CAPTURE_CHANGED =
   "the app's capture changed during the read (a network-capture-start or -stop, or a teardown of the device), so the read left the app's JS runtime as it was";
 
@@ -129,11 +134,6 @@ function unreadable(layer: WaitLayer, note: string, stopped = false, gap = false
     note,
     ...(gap ? { gap } : {}),
   };
-}
-
-/** The number in a native id `<layer>-<run tag>-<n>`, which counts up across every app of the tool-server. */
-function recordNumber(id: string): number {
-  return Number(id.slice(id.lastIndexOf("-") + 1));
 }
 
 /**
@@ -171,6 +171,23 @@ function fromNative(record: NativeNetworkRecord): LayerRecord {
   };
 }
 
+/**
+ * What a native read says besides its records: why the layer does not record, or what it missed
+ * since the start, which makes the read a gap.
+ */
+function windowNote(
+  armed: boolean,
+  stopped: boolean,
+  unarmed: () => string,
+  missed: string | undefined,
+  evicted: boolean
+): Pick<LayerRead, "note" | "gap"> {
+  const gaps = [missed, evicted ? EVICTED : undefined].filter((note) => note !== undefined);
+  const gap = gaps.length > 0 ? { gap: true as const } : {};
+  if (!armed) return { note: stopped ? STOPPED_UNARMED : unarmed(), ...gap };
+  return gaps.length > 0 ? { note: gaps.join("; "), ...gap } : {};
+}
+
 function nativeAfter(records: NativeNetworkRecord[], floor: number): LayerRecord[] {
   return records.filter((r) => recordNumber(r.id) > floor).map(fromNative);
 }
@@ -196,11 +213,13 @@ export async function markedLayers(
     armed: (layer, stopped, armedNow) => {
       if (!stopped) {
         if (armedNow) noteLayerArmed(device.id, bundleId, layer);
+        else noteLayerUnarmed(device.id, bundleId, layer);
         return armedNow;
       }
       // A stop disarms the layer: it recorded the window only if it was armed at the stop.
       return lastCaptureStart(device.id, bundleId)?.armed.has(layer) === true;
     },
+    missed: (layer) => lastCaptureStart(device.id, bundleId)?.missed.get(layer),
   };
   const native =
     device.platform === "chromium"
@@ -226,6 +245,8 @@ interface Window {
   floor(mark: { lastRecord: number }): number;
   /** Whether a native layer records, or recorded until its stop, given whether it is armed now. */
   armed(layer: WaitLayer, stopped: boolean, armedNow: boolean): boolean;
+  /** Why a native layer may have missed requests since the start, though armed now. */
+  missed(layer: WaitLayer): string | undefined;
 }
 
 async function iosLayer(
@@ -253,22 +274,20 @@ async function iosLayer(
       const store = api.networkRecords(bundleId);
       const state = store?.state();
       const armed = startWindow.armed("ios-native", stopped, state?.armed === true);
+      const floor = startWindow.floor(mark);
       return {
         layer: "ios-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          store?.records(mark.metroPort, { includeHidden: true }) ?? [],
-          startWindow.floor(mark)
+        records: nativeAfter(store?.records(mark.metroPort, { includeHidden: true }) ?? [], floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () => state?.note ?? "the app has not connected yet; capture arms when it does",
+          startWindow.missed("ios-native"),
+          (store?.evictedThrough() ?? 0) > floor
         ),
-        ...(armed
-          ? {}
-          : {
-              note: stopped
-                ? STOPPED_UNARMED
-                : (state?.note ?? "the app has not connected yet; capture arms when it does"),
-            }),
       };
     },
   };
@@ -303,25 +322,24 @@ async function androidLayer(
         stopped,
         state.armed && state.capture?.state !== "unavailable"
       );
+      const floor = startWindow.floor(mark);
       return {
         layer: "android-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          api.records(mark.metroPort, { includeHidden: true }),
-          startWindow.floor(mark)
+        records: nativeAfter(api.records(mark.metroPort, { includeHidden: true }), floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () =>
+            state.note ??
+            state.capture?.detail ??
+            api.unavailableReason() ??
+            "the app's agent has not armed yet",
+          startWindow.missed("android-native"),
+          api.evictedThrough() > floor
         ),
-        ...(armed
-          ? {}
-          : {
-              note: stopped
-                ? STOPPED_UNARMED
-                : (state.note ??
-                  state.capture?.detail ??
-                  api.unavailableReason() ??
-                  "the app's agent has not armed yet"),
-            }),
       };
     },
   };
@@ -350,22 +368,20 @@ async function macosLayer(
       const store = app.networkRecords();
       const state = store.state();
       const armed = startWindow.armed("macos-native", stopped, state.armed);
+      const floor = startWindow.floor(mark);
       return {
         layer: "macos-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          store.records(mark.metroPort, { includeHidden: true }),
-          startWindow.floor(mark)
+        records: nativeAfter(store.records(mark.metroPort, { includeHidden: true }), floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () => state.note ?? "the app has not connected to argent yet",
+          startWindow.missed("macos-native"),
+          store.evictedThrough() > floor
         ),
-        ...(armed
-          ? {}
-          : {
-              note: stopped
-                ? STOPPED_UNARMED
-                : (state.note ?? "the app has not connected to argent yet"),
-            }),
       };
     },
   };
@@ -412,6 +428,9 @@ async function chromiumLayer(
       const mark = network?.captureMark();
       if (!network || !mark) return unreadable("chromium", CAPTURE_ENDED);
       const stopped = mark.stoppedSeq !== undefined;
+      // The oldest records go first, so the window lost one when the newest evicted is in it.
+      const evicted =
+        Math.min(network.evictedThrough(), mark.stoppedSeq ?? Infinity) > mark.lastSeq;
       return {
         layer: "chromium",
         readable: true,
@@ -421,6 +440,7 @@ async function chromiumLayer(
           .requestsAfter(mark.lastSeq)
           .filter(({ seq }) => mark.stoppedSeq === undefined || seq <= mark.stoppedSeq)
           .map(({ record }) => fromChromium(record)),
+        ...(evicted ? { note: EVICTED, gap: true as const } : {}),
       };
     },
   };
@@ -431,6 +451,8 @@ interface WaitReadAnswer {
   xhr?: boolean;
   token?: string | null;
   paused?: boolean;
+  /** The log dropped a request of the window: an eviction, or a clear. */
+  lost?: boolean;
   entries?: Array<{
     requestId?: string;
     state?: string;
@@ -649,6 +671,10 @@ function jsLayer(
         } else if (pauseMissed) {
           note =
             "the stop's pause did not reach the app's JS runtime, which still records: requests after the stop count";
+        }
+        if (answer.lost === true) {
+          note = note ? `${note}; ${JS_EVICTED}` : JS_EVICTED;
+          gap = true;
         }
         return {
           layer: "js",

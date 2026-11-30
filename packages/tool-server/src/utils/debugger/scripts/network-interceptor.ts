@@ -18,6 +18,8 @@
  *   context changes, and the last id it gave.
  * - `__argent_network_clear()` empties the log. The ids go on, so an id from before it names no
  *   later request.
+ * - `__argent_network_lost_through` is the newest id that left the log, evicted or cleared: every
+ *   record up to it is gone.
  *
  * The script never modifies a request. Idempotent per JS context.
  */
@@ -66,6 +68,7 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
   g.__argent_network_log = log;
   g.__argent_network_by_id = byId;
   var nextId = 1;
+  g.__argent_network_lost_through = 0;
   // Only an identity: a new JS context gets another one, and its ids start at 1 again.
   var installToken = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   g.__argent_network_install = installToken;
@@ -90,6 +93,7 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
   function evict() {
     while (log.length > MAX_ENTRIES || (bufferedChars > BUFFER_CAP && log.length > 0)) {
       var removed = log.shift();
+      if (removed.id > g.__argent_network_lost_through) g.__argent_network_lost_through = removed.id;
       bufferedChars -= bodyChars(removed);
       delete byId[removed.requestId];
     }
@@ -97,6 +101,7 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
 
   // A request in flight keeps its record object, but adds to the buffer only while byId has it.
   g.__argent_network_clear = function() {
+    g.__argent_network_lost_through = nextId - 1;
     log.length = 0;
     for (var key in byId) delete byId[key];
     bufferedChars = 0;
@@ -1260,8 +1265,8 @@ function metroFilter(metroPort: number): string {
  * Metro's own traffic on `metroPort`: every request of a context whose install token is not the
  * mark's (the app reloaded, so its ids start at 1 again), or of any context for a mark without a
  * token, else the requests with a greater id. Also says whether the context has the interceptor,
- * its token, whether a stop paused it, and whether the app's JavaScript has set up XMLHttpRequest,
- * which an install needs.
+ * its token, whether a stop paused it, whether the app's JavaScript has set up XMLHttpRequest,
+ * which an install needs, and whether the log dropped a request of the window.
  */
 export function makeNetworkWaitReadScript(
   mark: { install: string; lastId: number } | { install: null },
@@ -1279,6 +1284,18 @@ export function makeNetworkWaitReadScript(
   var markToken = ${JSON.stringify(mark.install)};
   var lastId = ${mark.install === null ? 0 : mark.lastId};
   var sameContext = markToken !== null && token === markToken;
+  var floor = sameContext ? lastId : 0;
+  var lost;
+  if (typeof g.__argent_network_lost_through === 'number') {
+    lost = g.__argent_network_lost_through > floor;
+  } else {
+    // An interceptor from before this field: an id after the floor that the log lacks left it.
+    var newest = floor;
+    try { newest = JSON.parse(g.__argent_network_mark()).lastId; } catch (err) {}
+    var kept = 0;
+    for (var k = 0; k < log.length; k++) if (log[k].id > floor) kept++;
+    lost = kept < newest - floor;
+  }
   var entries = [];
   for (var i = 0; i < log.length; i++) {
     var e = log[i];
@@ -1300,6 +1317,7 @@ export function makeNetworkWaitReadScript(
     xhr: xhr,
     token: token,
     paused: g.__argent_network_paused === true,
+    lost: lost,
     entries: entries
   });
 })()`;

@@ -105,6 +105,8 @@ class FakeIos {
   mark: { lastRecord: number; metroPort: number } | undefined;
   stopped = false;
   armed = true;
+  /** The number of the newest record the store evicted. */
+  evicted = 0;
   readonly records: NativeNetworkRecord[] = [];
   /** What each read of the records asked for. */
   readonly asked: Array<{ port: number; includeHidden?: boolean }> = [];
@@ -186,6 +188,7 @@ class FakeIos {
   networkRecords() {
     return {
       state: () => ({ armed: this.armed, ...(this.armed ? {} : { note: "not connected yet" }) }),
+      evictedThrough: () => this.evicted,
       records: (port: number, options?: { includeHidden?: boolean }) => {
         this.asked.push({ port, ...options });
         return this.records;
@@ -1050,20 +1053,105 @@ describe("absent: no matching request may be sent", () => {
     expect(result.note).toContain("so the wait installed it");
   });
 
-  it("vouches for a stopped native layer that armed after the start", async () => {
+  it("cannot vouch for a native layer that the start found not armed, also once it armed and stopped", async () => {
     registry.registerTool(createNetworkCaptureStopTool(registry));
     const udid = "33333333-4444-5555-6666-0000000000a2";
     await startIos(udid);
-    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: false }], 10);
-    // The app connects after the start, and the stop finds it armed.
+    noteCaptureStart(
+      udid,
+      APP,
+      [{ layer: "ios-native", armed: false, reason: "the app has not connected yet" }],
+      10
+    );
+    // The app connects after the start: its requests before that went unrecorded.
     ios.armed = true;
+    const running = await wait({ url: "/analytics", absent: true }, udid);
+    expect(running.cause).toBe("unreadable");
+    expect(running.note).toContain(
+      "ios-native: it was not armed at network-capture-start (the app has not connected yet), so it may have missed requests until it armed"
+    );
+    expect(running.layers?.[0]).toMatchObject({ layer: "ios-native", armed: true });
+
+    // The stop finds it armed, which the gap outlives.
     await registry.invokeTool("network-capture-stop", { udid, bundleId: APP, layer: "native" });
-
-    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
-
+    const stopped = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
     expect(ios.stopped).toBe(true);
-    expect(result.success).toBe(true);
-    expect(result.elapsed).toBeLessThan(1000);
+    expect(stopped.cause).toBe("unreadable");
+    expect(stopped.elapsed).toBeLessThan(1000);
+
+    // A start that finds it armed opens a window without the gap.
+    ios.stopped = false;
+    ios.armed = true;
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    expect((await wait({ url: "/analytics", absent: true }, udid)).success).toBe(true);
+  });
+
+  it("keeps a native layer that an earlier wait found not armed out of every later absence", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a6";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    ios.armed = false;
+    expect((await wait({ url: "/analytics", absent: true }, udid)).cause).toBe("unreadable");
+
+    ios.armed = true;
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-native: a read since network-capture-start found it not armed"
+    );
+  });
+
+  it("cannot vouch for a native layer whose history evicted a request of the window", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/config", status: 200 });
+    // Every record up to the start's floor is gone, which takes nothing from the window.
+    ios.evicted = 10;
+    expect((await wait({ url: "/analytics", absent: true })).success).toBe(true);
+
+    ios.evicted = 11;
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-native: its history is full, so it dropped requests sent since the start"
+    );
+  });
+
+  it("cannot vouch for a Chromium window whose requests the tab's history evicted", async () => {
+    for (let i = 0; i < 1000; i++) tab.request(`before-${i}`, "/v1/config");
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    tab.request("forbidden", "/analytics/collect");
+    // Evicts requests from before the start only: the forbidden one stays.
+    for (let i = 0; i < 999; i++) tab.request(`after-${i}`, "/v1/config");
+    expect((await wait({ url: "/analytics", absent: true }, CHROMIUM)).match?.id).toBe("forbidden");
+    expect((await wait({ url: "/v1/other", absent: true }, CHROMIUM)).success).toBe(true);
+
+    tab.request("after-999", "/v1/config");
+    const result = await wait({ url: "/analytics", absent: true }, CHROMIUM);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "chromium: its history is full, so it dropped requests sent since the start"
+    );
+  });
+
+  it("cannot vouch for a JS layer whose log dropped a request of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 2 });
+    runtime.push(3, "/v1/config");
+    // The log evicted the records up to id 2, which came before the start.
+    runInContext("__argent_network_lost_through = 2", runtime.context);
+    expect((await wait({ url: "/analytics", absent: true })).success).toBe(true);
+
+    runInContext("__argent_network_lost_through = 3", runtime.context);
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "js: the app's JS log is full, so it dropped requests sent since the start"
+    );
   });
 
   it("is a failed e2e step and run-sequence step on a request it forbids", async () => {
