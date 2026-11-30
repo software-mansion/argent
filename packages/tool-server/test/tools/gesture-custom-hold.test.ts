@@ -104,4 +104,104 @@ describe("gesture-custom holding a finger down between calls", () => {
     await expect(run([{ type: "Move", x: 0.5, y: 0.4 }])).rejects.toThrow("socket closed");
     expect(touches).toEqual(["Down@0.5,0.5", "Move@0.5,0.4", "Up@0.5,0.5"]);
   });
+
+  // Review on #2117: a continuation that waits out its first delayMs must keep
+  // the contact, so a Down from another call cannot go out over it.
+  it("makes another caller's Down wait for a continuing train with a delay", async () => {
+    await run([{ type: "Down", x: 0.1, y: 0.1 }]);
+    const move = gestureCustomTool.execute(services, {
+      udid,
+      events: [{ type: "Move", x: 0.2, y: 0.2, delayMs: 500 }],
+    });
+    // The tap starts while the Move waits its delay.
+    await vi.advanceTimersByTimeAsync(10);
+    const tap = gestureTapTool.execute(services, { udid, x: 0.9, y: 0.9 }, undefined as never);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await move).toEqual({ events: 1, held: true });
+    await tap;
+    expect(touches).toEqual([
+      "Down@0.1,0.1",
+      "Move@0.2,0.2",
+      // The tap lifts the finger the continuation left held, where it now is.
+      "Up@0.2,0.2",
+      "Down@0.9,0.9",
+      "Up@0.9,0.9",
+    ]);
+  });
+
+  it("makes a second train wait for a continuing train with a delay", async () => {
+    await run([{ type: "Down", x: 0.1, y: 0.1 }]);
+    const move = gestureCustomTool.execute(services, {
+      udid,
+      events: [{ type: "Move", x: 0.2, y: 0.2, delayMs: 500 }],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    const next = gestureCustomTool.execute(services, {
+      udid,
+      events: [
+        { type: "Down", x: 0.8, y: 0.8 },
+        { type: "Up", x: 0.8, y: 0.8 },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await move;
+    expect(await next).toEqual({ events: 2 });
+    expect(touches).toEqual([
+      "Down@0.1,0.1",
+      "Move@0.2,0.2",
+      "Up@0.2,0.2",
+      "Down@0.8,0.8",
+      "Up@0.8,0.8",
+    ]);
+  });
+
+  // Review on #2117: if the Up that lifts a held finger fails, the new gesture
+  // must fail without its Down, and the finger must stay recorded as held.
+  it("fails another tool's gesture without its Down when lifting the held finger fails", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    const tap = gestureTapTool.execute(services, { udid, x: 0.7, y: 0.7 }, undefined as never);
+    const settled = tap.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(500);
+    const error = await settled;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Could not lift the finger.*socket closed/);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+
+    // The next Down tries the lift again before it is sent.
+    const retry = gestureTapTool.execute(services, { udid, x: 0.7, y: 0.7 }, undefined as never);
+    await vi.advanceTimersByTimeAsync(500);
+    await retry;
+    expect(touches).toEqual([
+      "Down@0.2,0.2",
+      "Up@0.2,0.2",
+      "Up@0.2,0.2",
+      "Down@0.7,0.7",
+      "Up@0.7,0.7",
+    ]);
+  });
+
+  it("fails a new train without its Down when lifting the held finger fails", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    await expect(
+      run([
+        { type: "Down", x: 0.6, y: 0.6 },
+        { type: "Up", x: 0.6, y: 0.6 },
+      ])
+    ).rejects.toThrow(/Could not lift the finger.*socket closed/);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+  });
+
+  it("keeps the safety timer after a failed lift", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    const tap = gestureTapTool.execute(services, { udid, x: 0.7, y: 0.7 }, undefined as never);
+    const settled = tap.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    await settled;
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2", "Up@0.2,0.2"]);
+  });
 });

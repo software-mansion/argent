@@ -15,7 +15,7 @@ import { trainPaths } from "../../utils/ios-device/touch-paths";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { InvalidToolInputError } from "../../utils/capability";
 import { sendCommand } from "../../utils/simulator-client";
-import { holdTouch, takeHeldTouch } from "../../utils/held-touch";
+import { holdTouch, releaseHeldTouch, takeHeldTouch, withTouchLock } from "../../utils/held-touch";
 import { interpolateEvents } from "../../utils/gesture-utils";
 
 import { screenEdges } from "../../utils/ui-orientation";
@@ -168,15 +168,12 @@ async function runOnIosDevice(
 }
 
 const eventSchema = z.object({
-  type: z.enum(["Down", "Move", "Up"]).describe("Touch event type"),
-  x: z.number().min(0).max(1).describe("Touch x."),
-  y: z.number().min(0).max(1).describe("Touch y."),
-  x2: z.number().min(0).max(1).optional().describe("Second finger x, for two-finger gestures."),
-  y2: z.number().min(0).max(1).optional().describe("Second finger y, for two-finger gestures."),
-  delayMs: z
-    .number()
-    .optional()
-    .describe("Delay before this event in milliseconds (default 16ms ≈ 60fps)"),
+  type: z.enum(["Down", "Move", "Up"]).describe("Touch event type."),
+  x: z.number().min(0).max(1).describe("Normalized x."),
+  y: z.number().min(0).max(1).describe("Normalized y."),
+  x2: z.number().min(0).max(1).optional().describe("Second finger x."),
+  y2: z.number().min(0).max(1).optional().describe("Second finger y."),
+  delayMs: z.number().optional().describe("Delay before event in ms (default 16)."),
 });
 
 const zodSchema = z.object({
@@ -184,17 +181,12 @@ const zodSchema = z.object({
   edge: z
     .enum(screenEdges)
     .optional()
-    .describe(
-      "Starting edge in upright screen coordinates for a single-finger system gesture on a local iOS simulator."
-    ),
-  events: z.array(eventSchema).describe("Touch events, dispatched in order."),
+    .describe("Starting screen edge for a single-finger system gesture (local iOS simulator)."),
+  events: z.array(eventSchema).describe("Ordered touch events."),
   interpolate: z
     .number()
     .optional()
-    .describe(
-      "Number of Move events to insert between each pair of consecutive events, linearly interpolating " +
-        "both x,y and x2,y2 and splitting the delay evenly, for a smooth gesture. Default: no interpolation."
-    ),
+    .describe("Insert N linearly interpolated Move events between consecutive events (default 0)."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -264,50 +256,76 @@ Returns \`{ events, held?, reactivated? }\` (on physical iOS, \`reactivated: tru
         ? interpolateEvents(params.events, params.interpolate)
         : params.events;
 
-    let warning: string | undefined;
-    // The finger this call has down: one an earlier train left held, then the
-    // last non-Up event this train sent. A train starting with Down gets a
-    // held finger lifted by sendCommand before its Down goes out.
-    let contact: GestureEvent | undefined =
-      events[0]?.type === "Down" ? undefined : takeHeldTouch<GestureEvent>(device.id)?.contact;
-    try {
-      for (const event of events) {
-        await sleep(event.delayMs ?? 16);
-        const sent = await sendCommand(api, {
-          ...(params.edge
-            ? { cmd: "edgeTouch", edge: params.edge }
+    // Hold the device's touch lock for the whole train and the held-finger
+    // update after it, so a Down from another call (gesture-tap, a second
+    // gesture-custom) cannot reach the transport while this train has a
+    // finger down. Reads such as screenshot or describe do not take the lock.
+    return withTouchLock(device.id, () => playTrain(api, device.id, params.edge, events));
+  },
+};
+
+async function playTrain(
+  api: SimulatorServerApi,
+  deviceId: string,
+  edge: Params["edge"],
+  events: Params["events"]
+): Promise<Result> {
+  // The finger this call has down: one an earlier train left held, then the
+  // last non-Up event this train sent.
+  let contact: GestureEvent | undefined;
+  if (events[0]?.type === "Down") {
+    // A new train: lift a held finger first. If that fails, the finger stays
+    // held and the error is thrown before this train's Down goes out.
+    await releaseHeldTouch(deviceId);
+  } else {
+    contact = takeHeldTouch<GestureEvent>(deviceId)?.contact;
+  }
+  const lift = (at: GestureEvent) =>
+    sendCommand(
+      api,
+      edge ? { cmd: "edgeTouch", edge, type: "Up", x: at.x, y: at.y } : liftCommand(at),
+      { touchLockHeld: true }
+    );
+
+  let warning: string | undefined;
+  try {
+    for (const event of events) {
+      await sleep(event.delayMs ?? 16);
+      const sent = await sendCommand(
+        api,
+        {
+          ...(edge
+            ? { cmd: "edgeTouch", edge }
             : { cmd: "touch", second_x: event.x2 ?? null, second_y: event.y2 ?? null }),
           type: event.type,
           x: event.x,
           y: event.y,
-        });
-        contact = event.type === "Up" ? undefined : event;
-        warning ??= sent.warning;
-      }
-    } catch (error) {
-      if (contact) {
-        // Release a contact that the device acknowledged before a later event failed.
-        await sendCommand(
-          api,
-          params.edge
-            ? { cmd: "edgeTouch", edge: params.edge, type: "Up", x: contact.x, y: contact.y }
-            : liftCommand(contact)
-        ).catch(() => {});
-      }
-      throw error;
+        },
+        { touchLockHeld: true }
+      );
+      contact = event.type === "Up" ? undefined : event;
+      warning ??= sent.warning;
     }
+  } catch (error) {
     if (contact) {
+      // Release a contact that the device acknowledged before a later event
+      // failed. If that lift fails too, record the finger as held, so the next
+      // Down tries the lift again before it is sent, and the timer lifts it.
       const last = contact;
-      holdTouch(device.id, {
-        contact: last,
-        release: () => sendCommand(api, liftCommand(last)),
+      await lift(last).catch(() => {
+        holdTouch(deviceId, { contact: last, release: () => lift(last) });
       });
-      return {
-        events: events.length,
-        held: true,
-        ...(warning !== undefined ? { warning } : {}),
-      };
     }
-    return { events: events.length, ...(warning !== undefined ? { warning } : {}) };
-  },
-};
+    throw error;
+  }
+  if (contact) {
+    const last = contact;
+    holdTouch(deviceId, { contact: last, release: () => lift(last) });
+    return {
+      events: events.length,
+      held: true,
+      ...(warning !== undefined ? { warning } : {}),
+    };
+  }
+  return { events: events.length, ...(warning !== undefined ? { warning } : {}) };
+}

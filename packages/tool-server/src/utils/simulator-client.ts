@@ -12,7 +12,7 @@ import type {
 import type { MoqClient } from "./moq-client";
 import { assertAllowedSimServerEndpoint } from "./external-devices";
 import { captureOnDemandDropped } from "./profiling-devices";
-import { takeHeldTouch } from "./held-touch";
+import { releaseHeldTouch, withTouchLock } from "./held-touch";
 import { resolveLivePanel, screenLabel, unresolvedPanelNote, type FoldablePanel } from "./foldable";
 import { isIosSimulator, resolveDevice } from "./device-info";
 import {
@@ -327,7 +327,37 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
 export async function sendCommand(
   api: SimulatorServerApi,
   cmd: Record<string, unknown>,
-  options: { ackTimeoutMs?: number } = {}
+  options: {
+    ackTimeoutMs?: number;
+    /**
+     * The caller already holds the device's touch lock (utils/held-touch.ts)
+     * and has lifted any held finger itself, so a Down skips both.
+     */
+    touchLockHeld?: boolean;
+  } = {}
+): Promise<SendCommandOutcome> {
+  // One touch sequence at a time: a new Down waits for a gesture-custom train
+  // in flight, then lifts a finger such a train left down, and is sent only
+  // if that lift succeeded (utils/held-touch.ts).
+  const deviceId = api.deviceId;
+  if (
+    (cmd.cmd === "touch" || cmd.cmd === "edgeTouch") &&
+    cmd.type === "Down" &&
+    deviceId &&
+    !options.touchLockHeld
+  ) {
+    return withTouchLock(deviceId, async () => {
+      await releaseHeldTouch(deviceId);
+      return sendCommandUnlocked(api, cmd, options);
+    });
+  }
+  return sendCommandUnlocked(api, cmd, options);
+}
+
+async function sendCommandUnlocked(
+  api: SimulatorServerApi,
+  cmd: Record<string, unknown>,
+  options: { ackTimeoutMs?: number }
 ): Promise<SendCommandOutcome> {
   const cmdName = typeof cmd.cmd === "string" ? cmd.cmd : "unknown";
   // The UI turns with the device, and a button (home, app switcher, lock) can
@@ -335,13 +365,6 @@ export async function sendCommand(
   // read of the orientation is stale.
   if ((cmd.cmd === "rotate" || cmd.cmd === "button") && api.deviceId) {
     forgetUiOrientation(api.deviceId);
-  }
-  // One touch sequence at a time: a new Down first lifts a finger that a
-  // gesture-custom train left down (utils/held-touch.ts).
-  if ((cmd.cmd === "touch" || cmd.cmd === "edgeTouch") && cmd.type === "Down" && api.deviceId) {
-    await takeHeldTouch(api.deviceId)
-      ?.release()
-      .catch(() => {});
   }
   const { cmd: native, warning: turnWarning } = await withNativeTouchSpace(api, cmd);
   // MoQ carries no screen: a remote simulator is driven on its main screen.
