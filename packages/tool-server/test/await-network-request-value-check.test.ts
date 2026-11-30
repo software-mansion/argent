@@ -101,6 +101,15 @@ describe("checkValue", () => {
     expect(checkValue(check({ path: "x", equals: "1.5" }), body, "b").verdict).toBe("pass");
   });
 
+  it("compares a JWT claim too large for a number by the digits the token holds", () => {
+    // JSON.stringify cannot write this payload: 9007199254740993 is not a double.
+    const payload = Buffer.from('{"id":9007199254740993}').toString("base64url");
+    const body = { kind: "text" as const, text: `${part({ alg: "RS256" })}.${payload}.sig` };
+    const claim = (id: string) => checkValue(check({ claim: "id", equals: id }), body, "b").verdict;
+    expect(claim("9007199254740993")).toBe("pass");
+    expect(claim("9007199254740992")).toBe("fail");
+  });
+
   it("describes the check as written", () => {
     expect(check({ path: "a.0", claim: "b", equals: 3 }).description).toBe(
       'a.0 JWT claim b equals "3"'

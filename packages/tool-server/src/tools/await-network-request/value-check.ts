@@ -143,7 +143,7 @@ export function jwtPayload(
     return { ok: false, why: "is not a JWT: its payload is not base64url" };
   }
   try {
-    const payload: unknown = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+    const payload = parseJson(Buffer.from(parts[1]!, "base64url").toString("utf8"));
     if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
       return { ok: false, why: "is not a JWT: its payload is not a JSON object" };
     }

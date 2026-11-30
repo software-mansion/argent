@@ -450,15 +450,15 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         return undefined;
       };
 
-      /** A checked value as the result shows it: redacted, then cut. */
+      /** A checked value, or a reason that holds one, as the result shows it: redacted, then cut. */
+      const cut = (text: string) => {
+        const redacted = redact(text);
+        return redacted.length > SHOWN_VALUE_CHARS
+          ? `${redacted.slice(0, SHOWN_VALUE_CHARS)}...`
+          : redacted;
+      };
       const shownValues = (values: Record<string, string> | undefined) => {
         if (!values || Object.keys(values).length === 0) return {};
-        const cut = (text: string) => {
-          const redacted = redact(text);
-          return redacted.length > SHOWN_VALUE_CHARS
-            ? `${redacted.slice(0, SHOWN_VALUE_CHARS)}...`
-            : redacted;
-        };
         return {
           values: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, cut(v)])),
         };
@@ -691,7 +691,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         const misses = nearMisses(criteria, seen, (record) => judged.get(keyOf(record))).map(
           (miss) => ({
             ...shown(miss),
-            ...(miss.reason !== undefined ? { reason: redact(miss.reason) } : {}),
+            ...(miss.reason !== undefined ? { reason: cut(miss.reason) } : {}),
           })
         );
         const counts = requestCounts(summaries);

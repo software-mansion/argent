@@ -1804,6 +1804,20 @@ describe("secret values in the result", () => {
     }
   });
 
+  it("redacts a near miss's body value, then cuts it", async () => {
+    await startIos();
+    // The token spans characters 193 to 215 of the reason, across its 200-character cut.
+    const text = `${"a".repeat(175)}${TOKEN}${"b".repeat(1024 * 1024)}`;
+    ios.add(11, { url: "/v1/big", status: 200, responseBody: text });
+
+    const result = await waitWith({ url: "/v1/big", responseBody: { equals: "other" } });
+
+    const reason = result.nearMisses?.[0]?.reason ?? "";
+    expect(reason.startsWith(`response body is "${"a".repeat(175)}{{secre`)).toBe(true);
+    expect(reason.length).toBeLessThanOrEqual(203);
+    expect(JSON.stringify(result)).not.toContain("stored-");
+  });
+
   it("redacts a near miss's URL and error before the note cuts them, keeping ids and counts", async () => {
     await startIos();
     // The token spans characters 114 to 137 of the URL, across the note's 120-character cut.
