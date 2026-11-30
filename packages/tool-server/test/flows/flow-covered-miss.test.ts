@@ -415,6 +415,22 @@ describe.concurrent("a miss on the app below a system alert", () => {
     expect(reason).toBe(`could not scroll to text="u11": ${SYSTEM}`);
     expect(extraReads(sim)).toBe(0);
   }, 30_000);
+
+  // An id off the screen is not among the covered leaves of the first read:
+  // the extra read finds it under the alert, and leads with the scroll too.
+  it("leads with the scroll for a scroll-to step whose id the extra read finds", async ({
+    expect,
+  }) => {
+    const sim = device({ ax: axTree("system") });
+    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f4", {
+      kind: "scroll-to",
+      target: { identifier: "u-9-9" },
+      direction: "down",
+    });
+
+    expect(reason).toBe(`could not scroll to id="u-9-9": ${SYSTEM}`);
+    expect(extraReads(sim)).toBe(1);
+  }, 30_000);
 });
 
 describe.concurrent("an Android miss while a window is on top of the app", () => {

@@ -3021,6 +3021,13 @@ describe("flow composition (run:)", () => {
       const plain = await runLaunchGate(axRegistry(noApp));
       expect(plain.steps[0].reason).toContain("no app is in the foreground");
       expect(plain.steps[0].reason).not.toContain("pre-boot accessibility settings");
+      // Degraded with another app in front: no dialog hid the app.
+      const other = await runLaunchGate(
+        axRegistry(async () => axTree("com.apple.springboard"), true)
+      );
+      expect(other.steps[0].reason).toContain("com.apple.springboard is in the foreground");
+      expect(other.steps[0].reason).not.toContain("pre-boot accessibility settings");
+      expect(other.steps[0].reason).not.toContain("boot-device");
     });
 
     it("fails the launch at once when the accessibility service is too old for flows", async () => {

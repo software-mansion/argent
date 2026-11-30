@@ -14,11 +14,16 @@ import {
 // What the ax-service factory measures before it spawns the daemon, for the
 // tests that run the real factory into a start that fails.
 let prefsEnabled = true;
+// How the spawn fails: it throws, or the process emits `error` before the
+// daemon connects, which fails the start with AX_DAEMON_PROCESS_ERROR.
+let spawnFailure: "throws" | "emits-error" = "throws";
 
 vi.mock("../../src/utils/ios-host", async () => {
   const actual = await vi.importActual<typeof import("../../src/utils/ios-host")>(
     "../../src/utils/ios-host"
   );
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
   return {
     ...actual,
     pickIosHost: () => ({
@@ -26,7 +31,16 @@ vi.mock("../../src/utils/ios-host", async () => {
       requiresTcp: false,
       bootstrapAx: async () => ({ accessibilityPrefsEnabled: prefsEnabled }),
       spawnAxDaemon: () => {
-        throw new Error("ax-service binary not found: /nowhere/bin/darwin/ax-service");
+        if (spawnFailure === "throws") {
+          throw new Error("ax-service binary not found: /nowhere/bin/darwin/ax-service");
+        }
+        const proc = Object.assign(new EventEmitter(), {
+          stderr: new PassThrough(),
+          killed: false,
+          kill: () => true,
+        });
+        setTimeout(() => proc.emit("error", new Error("spawn EACCES")), 10);
+        return proc;
       },
     }),
   };
@@ -953,7 +967,31 @@ describe("queryIosSimulatorFlowTree", () => {
 
     afterEach(() => {
       prefsEnabled = true;
+      spawnFailure = "throws";
     });
+
+    // The process error of a failed start carries the code of a daemon that
+    // stopped, but the start is what failed: it gets the start's remedy.
+    it.each([
+      [true, /The accessibility service did not start\. Run the e2e test again, and if it fails/],
+      [false, /Boot the simulator with `boot-device`/],
+    ])(
+      "with a spawn that emits an error before it connects, settings in place: %s",
+      async (enabled, remedy) => {
+        prefsEnabled = enabled;
+        spawnFailure = "emits-error";
+        const registry = new Registry();
+        registry.registerBlueprint(axServiceBlueprint);
+        try {
+          const err = await failed(queryIosSimulatorFlowTree(registry, startDevice));
+          expect(err.message).toContain(`[AXService:${START_UDID}] spawn EACCES`);
+          expect(err.message).toMatch(remedy);
+          expect(err.message).not.toContain("The accessibility service stopped");
+        } finally {
+          await registry.dispose();
+        }
+      }
+    );
 
     it.each([
       [true, /The accessibility service did not start\. Run the e2e test again, and if it fails/],
