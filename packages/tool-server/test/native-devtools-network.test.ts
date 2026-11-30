@@ -830,7 +830,7 @@ describe("native-devtools with an agent that dials again", () => {
     expect(api.networkRecords(BUNDLE)!.records(8081)).toHaveLength(1);
   });
 
-  it("fails nothing when the same process reconnects while the host is still checking the close", async () => {
+  it("marks a request dropped at the close, also when the same process is back before the host's check answers", async () => {
     appRunsAs(4711);
     const api = await startService();
     await api.startNetworkCapture(BUNDLE, 8081);
@@ -844,15 +844,48 @@ describe("native-devtools with an agent that dials again", () => {
     const checks = probe.launchctlCalls;
     first.close();
     await vi.waitFor(() => expect(probe.launchctlCalls).toBeGreaterThan(checks));
-    await connectApp(api.socketPath, agent(4711, 2));
+    // The request may have ended while the app was away, and that end is lost.
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({
+      state: "failed",
+      errorText: DROPPED,
+    });
+    const second = await connectApp(api.socketPath, agent(4711, 2));
     await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
     release();
     await sleep(50);
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ errorText: DROPPED });
 
-    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ state: "pending" });
+    // An end that does come completes it.
+    for (const frame of finishEvents("open")) second.send(frame);
+    await recordOf(api, "https://example.com/slow", "complete");
   });
 
-  it("supersedes an open connection of the same process without failing its requests", async () => {
+  it("takes a dial-1 handshake with the pid of an earlier process for a new process", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of [
+      ...requestEvents("done", "https://example.com/a"),
+      ...finishEvents("done"),
+    ])
+      first.send(frame);
+    const id = await recordOf(api, "https://example.com/a");
+    first.close();
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+
+    // A later launch that the system gave the same pid.
+    const relaunched = await connectApp(api.socketPath, { ...agent(4711, 1), acknowledge: false });
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+
+    await expect(api.networkRecords(BUNDLE)!.responseBody(id)).resolves.toEqual(
+      noBody(PROCESS_GONE)
+    );
+    expect(responseBodyReads(relaunched)).toHaveLength(0);
+  });
+
+  it("supersedes an open connection of the same process, whose requests can still complete", async () => {
     appRunsAs(4711);
     const api = await startService();
     await api.startNetworkCapture(BUNDLE, 8081);
@@ -864,7 +897,8 @@ describe("native-devtools with an agent that dials again", () => {
     const second = await connectApp(api.socketPath, agent(4711, 2));
     await first.closed;
     await sleep(50);
-    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ state: "pending" });
+    // The agent dials again only after it lost the earlier socket, with what it sent there.
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ errorText: DROPPED });
     for (const frame of finishEvents("open")) second.send(frame);
     await recordOf(api, "https://example.com/slow", "complete");
   });
@@ -979,6 +1013,28 @@ describe("native-devtools with an agent that dials again", () => {
     await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
 
     expect(api.takeCaptureGap(BUNDLE)).toBe(true);
+  });
+
+  it("reports connecting, not unregistered, while a process this listener heard dials again", async () => {
+    const api = await startService();
+    // A process launched after the listener, which has run past the connect budget.
+    probe.launchctlList = `4711\t0\tUIKitApplication:${BUNDLE}[dffa][rb-legacy]\n`;
+    probe.psOutput = `00:30 /Devices/${UDID}/Example.app/Example NATIVE_DEVTOOLS_IOS_CDP_SOCKET=${api.socketPath} DYLD_INSERT_LIBRARIES=/fake/libArgentInjectionBootstrap.dylib\n`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      const app = await connectApp(api.socketPath, agent(4711, 1));
+      await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+      app.close();
+      await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+
+      await expect(api.appConnectionState(BUNDLE)).resolves.toBe("connecting");
+      // Past the seconds in which its agent dials again, its silence counts.
+      vi.setSystemTime(Date.now() + 10_000);
+      await expect(api.appConnectionState(BUNDLE)).resolves.toBe("unregistered");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes a connection whose Control frame has no payload", async () => {

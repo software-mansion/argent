@@ -648,6 +648,8 @@ interface ReconnectingProcess {
   pid: number;
   index: number;
   launchRecorded: boolean;
+  /** When its connection closed, while it has not dialed back. */
+  closedAt?: number;
 }
 
 /**
@@ -1103,6 +1105,12 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         });
         return;
       }
+      // Before the check: a request can end while the agent is away, and that
+      // end is lost, so the request cannot wait as open for the check. A later
+      // end completes it.
+      if (conn.reconnects) {
+        store.connectionClosed(conn.index, { superseded: superseded(), reconnects: true });
+      }
       const inspection = await host.inspectRunningApp(udid, bundleId).catch(() => null);
       if (disposed || reconnected()) return;
       store.connectionClosed(conn.index, {
@@ -1121,6 +1129,8 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         connections.delete(bundleId);
         unconfirmedStopBundleIds.delete(bundleId);
       }
+      const known = reconnectingProcesses.get(bundleId);
+      if (known?.index === conn.index) known.closedAt = Date.now();
       connectionCloses += 1;
       wakeConnectionWaiters();
       void settleClosedConnection(bundleId, conn);
@@ -1392,8 +1402,10 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
             const reconnects = dial !== undefined && handshakePid !== undefined;
             const earlier = reconnectingProcesses.get(bundleId);
             // The same process back: its records keep their number, so the end
-            // of a request from before the drop completes its record.
-            const sameProcess = reconnects && earlier?.pid === handshakePid ? earlier : undefined;
+            // of a request from before the drop completes its record. Dial 1 is
+            // a launch, also when the system gave it an earlier process's pid.
+            const sameProcess =
+              reconnects && dial > 1 && earlier?.pid === handshakePid ? earlier : undefined;
 
             // The same app reconnecting (fast restart) supersedes the old socket.
             const existing = connections.get(bundleId);
@@ -1692,6 +1704,17 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         if (inspection.process === null) return "indeterminate";
 
         if (!processCarriesInjection(inspection.process.env, endpoint)) return "stale_process";
+
+        // A process this listener heard, whose connection closed moments ago:
+        // its agent is dialing again.
+        const known = reconnectingProcesses.get(bundleId);
+        if (
+          known?.pid === inspection.process.pid &&
+          known.closedAt !== undefined &&
+          Date.now() - known.closedAt < NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS
+        ) {
+          return "connecting";
+        }
 
         // Injected, but against which listener? A process older than this
         // service's socket dialed one that no longer exists (a tool-server
