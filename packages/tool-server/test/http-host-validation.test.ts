@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { hostname } from "node:os";
 import supertest from "supertest";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
 import type { Registry } from "@argent/registry";
@@ -139,6 +140,18 @@ describe("Wildcard bind — tokenless /preview keeps its Host guard", () => {
   it("refuses a DNS-rebinding Host without a token", async () => {
     const res = await supertest(handle.app).get("/preview/").set("Host", "evil.example:3001");
     expect(res.status).toBe(403);
+  });
+
+  it("serves a local browser that uses the machine's hostname", async () => {
+    const name = hostname()
+      .toLowerCase()
+      .replace(/\.local$/, "");
+    const res = await supertest(handle.app)
+      .post("/preview/opened")
+      .set("Host", `${name}.local:3001`)
+      .set("Origin", `http://${name}.local:3001`);
+    expect(res.status).not.toBe(403);
+    expect(res.status).not.toBe(401);
   });
 
   it("serves a local client on loopback", async () => {

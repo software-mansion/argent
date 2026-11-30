@@ -28,8 +28,8 @@ describe("isWebsocketUpgradeAllowed", () => {
       isWebsocketUpgradeAllowed({ host: "127.0.0.1:3001", origin: "http://127.0.0.1:3001" }, guard)
     ).toBe(true);
     expect(
-      isWebsocketUpgradeAllowed({ host: "localhost:3001", origin: "http://localhost:5173" }, guard)
-    ).toBe(true);
+      isWebsocketUpgradeAllowed({ host: "localhost:9000", origin: "http://localhost:9000" }, guard)
+    ).toBe(true); // SSH tunnel on another local port
     expect(
       isWebsocketUpgradeAllowed({ host: "[::1]:3001", origin: "http://[::1]:3001" }, guard)
     ).toBe(true);
@@ -48,6 +48,15 @@ describe("isWebsocketUpgradeAllowed", () => {
         { host: "127.0.0.1:3001", origin: "http://attacker.example:8080" },
         guard
       )
+    ).toBe(false);
+  });
+
+  it("rejects a page from another local server on a different port", () => {
+    expect(
+      isWebsocketUpgradeAllowed({ host: "localhost:3001", origin: "http://localhost:5173" }, guard)
+    ).toBe(false);
+    expect(
+      isWebsocketUpgradeAllowed({ host: "127.0.0.1:3001", origin: "http://localhost:3001" }, guard)
     ).toBe(false);
   });
 
@@ -119,6 +128,16 @@ describe("checkTokenExemptAccess", () => {
       policy
     );
     expect(denial?.status).toBe(401);
+  });
+
+  it("keeps the Host check when auth is off (--no-auth)", () => {
+    const noAuth = { allowedHostnames: LOOPBACK, expectedToken: "" };
+    expect(
+      checkTokenExemptAccess({ headers: { host: "evil.com:3001" }, socket: local }, noAuth)?.status
+    ).toBe(403);
+    expect(
+      checkTokenExemptAccess({ headers: { host: "127.0.0.1:3001" }, socket: lan }, noAuth)
+    ).toBeNull();
   });
 
   it("refuses a cross-origin page even with the token", () => {

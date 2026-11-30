@@ -132,10 +132,21 @@ describe("Authorization gate", () => {
     expect(ok.status).not.toBe(401);
   });
 
-  it("refuses a cross-site POST to /preview (CSRF)", async () => {
+  it("refuses a cross-site POST to /preview (CSRF), in any path casing", async () => {
+    for (const path of ["/preview/shutdown/emulator-5554", "/PREVIEW/shutdown/emulator-5554"]) {
+      const res = await request(handle.app)
+        .post(path)
+        .set("Origin", "https://evil.example")
+        .set("Authorization", `Bearer ${TOKEN}`);
+      expect(res.status).toBe(403);
+    }
+  });
+
+  it("refuses a page from another local port", async () => {
     const res = await request(handle.app)
       .post("/preview/shutdown/emulator-5554")
-      .set("Origin", "https://evil.example");
+      .set("Host", "127.0.0.1:3001")
+      .set("Origin", "http://127.0.0.1:8765");
     expect(res.status).toBe(403);
   });
 
@@ -168,6 +179,13 @@ describe("Authorization gate (token unset / dev mode)", () => {
   it("permits unauthenticated requests when ARGENT_AUTH_TOKEN is unset (dev mode)", async () => {
     const res = await request(handle.app).get("/tools");
     expect(res.status).toBe(200);
+  });
+
+  it("still refuses a cross-site POST to /PREVIEW in --no-auth mode", async () => {
+    const res = await request(handle.app)
+      .post("/PREVIEW/shutdown/emulator-5554")
+      .set("Origin", "https://evil.example");
+    expect(res.status).toBe(403);
   });
 
   it("permits unauthenticated requests when ARGENT_AUTH_TOKEN is empty (--no-auth)", async () => {
