@@ -12,6 +12,8 @@ import {
 import { adbCommandPrefix } from "../../utils/adb-server";
 import { listRunningVvdConsolePorts } from "../../utils/vega-process";
 import {
+  isFoldableDeviceType,
+  KNOWN_FOLDABLE_DEVICE_TYPES,
   scanIosSimulators,
   simctlListTimeoutAdvice,
   simulatorRuntimeKind,
@@ -78,6 +80,8 @@ type IosRemoteDevice = {
   state: string;
   runtime: string;
   runtimeKind?: "mobile" | "tv";
+  /** Present, and true, for a foldable simulator. */
+  foldable?: true;
 };
 
 type AndroidDevice = {
@@ -292,6 +296,35 @@ function readinessRank(d: ListedDevice): number {
   return d.state === "Booted" ? 0 : 1; // ios + ios-remote
 }
 
+// Asking this machine's Xcode about a device type takes seconds on a cold
+// cache. The listing does not wait longer than this for all of them: a type
+// still unanswered counts as not foldable this time, and its answer is cached
+// for the next listing.
+const REMOTE_FOLDABLE_LOOKUP_MS = 5_000;
+// What the lookup leaves of the branch's deadline, so that a listing that
+// came late is still handed back.
+const REMOTE_LISTING_MARGIN_MS = 2_000;
+
+/** The foldable ones among `deviceTypes`, as far as `budgetMs` tells. */
+async function remoteFoldableTypes(
+  deviceTypes: Set<string>,
+  budgetMs: number
+): Promise<Set<string>> {
+  const foldable = new Set<string>();
+  const asked: Promise<void>[] = [];
+  for (const type of deviceTypes) {
+    if (KNOWN_FOLDABLE_DEVICE_TYPES.has(type)) foldable.add(type);
+    else asked.push(isFoldableDeviceType(type).then((is) => void (is && foldable.add(type))));
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const gaveUp = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, budgetMs);
+  });
+  await Promise.race([Promise.allSettled(asked), gaveUp]);
+  clearTimeout(timer);
+  return new Set(foldable);
+}
+
 /**
  * Remote iOS simulators via `sim-remote`, with the CLI's state. A missing CLI or
  * a logged-out session lists nothing and is reported through a note, not as an
@@ -302,24 +335,37 @@ async function listRemoteIosSimulators(): Promise<{
   cloud: CloudState;
 }> {
   try {
+    const started = Date.now();
     const result = await simctlListDevices();
-    const out: IosRemoteDevice[] = [];
-    for (const [runtime, devices] of Object.entries(result.devices)) {
+    const listed = Object.entries(result.devices).flatMap(([runtime, devices]) => {
       const runtimeKind = simulatorRuntimeKind(runtime);
-      if (!runtimeKind) continue;
-      for (const d of devices) {
-        if (d.isAvailable === false) continue;
-        out.push({
-          platform: "ios-remote",
-          kind: "simulator",
-          udid: withRemotePrefix(d.udid),
-          name: d.name,
-          state: d.state,
-          runtime,
-          runtimeKind,
-        });
-      }
-    }
+      if (!runtimeKind) return [];
+      return devices
+        .filter((d) => d.isAvailable !== false)
+        .map((d) => ({ runtime, runtimeKind, d }));
+    });
+    const mobileTypes = new Set(
+      listed.flatMap(({ runtimeKind, d }) =>
+        runtimeKind === "mobile" && d.deviceTypeIdentifier ? [d.deviceTypeIdentifier] : []
+      )
+    );
+    const left = BRANCH_DEADLINE_MS - REMOTE_LISTING_MARGIN_MS - (Date.now() - started);
+    const foldableTypes = await remoteFoldableTypes(
+      mobileTypes,
+      Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))
+    );
+    const out: IosRemoteDevice[] = listed.map(({ runtime, runtimeKind, d }) => ({
+      platform: "ios-remote",
+      kind: "simulator",
+      udid: withRemotePrefix(d.udid),
+      name: d.name,
+      state: d.state,
+      runtime,
+      runtimeKind,
+      ...(runtimeKind === "mobile" && foldableTypes.has(d.deviceTypeIdentifier ?? "")
+        ? { foldable: true as const }
+        : {}),
+    }));
     return { devices: out, cloud: "logged-in" };
   } catch (err) {
     if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
@@ -482,14 +528,8 @@ const zodSchema = z.object({});
 
 export const listDevicesTool: ToolDefinition<Record<string, never>, ListDevicesResult> = {
   id: "list-devices",
-  description: `List the targets argent can drive or start: iOS simulators and iPhones, Android emulators, AVDs and phones, Chromium (CDP) apps, Vega (Fire TV) devices, <flag:harmonyos>HarmonyOS phones and emulators, </flag:harmonyos><flag:macos-apps>Mac apps argent started, </flag:macos-apps>and iOS simulators hosted on Argent Cloud.
-Returns { devices, notes? }. Each device has a 'platform', a 'kind' and a 'state'. Pass its 'udid' (iOS<flag:harmonyos>, HarmonyOS</flag:harmonyos>), 'serial' (Android, Vega) or 'id' (Chromium<flag:macos-apps>, Mac app</flag:macos-apps>) to the other tools. Ready devices come first.
-Start a stopped device with boot-device: an iOS simulator by 'udid', an Android AVD (kind 'avd', no serial until it runs) by 'avdName', a Vega VVD by 'vvdImage'. A physical phone (kind 'device') needs no boot; use one only when the user asks for it. A physical iPhone is usable only in state 'connected'.
-<flag:harmonyos>HarmonyOS kind 'device' is an \`hdc\` target that the tools drive; kind 'emulator' is a DevEco Studio instance that boot-device starts, and a running one is listed as both.
-</flag:harmonyos>platform 'ios-remote' is an iOS simulator hosted on Argent Cloud, usable from Linux too (https://argent.swmansion.com/cloud/); drive it with the same tools by its 'remote:' udid. A 'deviceSet' simulator (e.g. from Radon IDE) runs headless.
-runtimeKind 'tv' marks a focus-driven TV target: use describe, tv-remote and keyboard, not gestures. 'foldable: true' marks a device the fold tool folds.
-Chromium apps are found on CDP port 9222 (more via ARGENT_CHROMIUM_PORTS); boot-device with electronAppPath launches one.
-'notes' says which platform this machine cannot reach and what would change that; tell the user when their task needs that platform.`,
+  description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
+Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable.`,
   zodSchema,
   alwaysLoad: true,
   searchHint:

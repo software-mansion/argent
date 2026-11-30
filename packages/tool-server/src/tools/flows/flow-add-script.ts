@@ -36,6 +36,7 @@ import { runFlowScriptStep, type ScriptRan } from "./flow-script-step";
 import { InvalidToolInputError } from "../../utils/capability";
 import { mergeScriptEnv, utf8SafeCut } from "./script/flow-script-executor";
 import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
+import { resolveDevice } from "../../utils/device-info";
 
 const OUTPUT_RENDER_LIMIT_BYTES = 64 * 1024;
 
@@ -148,27 +149,25 @@ function renderOutput(output: Record<string, unknown>): {
 }
 
 const zodSchema = z.object({
-  name: z.string().describe("E2E test name passed to e2e-start-recording."),
-  project_root: z.string().describe("Absolute project root passed to e2e-start-recording."),
-  path: z
-    .string()
-    .describe(
-      'Path to the script file (.mjs, .mts, .js or .ts), relative to the e2e test YAML. For example: "../../scripts/seed-order.mjs".'
-    ),
-  timeout: z
-    .number()
-    .optional()
-    .describe("Time limit in milliseconds. The default is 30000 and the minimum is 100."),
+  name: z.string().describe("E2E test name from `e2e-start-recording`."),
+  project_root: z.string().describe("Project root from `e2e-start-recording`."),
+  path: z.string().describe("Script path (.mjs/.mts/.js/.ts) relative to the test YAML."),
+  timeout: z.number().optional().describe("Timeout in ms (default 30000, min 100)."),
   env: envRecordSchema(z.string())
     .optional()
-    .describe(
-      "Environment overrides for this script. Argent uses them immediately and saves them on the step. Values can include {{secret:NAME}} or {{output:PATH}}."
-    ),
+    .describe("Env overrides (supports `{{secret:NAME}}` and `{{output:PATH}}`)."),
   shutdown: z
     .boolean()
     .optional()
     .describe(
       "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown entries."
+    ),
+  udid: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device."
     ),
 });
 
@@ -177,7 +176,9 @@ export const flowAddScriptTool: ToolDefinition<
   FlowAddScriptResult
 > = deferredShutdownFirst({
   id: "e2e-add-script",
-  description: `Run a local JavaScript (.mjs, .js) or TypeScript (.mts, .ts) file and record it as a script step. Use when the user requests a local script in an active recording. Call it where the script must run. A successful script updates the shared output and returns it as \`outputJson\`. Later steps can read it with \`{{output:PATH}}\`. Use \`shutdown: true\` for cleanup scripts. Returns \`status\`, \`reason\` and \`stepCount\`. A failed script is not recorded. Check \`reason\` and the affected state before retrying. Record without a link (argent link or ARGENT_TOOLS_URL).`,
+  description: `Run a local JS/TS script and record it as a \`script:\` step (requires no \`argent link\` / \`ARGENT_TOOLS_URL\`).
+Use when the user requests a local script in an open recording (output is available to later steps via \`{{output:PATH}}\`).
+Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed script returns \`status: "fail"\` or \`"error"\` without recording (check \`reason\` and affected state before retrying). Fails on invalid input, no open recording, or recording over a link.`,
   zodSchema,
   fileInputs: PROJECT_ROOT_INPUT,
   aliases: ["flow-add-script"],
@@ -254,12 +255,16 @@ export const flowAddScriptTool: ToolDefinition<
     //
     // The test's env: as it stands, under the step's own: what a replay
     // without run values gives the step.
+    //
+    // `udid` stays out of the recorded step: a replay hands the script the
+    // device of that run instead.
     const env: FlowEnv = mergeScriptEnv(await recordedFileEnv(session), step.env);
     const ranAgainst = recordingOutput(session, block);
     const { outcome, result, ran } = await runFlowScriptStep({
       flowDir,
       step,
       projectRoot: params.project_root,
+      ...(params.udid !== undefined ? { device: resolveDevice(params.udid) } : {}),
       env,
       output: ranAgainst,
       ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
