@@ -124,6 +124,7 @@ describe("formatDescribeTree", () => {
           frame: { x: 0.1, y: 0.3, width: 0.3, height: 0.2 },
         }),
         leaf({ role: "AXButton", frame: { x: 0.4, y: 0.5, width: 0.2, height: 0.1 } }),
+        leaf({ role: "AXSwitch", frame: { x: 0.4, y: 0.6, width: 0.2, height: 0.05 } }),
         // AXGroup with no label is a pure container — should still be dropped.
         leaf({ role: "AXGroup", frame: { x: 0.7, y: 0.7, width: 0.2, height: 0.1 } }),
       ],
@@ -133,6 +134,7 @@ describe("formatDescribeTree", () => {
     expect(lines.some((l) => /^\s*AXImage\b/.test(l) && !l.includes('"'))).toBe(true);
     expect(lines.some((l) => l.includes('"Hero illustration"'))).toBe(true);
     expect(lines.some((l) => /^\s*AXButton\b/.test(l) && !l.includes('"'))).toBe(true);
+    expect(lines.some((l) => /^\s*AXSwitch\b/.test(l))).toBe(true);
     expect(lines.some((l) => /^\s*AXGroup\b/.test(l))).toBe(false);
   });
 
@@ -777,6 +779,41 @@ describe("formatDescribeTree", () => {
 
     const raw = elementLines(formatDescribeTree(root, { source: "ax-service", raw: true }));
     expect(raw).toHaveLength(9);
+  });
+
+  it("prunes the label and the inner switch of an iOS switch row, as it does for a button row", () => {
+    // Settings > Accessibility > Display & Text Size on iOS 26.5: the row is a
+    // switch, with its label and the switch itself inside it.
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXSwitch",
+          label: "On/Off Labels",
+          value: "0",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.05, y: 0.335, width: 0.9, height: 0.059 },
+        }),
+        leaf({
+          role: "AXSwitch",
+          label: "On/Off Labels",
+          value: "0",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.744, y: 0.349, width: 0.157, height: 0.032 },
+        }),
+        leaf({
+          role: "AXStaticText",
+          label: "On/Off Labels",
+          identifier: "ON_OFF_LABELS",
+          frame: { x: 0.09, y: 0.353, width: 0.262, height: 0.023 },
+        }),
+      ],
+    };
+
+    expect(elementLines(formatDescribeTree(root, { source: "ax-service" }))).toEqual([
+      '  AXSwitch "On/Off Labels" value="0" id="ON_OFF_LABELS" (0.05,0.335,0.9,0.059)',
+    ]);
   });
 
   it("drops redundant child Image matching its clickable parent label in nested mode unless raw: true", () => {

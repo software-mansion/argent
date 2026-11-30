@@ -73,6 +73,11 @@ export interface UiTreeNode {
   hintShowing?: boolean;
   /** No part of the frame is on screen inside its ancestors: scrolled out or clipped. */
   hidden?: boolean;
+  /**
+   * iOS web content only: the frame is on screen, but AX finds no point of it
+   * showing, because a CSS `overflow` clips it or something covers it.
+   */
+  obscured?: boolean;
   children: UiTreeNode[];
 }
 
@@ -94,6 +99,11 @@ export interface UiTree {
    * Android: unset when the alert hides the app's window.
    */
   foregroundApp?: string;
+  /**
+   * iOS: the interface orientation, as UIKit names it. The frames and `screen`
+   * are in the UI's upright space, as the user sees it.
+   */
+  interfaceOrientation?: "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight";
   /**
    * Fields this source cannot report. On Android they depend on the API level:
    * `placeholder` and `hintShowing` need 26, `heading` 28.
