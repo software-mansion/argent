@@ -3250,6 +3250,7 @@ async function runScriptStep(
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
+    device: state.device,
     env,
     output: state.output.doc,
     ...(state.ctx?.clientSecrets ? { clientSecrets: state.ctx.clientSecrets } : {}),

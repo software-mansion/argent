@@ -1,4 +1,4 @@
-# argent
+# Argent
 
 ## Tests
 
@@ -8,22 +8,16 @@ list of constants just to assert that it stays the same.
 
 ## Documentation
 
-The docs site lives in `packages/docs/` and is published to docs.swmansion.com/argent.
-See `packages/docs/AGENTS.md` for writing style, front matter and checks.
+Update the docs in the same pull request as the change. If no update is needed, say so in
+the pull request description. See [`packages/docs/AGENTS.md`](packages/docs/AGENTS.md) for
+which pages to update, writing style, and checks.
 
-The site documents two products. Argent, the toolkit in this repository, lives at the
-root of `packages/docs/docs/`. Argent Cloud lives in `packages/docs/docs/cloud/`. The paths
-below refer to the toolkit.
+## Agent-facing text
 
-Update the docs in the same pull request as the change:
+Apply these rules to skills, MCP tool descriptions and responses, and other text agents read:
 
-- MCP tools, CLI, config keys, e2e test files → the matching page in
-  `packages/docs/docs/reference/`, plus `docs/features/` if the user-facing capability
-  changed.
-- Install, platforms, editor setup, telemetry → `packages/docs/docs/fundamentals/`.
-- A new capability → a `features/` page and a `reference/` entry.
-
-If no docs update is needed, say so in the pull request description.
-
-After editing docs, run `bunx docusaurus build` in `packages/docs/` and `bun run format` from the
-repo root.
+- Use simple, direct language. Say what to do and when.
+- Save tokens by cutting filler and repetition. Keep details that affect the agent's decision.
+- Put details where the agent needs them: parameters in tool schemas, workflows in skills.
+  When linking to a reference, say when to read it.
+- Use em dashes sparingly, only when they convey the intended meaning or emphasis better than other punctuation.
