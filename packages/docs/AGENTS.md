@@ -46,10 +46,10 @@ Links between pages are absolute from the site root: `/docs/...` for the toolkit
 
 ## Which toolkit pages to update
 
-- MCP tools, CLI, config keys, or e2e test files: update the matching page in
+- MCP tools, CLI, config keys, or e2e test files: Update the matching page in
   `docs/reference/`. If the user-facing capability changes, also update `docs/features/`.
-- Install, platforms, editor setup, or telemetry: update `docs/fundamentals/`.
-- New capability: add a `docs/features/` page and a `docs/reference/` entry.
+- Install, platforms, editor setup, or telemetry: Update `docs/fundamentals/`.
+- New capability: Add a `docs/features/` page and a `docs/reference/` entry.
 
 ## Writing style
 
@@ -59,8 +59,8 @@ All prose in `docs/` is written in **Simplified Technical English (ASD-STE100)**
 - Active voice, simple present tense. "Argent records the requests," not "the requests are
   recorded."
 - One term for one concept, reused everywhere. Do not vary the wording for style.
-- No contractions, idioms, metaphors, or humor. No implied subjects: name the actor in every
-  sentence ("Argent removes...", "The agent reads...").
+- No contractions, idioms, metaphors, or humor. No implied subjects: Name the actor in every
+  sentence (for example, "Argent removes …" or "The agent reads …").
 - Instructions are imperatives: "Run the app again after the agent connects."
 - Put parallel items in a list or a table instead of a sentence with subordinate clauses.
 
