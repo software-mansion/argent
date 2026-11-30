@@ -2,7 +2,7 @@
  * The request matcher of await-network-request: which records satisfy the
  * call's criteria, and which come closest when none does.
  */
-import type { ValueCheck } from "./value-check";
+import type { HeaderCheck, ValueCheck } from "./value-check";
 
 /** The layers the wait reads, as network-capture-start names them. */
 export type WaitLayer = "js" | "ios-native" | "android-native" | "macos-native" | "chromium";
@@ -33,9 +33,19 @@ export interface WaitRecord {
  */
 export interface LayerRecord extends WaitRecord {
   startedAt?: number;
+  /**
+   * The request headers, as the layer read them: the ones sent on the wire
+   * first, then the ones the app set. They stay out of the result.
+   */
+  requestHeaders?: Array<Record<string, string>>;
 }
 
-function withoutStart({ startedAt: _, ...record }: LayerRecord): WaitRecord {
+/** The record as the result shows it, without what only the matcher reads. */
+export function withoutStart({
+  startedAt: _,
+  requestHeaders: __,
+  ...record
+}: LayerRecord): WaitRecord {
   return record;
 }
 
@@ -54,14 +64,16 @@ export interface RequestCriteria {
   method?: string;
   status?: number | StatusClass;
   outcome: Outcome;
-  /** Checks of the bodies, judged only for a record that meets every other criterion. */
+  /** Checks of a request header and the bodies, judged only for a record that meets every other criterion. */
+  header?: HeaderCheck;
   requestBody?: ValueCheck;
   responseBody?: ValueCheck;
 }
 
 export type Criterion = "url" | "method" | "status" | "outcome" | BodyCriterion;
-export type BodyCriterion = "requestBody" | "responseBody";
-export const BODY_CRITERIA: readonly BodyCriterion[] = ["requestBody", "responseBody"];
+/** The value checks, judged after the other criteria: a header's, and the bodies'. */
+export type BodyCriterion = "header" | "requestBody" | "responseBody";
+export const BODY_CRITERIA: readonly BodyCriterion[] = ["header", "requestBody", "responseBody"];
 
 /** What the body checks found of a record that met the other criteria. */
 export interface BodyJudgement {
@@ -221,6 +233,9 @@ export function describeCriteria(criteria: RequestCriteria): string {
       : criteria.outcome === "sent"
         ? "sent (in any state)"
         : criteria.outcome,
+    criteria.header
+      ? `header ${criteria.header.name}${criteria.header.description ? ` ${criteria.header.description}` : ""}`
+      : undefined,
     criteria.requestBody ? `request body ${criteria.requestBody.description}` : undefined,
     criteria.responseBody ? `response body ${criteria.responseBody.description}` : undefined,
   ]

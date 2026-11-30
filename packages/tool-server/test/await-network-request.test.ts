@@ -97,6 +97,9 @@ interface RecordSpec {
   /** The response body the agent gives; with `cut`, only its start. */
   responseBody?: string;
   cut?: boolean;
+  /** The request headers the app set, and the ones the agent saw on the wire. */
+  headers?: Record<string, string>;
+  wireHeaders?: Record<string, string>;
 }
 
 /** The simulator's native-devtools service, with one app's records, numbered across the tool-server. */
@@ -124,6 +127,8 @@ class FakeIos {
       postData,
       responseBody,
       cut,
+      headers = {},
+      wireHeaders,
     }: RecordSpec
   ): void {
     const id = `ios-t7-${n}`;
@@ -136,7 +141,8 @@ class FakeIos {
       request: {
         url: `${API}${url}`,
         method,
-        headers: {},
+        headers,
+        ...(wireHeaders ? { wireHeaders } : {}),
         ...(postData !== undefined ? { hasPostData: true } : {}),
       },
       ...(status !== undefined
@@ -1144,6 +1150,152 @@ describe("body checks", () => {
     );
     expect((await problem({ path: "a..b", exists: true })).message).toContain("path must be");
     expect((await problem({ matches: "(" })).message).toContain("not a valid regular expression");
+  });
+});
+
+describe("header checks", () => {
+  const revoked = jwt({ sub: "user-123", consents: { analytics: false } });
+
+  it("checks a claim of the Authorization token, and shows the claim", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      headers: { Authorization: `Bearer ${revoked}` },
+    });
+
+    const result = await wait({
+      url: REFRESH,
+      header: { name: "Authorization", claim: "consents.analytics", equals: "false" },
+    });
+
+    expect(result.match?.id).toBe("ios-t7-11");
+    expect(result.values).toEqual({ header: "false" });
+    expect(result.match).not.toHaveProperty("requestHeaders");
+  });
+
+  it("never shows a sensitive header's value, matched or not", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", status: 200, headers: { authorization: `Bearer ${revoked}` } });
+
+    const hit = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", contains: "Bearer " },
+    });
+    expect(hit.values).toEqual({ header: "[REDACTED]" });
+
+    const miss = await wait({ url: "/v1/me", header: { name: "authorization", equals: "nope" } });
+    expect(miss.nearMisses?.[0]?.reason).toBe(
+      "header authorization does not match (the value of the sensitive header authorization stays hidden)"
+    );
+    expect(JSON.stringify(miss)).not.toContain(revoked);
+  });
+
+  it("checks a plain header as text, the wire headers first, and a header that was not sent", async () => {
+    await startIos();
+    ios.add(11, {
+      url: "/v1/track",
+      status: 200,
+      headers: { "X-Consent-State": "granted" },
+      wireHeaders: { "x-consent-state": "denied" },
+    });
+
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-consent-state", equals: "denied" } }))
+        .values
+    ).toEqual({ header: "denied" });
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-missing", exists: false } })).success
+    ).toBe(true);
+    const missing = await wait({ url: "/v1/track", header: { name: "x-missing", equals: "a" } });
+    expect(missing.nearMisses?.[0]).toMatchObject({
+      mismatch: ["header"],
+      reason: "header x-missing was not sent",
+    });
+  });
+
+  it("forbids, with absent, only the requests whose header matches", async () => {
+    await startIos();
+    ios.add(11, { url: "/analytics", status: 204, headers: { "x-consent-state": "granted" } });
+
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "denied" },
+          absent: true,
+        })
+      ).success
+    ).toBe(true);
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "granted" },
+          absent: true,
+        })
+      ).cause
+    ).toBe("unmet");
+  });
+
+  it("reads the JS layer's headers only for a header check, also in whatwg-fetch's pair form", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.pushEntry({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: {
+        method: "GET",
+        url: `${API}/v1/me`,
+        headers: { "0": `authorization,Bearer ${revoked}` },
+      },
+      response: { status: 200, headers: {} },
+    });
+    const scripts: string[] = [];
+    const evaluate = runtime.evaluate.bind(runtime);
+    runtime.evaluate = (expr: string) => {
+      scripts.push(expr);
+      return evaluate(expr);
+    };
+
+    await wait({ url: "/v1/me" });
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(false);
+
+    const result = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", claim: "sub", equals: "user-123" },
+    });
+    expect(result.match?.id).toBe("rn-net-1");
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(true);
+  });
+
+  it("checks a header Chrome reported, wire headers included", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "c1",
+      request: { method: "GET", url: `${API}/v1/me`, headers: {} },
+      timestamp: 1,
+    });
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { "x-consent-state": "denied" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c1",
+      response: { status: 200 },
+    });
+    events.emit("event", "Network.loadingFinished", { requestId: "c1", timestamp: 1.5 });
+
+    const result = await wait(
+      { url: "/v1/me", header: { name: "x-consent-state", equals: "denied" } },
+      CHROMIUM
+    );
+
+    expect(result.match?.id).toBe("c1");
   });
 });
 

@@ -58,7 +58,7 @@ const SENSITIVE_HEADER_PATTERNS = [
   "x-api-key",
 ];
 
-function isSensitiveHeader(name: string, value?: string): boolean {
+export function isSensitiveHeader(name: string, value?: string): boolean {
   const lower = name.toLowerCase();
   if (SENSITIVE_HEADER_PATTERNS.some((p) => lower.includes(p))) return true;
   // whatwg-fetch sends a [name, value] pair given as headers as "0: name,value".

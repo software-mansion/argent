@@ -20,14 +20,17 @@ import { networkRedactorOf, networkSecrets } from "../network/network-secrets";
 import { assertMacosAppBundle } from "../native-devtools/macos-view-hierarchy";
 import { markedLayers, type LayerRead, type MarkedLayer } from "./layers";
 import {
+  checkHeader,
   checkValue,
   fillSecrets,
+  headerCheckOf,
+  headerCheckSchema,
   regexProblem,
   valueCheckOf,
   valueCheckSchema,
   type ValueVerdict,
 } from "./value-check";
-import type { BodyKind, BodyText } from "../network/network-request";
+import { isSensitiveHeader, type BodyKind, type BodyText } from "../network/network-request";
 import {
   BODY_CRITERIA,
   STATUS_CLASSES,
@@ -36,6 +39,7 @@ import {
   firstMatch,
   nearMisses,
   mismatches,
+  withoutStart,
   type BodyCriterion,
   type BodyJudgement,
   type LayerRecord,
@@ -86,6 +90,11 @@ const zodSchema = z
       .optional()
       .describe(
         "`complete` (default, incl. HTTP errors), `failed` (network error), `any` (either), or `sent` (any state, open too; default with `absent`)."
+      ),
+    header: headerCheckSchema
+      .optional()
+      .describe(
+        "Check of one request header by `name`: one of `equals`/`contains`/`matches`/`exists`, optionally on a JWT `claim` (a `Bearer ` prefix is removed)."
       ),
     requestBody: valueCheckSchema
       .optional()
@@ -171,6 +180,9 @@ function criteriaOf(params: Params, ctx?: ToolContext): RequestCriteria {
     ...(params.method !== undefined ? { method: params.method } : {}),
     ...(params.status !== undefined ? { status: params.status as RequestCriteria["status"] } : {}),
     outcome: params.outcome ?? (params.absent ? "sent" : "complete"),
+    ...(params.header
+      ? { header: headerCheckOf(params.header, secrets, (name) => isSensitiveHeader(name)) }
+      : {}),
     ...(params.requestBody ? { requestBody: valueCheckOf(params.requestBody, secrets) } : {}),
     ...(params.responseBody ? { responseBody: valueCheckOf(params.responseBody, secrets) } : {}),
   };
@@ -244,7 +256,9 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
       if (device.platform === "macos") {
         assertMacosAppBundle(parseMacosAppBundleId(device.id) ?? device.id, params.bundleId);
       }
-      const layers = await markedLayers(registry, device, params.bundleId);
+      const layers = await markedLayers(registry, device, params.bundleId, {
+        headers: params.header !== undefined,
+      });
       if (layers.length === 0) throw notStartedError(params);
 
       const criteria = criteriaOf(params, ctx);
@@ -369,15 +383,16 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
       };
 
       /** Judges the body checks of a record that meets every other criterion. */
-      const judge = async (layer: MarkedLayer, record: WaitRecord) => {
+      const judge = async (layer: MarkedLayer, record: LayerRecord) => {
         const verdicts: Array<{ name: BodyCriterion; verdict: ValueVerdict }> = [];
         for (const name of bodyChecks) {
-          const kind: BodyKind = name === "requestBody" ? "request" : "response";
-          const body = await readBody(layer, record, kind);
-          verdicts.push({
-            name,
-            verdict: checkValue(criteria[name]!, body, `${kind} body`),
-          });
+          if (name === "header") {
+            verdicts.push({ name, verdict: checkHeader(criteria.header!, record.requestHeaders) });
+          } else {
+            const kind: BodyKind = name === "requestBody" ? "request" : "response";
+            const body = await readBody(layer, record, kind);
+            verdicts.push({ name, verdict: checkValue(criteria[name]!, body, `${kind} body`) });
+          }
           // A failed check settles it: the other body need not be read.
           if (verdicts.at(-1)!.verdict.verdict === "fail") break;
         }
@@ -414,8 +429,7 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
           if (mismatches(criteria, record).length > 0) continue;
           const { mismatch, values } = await judge(layer, record);
           if (mismatch.length === 0) {
-            const { startedAt: _, ...shown } = record;
-            return { record: shown, values };
+            return { record: withoutStart(record), values };
           }
           if (signal?.aborted) return undefined;
         }

@@ -436,7 +436,17 @@ To check a value in a body, add `requestBody` or `responseBody`. This step waits
     responseBody: { path: access_token, claim: consents.analytics, equals: "false" }
 ```
 
-`url` and the body comparisons accept `{{secret:NAME}}` placeholders. See [Check a body](/docs/reference/tools#check-a-body) for the keys.
+To check a request header, add `header` with the header `name`. With `claim`, Argent reads the header value as a JWT:
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    url: /identity/v3/token/refresh
+    header: { name: authorization, claim: consents.analytics, equals: "false" }
+```
+
+`url`, the body comparisons and the header comparisons accept `{{secret:NAME}}` placeholders. See [Check a body](/docs/reference/tools#check-a-body) and [Check a header](/docs/reference/tools#check-a-header) for the keys.
 
 To check that an action sends no request, add `absent: true`. This step fails if the app sends an analytics request in the 10 seconds after the tap:
 

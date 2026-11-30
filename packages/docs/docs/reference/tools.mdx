@@ -469,6 +469,7 @@ Call `network-capture-start`, trigger the request, then call `await-network-requ
 | `method`           | HTTP method, matched without regard to case.                                                                                                                                                                                            |
 | `status`           | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.                                                                                                            |
 | `outcome`          | `complete` accepts a finished response, including HTTP errors. `failed` accepts a request error. `any` accepts either. `sent` accepts a request in any state, also an open request. The default is `complete`, or `sent` with `absent`. |
+| `header`           | A check of one request header. See [Check a header](#check-a-header).                                                                                                                                                                   |
 | `requestBody`      | A check of the request body. See [Check a body](#check-a-body).                                                                                                                                                                         |
 | `responseBody`     | A check of the response body. The wait reads the body only after the response finishes. See [Check a body](#check-a-body).                                                                                                              |
 | `absent`           | `true` checks that no matching request is sent. See [Check that no request is sent](#check-that-no-request-is-sent).                                                                                                                    |
@@ -521,9 +522,23 @@ Argent cannot check a body in these cases:
 
 The wait does not match such a request. With `absent`, such a request makes the result `unreadable`, because Argent cannot prove that the body does not match. On Chromium, Argent reads the request body that Chrome reports with the request. Chrome does not report a large upload body.
 
+#### Check a header
+
+`header` checks one request header. `name` selects the header, without regard to case. The check takes one comparator, as a body check does, and an optional `claim`. `claim` decodes the header value as a JWT, after it removes a `Bearer ` prefix. A header check has no `path`.
+
+```json
+{ "header": { "name": "authorization", "claim": "consents.analytics", "equals": "false" } }
+```
+
+A header that the request did not send is missing: `exists: false` passes, and the other comparators fail.
+
+Argent hides the value of a sensitive header, for example `Authorization`, `Cookie` or a header with `token` or `key` in its name. `view-network-request-details` hides the same headers. For such a header, `values` and the near-miss reason do not show the value. With `claim`, they show the value of the claim.
+
+The check reads the headers sent on the wire when the capture layer reports them, then the headers that the app set. Without the wire headers, a header that the HTTP stack adds, for example `Cookie`, is missing.
+
 #### Secrets in the criteria
 
-`url` and the `equals`, `contains` and `matches` values of a body check accept `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
+`url` and the `equals`, `contains` and `matches` values of a body check or a header check accept `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).
 
 #### Check that no request is sent
 
