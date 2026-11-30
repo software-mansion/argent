@@ -1,4 +1,3 @@
-<br/>
 
 [![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
 
