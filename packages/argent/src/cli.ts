@@ -182,7 +182,12 @@ async function main(): Promise<void> {
   }
 }
 
+// Matched by name: this file imports only node builtins.
+function isUnsafeArgentHomeError(err: unknown): err is Error {
+  return err instanceof Error && err.name === "UnsafeArgentHomeError";
+}
+
 main().catch((err) => {
-  console.error(err);
+  console.error(isUnsafeArgentHomeError(err) ? `argent: ${err.message}` : err);
   process.exit(1);
 });

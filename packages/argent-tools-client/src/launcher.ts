@@ -443,13 +443,20 @@ export async function readToolsServerState(bundlePath?: string): Promise<ToolsSe
   return legacy && legacy.bundlePath === bundlePath ? legacy : null;
 }
 
-/** The passwd primary group, which `sg` and `newgrp` do not change. */
+/**
+ * The passwd primary group, which `sg` and `newgrp` do not change. A uid with no
+ * passwd entry, as in `docker run --user`, falls back to the process group.
+ */
 function primaryGid(): number | undefined {
   try {
     return os.userInfo().gid;
   } catch {
-    return undefined;
+    return process.getgid?.();
   }
+}
+
+class UnsafeArgentHomeError extends Error {
+  override name = "UnsafeArgentHomeError";
 }
 
 /** Creates a missing home as 0700. Null when it cannot be created: nothing can be planted in it then. */
@@ -477,7 +484,7 @@ export function assertPrivateArgentHome(): void {
   const stat = statHome();
   if (!stat) return;
   if (stat.uid !== uid) {
-    throw new Error(
+    throw new UnsafeArgentHomeError(
       `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`
     );
   }
@@ -486,7 +493,7 @@ export function assertPrivateArgentHome(): void {
   const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
   const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
   if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
-    throw new Error(
+    throw new UnsafeArgentHomeError(
       `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`
     );
   }
