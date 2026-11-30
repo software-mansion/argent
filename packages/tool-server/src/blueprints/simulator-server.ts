@@ -706,15 +706,16 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     }
 
     const { proc, apiUrl, streamUrl, agentSocket } = await spawnWithEmulatorFallback(device);
-    // Input could open an app from the home screen, which must not launch
-    // before native-devtools injection is armed.
-    await arming;
 
     const events = new TypedEventEmitter<ServiceEvents>();
+    let exited: Error | undefined;
+    const terminate = (error: Error) => {
+      exited = error;
+      events.emit("terminated", error);
+    };
 
     proc.on("exit", (code) => {
-      events.emit(
-        "terminated",
+      terminate(
         new FailureError(`Process exited with code ${code}`, {
           error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
           failure_stage: "simulator_server_process_exit",
@@ -723,9 +724,12 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
         })
       );
     });
-    proc.on("error", (err) => {
-      events.emit("terminated", err);
-    });
+    proc.on("error", terminate);
+
+    // Input could open an app from the home screen, which must not launch
+    // before native-devtools injection is armed.
+    await arming;
+    if (exited) throw exited;
 
     const api: SimulatorServerApi = {
       apiUrl,

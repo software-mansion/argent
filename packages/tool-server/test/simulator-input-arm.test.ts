@@ -214,6 +214,18 @@ describe("simulator input waits until its simulator is armed", () => {
     expect(settled).toBe(true);
   });
 
+  it("simulator-server fails to start when its backend exits while the arming is held", async () => {
+    let proc!: FakeProc;
+    spawnProc = () => (proc = readyProc());
+    const started = simulatorServerBlueprint.factory({}, ios, { device: ios });
+    started.catch(() => {});
+    await flush();
+
+    proc.emit("exit", null, "SIGKILL");
+    arm();
+    await expect(started).rejects.toThrow(/exited with code null/);
+  });
+
   it("tv-control does not start for an Apple TV simulator until it armed that simulator", async () => {
     const started = tvControlBlueprint.factory({}, tv, { device: tv });
     started.catch(() => {});
