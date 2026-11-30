@@ -53,6 +53,12 @@ After `describe`, `argent run` prints only the screenshot path, since the result
 
 The `disable-auto-screenshot` and `disable-auto-describe` flags stop these parts (see [Feature flags](/docs/reference/configuration#feature-flags)). With `--json`, `argent run` prints only the result of the tool, does not wait and does not save the screen after the action to the `--out` file. When Argent captures no screenshot, `argent run` leaves the `--out` file unchanged and exits with code `1`.
 
+:::note Scripts that read the output
+After an interaction tool, the text output of `argent run` adds the screenshot path and the element tree after the result. A script that parses the output, for example with `jq`, must pass `--json`.
+:::
+
+When the reader of the output closes early, for example `grep -q` or `head -n1`, `argent run` exits with code `0`. It exits with code `1` when the tool reports a failure or when `argent run` leaves the `--out` file unchanged.
+
 When you pass `--commit_index` or `--hang_index` to `argent run`, supply an integer.
 The CLI rejects empty or whitespace-only values.
 To send JSON `null`, use `--commit_index-json null` or `--hang_index-json null`.
