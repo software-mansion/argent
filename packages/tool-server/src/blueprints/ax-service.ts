@@ -161,7 +161,9 @@ export interface AXServiceApi {
   /**
    * The front app's full hierarchy; while a system alert shows, the system app
    * first and the app under it second. On iOS 27, which does not flag the
-   * alert, the daemon finds the alert in the system app's tree.
+   * alert, the daemon finds the alert in the system app's tree. A subtree that
+   * accessibility `children` leave out, such as the switch of an iOS Settings
+   * toggle row, is added under the node it belongs to.
    */
   tree(): Promise<AXTreeResponse>;
   /**
