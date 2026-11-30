@@ -12,10 +12,12 @@ import {
   type NativeDevtoolsApi,
 } from "../../../blueprints/native-devtools";
 import { externalClaimForAnyId } from "../../../utils/external-devices";
+import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
+import { awaitIosAppInFront } from "../../../utils/ios-front-app";
 import { settleWithin } from "../../../utils/timing";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
@@ -42,11 +44,14 @@ export function makeIosImpl(
        * not depending only on which of its names was used.
        */
       let nativeDevtools: NativeDevtoolsApi | undefined;
+      let accessibility: Promise<void> | undefined;
       if (!externalClaimForAnyId(device.id)) {
         const ndRef = nativeDevtoolsRef(device);
         nativeDevtools = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
         const blocked = await precheckNativeDevtools(nativeDevtools, params.udid);
         if (blocked) return blocked;
+        // Alongside the terminate below, when there is one: the launch needs both done, neither needs the other.
+        accessibility = enableAppAccessibilityBeforeLaunch(device);
       }
       // A plain launch only foregrounds an app that is already running, so the
       // arguments would be dropped. Terminate first to apply them.
@@ -74,6 +79,7 @@ export function makeIosImpl(
           }
         }
       }
+      await accessibility;
       try {
         await execFileAsync(
           "xcrun",
@@ -103,6 +109,7 @@ export function makeIosImpl(
           { cause: err instanceof Error ? err : new Error(String(err)) }
         );
       }
+      await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
       // A cancelled call stops waiting for the new process to be armed.
       const capture = nativeDevtools
         ? await settleWithin(

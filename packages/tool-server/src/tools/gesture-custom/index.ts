@@ -15,7 +15,7 @@ import { trainPaths } from "../../utils/ios-device/touch-paths";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { InvalidToolInputError } from "../../utils/capability";
 import { sendCommand } from "../../utils/simulator-client";
-import { HELD_TOUCH_TIMEOUT_MS, holdTouch, takeHeldTouch } from "../../utils/held-touch";
+import { holdTouch, takeHeldTouch } from "../../utils/held-touch";
 import { interpolateEvents } from "../../utils/gesture-utils";
 
 import { screenEdges } from "../../utils/ui-orientation";
@@ -219,34 +219,12 @@ function validateEdge(params: Params, device: ReturnType<typeof resolveDevice>) 
 
 export const gestureCustomTool: ToolDefinition<Params, Result> = {
   id: "gesture-custom",
-  description: `Send a sequence of touch events for complex gestures.
-Use for: long press, drag-and-drop, custom scroll, pinch (second touch point).
-For simple taps use the gesture-tap tool. For straight-line scrolling use the gesture-swipe tool.<flag:macos-apps> Not supported on a Mac app: use gesture-tap, gesture-drag and gesture-scroll there.</flag:macos-apps>
-For pinch gestures use gesture-pinch. For rotation gestures use gesture-rotate.
-On a local iOS simulator, set edge to the starting side for a system gesture. To move a full-screen app into Split View on an open Duo, set edge:"bottom". In one continuous contact move from bottom center to center, pause there, drag to the requested side, and release. See the device-interact foldables reference for coordinates and timing.
-All x/y values are fractions of the screen width/height (not pixels).
-Physical iOS: a Down, any Moves, then an Up; x2/y2 adds a second finger. A plain Down then Up: same point = press-hold, other point = drag (Up delayMs = rest before the move); one Move at the Down point between them = long-press pickup (Move delayMs = hold, Up delayMs = move time). Any other train plays as timed paths, each event waiting its delayMs, and needs the app drawn in portrait.
-Simulator/emulator: a train that ends without an Up leaves the finger down and returns { held: true }, so screenshot, describe or await-ui-element can observe a pressed state. The next gesture-custom call continues that contact (start it with Move or Up); any new Down (this tool, gesture-tap, gesture-swipe) first lifts the held finger. Argent lifts a held finger after ${HELD_TOUCH_TIMEOUT_MS / 1000} s. Not with edge, not on physical iOS.
-Returns { events: number } with the total count of events dispatched. On physical iOS, reactivated: true = app was re-fronted; re-describe. Fails if the target device is not booted or an event type is invalid.
-
-Example long-press at center:
-  [{"type":"Down","x":0.5,"y":0.5},{"type":"Up","x":0.5,"y":0.5,"delayMs":800}]
-
-Example hold, observe, then release (simulator/emulator; two calls with a screenshot between):
-  [{"type":"Down","x":0.5,"y":0.5}]  then  [{"type":"Up","x":0.5,"y":0.5}]
-
-Example pick up a list item with a long press, then drag it up:
-  [{"type":"Down","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.6,"delayMs":800},{"type":"Up","x":0.5,"y":0.3,"delayMs":500}]
-
-Example smooth scroll down:
-  [{"type":"Down","x":0.5,"y":0.7},
-   {"type":"Move","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.5},{"type":"Move","x":0.5,"y":0.4},
-   {"type":"Up","x":0.5,"y":0.3}]
-
-Example pinch-to-zoom (with interpolate:10 for smoothness):
-  events: [{"type":"Down","x":0.4,"y":0.5,"x2":0.6,"y2":0.5},
-           {"type":"Up","x":0.2,"y":0.5,"x2":0.8,"y2":0.5}]
-  interpolate: 10`,
+  description: `Send a custom sequence of normalized [0,1] touch events.
+Use when you need long-press, drag-and-drop, edge/system gestures (\`edge\` on local iOS sim), or multi-waypoint/two-finger paths. Prefer \`gesture-tap\`, \`gesture-swipe\`, \`gesture-pinch\`, or \`gesture-rotate\` for standard gestures.<flag:macos-apps> Not supported on Mac apps (use \`gesture-tap\`, \`gesture-drag\`, \`gesture-scroll\`).</flag:macos-apps>
+Physical iOS: Down, optional Moves, then Up (\`x2\`/\`y2\` = second finger). Plain Down then Up: same point = press-hold, other point = drag (\`Up delayMs\` = rest before move); one Move at Down point between them = long-press pickup (\`Move delayMs\` = hold, \`Up delayMs\` = move time); any other train plays as timed paths (each waiting its \`delayMs\`, portrait required).
+Simulator/emulator: a train that ends without Up leaves the finger down and returns \`{ held: true }\`, so \`screenshot\`/\`describe\` can observe a pressed state; the next call continues it (start with Move or Up), and any new Down first lifts it. Argent lifts a held finger after 30 seconds. Not with \`edge\` or on physical iOS.
+Example long-press + drag: \`[{"type":"Down","x":0.5,"y":0.6},{"type":"Move","x":0.5,"y":0.6,"delayMs":800},{"type":"Up","x":0.5,"y":0.3,"delayMs":500}]\`.
+Returns \`{ events, held?, reactivated? }\` (on physical iOS, \`reactivated: true\` means re-describe). Fails if device is not booted or events are invalid.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Performing custom gesture",
