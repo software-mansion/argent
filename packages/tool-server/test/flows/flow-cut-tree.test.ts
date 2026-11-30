@@ -552,6 +552,50 @@ describe.concurrent("a step on a cut Chromium tree", () => {
     }
   );
 
+  it(
+    "keeps the scroll-to container warning when a later whole read loses the container",
+    { timeout: 30_000 },
+    async ({ expect }) => {
+      // Round one: a cut tree where only "Archived Orders" matches, and a scroll
+      // there. Round two: a whole tree with no matching container.
+      const before = chromiumPage(false);
+      before.children.push(
+        el({
+          role: "list",
+          label: "Archived Orders",
+          frame: { x: 0, y: 0.86, width: 1, height: 0.12 },
+          children: [el({ value: "Order 1", frame: row(0.88) })],
+        })
+      );
+      const after = chromiumPage(false);
+      const sim: Sim = registryFor({
+        refreshViewport: async () => ({ width: 1000, height: 1000 }),
+        getViewport: () => ({ width: 1000, height: 1000 }),
+        cdp: {
+          send: async () => {
+            const scrolled = sim.tools.includes("gesture-scroll");
+            const payload = scrolled ? { tree: after } : { tree: before, truncated: true };
+            return { result: { value: JSON.stringify(payload) } };
+          },
+        },
+      });
+      const r = await run(sim, "chromium-cdp-9430", [
+        {
+          kind: "scroll-to",
+          target: { identifier: "order-9" },
+          direction: "down",
+          within: { text: "Orders" },
+        },
+      ]);
+      expect(sim.tools).toContain("gesture-scroll");
+      expect(r.steps[0]).toMatchObject({
+        status: "fail",
+        reason: 'scroll container text="Orders" is not visible',
+        warning: part('text="Orders"', "Archived Orders"),
+      });
+    }
+  );
+
   it("fails a tap miss with the miss text", { timeout: 20_000 }, async ({ expect }) => {
     const { cut } = await both(sims(), port(7), [tap({ text: "Checkout" })], expect);
     expect(cut.steps[0].reason).toBe(
