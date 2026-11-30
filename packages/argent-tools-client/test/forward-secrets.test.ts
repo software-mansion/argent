@@ -71,6 +71,7 @@ beforeEach(async () => {
             ],
           },
           { name: "e2e-add-script", description: "", inputSchema: {} },
+          { name: "e2e-add-step", description: "", inputSchema: {} },
         ],
       });
     }
@@ -585,11 +586,11 @@ describe("a call to a tool-server on this machine", () => {
     }
   });
 
-  it("reads the env defaults of the recording an e2e-add-script call runs a script under", async () => {
+  it("reads the vars of the recording an e2e-add-script call runs a script under", async () => {
     writeFileSync(join(project, ".argent", "secrets.env"), "TOKEN=t0k\nUNUSED=never-sent\n");
     const e2e = join(project, ".argent", "e2e");
     mkdirSync(e2e, { recursive: true });
-    writeFileSync(join(e2e, "seed.yaml"), 'env:\n  TOKEN: "{{secret:TOKEN}}"\nsteps: []\n');
+    writeFileSync(join(e2e, "seed.yaml"), 'vars:\n  TOKEN: "{{secret:TOKEN}}"\nsteps: []\n');
 
     await client(false).callTool("e2e-add-script", {
       name: "seed",
@@ -598,5 +599,21 @@ describe("a call to a tool-server on this machine", () => {
     });
 
     expect(lastSecrets()).toEqual({ TOKEN: "t0k" });
+  });
+
+  it("reads the vars of the recording an e2e-add-step call types a {{var:...}} from", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "PASSWORD=pa55\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(join(e2e, "login.yaml"), 'vars:\n  PASSWORD: "{{secret:PASSWORD}}"\nsteps: []\n');
+
+    await client(false).callTool("e2e-add-step", {
+      name: "login",
+      project_root: project,
+      command: "keyboard",
+      args: { udid: "D", text: "{{var:PASSWORD}}" },
+    });
+
+    expect(lastSecrets()).toEqual({ PASSWORD: "pa55" });
   });
 });
