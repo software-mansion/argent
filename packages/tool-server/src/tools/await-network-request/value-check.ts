@@ -68,6 +68,8 @@ export const headerCheckSchema = z
       .string()
       .min(1)
       .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "a header name, such as authorization")
+      // A layer can list a header as an indexed name and value pair, under a key such as "0".
+      .refine((name) => !/^\d+$/.test(name), "a header name, not a number")
       .describe("Request header name, case-insensitive, e.g. `authorization`."),
     claim: valueFields.claim,
     equals: valueFields.equals,
@@ -173,8 +175,12 @@ export function checkHeader(
   const value = headerIn(headers, check.name);
   const source: BodyText = value === undefined ? { kind: "none" } : { kind: "text", text: value };
   const verdict = checkValue(check, source, label);
-  if (value === undefined && verdict.verdict === "fail") {
-    return { verdict: "fail", reason: `${label} was not sent` };
+  if (value === undefined) {
+    // Only `exists: false` holds for a header that was not sent, and there is no value to hide.
+    const reason = `${label} was not sent`;
+    return verdict.verdict === "pass"
+      ? { verdict: "pass", reason, value: "" }
+      : { verdict: "fail", reason };
   }
   if (!check.sensitive || check.claim !== undefined) return verdict;
   const hidden = `the value of the sensitive ${label} stays hidden`;

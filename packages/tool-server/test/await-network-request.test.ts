@@ -1378,6 +1378,19 @@ describe("header checks", () => {
       "header authorization does not match (the value of the sensitive header authorization stays hidden)"
     );
     expect(JSON.stringify(miss)).not.toContain(revoked);
+
+    // A sensitive header that was not sent has no value to hide.
+    const unsent = await wait({ url: "/v1/me", header: { name: "cookie", exists: false } });
+    expect(unsent.success).toBe(true);
+    expect(unsent.values).toEqual({ header: "" });
+  });
+
+  it("refuses a header name that is a number, which could read an indexed pair", async () => {
+    await startIos();
+    const err = (await wait({ url: "/v1/me", header: { name: "0", contains: "x" } }).catch(
+      (e: Error) => e
+    )) as Error;
+    expect(err.message).toContain("a header name, not a number");
   });
 
   it("checks a plain header as text, the wire headers first, and a header that was not sent", async () => {
