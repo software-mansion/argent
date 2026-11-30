@@ -126,6 +126,15 @@ function drainStdout(): Promise<void> {
   return new Promise((resolve) => process.stdout.write("", () => resolve()));
 }
 
+function onReaderClosed(exit: () => void): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    // The fatal handler exits 1 and logs the error, so this listener must come first.
+    stream.prependListener("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EPIPE") exit();
+    });
+  }
+}
+
 function writeImageFile(outPath: string, data: Buffer): void {
   fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   fs.writeFileSync(outPath, data);
@@ -417,6 +426,16 @@ settled=false or debugger-status's not_connected.
     process.exit(1);
   }
 
+  const screenOut = json || meta.outputHint === "image" ? undefined : outPath;
+  const wantsScreenOut = !!screenOut && shouldAutoScreenshot(toolName, payload);
+  let screenOutWritten = false;
+  onReaderClosed(() => {
+    const outMissing = wantsScreenOut && !screenOutWritten;
+    if (failure) console.error(failure);
+    if (outMissing) console.error(`The output closed before ${screenOut} was written.`);
+    process.exit(failure || outMissing ? 1 : 0);
+  });
+
   const saveImage = async (write: () => Promise<void>): Promise<void> => {
     try {
       await write();
@@ -451,23 +470,22 @@ settled=false or debugger-status's not_connected.
     console.log(`Wrote: ${outPath}`);
   }
 
-  let outNotWritten = false;
   if (!json) {
     const capture = await captureAfterAction({ client, toolName, payload, profiling });
+    const { screenshot } = capture;
+    if (screenOut && screenshot) {
+      await saveImage(async () => writeImageFile(screenOut, screenshot.data));
+      screenOutWritten = true;
+    }
     if (capture.note) console.error(capture.note);
     for (const line of capture.lines) console.log(line);
-    const { screenshot } = capture;
-    if (outPath && meta.outputHint !== "image") {
-      if (screenshot) {
-        await saveImage(async () => writeImageFile(outPath, screenshot.data));
-        console.log(`Wrote: ${outPath}`);
-      } else if (shouldAutoScreenshot(toolName, payload)) {
-        const reason = autoScreenshotEnabled()
-          ? "No screen was captured"
-          : "The disable-auto-screenshot flag is on";
-        console.error(`${reason}, so ${outPath} was not written.`);
-        outNotWritten = true;
-      }
+    if (screenOutWritten) {
+      console.log(`Wrote: ${screenOut}`);
+    } else if (wantsScreenOut) {
+      const reason = autoScreenshotEnabled()
+        ? "No screen was captured"
+        : "The disable-auto-screenshot flag is on";
+      console.error(`${reason}, so ${screenOut} was not written.`);
     }
   }
 
@@ -485,7 +503,7 @@ settled=false or debugger-status's not_connected.
     await exitAfterFlush(1, [process.stderr]);
   }
 
-  if (outNotWritten) {
+  if (wantsScreenOut && !screenOutWritten) {
     await drainStdout();
     await trackRunFailure(toolName, startedAt, {
       error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
