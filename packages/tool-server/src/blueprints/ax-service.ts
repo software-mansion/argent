@@ -94,6 +94,10 @@ export interface AXTreeResponse {
   /** See {@link AXDescribeResponse.interfaceOrientation}; sent from `treeVersion` 3. */
   interfaceOrientation?: UiOrientation;
   nodes: AXTreeNode[];
+  /**
+   * A cap cut the walk short, so a node past the cut is absent. A cut of the
+   * app under a system alert is not in it: every node of that app is covered.
+   */
   truncated: boolean;
   foregroundApp?: string;
   /**
@@ -145,9 +149,18 @@ export interface AXServiceApi {
   /** The simulator lacks required accessibility preferences. AX reads may come back empty. */
   degraded: boolean;
   describe(): Promise<AXDescribeResponse>;
-  /** The front app's full hierarchy; while a system alert shows, the system app first and the app under it second. */
+  /**
+   * The front app's full hierarchy; while a system alert shows, the system app
+   * first and the app under it second. On iOS 27, which does not flag the
+   * alert, the daemon finds the alert in the system app's tree.
+   */
   tree(): Promise<AXTreeResponse>;
-  /** Which app is in front, without a tree walk. */
+  /**
+   * Which app is in front, without a full tree walk: under a system alert, the
+   * app below it, also on iOS 27, which does not flag the alert. With the
+   * system app in front it searches the system app's tree for an alert, so
+   * `bundleId` is absent when that search could not finish.
+   */
   foregroundApp(): Promise<AXForegroundAppResponse>;
   alertCheck(): Promise<boolean>;
   ping(): Promise<boolean>;

@@ -173,7 +173,8 @@ export interface DescribeTreeData {
   quotableTree?: DescribeNode;
   // The source cut its walk short (a node, depth or time cap): what it found is
   // real, but an element past the cut reads as absent. Set by the iOS
-  // simulator flow tree.
+  // simulator flow tree. A cut of the app under a system alert is not in it:
+  // the flow tree leaves that app out.
   truncated?: boolean;
   // What may hide a selector's target from `tree`, for the wording of a miss
   // only: never matched, never quoted. Set by the iOS simulator and Android
