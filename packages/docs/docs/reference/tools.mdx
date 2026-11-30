@@ -544,6 +544,8 @@ Argent hides the value of a sensitive header, for example `Authorization`, `Cook
 
 The check reads the headers sent on the wire when the capture layer reports them, then the headers that the app set. Without the wire headers, a header that the HTTP stack adds, for example `Cookie`, is missing.
 
+The Chromium and Android native layers report the wire headers after the request. Until they arrive, the check does not judge the request. With `outcome: sent`, the wait can see the request before its wire headers.
+
 #### Secrets in the criteria
 
 `url` and the `equals`, `contains` and `matches` values of a body check or a header check can contain `{{secret:NAME}}` placeholders. Argent replaces each placeholder with the value of the secret before it compares. In a regular expression, the value matches as literal text. An unknown name fails the call and lists the available names. The result shows the placeholder in place of the value, also in the note and the near misses. See [Secrets](/docs/reference/configuration#secrets).

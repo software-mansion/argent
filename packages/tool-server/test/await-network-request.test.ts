@@ -101,6 +101,8 @@ interface RecordSpec {
   /** The request headers the app set, and the ones the agent saw on the wire. */
   headers?: Record<string, string>;
   wireHeaders?: Record<string, string>;
+  /** The layer the agent reports the record for; Android's reports its wire headers in a later event. */
+  layer?: NativeNetworkRecord["layer"];
 }
 
 /** The simulator's native-devtools service, with one app's records, numbered across the tool-server. */
@@ -130,12 +132,13 @@ class FakeIos {
       cut,
       headers = {},
       wireHeaders,
+      layer = "ios-native",
     }: RecordSpec
   ): void {
     const id = `ios-t7-${n}`;
     this.records.push({
       id,
-      layer: "ios-native",
+      layer,
       layerId: String(n),
       connection: 1,
       state,
@@ -1554,6 +1557,96 @@ describe("header checks", () => {
     );
 
     expect(result.match?.id).toBe("c1");
+  });
+
+  it("waits for Chrome's wire headers before it judges a header", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const sent = (requestId: string) =>
+      events.emit("event", "Network.requestWillBeSent", {
+        requestId,
+        request: { method: "GET", url: `${API}/v1/${requestId}`, headers: {} },
+        timestamp: 1,
+      });
+    const noCookie = (requestId: string, more: Record<string, unknown> = {}) =>
+      wait(
+        {
+          url: `/v1/${requestId}`,
+          outcome: "sent",
+          header: { name: "cookie", exists: false },
+          ...more,
+        },
+        CHROMIUM
+      );
+    const pendingReason = "header cookie: the headers sent on the wire have not arrived yet";
+
+    // The Cookie comes in the ExtraInfo event, after a poll read the request.
+    sent("c1");
+    const pending = noCookie("c1", { timeoutMs: 400 });
+    await new Promise((r) => setTimeout(r, 120));
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { cookie: "session=1" },
+    });
+    const sentCookie = await pending;
+    expect(sentCookie.success).toBe(false);
+    expect(sentCookie.nearMisses?.[0]).toMatchObject({
+      id: "c1",
+      mismatch: ["header"],
+      reason:
+        "header cookie does not match (the value of the sensitive header cookie stays hidden)",
+    });
+
+    // Until the wire headers come, the check is not judged, and no absence is proven.
+    sent("c2");
+    const undecided = await noCookie("c2");
+    expect(undecided.success).toBe(false);
+    expect(undecided.nearMisses?.[0]?.reason).toBe(pendingReason);
+    const absent = await noCookie("c2", { absent: true });
+    expect(absent.cause).toBe("unreadable");
+    expect(absent.note).toContain(pendingReason);
+
+    // A response that says no ExtraInfo comes, as one from the cache, settles them.
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c2",
+      response: { status: 200 },
+      hasExtraInfo: false,
+    });
+    expect((await noCookie("c2")).match?.id).toBe("c2");
+
+    // An ExtraInfo event may come before its request.
+    events.emit("event", "Network.requestWillBeSentExtraInfo", { requestId: "c3", headers: {} });
+    sent("c3");
+    expect((await noCookie("c3")).match?.id).toBe("c3");
+
+    // A request that failed before it went out gets none.
+    sent("c4");
+    events.emit("event", "Network.loadingFailed", {
+      requestId: "c4",
+      errorText: "net::ERR_FAILED",
+    });
+    expect((await noCookie("c4", { outcome: "any" })).match?.id).toBe("c4");
+  });
+
+  it("waits for the Android agent's wire headers before it judges a header", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", state: "pending", layer: "android-native" });
+    const noCookie = (url: string) =>
+      wait({ url, outcome: "sent", header: { name: "cookie", exists: false } });
+
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie: the headers sent on the wire have not arrived yet"
+    );
+
+    ios.records[0]!.request.wireHeaders = { cookie: "session=1" };
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie does not match (the value of the sensitive header cookie stays hidden)"
+    );
+
+    // The iOS agent reports no wire headers: the headers the app set are all it has.
+    ios.add(12, { url: "/v1/you", state: "pending" });
+    expect((await noCookie("/v1/you")).success).toBe(true);
   });
 });
 

@@ -417,7 +417,15 @@ Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` 
         const verdicts: Array<{ name: BodyCriterion; verdict: ValueVerdict }> = [];
         for (const name of bodyChecks) {
           if (name === "header") {
-            verdicts.push({ name, verdict: checkHeader(criteria.header!, record.requestHeaders) });
+            verdicts.push({
+              name,
+              verdict: record.headersPending
+                ? {
+                    verdict: "unknown",
+                    reason: `header ${criteria.header!.name}: the headers sent on the wire have not arrived yet`,
+                  }
+                : checkHeader(criteria.header!, record.requestHeaders),
+            });
           } else {
             const kind: BodyKind = name === "requestBody" ? "request" : "response";
             const body = await readBody(layer, record, kind);

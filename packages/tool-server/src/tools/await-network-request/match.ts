@@ -38,6 +38,8 @@ export interface LayerRecord extends WaitRecord {
    * first, then the ones the app set. They stay out of the result.
    */
   requestHeaders?: Array<Record<string, string>>;
+  /** The headers sent on the wire may still come, so a header check is not judged yet. */
+  headersPending?: true;
   /** The JS interceptor that recorded the request: a reload counts its ids from 1 again. */
   install?: string;
 }
@@ -47,6 +49,7 @@ export function withoutStart({
   startedAt: _,
   requestHeaders: __,
   install: ___,
+  headersPending: ____,
   ...record
 }: LayerRecord): WaitRecord {
   return record;

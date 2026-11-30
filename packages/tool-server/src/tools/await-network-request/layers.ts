@@ -172,6 +172,12 @@ function fromNative(record: NativeNetworkRecord): LayerRecord {
     requestHeaders: record.request.wireHeaders
       ? [record.request.wireHeaders, record.request.headers]
       : [record.request.headers],
+    // The Android agent reports them in a later event, before the response or a failure.
+    ...(record.layer === "android-native" &&
+    record.state === "pending" &&
+    !record.request.wireHeaders
+      ? { headersPending: true as const }
+      : {}),
   };
 }
 
@@ -394,6 +400,7 @@ function fromChromium(record: NetworkRequestRecord): LayerRecord {
     ...(record.durationMs !== undefined ? { durationMs: Math.round(record.durationMs) } : {}),
     ...(record.errorText ? { errorText: record.errorText } : {}),
     requestHeaders: [record.requestHeaders ?? {}],
+    ...(record.wireHeadersPending ? { headersPending: true as const } : {}),
   };
 }
 
