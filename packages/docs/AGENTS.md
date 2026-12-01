@@ -63,6 +63,9 @@ All prose in `docs/` is written in **Simplified Technical English (ASD-STE100)**
   sentence (for example, "Argent removes …" or "The agent reads …").
 - Instructions are imperatives: "Run the app again after the agent connects."
 - Put parallel items in a list or a table instead of a sentence with subordinate clauses.
+- When "for example" introduces a word or phrase at the end of a sentence, set off the
+  example with an em dash or parentheses. When it introduces an independent clause, use a
+  semicolon or start a new sentence. In both cases, put a comma after "for example."
 
 `docs/features/network.mdx` is the reference for the target style.
 

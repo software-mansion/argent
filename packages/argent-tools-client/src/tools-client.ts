@@ -5,14 +5,20 @@ import { parse as parseYaml } from "yaml";
 
 import {
   encodeClientSecrets,
+  encodeSecretSourceSummaries,
   isFeatureEnabled,
   lookupPlaceholderSecret,
   placeholderNames,
   secretSources,
+  summarizeSecretSources,
+  type SecretSource,
+  type SecretSourceSummary,
 } from "@argent/configuration-core";
 import {
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
+  E2E_DIRS,
   LEGACY_E2E_DIRS,
   LINKED_CALL_HEADER,
   canonicalToolArgs,
@@ -30,6 +36,7 @@ import {
   FILE_INPUT_MARKER,
   type FileInputSpec,
   type FileInputWire,
+  type PrepareFileInputsOptions,
 } from "./file-inputs.js";
 import {
   collectFlowMembers,
@@ -407,13 +414,55 @@ function carriesUpload(args: unknown): boolean {
 }
 
 /**
- * With `forward-secrets` on, the value on this machine of each secret a
- * placeholder in `args` names, the e2e tests a call sends included; undefined
- * when the call names none. A name this machine lacks is left to the
- * tool-server, so the map can be empty.
+ * The value on this machine of each secret in `names` (as placeholders spell
+ * them), looked up in `sources`. A name this machine lacks is left out, so the map
+ * can be empty.
  */
-async function forwardedSecrets(args: unknown): Promise<Map<string, string> | undefined> {
-  if (!isFeatureEnabled("forward-secrets")) return undefined;
+function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const rawName of names) {
+    const { name, value } = lookupPlaceholderSecret(rawName, sources);
+    if (value !== undefined) values.set(name, value);
+  }
+  return values;
+}
+
+/**
+ * The secrets a call sends, and the sources it looked them up in.
+ *
+ * To a tool-server on this machine, always: the call's project and the
+ * environment it runs in are this process's, while the shared tool-server's
+ * are those of whichever client started it, so the tool-server resolves a
+ * placeholder against these values alone. The map can be empty, and it is
+ * sent anyway, so the tool-server knows to read none of its own.
+ *
+ * Over a link, only with `forward-secrets` on, and undefined when the call
+ * names no secret: the tool-server there resolves the rest itself.
+ *
+ * `scanned` is the call as read for its placeholders: over a link, the call
+ * itself, whose `members` carry the e2e tests it runs; locally, a copy that
+ * holds those tests (see `scanOnly`) and is never sent.
+ */
+async function callerSecrets(
+  scanned: unknown,
+  remote: boolean
+): Promise<{ values: Map<string, string>; sources?: SecretSourceSummary[] } | undefined> {
+  if (remote && !isFeatureEnabled("forward-secrets")) return undefined;
+  const names = await placeholderNamesIn(scanned);
+  if (remote) {
+    return names.size === 0 ? undefined : { values: secretValues(names, secretSources()) };
+  }
+  // Most calls name no secret: they send an empty map, and read no file.
+  if (names.size === 0) return { values: new Map() };
+  const sources = secretSources();
+  return { values: secretValues(names, sources), sources: summarizeSecretSources(sources) };
+}
+
+/**
+ * The secret name of each placeholder in `args`: in its strings, and in the
+ * e2e tests a wrapped file argument carries as content or `members`.
+ */
+async function placeholderNamesIn(args: unknown): Promise<Set<string>> {
   const names = new Set<string>();
   const scan = (text: string): void => {
     for (const name of placeholderNames(text)) names.add(name);
@@ -460,15 +509,53 @@ async function forwardedSecrets(args: unknown): Promise<Map<string, string> | un
     }
   };
   await visit(args);
-  if (names.size === 0) return undefined;
-  const sources = secretSources();
-  const values = new Map<string, string>();
-  for (const rawName of names) {
-    const { name, value } = lookupPlaceholderSecret(rawName, sources);
-    if (value !== undefined) values.set(name, value);
-  }
-  return values;
+  return names;
 }
+
+/**
+ * The call as a tool-server on this machine will read it, for its
+ * placeholders only: each e2e test a `collect` argument runs, with the files
+ * of its closure ({@link PrepareFileInputsOptions.scanOnly}), and, for a
+ * recorder call, the recording file with the e2e tests its `run:` steps
+ * reach. A recorder call resolves `{{var:...}}` against the recording's
+ * `vars:`, and runs the deferred `shutdown:` of each fragment the recording
+ * ran. The co-located call sends paths, so without this the client would see
+ * none of the placeholders in those files.
+ */
+async function localScanArgs(
+  meta: ToolMeta | null,
+  args: unknown,
+  prepare: (specs: FileInputSpec[]) => Promise<unknown>
+): Promise<unknown> {
+  const scanned: unknown[] = [args];
+  const collecting = meta?.fileInputs?.filter((spec) => spec.collect !== undefined) ?? [];
+  if (meta && RECORDING_TOOLS.has(canonicalToolId(meta.name))) {
+    collecting.push(RECORDING_FILE_INPUT);
+  }
+  if (collecting.length > 0) {
+    // What does not read here is the tool-server's to report.
+    scanned.push(await prepare(collecting).catch(() => undefined));
+  }
+  return scanned;
+}
+
+/** The recorder tools that read the recording file of their `name` and `project_root`. */
+const RECORDING_TOOLS = new Set([
+  "e2e-start-recording",
+  "e2e-add-script",
+  "e2e-add-step",
+  "e2e-finish-recording",
+]);
+
+/** The recording of a recorder call, collected as `e2e-execute` collects the test it runs. */
+const RECORDING_FILE_INPUT: FileInputSpec = {
+  target: "__recording",
+  path: `\${project_root}/${E2E_DIRS[0]!.split(path.sep).join("/")}/\${name}.yaml`,
+  paths: E2E_DIRS.map((dir) => `\${project_root}/${dir.split(path.sep).join("/")}/\${name}.yaml`),
+  kind: "file",
+  optional: true,
+  collect: "flow",
+};
 
 /**
  * Why `forward-secrets` may not send values to `url`, and how to fix it; else
@@ -630,6 +717,26 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // Where a baseline the result returns may be written (see file-inputs.ts).
     const baselineDirs: string[] = [];
     let unwrittenBaselines: string[] = [];
+    const memberOptions = {
+      collectMembers: collectFlowMembers,
+      collectStepMembers: olderServer
+        ? (record: Record<string, unknown>, o: PrepareFileInputsOptions) =>
+            collectStepMembers(record, o, (root) => path.join(root, LEGACY_E2E_DIRS[0]!))
+        : collectStepMembers,
+      toolFileInputs: (tool: string) => findTool(tools, tool)?.fileInputs,
+      signal: opts?.signal,
+    };
+    // Before the args are wrapped: the scan wraps them its own way.
+    const scanned = remote
+      ? undefined
+      : await localScanArgs(meta, finalArgs, (specs) =>
+          prepareFileInputs(specs, finalArgs ?? {}, {
+            includeContent: true,
+            scanOnly: true,
+            log: () => {},
+            ...memberOptions,
+          })
+        );
     if (meta?.fileInputs?.length) {
       if (remote) assertRequiredPresent(meta, finalArgs);
       finalArgs = await prepareFileInputs(meta.fileInputs, finalArgs ?? {}, {
@@ -637,13 +744,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
         uploadEndpoint: remote ? { url, token, formats: uploadFormats } : undefined,
         log: diagnose,
         baselineDirs,
-        collectMembers: collectFlowMembers,
-        collectStepMembers: olderServer
-          ? (record, o) =>
-              collectStepMembers(record, o, (root) => path.join(root, LEGACY_E2E_DIRS[0]!))
-          : collectStepMembers,
-        toolFileInputs: (tool) => findTool(tools, tool)?.fileInputs,
-        signal: opts?.signal,
+        ...memberOptions,
       });
     }
     // File boundary, inbound: persist client-write directives (recorded flow
@@ -687,11 +788,12 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // progress lines keep the connection busy through a proxy's idle timeout.
     const stream = opts?.onProgress !== undefined || carriesMembers(finalArgs);
     const sentOnce = carriesUpload(finalArgs);
-    const forwarded = remote ? await forwardedSecrets(finalArgs) : undefined;
+    const sent = await callerSecrets(remote ? finalArgs : scanned, remote);
     // Sent even when empty: an unknown-secret error can then say the client
-    // was asked and had no value.
-    const encodedSecrets = forwarded ? encodeClientSecrets(forwarded) : undefined;
-    const clientSecrets = forwarded?.size ? forwarded : undefined;
+    // was asked and had no value, and a tool-server on this machine knows to
+    // read none of its own sources.
+    const encodedSecrets = sent ? encodeClientSecrets(sent.values) : undefined;
+    const clientSecrets = sent?.values.size ? sent.values : undefined;
     const refusal = clientSecrets ? secretsTransportRefusal(url) : undefined;
     if (refusal !== undefined) {
       throw new Error(
@@ -716,25 +818,41 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       ...(stream ? { "Accept": "application/x-ndjson", "Accept-Encoding": "identity" } : {}),
       ...authHeaders(token),
     };
-    if (clientSecrets !== undefined && encodedSecrets !== undefined) {
-      // Node's limit counts the whole head, fetch's own headers included. Past
-      // it the tool-server refuses the call, and with a large body the socket
-      // closes mid-send instead of answering 431.
-      const headBytes =
-        toolUrl.length +
-        FETCH_HEAD_BYTES +
-        Object.entries(headers).reduce(
-          (sum, [key, value]) => sum + key.length + value.length + 4,
-          0
-        );
-      if (headBytes > maxHeaderSize) {
-        throw new Error(
-          `forward-secrets would send ${[...clientSecrets!.keys()].join(", ")} in an ` +
-            `${CLIENT_SECRETS_HEADER} header of ${encodedSecrets.length} bytes, which takes the request ` +
-            `headers past the ${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. ` +
-            `Define a secret this large on the machine running the tool-server instead.`
+    // Node's limit counts the whole head, fetch's own headers included. Past
+    // it the tool-server refuses the call, and with a large body the socket
+    // closes mid-send instead of answering 431.
+    const headBytes = (): number =>
+      toolUrl.length +
+      FETCH_HEAD_BYTES +
+      Object.entries(headers).reduce((sum, [key, value]) => sum + key.length + value.length + 4, 0);
+    if (sent?.sources) {
+      // Only an unknown-name error reads the sources, so they give way to the
+      // values: first their names, then the whole header.
+      headers[CLIENT_SECRET_SOURCES_HEADER] = encodeSecretSourceSummaries(sent.sources);
+      if (headBytes() > maxHeaderSize) {
+        headers[CLIENT_SECRET_SOURCES_HEADER] = encodeSecretSourceSummaries(
+          sent.sources.map((source) => ({ ...source, names: [] }))
         );
       }
+      if (headBytes() > maxHeaderSize) delete headers[CLIENT_SECRET_SOURCES_HEADER];
+    }
+    if (
+      clientSecrets !== undefined &&
+      encodedSecrets !== undefined &&
+      headBytes() > maxHeaderSize
+    ) {
+      const names = [...clientSecrets.keys()].join(", ");
+      throw new Error(
+        remote
+          ? `forward-secrets would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
+              `${encodedSecrets.length} bytes, which takes the request headers past the ` +
+              `${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. Define a ` +
+              `secret this large on the machine running the tool-server instead.`
+          : `The values of ${names} take the ${CLIENT_SECRETS_HEADER} header to ` +
+              `${encodedSecrets.length} bytes, past the ${maxHeaderSize} bytes of request headers ` +
+              `the tool-server accepts, so the call was not sent. One call can send about 11 KiB ` +
+              `of secret values: split the text across several calls.`
+      );
     }
     const res = await doFetch(
       toolUrl,
@@ -818,8 +936,10 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       throw new ToolInvocationError(
         `The tool-server, or a proxy in front of it, refused the request headers (${res.status}), ` +
           `as it does when they are too large. The ${CLIENT_SECRETS_HEADER} header carried ` +
-          `${[...clientSecrets.keys()].join(", ")}; define a secret this large on the machine ` +
-          `running the tool-server instead.`
+          `${[...clientSecrets.keys()].join(", ")}; ` +
+          (remote
+            ? `define a secret this large on the machine running the tool-server instead.`
+            : `split the text across several calls.`)
       );
     }
     if (!res.ok) {
