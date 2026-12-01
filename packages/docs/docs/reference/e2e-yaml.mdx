@@ -423,9 +423,9 @@ Use `tool: await-network-request` to check that an action sends a request. Start
   args: { bundleId: com.example.app }
 ```
 
-The runner supplies the device ID. Keep the `tool:` form. The result includes the full matched URL.
+The runner supplies the device ID. Keep the `tool:` form.
 
-To check a value in a body, add `requestBody` or `responseBody`. This step waits for a token refresh whose new access token has the `consents.analytics` claim `false`:
+Use `requestBody` or `responseBody` to check a value in a body. This step checks the analytics consent claim in the refreshed access token.
 
 ```yaml
 - tool: await-network-request
@@ -433,12 +433,12 @@ To check a value in a body, add `requestBody` or `responseBody`. This step waits
     bundleId: com.example.app
     method: POST
     url: /identity/v3/token/refresh
-    responseBody: { path: access_token, claim: consents.analytics, equals: "false" }
+    responseBody: { path: access_token, claim: consents.analytics, equals: false }
 ```
 
-`url` and the body checks can contain `{{secret:NAME}}` placeholders. See [Check a body](/docs/reference/tools#check-a-body) for the keys.
+See [body checks](/docs/reference/tools#check-a-body) for comparators and [secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria) for placeholders.
 
-To check that an action sends no request, add `absent: true`. This step fails if Argent captures an analytics request in the window that starts at `network-capture-start` and lasts 10 seconds. It also fails if a capture layer could have missed a request. The `await` step gives requests that the tap sent time to reach capture before the start:
+Use `absent: true` to fail the step if any captured request matches. Start capture before an action to include requests it sends. In this example, the test starts capture after the app confirms that consent is off. The wait then watches for analytics requests for 10 seconds.
 
 ```yaml
 - tap: { id: revoke-consent }
@@ -447,6 +447,8 @@ To check that an action sends no request, add `absent: true`. This step fails if
   args: { bundleId: com.example.app }
 - tool: await-network-request
   args: { bundleId: com.example.app, url: analytics.example.com, absent: true, timeoutMs: 10000 }
+- tool: network-capture-stop
+  args: { bundleId: com.example.app }
 ```
 
 The step reports `fail` when the wait returns `success: false`. The failure reason includes any near misses and the criteria they missed. The step reports `error` if capture has no start for the target. A failed step skips the remaining steps. If replay skips the stop, stop capture before you rerun the test. See [Wait for a request](/docs/reference/tools#wait-for-a-request).
