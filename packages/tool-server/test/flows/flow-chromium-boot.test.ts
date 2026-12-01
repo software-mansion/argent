@@ -474,6 +474,32 @@ describe("flow-execute chromium boot", () => {
     expect(result.steps[0]).toMatchObject({ kind: "launch", status: "pass" });
   });
 
+  it.each([
+    { visibility: "visible", fronted: false },
+    { visibility: "hidden", fronted: true },
+  ])(
+    "fronts the pinned page at run start only when it is $visibility",
+    async ({ visibility, fronted }) => {
+      const flowFile = await writeFlow("steps:\n  - echo: done\n");
+      const registry = makeRegistry();
+      const send = vi.fn(async (method: string) =>
+        method === "Runtime.evaluate" ? { result: { value: visibility } } : {}
+      );
+      (registry.resolveService as any).mockImplementation(async () => ({ cdp: { send } }));
+
+      const result = await runFlow(registry, {
+        name: "front-on-hidden",
+        project_root: PROJECT_ROOT,
+        e2e_test_file: flowFile,
+        device: "chromium-cdp-9999",
+      });
+
+      expect(result.ok).toBe(true);
+      const methods = send.mock.calls.map((c) => c[0]);
+      expect(methods.includes("Page.bringToFront")).toBe(fronted);
+    }
+  );
+
   it("boots a second instance for a nested standalone flow's launch and tears both down in reverse", async () => {
     // The chromium analog of the in-place `restart-app` native nesting gets:
     // the process IS the device, so the nested launch boots its own.
