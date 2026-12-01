@@ -120,6 +120,13 @@ function lastSecrets(): Record<string, string> | undefined {
     : (JSON.parse(Buffer.from(header, "base64").toString("utf8")) as Record<string, string>);
 }
 
+/** The request-head size a refusal states, the number it says is past Node's header limit. */
+function statedHeadBytes(message: string): number {
+  const stated = /request headers to about (\d+) bytes, past the 16384 bytes/.exec(message);
+  expect(stated, message).not.toBeNull();
+  return Number(stated![1]);
+}
+
 describe("forward-secrets", () => {
   it("sends the value of each secret a call names, and only those", async () => {
     await client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
@@ -227,9 +234,14 @@ describe("forward-secrets", () => {
   it("counts the other request headers against Node's header limit", async () => {
     // Under 16384 bytes on its own, over it with the rest of the head.
     writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
-    await expect(client().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      /16280 bytes.*16384 bytes/
-    );
+    const message = await client()
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header of 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
     expect(sent).toEqual([]);
   });
 
@@ -369,7 +381,7 @@ describe("forward-secrets", () => {
     expect(sent).toHaveLength(2);
 
     await expect(padded().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      "takes the request headers past the 16384 bytes a tool-server accepts, so the call was not sent."
+      /request headers to about \d+ bytes, past the 16384 bytes a tool-server accepts, so the call/
     );
     expect(sent).toHaveLength(2);
   });
@@ -554,6 +566,21 @@ describe("a call to a tool-server on this machine", () => {
     await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
     expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2" });
     expect(lastSources()?.every((s) => s.names.length === 0)).toBe(true);
+  });
+
+  it("refuses values that take the request head past Node's header limit, and names its size", async () => {
+    // Under 16384 bytes on its own, over it with the rest of the head.
+    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
+    const message = await client(false)
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header to 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
+    expect(message).toContain("One call can send about 11 KiB of secret values");
+    expect(sent).toEqual([]);
   });
 
   it("reads the names in the e2e test the call runs and the fragments it reaches", async () => {
