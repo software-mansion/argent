@@ -15,7 +15,13 @@ import { trainPaths } from "../../utils/ios-device/touch-paths";
 import { isIosPhysicalDevice, resolveDevice } from "../../utils/device-info";
 import { InvalidToolInputError } from "../../utils/capability";
 import { sendCommand } from "../../utils/simulator-client";
-import { holdTouch, releaseHeldTouch, takeHeldTouch, withTouchLock } from "../../utils/held-touch";
+import {
+  forgetHeldTouch,
+  holdTouch,
+  peekHeldTouch,
+  releaseHeldTouch,
+  withTouchLock,
+} from "../../utils/held-touch";
 import { interpolateEvents } from "../../utils/gesture-utils";
 
 import { screenEdges } from "../../utils/ui-orientation";
@@ -278,7 +284,10 @@ async function playTrain(
     // held and the error is thrown before this train's Down goes out.
     await releaseHeldTouch(deviceId);
   } else {
-    contact = takeHeldTouch<GestureEvent>(deviceId)?.contact;
+    // Continue the held finger. Its record stays until this train either
+    // records where it left the finger (`holdTouch`) or has an Up for it
+    // acknowledged (`forgetHeldTouch`), so no failure path can lose it.
+    contact = peekHeldTouch<GestureEvent>(deviceId)?.contact;
   }
   const lift = (at: GestureEvent) =>
     sendCommand(
@@ -303,7 +312,13 @@ async function playTrain(
         },
         { touchLockHeld: true }
       );
-      contact = event.type === "Up" ? undefined : event;
+      if (event.type === "Up") {
+        // The device acknowledged the Up: no finger is down any more.
+        forgetHeldTouch(deviceId);
+        contact = undefined;
+      } else {
+        contact = event;
+      }
       warning ??= sent.warning;
     }
   } catch (error) {
@@ -312,15 +327,16 @@ async function playTrain(
       // failed. If that lift fails too, record the finger as held, so the next
       // Down tries the lift again before it is sent, and the timer lifts it.
       const last = contact;
-      await lift(last).catch(() => {
-        holdTouch(deviceId, { contact: last, release: () => lift(last) });
-      });
+      await lift(last).then(
+        () => forgetHeldTouch(deviceId),
+        () => holdTouch(deviceId, { contact: last, release: () => lift(last), owner: api })
+      );
     }
     throw error;
   }
   if (contact) {
     const last = contact;
-    holdTouch(deviceId, { contact: last, release: () => lift(last) });
+    holdTouch(deviceId, { contact: last, release: () => lift(last), owner: api });
     return {
       events: events.length,
       held: true,

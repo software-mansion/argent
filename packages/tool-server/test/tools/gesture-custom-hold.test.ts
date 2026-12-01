@@ -2,23 +2,38 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gestureCustomTool } from "../../src/tools/gesture-custom";
 import { gestureTapTool } from "../../src/tools/gesture-tap";
-import { HELD_TOUCH_TIMEOUT_MS } from "../../src/utils/held-touch";
+import {
+  HELD_TOUCH_RETRY_MS,
+  HELD_TOUCH_TIMEOUT_MS,
+  HELD_TOUCH_TIMER_ATTEMPTS,
+} from "../../src/utils/held-touch";
 
 // The real sendCommand over a recording transport, so the "a new Down lifts a
 // held finger" rule in sendCommand is exercised, not mocked away.
 const udid = "emulator-5554";
 const touches: string[] = [];
 let failNext: Error | undefined;
+/** Every Up fails while set, as on a transport that stays broken. */
+let failUps: Error | undefined;
+/** The next touch waits for this before it is acknowledged (or refused). */
+let gateNext: Promise<void> | undefined;
 const api = {
   deviceId: udid,
   transport: {
     touch(opts: { type: string; x: number; y: number }) {
       touches.push(`${opts.type}@${opts.x},${opts.y}`);
-      if (failNext) {
-        const error = failNext;
-        failNext = undefined;
-        throw error;
-      }
+      const gate = gateNext;
+      gateNext = undefined;
+      const settle = () => {
+        if (failUps && opts.type === "Up") throw failUps;
+        if (failNext) {
+          const error = failNext;
+          failNext = undefined;
+          throw error;
+        }
+      };
+      if (gate) return gate.then(settle);
+      settle();
     },
   },
 };
@@ -31,12 +46,32 @@ describe("gesture-custom holding a finger down between calls", () => {
     vi.useFakeTimers();
     touches.length = 0;
     failNext = undefined;
+    failUps = undefined;
+    gateNext = undefined;
   });
   afterEach(async () => {
-    // Lift anything a test left down so state does not leak between tests.
+    // Lift anything a test left down so state does not leak between tests: a
+    // new train's Down lifts a held finger, even one whose timer gave up.
+    failNext = undefined;
+    failUps = undefined;
+    gateNext = undefined;
+    await run([
+      { type: "Down", x: 0, y: 0 },
+      { type: "Up", x: 0, y: 0 },
+    ]).catch(() => undefined);
     await vi.runAllTimersAsync();
     vi.useRealTimers();
   });
+
+  const tap = async (x: number, y: number) => {
+    const pending = gestureTapTool.execute(services, { udid, x, y }, undefined as never);
+    const settled = pending.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    return settled;
+  };
 
   // Play one train through its frame delays without firing the hold timeout.
   const run = async (events: Events) => {
@@ -203,5 +238,154 @@ describe("gesture-custom holding a finger down between calls", () => {
     expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
     await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
     expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2", "Up@0.2,0.2"]);
+  });
+
+  // Review on #2117: a failed Up from the safety timer must not forget the
+  // finger, or the next Down goes out over a finger that may still be down.
+  it("retries a failed timer Up before another tool's Down, and sends the Down only after it succeeds", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+
+    expect(await tap(0.7, 0.7)).toBeUndefined();
+    expect(touches).toEqual([
+      "Down@0.2,0.2",
+      "Up@0.2,0.2",
+      // The tap retries the Up, and its Down goes out only once that succeeded.
+      "Up@0.2,0.2",
+      "Down@0.7,0.7",
+      "Up@0.7,0.7",
+    ]);
+  });
+
+  it("fails another tool's gesture without its Down when the retry of a failed timer Up fails too", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failUps = new Error("socket closed");
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+
+    const error = await tap(0.7, 0.7);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Could not lift the finger.*socket closed/);
+    expect(touches).not.toContain("Down@0.7,0.7");
+
+    // Still recorded: once the transport recovers, the next Down lifts it first.
+    failUps = undefined;
+    touches.length = 0;
+    expect(await tap(0.7, 0.7)).toBeUndefined();
+    expect(touches).toEqual(["Up@0.2,0.2", "Down@0.7,0.7", "Up@0.7,0.7"]);
+  });
+
+  it("retries a failed timer Up before a new train's Down", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(
+      await run([
+        { type: "Down", x: 0.6, y: 0.6 },
+        { type: "Up", x: 0.6, y: 0.6 },
+      ])
+    ).toEqual({ events: 2 });
+    expect(touches).toEqual([
+      "Down@0.2,0.2",
+      "Up@0.2,0.2",
+      "Up@0.2,0.2",
+      "Down@0.6,0.6",
+      "Up@0.6,0.6",
+    ]);
+  });
+
+  it("makes a Down that arrives while the timer's Up is in flight wait for it, and retry it if it fails", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    let refuse!: (error: Error) => void;
+    gateNext = new Promise<void>((_, reject) => (refuse = reject));
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+
+    // The tap starts while the timer's Up waits for its ack.
+    const pending = gestureTapTool.execute(services, { udid, x: 0.7, y: 0.7 }, undefined as never);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+
+    refuse(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+    expect(touches).toEqual([
+      "Down@0.2,0.2",
+      "Up@0.2,0.2",
+      "Up@0.2,0.2",
+      "Down@0.7,0.7",
+      "Up@0.7,0.7",
+    ]);
+  });
+
+  it("retries a failed timer Up in the background a bounded number of times", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failUps = new Error("socket closed");
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2"]);
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_RETRY_MS * HELD_TOUCH_TIMER_ATTEMPTS);
+    const ups = Array.from({ length: HELD_TOUCH_TIMER_ATTEMPTS }, () => "Up@0.2,0.2");
+    expect(touches).toEqual(["Down@0.2,0.2", ...ups]);
+
+    // It gives up retrying, but keeps the finger recorded for the next Down.
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS * 10);
+    expect(touches).toEqual(["Down@0.2,0.2", ...ups]);
+    failUps = undefined;
+    expect(await tap(0.7, 0.7)).toBeUndefined();
+    expect(touches).toEqual(["Down@0.2,0.2", ...ups, "Up@0.2,0.2", "Down@0.7,0.7", "Up@0.7,0.7"]);
+  });
+
+  it("forgets the finger once a background retry of the timer Up succeeds", async () => {
+    await run([{ type: "Down", x: 0.2, y: 0.2 }]);
+    failNext = new Error("socket closed");
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS + HELD_TOUCH_RETRY_MS);
+    expect(touches).toEqual(["Down@0.2,0.2", "Up@0.2,0.2", "Up@0.2,0.2"]);
+
+    // Lifted: the tap sends no further Up, and no timer fires later.
+    expect(await tap(0.7, 0.7)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS * 2);
+    expect(touches).toEqual([
+      "Down@0.2,0.2",
+      "Up@0.2,0.2",
+      "Up@0.2,0.2",
+      "Down@0.7,0.7",
+      "Up@0.7,0.7",
+    ]);
+  });
+
+  it("does not let the timer lift a finger a continuing train holds the lock on", async () => {
+    await run([{ type: "Down", x: 0.1, y: 0.1 }]);
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS - 200);
+    // The Move waits out its delay while the original timer comes due.
+    const move = gestureCustomTool.execute(services, {
+      udid,
+      events: [{ type: "Move", x: 0.2, y: 0.2, delayMs: 1_000 }],
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await move).toEqual({ events: 1, held: true });
+    expect(touches).toEqual(["Down@0.1,0.1", "Move@0.2,0.2"]);
+    // The continued finger gets a fresh timeout, and is lifted where it now is.
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS);
+    expect(touches).toEqual(["Down@0.1,0.1", "Move@0.2,0.2", "Up@0.2,0.2"]);
+  });
+
+  it("keeps the finger recorded when a continuing train and its lift both fail", async () => {
+    await run([{ type: "Down", x: 0.5, y: 0.5 }]);
+    failNext = new Error("socket closed");
+    failUps = new Error("socket closed");
+    await expect(run([{ type: "Move", x: 0.5, y: 0.4 }])).rejects.toThrow("socket closed");
+    expect(touches).toEqual(["Down@0.5,0.5", "Move@0.5,0.4", "Up@0.5,0.5"]);
+
+    failUps = undefined;
+    expect(await tap(0.7, 0.7)).toBeUndefined();
+    expect(touches).toEqual([
+      "Down@0.5,0.5",
+      "Move@0.5,0.4",
+      "Up@0.5,0.5",
+      "Up@0.5,0.5",
+      "Down@0.7,0.7",
+      "Up@0.7,0.7",
+    ]);
   });
 });

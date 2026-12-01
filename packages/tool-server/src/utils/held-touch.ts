@@ -2,20 +2,29 @@
  * A finger that a gesture-custom train left down between calls, per device,
  * so a screenshot, describe or await-ui-element can observe a pressed state.
  *
- * Only one touch sequence can be in flight on a device. Two rules keep a new
+ * Only one touch sequence can be in flight on a device. Three rules keep a new
  * Down from reaching the transport while an earlier finger can still be down:
  *
  * - Every change to the held finger runs under a per-device touch lock
- *   (`withTouchLock`). A gesture-custom train on a simulator or emulator holds
- *   that lock for its whole train and the state update after it, so a Down
- *   from another call waits until the train has left the finger held or
- *   lifted. Reads (screenshot, describe) do not take the lock.
- * - Any other touch Down (gesture-tap, gesture-swipe, pinch, rotate) lifts a
- *   held finger first, in `sendCommand`, through `releaseHeldTouch`. If that
- *   lift fails, the finger stays recorded as held (with its timer) and the
- *   error is thrown, so the new Down is not sent.
+ *   (`withTouchLock`): a gesture-custom train on a simulator or emulator, for
+ *   its whole train and the state update after it; the Down path of
+ *   `sendCommand`; the safety timer; and the teardown of the device's
+ *   simulator-server. So a Down from another call waits until the train has
+ *   left the finger held or lifted, and the timer's Up cannot interleave with
+ *   a Down. Reads (screenshot, describe) do not take the lock.
+ * - The finger stays recorded until an Up for it is acknowledged. Every path
+ *   that lifts it (a new Down in `releaseHeldTouch`, the safety timer, a
+ *   continuing train) removes the record only after its Up succeeded, so a
+ *   failed Up leaves the finger recorded for the next Down to try again.
+ * - Any new touch Down (gesture-tap, gesture-swipe, pinch, rotate, a
+ *   gesture-custom train starting with Down) lifts a held finger first,
+ *   through `releaseHeldTouch`. If that lift fails, the error is thrown, so
+ *   the new Down is not sent.
  *
- * A held finger nobody lifts is released after `HELD_TOUCH_TIMEOUT_MS`.
+ * The one exception to "only after an acknowledged Up" is `discardHeldTouch`,
+ * run when the device's simulator-server is torn down: its Up is tried, but
+ * the record goes either way, since the transport that could lift the finger
+ * is going away and a record pointing at it would fail every later Down.
  *
  * This module holds no transport: the holder passes the release, so it stays
  * free of an import cycle with `simulator-client`.
@@ -29,15 +38,34 @@
  */
 export const HELD_TOUCH_TIMEOUT_MS = 30_000;
 
+/**
+ * If the safety timer's Up fails, the timer tries again this long after, up to
+ * `HELD_TOUCH_TIMER_ATTEMPTS` Ups in all. The bound keeps a transport that
+ * stays broken from being retried forever in the background. After the last
+ * failed attempt the finger stays recorded, without a timer: the next Down
+ * still tries the Up first and fails before it is sent if the Up fails again,
+ * and tearing down the device's simulator-server (stop-simulator-server, or
+ * the registry recovering a dead server) drops the record.
+ */
+export const HELD_TOUCH_RETRY_MS = 5_000;
+export const HELD_TOUCH_TIMER_ATTEMPTS = 3;
+
 export interface HeldTouch<T = unknown> {
   /** What the holder needs to continue or lift the contact (its last event). */
   contact: T;
   /** Send the Up for this contact. */
   release: () => Promise<unknown>;
+  /**
+   * The transport `release` sends through (the simulator-server api). Teardown
+   * of that transport drops the record only if it owns it.
+   */
+  owner?: unknown;
 }
 
 interface Entry extends HeldTouch {
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Ups the safety timer has sent for this finger and that failed. */
+  timerFailures: number;
 }
 
 const held = new Map<string, Entry>();
@@ -63,53 +91,90 @@ export async function withTouchLock<T>(deviceId: string, fn: () => Promise<T>): 
   }
 }
 
-/**
- * Record a finger left down on `deviceId`, replacing (not lifting) any
- * earlier one. Call it while holding the touch lock.
- */
-export function holdTouch<T>(deviceId: string, touch: HeldTouch<T>): void {
-  const previous = held.get(deviceId);
-  if (previous) clearTimeout(previous.timer);
-  const entry = { ...(touch as HeldTouch) } as Entry;
+function armTimer(deviceId: string, entry: Entry, delayMs: number): void {
   entry.timer = setTimeout(() => {
+    entry.timer = undefined;
+    // Through the lock, like every other change to the finger, so this Up
+    // cannot interleave with a train or with a Down another call sends.
     void withTouchLock(deviceId, async () => {
       // A train continued or lifted this finger while the timer waited.
       if (held.get(deviceId) !== entry) return;
-      held.delete(deviceId);
-      // Last resort: nothing is waiting to send a Down, so a failed lift has no caller to fail.
-      await entry.release().catch(() => {});
+      try {
+        await entry.release();
+      } catch {
+        // Keep the finger recorded: it may still be down, and the next Down
+        // must try the Up again before it is sent. Retry in the background
+        // too, a bounded number of times (see HELD_TOUCH_RETRY_MS).
+        entry.timerFailures += 1;
+        if (held.get(deviceId) === entry && entry.timerFailures < HELD_TOUCH_TIMER_ATTEMPTS) {
+          armTimer(deviceId, entry, HELD_TOUCH_RETRY_MS);
+        }
+        return;
+      }
+      forget(deviceId, entry);
     });
-  }, HELD_TOUCH_TIMEOUT_MS);
+  }, delayMs);
   entry.timer.unref?.();
-  held.set(deviceId, entry);
+}
+
+function forget(deviceId: string, entry: Entry): void {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = undefined;
+  if (held.get(deviceId) === entry) held.delete(deviceId);
 }
 
 /**
- * Take over the finger held on `deviceId`, if any: the caller now owns lifting
- * it. Call it while holding the touch lock, and keep the lock until the
- * finger is lifted or recorded again with `holdTouch`.
+ * Record a finger left down on `deviceId`, replacing (not lifting) any
+ * earlier one, and arm its safety timer. Call it while holding the touch lock.
  */
-export function takeHeldTouch<T = unknown>(deviceId: string): HeldTouch<T> | undefined {
+export function holdTouch<T>(deviceId: string, touch: HeldTouch<T>): void {
+  const previous = held.get(deviceId);
+  if (previous) forget(deviceId, previous);
+  const entry: Entry = {
+    contact: touch.contact,
+    release: touch.release,
+    owner: touch.owner,
+    timerFailures: 0,
+  };
+  held.set(deviceId, entry);
+  armTimer(deviceId, entry, HELD_TOUCH_TIMEOUT_MS);
+}
+
+/**
+ * The finger held on `deviceId`, if any, without changing it. A train that
+ * continues it reads its contact here, under the touch lock, and then records
+ * where it left the finger with `holdTouch`, or calls `forgetHeldTouch` once
+ * an Up for it was acknowledged. Until then the record stays, so a failed
+ * continuation cannot lose it.
+ */
+export function peekHeldTouch<T = unknown>(deviceId: string): HeldTouch<T> | undefined {
   const entry = held.get(deviceId);
   if (!entry) return undefined;
-  clearTimeout(entry.timer);
-  held.delete(deviceId);
-  return { contact: entry.contact as T, release: entry.release };
+  return { contact: entry.contact as T, release: entry.release, owner: entry.owner };
+}
+
+/**
+ * Drop the record of the finger held on `deviceId`: the caller has had an Up
+ * for it acknowledged. Call it while holding the touch lock.
+ */
+export function forgetHeldTouch(deviceId: string): void {
+  const entry = held.get(deviceId);
+  if (entry) forget(deviceId, entry);
 }
 
 /**
  * Lift the finger held on `deviceId`, if any. Call it while holding the touch
- * lock. If the lift fails, the finger stays recorded as held, with a new
- * timer, so a later Down or the timer tries again; the error is thrown so the
- * caller does not send a new Down over a finger that may still be down.
+ * lock. The record goes only once the Up succeeded. If the lift fails, the
+ * finger stays recorded as it was (with whatever safety timer it has left), so
+ * a later Down or the timer tries again, and the error is thrown so the caller
+ * does not send a new Down over a finger that may still be down.
  */
 export async function releaseHeldTouch(deviceId: string): Promise<void> {
-  const touch = takeHeldTouch(deviceId);
-  if (!touch) return;
+  const entry = held.get(deviceId);
+  if (!entry) return;
   try {
-    await touch.release();
+    await entry.release();
   } catch (error) {
-    holdTouch(deviceId, touch);
     if (error instanceof Error) {
       error.message =
         "Could not lift the finger an earlier gesture-custom call left down, so the new " +
@@ -117,4 +182,22 @@ export async function releaseHeldTouch(deviceId: string): Promise<void> {
     }
     throw error;
   }
+  forget(deviceId, entry);
+}
+
+/**
+ * The simulator-server `owner` on `deviceId` is being torn down: try to lift a
+ * finger it holds, then drop the record whether or not that Up succeeded. A
+ * later server for the device is a new transport the old release cannot
+ * reach, so a record kept past teardown would fail every later Down. A finger
+ * another (newer) server holds is left alone.
+ */
+export async function discardHeldTouch(deviceId: string, owner: unknown): Promise<void> {
+  if (held.get(deviceId)?.owner !== owner) return;
+  await withTouchLock(deviceId, async () => {
+    const entry = held.get(deviceId);
+    if (!entry || entry.owner !== owner) return;
+    await entry.release().catch(() => {});
+    forget(deviceId, entry);
+  });
 }
