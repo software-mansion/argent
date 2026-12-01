@@ -7412,6 +7412,26 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     expect(out.truncated).toBe(false);
   });
 
+  it("keeps the buttons of a box right of the window whose overflow runs left into it", () => {
+    // The track of a right-to-left strip scrolled to its end: its box is past the right
+    // edge, its buttons overflow it to the left, into the window. No hit test finds them.
+    const track = el({
+      attrs: { id: "track" },
+      rect: { x: 8000, y: 150, w: W, h: 40 },
+      scrollSize: { width: 9000, height: 40 },
+      children: Array.from({ length: 5 }, (_, i) =>
+        el({
+          attrs: { id: `day${i}`, onclick: "" },
+          text: `day ${i}`,
+          rect: { x: i * 200, y: 150, w: 180, h: 40 },
+        })
+      ),
+    });
+    const out = withLimits(budget(20), () => run([track, ...rows("b", 40, 1020)])) as Out;
+    for (let i = 0; i < 5; i++) expect(ids(out)).toContain(`day${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
   it("reads a long block list by index, with the same rows as a read of every child", () => {
     // Box reads of the rows, through Element.prototype as the script makes them.
     const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;

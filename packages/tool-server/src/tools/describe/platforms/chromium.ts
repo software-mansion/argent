@@ -2655,13 +2655,16 @@ export const buildDescribeDomScript = ({
     if (r.width <= 0 || r.height <= 0) return pd;
     let dx = r.right < 0 ? -r.right : r.left > w ? r.left - w : 0;
     let dy = r.bottom < 0 ? -r.bottom : r.top > h ? r.top - h : 0;
-    // A box above or left of the window counts its scrollable overflow too (such as the
-    // rest of a page under a body of height: 100%). Overflow runs past the bottom and
-    // right edges only, so it can bring nearer only such a box.
-    if (r.bottom < 0 || r.right < 0) {
-      const right = r.left + Math.max(r.width, getScrollWidth.call(e));
+    // A box above, left of or right of the window counts its scrollable overflow too
+    // (such as the rest of a page under a body of height: 100%, or a right-to-left strip
+    // scrolled to its end). Overflow runs past the bottom edge, and past the right edge
+    // or, right to left, the left one: either side counts, so that no style is read.
+    if (r.bottom < 0 || r.right < 0 || r.left > w) {
+      const sw = Math.max(r.width, getScrollWidth.call(e));
+      const left = r.right - sw;
+      const right = r.left + sw;
       const bottom = r.top + Math.max(r.height, getScrollHeight.call(e));
-      dx = right < 0 ? -right : r.left > w ? r.left - w : 0;
+      dx = right < 0 ? -right : left > w ? left - w : 0;
       dy = bottom < 0 ? -bottom : r.top > h ? r.top - h : 0;
     }
     return dx + dy;
