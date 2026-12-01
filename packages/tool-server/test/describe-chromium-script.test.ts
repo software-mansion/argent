@@ -7432,6 +7432,31 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     expect(out.truncated).toBe(false);
   });
 
+  it("keeps a long list's child right of the window whose overflow runs left into it", () => {
+    // A sampled row with no box makes the list read every row's rect once. Row 3000 is
+    // placed past the right edge, its right-to-left content overflowing back into the
+    // window; no hit test finds it, and the fill outside the window gets no units.
+    const kids = rows("r", 5000, -20_000);
+    (kids[0] as unknown as Record<string, unknown>).__rect = { x: 0, y: -20_000, w: 200, h: 0 };
+    const moved = el({
+      attrs: { id: "moved", onclick: "" },
+      text: "moved",
+      rect: { x: W + 8000, y: 300, w: 100, h: 20 },
+      scrollSize: { width: 9000, height: 20 },
+    });
+    kids[3000] = moved as unknown as (typeof kids)[number];
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -20_000, w: 200, h: 100_000 },
+      children: kids,
+    });
+    const out = withLimits({ maxDepth: 60, maxNodes: 5000, fillNodes: 53 }, () =>
+      run([list])
+    ) as Out;
+    expect(ids(out)).toContain("moved");
+    for (let i = 1000; i < 1050; i++) expect(ids(out)).toContain(`r${i}`);
+  });
+
   it("reads a long block list by index, with the same rows as a read of every child", () => {
     // Box reads of the rows, through Element.prototype as the script makes them.
     const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;

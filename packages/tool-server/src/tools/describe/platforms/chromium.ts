@@ -3047,8 +3047,8 @@ export const buildDescribeDomScript = ({
       if (zero > 0) {
         // A sampled child with no box (zero height, display: contents) can hold content
         // anywhere. Read every other child's rect once: queue each one with no box (at the
-        // parent's distance), in the window, or above the window with overflow that reaches
-        // it.
+        // parent's distance), in the window, or outside it with overflow that reaches it
+        // (the sides boxDist counts overflow on).
         for (let i = 0; i < n; i++) {
           if (i === a) i = b;
           if (i >= n) break;
@@ -3058,7 +3058,7 @@ export const buildDescribeDomScript = ({
             batch.push(item(kids[i], d, depth + 1));
           } else if (
             (r.bottom > 0 && r.top < h && r.right > 0 && r.left < w) ||
-            ((r.bottom < 0 || r.right < 0) && r.top < h && r.left < w && boxDist(kids[i], d) === 0)
+            ((r.bottom < 0 || r.right < 0 || r.left > w) && r.top < h && boxDist(kids[i], d) === 0)
           ) {
             rec.extra.push(i);
             batch.push([kids[i], 0, depth + 1]);
