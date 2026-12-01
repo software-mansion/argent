@@ -58,11 +58,11 @@ Argent resolves `recordings.directory` on the client host, the machine that rece
 
 ### Storage
 
-Argent stores the keys as JSON in two files:
+Argent stores the keys as JSON in two files. `<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](#argent-home) names:
 
 | Scope   | Path                                 |
 | ------- | ------------------------------------ |
-| Global  | `~/.argent/config.json`              |
+| Global  | `<argent-home>/config.json`          |
 | Project | `<project-root>/.argent/config.json` |
 
 The two files share the shape of the key. `ios.additionalDeviceSets` lives at `{ "ios": { "additionalDeviceSets": [...] } }`.
@@ -126,7 +126,7 @@ Argent stores the flags as JSON in two files:
 
 | Scope   | Path                                |
 | ------- | ----------------------------------- |
-| Global  | `~/.argent/flags.json`              |
+| Global  | `<argent-home>/flags.json`          |
 | Project | `<project-root>/.argent/flags.json` |
 
 Argent reads the project file first, then the global file. Thus a value in the project file replaces the value in the global file. If neither file contains the flag, Argent uses the default of the flag.
@@ -173,7 +173,7 @@ The first source that defines the name wins.
 | 1     | Environment variable `ARGENT_SECRET_<NAME>`             | Prefixed variables only                    |
 | 2     | `<project-root>/.argent/secrets.env`                    | Every key. Add this file to `.gitignore`   |
 | 3     | `<project-root>/.env.local`, then `<project-root>/.env` | Keys with the `ARGENT_SECRET_` prefix only |
-| 4     | `~/.argent/secrets.env`                                 | Every key, for every project               |
+| 4     | `<argent-home>/secrets.env`                             | Every key, for every project               |
 
 Argent looks for `.argent`, `.git`, or `package.json` in the working directory and then in its parents. The first directory with a match is the project root. With no project root, Argent uses sources 1 and 4.
 
@@ -190,6 +190,24 @@ Older clients and direct API calls without [the secrets header](/docs/reference/
 A name that no source defines fails the step at run time. Argent redacts each resolved value in the reports and logs. Thus do not use a placeholder for content that a report must show.
 
 A text field that is not secure shows the typed value on the screen. A tool that reads the screen, for example `describe`, returns the value. For the text that a failed check of an e2e test quotes from the screen, see [Typed secrets in a report](/docs/reference/e2e-yaml#typed-secrets-in-a-report).
+
+### Secrets file for one run
+
+`argent e2e run --secrets-file <path>` reads secrets from a dotenv file for that run. Argent looks up this file first, before the environment variables. The sources in the table above supply the names that the file does not define.
+
+- Only keys with the `ARGENT_SECRET_` prefix are secrets. Write `ARGENT_SECRET_APP_USER=...` for the placeholder `{{secret:APP_USER}}`. Argent ignores a bare `APP_USER=...` line.
+- Argent resolves a relative path from the working directory.
+- When Argent cannot read the file, the run stops before the first step with exit code 2.
+
+Use the option to give each run its own values. For example, a CI job writes a new file with the user and password of each run. Two parallel runs then use different accounts:
+
+```bash
+argent e2e run login --secrets-file /tmp/run-42.env
+```
+
+Run `argent secrets --secrets-file <path>` to see the names that the run can resolve.
+
+With a link, the client sends the values from the file also when `forward-secrets` is off. The client sends only the values of the placeholders in the call. The linked tool-server looks up the other names in its own sources. The `https://` and loopback rules of [Secrets over a link](#secrets-over-a-link) apply.
 
 ### Secrets in network results
 
@@ -212,7 +230,7 @@ Argent does not find a value that the app or a URL parser changed, for example a
 
 ### Secrets over a link
 
-With `argent link` or `ARGENT_TOOLS_URL`, Argent uses the linked tool-server’s sources by default. Enable `forward-secrets` on the client to try the client’s sources first.
+With `argent link` or `ARGENT_TOOLS_URL`, Argent uses the linked tool-server’s sources by default. Enable `forward-secrets` on the client to try the client’s sources first. A [secrets file for one run](#secrets-file-for-one-run) sends its values without the flag.
 
 ```bash
 argent enable forward-secrets
@@ -232,16 +250,17 @@ The client does not follow a redirect for a call that sends secret values, and t
 
 ### Commands
 
-| Command                 | Description                                                      |
-| ----------------------- | ---------------------------------------------------------------- |
-| `argent secrets`        | List the names that a placeholder can resolve, and their sources |
-| `argent secrets list`   | Same as `argent secrets`                                         |
-| `argent secrets --json` | Print the same list as JSON                                      |
+| Command                                | Description                                                                         |
+| -------------------------------------- | ----------------------------------------------------------------------------------- |
+| `argent secrets`                       | List the names that a placeholder can resolve, and their sources                    |
+| `argent secrets list`                  | Same as `argent secrets`                                                            |
+| `argent secrets --json`                | Print the same list as JSON                                                         |
+| `argent secrets --secrets-file <path>` | List the names and sources of `argent e2e run --secrets-file <path>`, file included |
 
 The command prints names only. It never prints a value. When two sources define the same name, the command marks the later copy as shadowed.
 
 ```bash
-echo 'APP_PASSWORD=...' >> ~/.argent/secrets.env
+echo 'APP_PASSWORD=...' >> "${ARGENT_HOME_DIR:-$HOME/.argent}/secrets.env"
 argent secrets
 ```
 
@@ -251,11 +270,11 @@ An environment variable changes the behavior of the process that reads it. Expor
 
 ### Argent home
 
-| Variable          | Default     | Description                                                                                                         |
-| ----------------- | ----------- | ------------------------------------------------------------------------------------------------------------------- |
-| `ARGENT_HOME_DIR` | `~/.argent` | Path of the directory that holds the global files of Argent. A relative path resolves against the working directory |
+| Variable          | Default     | Description                                                                                                                                                                                                                                                                                    |
+| ----------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ARGENT_HOME_DIR` | `~/.argent` | Path of the directory that holds the global files of Argent. Use an absolute path: a relative path resolves against the working directory, which the editor picks for the MCP server. Argent and the editor do not expand `~`, so a quoted `"~/x"` names a folder `~` in the working directory |
 
-Set `ARGENT_HOME_DIR` to run a second Argent install next to the global install, for example a project install, a CI job, or a script. Export the same value for the CLI and for the MCP server. The tables below call this directory `<argent-home>`. It holds these files:
+Set `ARGENT_HOME_DIR` to run a second Argent install next to the global install, for example a project install, a CI job, or a script. Export the same value for the CLI and for the MCP server. This page calls this directory `<argent-home>`. It holds these files:
 
 - Global flags, config, and secrets.
 - Device provider files, the `argent link` file, and the telemetry ID.
@@ -267,7 +286,17 @@ Each directory has its own tool-server:
 - `argent server stop`, `argent update`, and `argent uninstall` do not stop a tool-server of a different directory.
 - When a tool-server of a different directory uses the port, the start fails. Use `--port 0` to get a free port.
 
+On macOS and Linux, Argent stops when the directory belongs to another user, or when other users can write to it. Argent accepts a directory that root owns when you can write to it. Argent does this check before it sends a call to the tool-server of the `argent link` file. The check also applies to the default `~/.argent`. On Linux, Argent accepts a directory that your primary group can write, for example a directory made with `umask 002`. This also applies when other users are in that group. Argent does not check the folders above the directory. Do not use a shared folder such as `/tmp/argent` for the directory or for a folder above it. Use `mktemp -d` or a directory in your home folder.
+
 Project-scope files in `<project-root>/.argent/` and screen recordings do not move. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
+
+These stay shared between homes:
+
+- The global install and its automatic update. A tool-server of one home can update it while a tool-server of another home records.
+- Devices. Two homes can drive the same simulator at once.
+- Mac apps. `boot-device` with `force` in one home quits an app that another home started.
+
+A device provider that runs without your `ARGENT_HOME_DIR`, for example an IDE, writes to `~/.argent/providers/`. Only the default home sees its devices.
 
 ### Tool-server
 
@@ -307,7 +336,7 @@ The watcher reads its list at server startup. All clients of that server share t
 
 On an unlisted local simulator, use `launch-app` to start a stopped app with native devtools. Opening a URL or tapping the app on the Home Screen relies on prior setup. Without that setup, the app starts without native devtools and native network capture is unavailable.
 
-A Simulator.app older than the installed CoreSimulator crashes at launch, for example Xcode 16.4’s after an Xcode 27 install. `boot-device` notices this on the first launch and stops opening that Simulator.app, so iOS simulators boot without the window. It keeps the result per Simulator.app and CoreSimulator build in `~/.argent/simulator-app-launch.json`. Delete the file to try again.
+A Simulator.app older than the installed CoreSimulator crashes at launch, for example Xcode 16.4’s after an Xcode 27 install. `boot-device` notices this on the first launch and stops opening that Simulator.app, so iOS simulators boot without the window. It keeps the result per Simulator.app and CoreSimulator build in `<argent-home>/simulator-app-launch.json`. Delete the file to try again.
 
 ### MCP server
 

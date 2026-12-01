@@ -6,6 +6,25 @@ import * as path from "node:path";
 import { probeArgentToolServer } from "../src/utils/probe-argent-tool-server";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "../src/utils/argent-home-id";
 
+// This machine for isLocalConnection: loopback, and wlan0 with a primary and a
+// secondary IPv4 address, two global IPv6 addresses, and a link-local IPv6 one.
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  networkInterfaces: () => ({
+    lo: [
+      { address: "127.0.0.1", family: "IPv4" },
+      { address: "::1", family: "IPv6", scopeid: 0 },
+    ],
+    wlan0: [
+      { address: "192.168.1.5", family: "IPv4" },
+      { address: "192.168.1.6", family: "IPv4" },
+      { address: "2001:db8::5", family: "IPv6", scopeid: 0 },
+      { address: "2001:db8::6", family: "IPv6", scopeid: 0 },
+      { address: "fe80::1", family: "IPv6", scopeid: 3 },
+    ],
+  }),
+}));
+
 // Bind an ephemeral loopback server with a given handler; returns its port.
 function listen(handler: http.RequestListener): Promise<{ port: number; server: http.Server }> {
   return new Promise((resolve) => {
@@ -119,7 +138,15 @@ describe("isLocalConnection", () => {
     [{ remoteAddress: "127.0.0.1", localAddress: "127.0.0.1" }, true],
     [{ remoteAddress: "::ffff:127.0.0.1", localAddress: "::ffff:127.0.0.1" }, true],
     [{ remoteAddress: "192.168.1.5", localAddress: "192.168.1.5" }, true],
+    // Linux sends to a secondary address from the primary one.
+    [{ remoteAddress: "192.168.1.5", localAddress: "192.168.1.6" }, true],
+    [{ remoteAddress: "::ffff:192.168.1.5", localAddress: "::ffff:192.168.1.6" }, true],
     [{ remoteAddress: "192.168.1.9", localAddress: "192.168.1.5" }, false],
+    // A global IPv6 address of ours counts; only link-local ones are left out.
+    [{ remoteAddress: "2001:db8::5", localAddress: "2001:db8::6" }, true],
+    // A neighbor on another link may have the same link-local address as ours.
+    [{ remoteAddress: "fe80::1%eth1", localAddress: "fe80::2%eth1" }, false],
+    [{ remoteAddress: "fe80::1", localAddress: "fe80::2" }, false],
     [{ localAddress: "127.0.0.1" }, false],
   ])("treats %j as local: %s", (socket, local) => {
     expect(isLocalConnection(socket)).toBe(local);

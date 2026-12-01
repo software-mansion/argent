@@ -4,6 +4,7 @@ import * as readline from "node:readline";
 import { constants, networkInterfaces } from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  assertPrivateArgentHome,
   killToolServer,
   findFreePort,
   resolveToolsServerNode,
@@ -354,6 +355,13 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
   if (flags.help) {
     printStartHelp();
     return;
+  }
+
+  try {
+    assertPrivateArgentHome();
+  } catch (err) {
+    console.error(`argent server start: ${(err as Error).message}`);
+    process.exit(1);
   }
 
   try {

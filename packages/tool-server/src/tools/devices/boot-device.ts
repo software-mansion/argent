@@ -67,7 +67,7 @@ import {
 } from "../../utils/emulator-process";
 import { linuxBootDiagnostics } from "../../utils/linux-preflight";
 import { scanIosSimulators, simctlListTimeoutAdvice } from "../../utils/ios-devices";
-import { launchSimulatorApp } from "../../utils/simulator-app-launch";
+import { launchSimulatorApp, verdictFilePath } from "../../utils/simulator-app-launch";
 import { deviceSetForUdid, simctlPrefix } from "../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../utils/simctl-config";
 import {
@@ -828,7 +828,7 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
     );
     return launched
       ? undefined
-      : `${simulatorApp} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ~/.argent/simulator-app-launch.json to try opening it again.`;
+      : `${simulatorApp} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ${verdictFilePath()} to try opening it again.`;
   }
   const deviceHubApp = join(developerDir, "..", "Applications", "DeviceHub.app");
   if (existsSync(deviceHubApp)) {

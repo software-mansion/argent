@@ -120,6 +120,13 @@ function lastSecrets(): Record<string, string> | undefined {
     : (JSON.parse(Buffer.from(header, "base64").toString("utf8")) as Record<string, string>);
 }
 
+/** The request-head size a refusal states, the number it says is past Node's header limit. */
+function statedHeadBytes(message: string): number {
+  const stated = /request headers to about (\d+) bytes, past the 16384 bytes/.exec(message);
+  expect(stated, message).not.toBeNull();
+  return Number(stated![1]);
+}
+
 describe("forward-secrets", () => {
   it("sends the value of each secret a call names, and only those", async () => {
     await client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
@@ -227,9 +234,14 @@ describe("forward-secrets", () => {
   it("counts the other request headers against Node's header limit", async () => {
     // Under 16384 bytes on its own, over it with the rest of the head.
     writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
-    await expect(client().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      /16280 bytes.*16384 bytes/
-    );
+    const message = await client()
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header of 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
     expect(sent).toEqual([]);
   });
 
@@ -299,7 +311,7 @@ describe("forward-secrets", () => {
       await expect(
         client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
       ).rejects.toThrow(
-        "The tool-server answered 307 Temporary Redirect to keyboard. forward-secrets"
+        "The tool-server answered 307 Temporary Redirect to keyboard. argent does not follow"
       );
       expect(elsewhere).toEqual([]);
     } finally {
@@ -369,7 +381,7 @@ describe("forward-secrets", () => {
     expect(sent).toHaveLength(2);
 
     await expect(padded().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      "takes the request headers past the 16384 bytes a tool-server accepts, so the call was not sent."
+      /request headers to about \d+ bytes, past the 16384 bytes a tool-server accepts, so the call/
     );
     expect(sent).toHaveLength(2);
   });
@@ -556,6 +568,21 @@ describe("a call to a tool-server on this machine", () => {
     expect(lastSources()?.every((s) => s.names.length === 0)).toBe(true);
   });
 
+  it("refuses values that take the request head past Node's header limit, and names its size", async () => {
+    // Under 16384 bytes on its own, over it with the rest of the head.
+    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
+    const message = await client(false)
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header to 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
+    expect(message).toContain("One call can send about 11 KiB of secret values");
+    expect(sent).toEqual([]);
+  });
+
   it("reads the names in the e2e test the call runs and the fragments it reaches", async () => {
     writeFileSync(
       join(project, ".argent", "secrets.env"),
@@ -647,5 +674,111 @@ describe("a call to a tool-server on this machine", () => {
       await client(false).callTool(tool, { name: "t", project_root: project, command: "echo" });
       expect(lastSecrets(), tool).toEqual({ TOKEN: "t0k" });
     }
+  });
+});
+
+describe("a secrets file named for the client's calls", () => {
+  let runFile: string;
+  beforeEach(() => {
+    runFile = join(project, "run-42.env");
+    writeFileSync(
+      runFile,
+      "ARGENT_SECRET_APP_USER=run-user\nARGENT_SECRET_APP_PASSWORD=run-password\n" +
+        "ARGENT_SECRET_UNUSED=never-sent\n"
+    );
+  });
+
+  function clientWith(remote: boolean, secretsFile = runFile) {
+    return createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote }),
+      secretsFile,
+    });
+  }
+
+  it("wins over the environment and the project, which still supply the other names", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "APP_PASSWORD=hunter2\nAPI_KEY=k\n");
+    vi.stubEnv("ARGENT_SECRET_APP_USER", "from-the-shell");
+    await clientWith(false).callTool("keyboard", {
+      text: "{{secret:APP_USER}} {{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({
+      APP_USER: "run-user",
+      APP_PASSWORD: "run-password",
+      API_KEY: "k",
+    });
+  });
+
+  it("over a link with forward-secrets off, sends only the file's values", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password" });
+    expect(sent.at(-1)?.linked).toBe("1");
+
+    // Nothing in the file: the tool-server resolves the call itself, as without the file.
+    await clientWith(true).callTool("keyboard", { text: "{{secret:API_KEY}}" });
+    expect(lastSecrets()).toBeUndefined();
+  });
+
+  it("over a link with forward-secrets on, sends the file ahead of the other sources", async () => {
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password", API_KEY: "from-the-shell" });
+  });
+
+  it("refuses to send the file's values over plain http to another host", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    const fetchImpl = vi.fn(async (to: string) =>
+      Response.json(
+        to.endsWith("/tools")
+          ? { tools: [{ name: "keyboard", description: "", inputSchema: {} }] }
+          : { data: {} }
+      )
+    );
+    const linked = createToolsClient({
+      fetchImpl,
+      baseUrl: async () => ({ url: "http://192.0.2.10:3001", token: "t", remote: true }),
+      secretsFile: runFile,
+    });
+    await expect(linked.callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })).rejects.toThrow(
+      /only over https:\/\/.*APP_PASSWORD/
+    );
+    expect(fetchImpl.mock.calls.map(([to]) => to)).toEqual(["http://192.0.2.10:3001/tools"]);
+  });
+
+  it("does not name forward-secrets, which is off, when the file's values are refused", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    writeFileSync(runFile, `ARGENT_SECRET_BIG=${"s".repeat(20_000)}\n`);
+    const tooLarge = clientWith(true).callTool("keyboard", { text: "{{secret:BIG}}" });
+    await expect(tooLarge).rejects.toThrow(/^This call would send BIG/);
+    await expect(tooLarge).rejects.not.toThrow(/forward-secrets/);
+
+    writeFileSync(runFile, "ARGENT_SECRET_APP_USER=run-user\n");
+    server.removeAllListeners("request");
+    server.on("request", (req: IncomingMessage, res) => {
+      if (req.url === "/tools") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ tools: [{ name: "keyboard", description: "", inputSchema: {} }] })
+        );
+        return;
+      }
+      res.writeHead(307, { Location: `${url}/x` });
+      res.end();
+    });
+    const redirected = clientWith(true).callTool("keyboard", { text: "{{secret:APP_USER}}" });
+    await expect(redirected).rejects.toThrow("argent does not follow a redirect");
+    await expect(redirected).rejects.not.toThrow(/forward-secrets/);
+  });
+
+  it("fails a call that names a secret when the file is gone", async () => {
+    rmSync(runFile);
+    await expect(
+      clientWith(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
+    ).rejects.toThrow(`Cannot read the secrets file ${runFile}: no such file`);
   });
 });
