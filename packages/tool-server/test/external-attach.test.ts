@@ -287,9 +287,8 @@ describe("attaching to a provider's simulator-server", () => {
     const refused = sendCommand(first, { cmd: "touch", type: "Down", x: 10, y: 20 });
     await expect(refused).rejects.toThrow(
       "did not accept the 'touch' command: the connection was refused. The command was NOT " +
-        "delivered to the device. The provider's simulator-server at http://localhost:"
+        "delivered to the device. Check that the provider's simulator-server at http://localhost:"
     );
-    await expect(refused).rejects.toThrow("refused the connection; check that it is running.");
     await vi.waitFor(async () => expect(await resolve()).not.toBe(first));
   });
 

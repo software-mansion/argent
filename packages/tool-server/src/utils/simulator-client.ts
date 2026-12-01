@@ -204,7 +204,7 @@ function transportError(cmd: string, apiUrl: string, detail: string): FailureErr
 
 function connectionRefusedError(cmd: string, api: SimulatorServerApi): FailureError {
   const next = api.external
-    ? `The provider's simulator-server at ${api.apiUrl} refused the connection; check that it is running.`
+    ? `Check that the provider's simulator-server at ${api.apiUrl} is running.`
     : "The next call connects to a new simulator-server.";
   return new FailureError(
     `simulator-server did not accept the '${cmd}' command: the connection was refused. ` +
