@@ -7355,6 +7355,23 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     expect(ids(withLimits(budget(20), () => run(page(false))) as Out)).not.toContain("pinned");
   });
 
+  it("keeps a floating button 16 px from a corner whose parent is far from the window", () => {
+    // A 56 px action button in a page footer, 16 px from the bottom right corner, where
+    // no point of the grid, the edges or the corners at 12 px lands.
+    const rect = { x: W - 72, y: H - 72, w: 56, h: 56 };
+    const fab = el({
+      attrs: { id: "fab", onclick: "" },
+      text: "Top",
+      rect,
+      painted: rect,
+      style: { position: "fixed" },
+    });
+    const footer = el({ rect: { x: 0, y: 5000, w: 200, h: 200 }, children: [fab] });
+    const out = withLimits(budget(20), () => run([...rows("b", 40, 1020), footer])) as Out;
+    expect(ids(out)).toContain("fab");
+    expect(out.truncated).toBe(false);
+  });
+
   it("keeps a slotted light child in the window under a far shadow host", () => {
     const page = (painted: boolean) => {
       const rect = { x: 0, y: 300, w: 200, h: 40 };
@@ -7558,6 +7575,32 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     for (let i = 480; i < 515; i++) if (i !== 500) expect(ids(out)).toContain(`r${i}`);
     expect(out.truncated).toBe(false);
   });
+
+  // A block list of 5000 rows: rows 1000 to 1008 in the window, then `length` rows
+  // absolutely placed far above, then the rows that fill the rest of the window. Rows 1000
+  // and 1333 are sampled, so the run sits between two samples.
+  const placedRun = (length: number) => {
+    const kids = rows("r", 5000, 0);
+    for (let i = 0; i < 5000; i++) {
+      const flow = i < 1009 ? i : i < 1009 + length ? -1 : i - length;
+      const at = flow < 0 ? -1_000_000 : (flow - 1000) * 20 - 5;
+      (kids[i] as unknown as Record<string, unknown>).__rect = { x: 0, y: at, w: 200, h: 20 };
+    }
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -20_005, w: 200, h: 100_000 },
+      children: kids,
+    });
+    const out = withLimits(budget(100), () => run([list])) as Out;
+    for (let i = 1000; i < 1009; i++) expect(ids(out)).toContain(`r${i}`);
+    for (let i = 1009 + length; i < 1035 + length; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  };
+
+  it("reads the rows in the window before a run of rows placed far above", () => placedRun(10));
+
+  it("reads every row of a long list with a run of rows placed far above longer than it looks past", () =>
+    placedRun(100));
 
   it("reads every row of a flex list, where order can move a row into the window", () => {
     const kids = rows("r", 100, 1100);

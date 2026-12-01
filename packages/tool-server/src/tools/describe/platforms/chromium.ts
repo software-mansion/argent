@@ -63,11 +63,17 @@ export const buildDescribeDomScript = ({
   const GRID_PX = 200;
   const GRID_MAX_POINTS = 28;
   const CORNER_PX = 12;
+  // A button floating 16 to 24 pixels from a corner (an action button, a chat launcher,
+  // back to top), whose parent can be anywhere.
+  const FLOAT_PX = 40;
   // Long lists: a block parent with LAZY_MIN or more children whose LAZY_SAMPLE sampled
   // rects follow block order gets its children in the window by binary search, and the
   // rest read outward by index as the selection needs them.
   const LAZY_MIN = 64;
   const LAZY_SAMPLE = 16;
+  // Children out of their place the search looks past at each end before it reads every
+  // child of the list.
+  const LAZY_OUT = 64;
   const BLOCK_DISPLAYS = /^(block|flow-root|list-item|inline-block|table|inline-table|table-row-group|table-header-group|table-footer-group)$/;
   // The selection left out elements outside the window only.
   let cutOutsideWindow = false;
@@ -2799,6 +2805,11 @@ export const buildDescribeDomScript = ({
     hitAt(document, w - c, c);
     hitAt(document, c, h - c);
     hitAt(document, w - c, h - c);
+    const f = Math.min(FLOAT_PX, w / 4, h / 4);
+    hitAt(document, f, f);
+    hitAt(document, w - f, f);
+    hitAt(document, f, h - f);
+    hitAt(document, w - f, h - f);
   }
 
   function select() {
@@ -2970,9 +2981,13 @@ export const buildDescribeDomScript = ({
       while (a > 0 && end(a - 1) > 0) a--;
       let b = firstAt(size);
       // A child out of its place in the flow (absolutely placed, moved by a transform)
-      // that a probe lands on can stop the search beside it. Look on past each end, over
-      // up to 8 children with a box outside the window, for more in it. A search that
-      // found no child in the window of a parent in it reads every child.
+      // that a probe lands on can stop the search beside it, with children in the window
+      // past it. Look on past each end to the first child with a box in its place next to
+      // the window: one that ends before the window, less than a window from the child
+      // after it, or starts after the window, less than a window from the child before it.
+      // Children with a box in the window join the range; others are out of their place.
+      // After LAZY_OUT of those, or when the search finds no child in the window of a
+      // parent in it, read every child.
       const inWindow = (i) => {
         const r = rectOf(kids[i]);
         return r.bottom > 0 && r.top < h && r.right > 0 && r.left < w;
@@ -2981,19 +2996,29 @@ export const buildDescribeDomScript = ({
         const r = rectOf(kids[i]);
         return r.width > 0 && r.height > 0;
       };
-      for (let i = a - 1, miss = 0; i >= 0 && miss < 8; i--) {
+      let after = a < n ? start(a) : size;
+      for (let i = a - 1, out = 0; i >= 0; i--) {
         if (!boxed(i)) continue;
         if (inWindow(i)) {
           a = i;
-          miss = 0;
-        } else miss++;
+          after = start(i);
+          continue;
+        }
+        const e = end(i);
+        if (e <= 0 && e > after - size) break;
+        if (++out > LAZY_OUT) return false;
       }
-      for (let i = b, miss = 0; i < n && miss < 8; i++) {
+      let before = b > 0 ? Math.max(size, end(b - 1)) : size;
+      for (let i = b, out = 0; i < n; i++) {
         if (!boxed(i)) continue;
         if (inWindow(i)) {
           b = i + 1;
-          miss = 0;
-        } else miss++;
+          before = Math.max(before, end(i));
+          continue;
+        }
+        const s = start(i);
+        if (s >= size && s < before + size) break;
+        if (++out > LAZY_OUT) return false;
       }
       if (d === 0) {
         let found = false;
