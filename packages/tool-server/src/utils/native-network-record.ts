@@ -86,6 +86,11 @@ export function deviceKeyOf(deviceId: string): string {
   return externalNativeId(canonicalDeviceId(deviceId) ?? deviceId);
 }
 
+/** The number in a native id `<layer>-<run tag>-<n>`, which counts up across every app of the tool-server. */
+export function recordNumber(id: string): number {
+  return Number(id.slice(id.lastIndexOf("-") + 1));
+}
+
 /** Record memory is bounded by count and by size, whichever binds first. */
 export const MAX_RECORDS = 2000;
 export const RECORD_CHARS_BUDGET = 32 * 1024 * 1024;
