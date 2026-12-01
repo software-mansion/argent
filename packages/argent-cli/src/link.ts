@@ -466,7 +466,8 @@ export async function link(argv: string[]): Promise<void> {
     await writeLinkConfig(cfg);
   } catch (err) {
     const linkFile = path.join(argentHomeDir(), "link.json");
-    console.error(`argent: cannot write ${linkFile}: ${(err as Error).message}`);
+    const reason = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+    console.error(`argent: cannot write ${linkFile}: ${reason}`);
     process.exit(1);
   }
 
