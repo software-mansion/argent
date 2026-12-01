@@ -216,8 +216,8 @@ describe("secrets the argent client sent", () => {
     }
     expect(caught!.message).toContain(
       'Unknown secret "NOPE" — the required secret NOPE was not provided: the argent client ' +
-        "forwards its secrets to this tool-server and has no value for it, and no source on the " +
-        "machine running the tool-server defines it either."
+        "sent secret values with this call but none for NOPE, and no source on the machine " +
+        "running the tool-server defines it either."
     );
     expect(caught!.message).toContain(
       "1. secrets the argent client sent with this call — 1 secret"
