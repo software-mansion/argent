@@ -32,6 +32,7 @@ export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
 // `argent secrets` resolve names through.
 export {
   secretSources,
+  secretsFileSource,
   clientSecretSource,
   decodeClientSecrets,
   encodeClientSecrets,

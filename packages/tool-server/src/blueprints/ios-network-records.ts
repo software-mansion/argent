@@ -11,6 +11,7 @@ import {
   PROCESS_ENDED,
   PROCESS_GONE,
   RECORD_CHARS_BUDGET,
+  appendRedirect,
   asObject,
   asString,
   capString,
@@ -24,6 +25,7 @@ import {
   unavailable,
   type NativeNetworkBody,
   type NativeNetworkRecord,
+  type RedirectHop,
 } from "../utils/native-network-record";
 
 /**
@@ -72,11 +74,14 @@ const NO_EARLIER_ANSWER = `the app did not answer an earlier body read within ${
 const CONNECTION_CLOSED = "the agent's connection closed before this body was read";
 /** argent can connect to a Mac app's process again, and then read the body. */
 const MACOS_CONNECTION_CLOSED = `${CONNECTION_CLOSED}; read it again after argent reconnects to the app, as network-capture-start does`;
+/** The agent in an iOS app dials again, and the body can be read then. */
+const IOS_CONNECTION_CLOSED = `${CONNECTION_CLOSED}; read it again once the app has reconnected, within a few seconds`;
 const REQUEST_BODY_GONE = "the agent holds no body for this request";
 const BODY_NO_LONGER_HELD = "the agent no longer holds this body";
 /**
- * A Mac app's connection can come back for the same process, and a request
- * that still runs then completes, so this is true before and after a reconnect.
+ * A connection that can come back for the same process (a Mac app's, or an iOS
+ * agent's that dials again): a request that still runs then completes, so this
+ * is true before and after a reconnect.
  */
 export const MACOS_CONNECTION_DROPPED =
   "argent's connection to the app dropped while this request ran, so argent can have missed its end; the request completes if its end comes later";
@@ -128,9 +133,9 @@ export interface IosAgentLink {
     timeoutMs: number
   ): Promise<unknown>;
   /**
-   * argent can still connect again to the process of the closed `connection`,
-   * as to a Mac app's process while it runs. Absent on iOS, where a
-   * connection does not come back for the same process.
+   * The process of the closed `connection` can still connect again: a Mac
+   * app's process while it runs, which argent reconnects to, or an iOS app
+   * whose agent dials again. Absent, a closed connection does not come back.
    */
   canReconnect?(connection: number): boolean;
 }
@@ -145,6 +150,8 @@ export interface ClosedConnectionCheck {
   runningPid?: number;
   /** The pid of the closed connection's process, when the host had read it. */
   connectionPid?: number;
+  /** The agent dials again after a close, so the same process can come back. */
+  reconnects?: boolean;
 }
 
 export interface IosNetworkRecordStore extends IosNetworkRecords {
@@ -153,11 +160,11 @@ export interface IosNetworkRecordStore extends IosNetworkRecords {
   /** The store still holds a record that came in on `connection`. */
   holdsRecordsOf(connection: number): boolean;
   /**
-   * Fails the open records of a connection that closed. An iOS connection does
-   * not come back for the same process, so its open records never settle. A
-   * Mac app's connection is its process, which argent can reconnect to: a
-   * request that still runs then completes when its end comes. The check also
-   * decides why a body of the connection can no longer be read.
+   * Fails the open records of a connection that closed. Without a reconnect
+   * its open records never settle. A connection that numbers a process, which
+   * comes back (a Mac app's, which argent reconnects to, or an iOS agent's,
+   * which dials again), keeps them open to an end that comes later. The check
+   * also decides why a body of the connection can no longer be read.
    */
   connectionClosed(connection: number, check: ClosedConnectionCheck): void;
 }
@@ -265,6 +272,28 @@ export function createIosNetworkRecords(
     if (arrived !== undefined) record.timing.durationMs = Math.round(performance.now() - arrived);
   }
 
+  /** The latest hop of each redirected request, which the next hop answers. */
+  const hops = new WeakMap<NativeNetworkRecord, RedirectHop>();
+
+  /**
+   * A redirect hop of a recorded request: the hop it answered goes into
+   * `redirects`, with the standard text of its status, and the record keeps
+   * the URL the app requested.
+   */
+  function addHop(record: NativeNetworkRecord, p: Record<string, unknown>): void {
+    // A request cut off by a dropped connection still runs.
+    if (record.state === "failed" && record.errorText === MACOS_CONNECTION_DROPPED) {
+      record.state = "pending";
+      delete record.errorText;
+    }
+    const previous = hops.get(record) ?? { url: record.request.url, method: record.request.method };
+    hops.set(
+      record,
+      appendRedirect(record, previous, p, (status) => STATUS_CODES[status] ?? "")
+    );
+    resize(record);
+  }
+
   /** Re-measures a record after it grew, and evicts the oldest past either bound. */
   function resize(record: NativeNetworkRecord): void {
     if (!byId.has(record.id)) return;
@@ -292,13 +321,14 @@ export function createIosNetworkRecords(
 
   /** Why a body of a connection that is no longer live cannot be read. */
   function closedReason(connection: number): string {
-    // A newer connection, even one that closed since, is a new process: an iOS
-    // connection does not come back for the same process, and a Mac app's
-    // records number its processes. A Mac app's process can connect again.
+    // A newer connection, even one that closed since, is a new process: a
+    // connection that comes back keeps its process's number. A process that
+    // reconnects can be read again then.
     const live = link.liveConnection();
     if (live !== undefined) sawConnection(live);
     if (endedConnections.has(connection) || newestConnection > connection) return PROCESS_GONE;
-    return link.canReconnect?.(connection) ? MACOS_CONNECTION_CLOSED : CONNECTION_CLOSED;
+    if (!link.canReconnect?.(connection)) return CONNECTION_CLOSED;
+    return layer === "macos-native" ? MACOS_CONNECTION_CLOSED : IOS_CONNECTION_CLOSED;
   }
 
   function readBody(id: string, kind: "response" | "post"): Promise<NativeNetworkBody> {
@@ -509,7 +539,11 @@ export function createIosNetworkRecords(
 
       if (method === "Network.requestWillBeSent") {
         // A redirect hop of a request already recorded, not a new request.
-        if (p.redirectResponse !== undefined && p.redirectResponse !== null) return;
+        if (p.redirectResponse !== undefined && p.redirectResponse !== null) {
+          const hopped = byLayerId.get(keyOf(connection, layerId));
+          if (hopped) addHop(hopped, p);
+          return;
+        }
         if (recording()) startRecord(connection, layerId, p);
         return;
       }
@@ -520,7 +554,7 @@ export function createIosNetworkRecords(
         case "Network.responseReceived": {
           const r = asObject(p.response);
           const status = typeof r.status === "number" ? r.status : 0;
-          // A Mac app's request failed at a reconnect can still finish.
+          // A request that failed at a reconnect, of a Mac app or an iOS agent that dials again, can still finish.
           delete record.errorText;
           record.state = "headers";
           record.response = {
@@ -570,8 +604,9 @@ export function createIosNetworkRecords(
           check.runningPid !== check.connectionPid);
       if (ended) endedConnections.add(connection);
       // Collected first: re-measuring a record can evict the oldest, which
-      // would shift the array under a loop over it and skip a record. A Mac
-      // request cut off by a drop can complete only while its process runs.
+      // would shift the array under a loop over it and skip a record. A request
+      // cut off by a drop that its agent comes back from can complete only
+      // while its process runs.
       const open = records.filter(
         (r) =>
           r.connection === connection &&
@@ -581,7 +616,7 @@ export function createIosNetworkRecords(
         record.state = "failed";
         record.errorText = ended
           ? PROCESS_ENDED
-          : layer === "macos-native"
+          : layer === "macos-native" || check.reconnects
             ? MACOS_CONNECTION_DROPPED
             : NOT_RECONNECTED;
         cleared.delete(record);

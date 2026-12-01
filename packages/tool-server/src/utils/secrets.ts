@@ -73,11 +73,12 @@ export function resolveSecretPlaceholders(
     if (value === undefined) {
       if (exclusive) throw unknownCallerSecret(rawName, name, client);
       const names = secretNames(sources);
-      // Only a client that forwards sends `clientSecrets`, an empty map included.
+      // A linked client sends values with `forward-secrets` on, or only those of
+      // its `--secrets-file` with it off; this host cannot tell which.
       const where = client
-        ? `the required secret ${name} was not provided: the argent client forwards its ` +
-          `secrets to this tool-server and has no value for it, and no source on the machine ` +
-          `running the tool-server defines it either`
+        ? `the required secret ${name} was not provided: the argent client sent secret values ` +
+          `with this call but none for ${name}, and no source on the machine running the ` +
+          `tool-server defines it either`
         : `no source on the machine running the tool-server defines ${name}`;
       throw new InvalidToolInputError(
         `Unknown secret "${rawName}" — ${where}. ` +
