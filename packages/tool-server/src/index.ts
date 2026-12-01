@@ -452,7 +452,7 @@ export function start(): void {
         // Past this point a crash is a serving-time fault, not a startup fault.
         listening = true;
         const serverActivity = {
-          lastActivityAt: httpHandle.getLastActivityAt,
+          lastToolCallAt: httpHandle.getLastToolCallAt,
           toolCallsInFlight: httpHandle.getToolCallsInFlight,
         };
         updateChecker = startUpdateChecker({
