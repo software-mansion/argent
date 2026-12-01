@@ -243,7 +243,7 @@ describe("diagnostics", () => {
 
   it("advises the client's machine for a secret a forwarding client lacks", () => {
     const advice = clientSecretPlacementAdvice("APP_PASSWORD");
-    expect(advice).toContain("~/.argent/secrets.env");
+    expect(advice).toContain("secrets.env in the Argent home");
     expect(advice).toContain("ARGENT_SECRET_APP_PASSWORD");
     expect(advice).toMatch(/client.s machine/i);
     expect(advice).toContain("never ask the user for the secret value itself");
