@@ -45,11 +45,10 @@ import {
   type VegaDevice,
 } from "../../utils/vega-devices";
 import { listExternalDevices, type ExternalDevice } from "../../utils/external-devices";
-import { cloudAndroidAccess } from "../../utils/cloud-android/access";
 import {
   CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_IDLE_RELEASE_MS,
-  cloudAndroidLeases,
+  cloudAndroidListing,
   endedCloudAndroidSerials,
 } from "../../utils/cloud-android/leases";
 import { execFile } from "node:child_process";
@@ -116,7 +115,7 @@ type AndroidDevice = {
  */
 type AndroidCloudEntry = {
   platform: "android";
-  kind: "emulator";
+  kind: "cloud";
   udid: string;
   name: string;
   state: "stopped";
@@ -261,19 +260,6 @@ function cloudAndroidHeldNote(serials: string[]): string {
   );
 }
 
-/**
- * The emulators this tool-server leased, and whether to offer leasing one.
- * Both need a grant confirmed within the last minute (`cloud-android/access.ts`).
- * When the lookup fails, a held emulator is listed as the plain network adb
- * device it is, with no label, and nothing is offered.
- */
-async function listCloudAndroid(): Promise<{ offer: boolean; held: Map<string, string> }> {
-  const access = await cloudAndroidAccess();
-  if (!access.granted) return { offer: false, held: new Map() };
-  const held = new Map(cloudAndroidLeases().map((lease) => [lease.serial, lease.instanceId]));
-  return { offer: held.size === 0, held };
-}
-
 const ANDROID_SDK_MISSING_NOTE =
   "Android: no SDK found (adb, emulator). Installing the platform tools and creating an AVD adds Android targets.";
 
@@ -325,7 +311,7 @@ function sortAndroid(a: AndroidListed, b: AndroidListed): number {
 
 /** Running emulators, then phones, then AVDs that are not running. */
 function androidKindRank(d: AndroidListed): number {
-  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : 2;
+  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : d.kind === "avd" ? 2 : 3;
 }
 
 // Floats booted/ready devices to the top across platforms; the merged array is
@@ -677,7 +663,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         "macos"
       ),
       withDeadline(
-        listCloudAndroid().catch(() => ({ offer: false, held: new Map<string, string>() })),
+        cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
         { offer: false, held: new Map<string, string>() },
         "cloud-android"
       ),
@@ -742,7 +728,12 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows, ...endedCloudSerials]);
     const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
     // A running AVD is listed once, as its emulator; the rest can be booted by name.
-    const runningAvds = new Set(android.map((d) => d.avdName).filter((n) => n !== null));
+    const runningAvds = new Set(
+      android
+        .filter((d) => d.isEmulator)
+        .map((d) => d.avdName)
+        .filter((n) => n !== null)
+    );
     const avdEntries: AndroidAvdEntry[] = avds
       .filter((a) => !runningAvds.has(a.name))
       .map((a) => ({
@@ -759,7 +750,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ? [
             {
               platform: "android",
-              kind: "emulator",
+              kind: "cloud",
               udid: CLOUD_ANDROID_DEVICE_ID,
               name: "Argent Cloud Android emulator",
               state: "stopped",

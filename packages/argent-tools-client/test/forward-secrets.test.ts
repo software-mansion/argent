@@ -31,6 +31,7 @@ let sent: Array<{
   sources?: string;
   linked?: string;
   pad?: string;
+  cloudCaller?: string;
 }>;
 let project: string;
 
@@ -85,6 +86,7 @@ beforeEach(async () => {
         secrets: Array.isArray(header) ? header[0] : header,
         sources: req.headers["x-argent-client-secret-sources"] as string | undefined,
         linked: req.headers["x-argent-linked"] as string | undefined,
+        cloudCaller: req.headers["x-argent-cloud-android-caller"] as string | undefined,
         pad: req.headers["x-pad"] as string | undefined,
       });
       if (req.headers.accept?.includes("application/x-ndjson")) {
@@ -119,6 +121,23 @@ function lastSecrets(): Record<string, string> | undefined {
     ? undefined
     : (JSON.parse(Buffer.from(header, "base64").toString("utf8")) as Record<string, string>);
 }
+
+describe("cloud router caller", () => {
+  it("uses the current caller’s key for local calls only, including after server reuse", async () => {
+    vi.stubEnv("ARGENT_CLOUD_URL", "https://example.test");
+    vi.stubEnv("ARGENT_CLOUD_API_KEY", "invited");
+    await client(false).callTool("keyboard", { text: "local" });
+    expect(JSON.parse(Buffer.from(sent.at(-1)!.cloudCaller!, "base64url").toString())).toEqual([
+      "https://example.test",
+      "invited",
+    ]);
+    await client(true).callTool("keyboard", { text: "linked" });
+    expect(sent.at(-1)?.cloudCaller).toBeUndefined();
+    vi.stubEnv("ARGENT_CLOUD_API_KEY", "");
+    await client(false).callTool("keyboard", { text: "no key" });
+    expect(sent.at(-1)?.cloudCaller).toBeUndefined();
+  });
+});
 
 describe("forward-secrets", () => {
   it("sends the value of each secret a call names, and only those", async () => {

@@ -325,6 +325,7 @@ export function start(): void {
     // First, before any await: the watcher's simctl calls run in their own
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
+    const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
 
     eventLog?.info({
       type: "tool_server.stopping",
@@ -374,9 +375,7 @@ export function start(): void {
         process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
       }
     });
-    // After the dispose, so nothing still drives an emulator while it goes back.
-    // A lease that cannot be released ends at the router's idle timeout.
-    await releaseCloudAndroidLeases().catch(() => {});
+    await cloudReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 
     try {

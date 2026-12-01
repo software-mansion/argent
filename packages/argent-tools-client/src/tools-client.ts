@@ -16,6 +16,7 @@ import {
 } from "@argent/configuration-core";
 import {
   CLIENT_SECRETS_HEADER,
+  CLOUD_ANDROID_CALLER_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
@@ -802,6 +803,17 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
           `${[...clientSecrets!.keys()].join(", ")}): ${refusal}.`
       );
     }
+    // Never forward a cloud key to a linked tool-server (even a loopback link)
+    // or follow a redirect with it. Only the co-located launcher receives it.
+    const cloudUrl = process.env.ARGENT_CLOUD_URL?.trim();
+    const cloudKey = process.env.ARGENT_CLOUD_API_KEY?.trim();
+    const cloudCaller =
+      !remote &&
+      cloudUrl &&
+      cloudKey &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)
+        ? Buffer.from(JSON.stringify([cloudUrl, cloudKey])).toString("base64url")
+        : undefined;
     const toolUrl = `${url}/tools/${encodeURIComponent(meta?.name ?? name)}`;
     const headers: Record<string, string> = {
       ...options.headers?.(),
@@ -812,6 +824,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // Tells the tool-server this client writes recordings under
       // `.argent/e2e/`; an older client writes only `.argent/flows/`.
       [E2E_DIR_CLIENT_HEADER]: "1",
+      ...(cloudCaller ? { [CLOUD_ANDROID_CALLER_HEADER]: cloudCaller } : {}),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.
@@ -862,7 +875,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
         body: JSON.stringify(finalArgs ?? {}),
         signal: opts?.signal,
         // A followed redirect would re-send the values to wherever it points.
-        ...(clientSecrets ? { redirect: "manual" as const } : {}),
+        ...(clientSecrets || cloudCaller ? { redirect: "manual" as const } : {}),
       },
       { longRunning: meta?.longRunning === true, carriesUpload: sentOnce }
     ).catch((err: unknown) => {

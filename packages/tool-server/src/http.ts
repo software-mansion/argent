@@ -14,6 +14,7 @@ import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CLIENT_SECRETS_HEADER,
+  CLOUD_ANDROID_CALLER_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
@@ -57,7 +58,8 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
-import { noteCloudAndroidCall } from "./utils/cloud-android/leases";
+import { withCloudAndroidCaller, isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
+import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -877,7 +879,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     "/tools/:name",
     (req, _res, next) => {
       idleTimer.touch();
-      next();
+      const local =
+        isLocalConnection(req.socket) &&
+        !req.headers[LINKED_CALL_HEADER] &&
+        !FORWARDING_HEADERS.some((h) => req.headers[h] !== undefined);
+      withCloudAndroidCaller(
+        local ? firstHeader(req.headers[CLOUD_ANDROID_CALLER_HEADER]) : undefined,
+        next
+      );
     },
     async (req: Request, res: Response) => {
       const name = req.params.name as string;
@@ -1049,6 +1058,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `device_id` reach this gate today — `stop-all-simulator-servers`, the one
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
+      const cloudTargets = cloudCallTargets(def.id, parsedData);
+      if (cloudTargets.some(isForeignCloudAndroidSerial)) {
+        res.status(404).json({ error: "Device not found." });
+        return;
+      }
       if (def.capability && deviceArg) {
         try {
           const device = resolveDevice(deviceArg);
@@ -1211,11 +1225,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
-      // A leased cloud emulator stays leased while calls name it. A flow names its target `device`.
-      const flowDevice = (parsedData as { device?: unknown } | undefined)?.device;
-      const endCloudCall = noteCloudAndroidCall(
-        deviceArg ?? (typeof flowDevice === "string" ? flowDevice : null)
-      );
+      const endCloudCall = startCloudCall(def.id, cloudTargets);
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,

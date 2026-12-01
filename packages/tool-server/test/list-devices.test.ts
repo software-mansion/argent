@@ -130,6 +130,7 @@ import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
 import {
   CLOUD_ANDROID_DEVICE_ID,
   __setCloudAndroidAdbForTesting,
+  __reopenCloudAndroidForTesting,
   leaseCloudAndroidEmulator,
   releaseCloudAndroidLeases,
 } from "../src/utils/cloud-android/leases";
@@ -1309,6 +1310,7 @@ describe("list-devices and Argent Cloud Android", () => {
   };
 
   beforeEach(async () => {
+    __reopenCloudAndroidForTesting();
     router = await startFakeCloudRouter();
     disconnected = [];
     adbRows = [];
@@ -1363,7 +1365,7 @@ describe("list-devices and Argent Cloud Android", () => {
 
       expect(result.devices).toContainEqual({
         platform: "android",
-        kind: "emulator",
+        kind: "cloud",
         udid: CLOUD_ANDROID_DEVICE_ID,
         name: "Argent Cloud Android emulator",
         state: "stopped",
@@ -1374,6 +1376,25 @@ describe("list-devices and Argent Cloud Android", () => {
       );
     }
   );
+
+  it("keeps local AVDs bootable before the offer even when a network emulator shares the name", async () => {
+    useKey("paid-invited");
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices")
+        return { stdout: "List of devices attached\n127.0.0.1:23456\tdevice\n", stderr: "" };
+      if (cmd === "adb" && args.join(" ").includes("getprop ro.boot.qemu.avd_name"))
+        return { stdout: "Pixel_Review", stderr: "" };
+      if (cmd === "emulator" && args[0] === "-list-avds")
+        return { stdout: "Pixel_Review\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    const result = await listDevicesTool.execute!({}, {});
+    expect(result.devices.filter((d) => d.platform === "android")).toEqual([
+      expect.objectContaining({ kind: "device", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "avd", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "cloud", udid: CLOUD_ANDROID_DEVICE_ID }),
+    ]);
+  });
 
   it("labels a leased emulator only while the grant is confirmed", async () => {
     useKey("paid-invited");
