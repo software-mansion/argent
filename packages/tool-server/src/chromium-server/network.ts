@@ -14,9 +14,19 @@ export interface NetworkRequestRecord {
   status?: number;
   statusText?: string;
   mimeType?: string;
+  /** The latest hop's: the ones the page set, with the ones Chrome sent on the wire over them. */
   requestHeaders?: Record<string, string>;
+  /**
+   * The headers Chrome sent on the wire for the latest hop (Cookie and the
+   * others the page does not set) may still come in a requestWillBeSentExtraInfo
+   * event, or the one that came may belong to the next hop, so `requestHeaders`
+   * may not be the ones this hop sent.
+   */
+  wireHeadersPending?: boolean;
   responseHeaders?: Record<string, string>;
   postData?: string;
+  /** The request has a body, which `postData` lacks when Chrome left it out. */
+  hasPostData?: boolean;
   initiator?: { type: string; url?: string; lineNumber?: number };
   /** ISO timestamp, from CDP wallTime. */
   startedDateTime: string;
@@ -106,6 +116,60 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
   let conditions: CdpNetworkConditions | null = null;
   /** The bytes of each declared body that the page has not got yet. */
   const bodyBytesLeft = new WeakMap<NetworkRequestRecord, number>();
+  /**
+   * The request headers of each hop (a redirect starts the next one under the same
+   * requestId): `set`, the ones the page set, from each requestWillBeSent, and `wire`,
+   * the ones sent on the wire, from each ExtraInfo event, both in arrival order. Either
+   * may come first. The hops in `noWire` never reached the network, as an internal
+   * HSTS redirect, so get no ExtraInfo; the others get one each, in order. Whether the
+   * latest hop reached the network is known only from its response (`responded`,
+   * `none` when it said no ExtraInfo comes, as for one from the cache) or its end:
+   * until then, an ExtraInfo event may belong to the hop after it.
+   */
+  const hopsOf = new WeakMap<
+    NetworkRequestRecord,
+    {
+      set: Array<Record<string, string>>;
+      wire: Array<Record<string, string>>;
+      noWire: Set<number>;
+      responded?: true;
+      none?: true;
+    }
+  >();
+
+  function noteHeaders(
+    rec: NetworkRequestRecord,
+    change:
+      | { kind: "set"; headers: Record<string, string> | undefined; previousHasWire?: boolean }
+      | { kind: "wire"; headers: Record<string, string> | undefined }
+      | { kind: "response"; hasExtraInfo: boolean | undefined }
+      | { kind: "ended" }
+  ): void {
+    const of = hopsOf.get(rec) ?? { set: [], wire: [], noWire: new Set<number>() };
+    hopsOf.set(rec, of);
+    if (change.kind === "set") {
+      of.set.push(change.headers ?? {});
+      if (change.previousHasWire === false) of.noWire.add(of.set.length - 2);
+    } else if (change.kind === "wire") {
+      of.wire.push(change.headers ?? {});
+    } else if (change.kind === "response") {
+      of.responded = true;
+      if (change.hasExtraInfo === false) of.none = true;
+    }
+    // Only the hop whose request event came, which the record's URL names: an
+    // ExtraInfo event that came first waits for its hop.
+    const hop = of.set.length - 1;
+    if (hop < 0) return;
+    let index = hop;
+    for (const skipped of of.noWire) if (skipped < hop) index--;
+    const wire = of.wire[index];
+    rec.requestHeaders = { ...of.set[hop], ...wire };
+    // A request that ended gets no more of them, whatever it was owed.
+    const ended = rec.finished || rec.failed;
+    const pending = !ended && !of.none && (wire === undefined || !of.responded);
+    if (pending) rec.wireHeadersPending = true;
+    else delete rec.wireHeadersPending;
+  }
 
   function record(requestId: string): NetworkRequestRecord {
     let rec = byId.get(requestId);
@@ -134,20 +198,26 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
           url?: string;
           headers?: Record<string, string>;
           postData?: string;
+          hasPostData?: boolean;
         };
         const rec = record(params.requestId as string);
         rec.method = r.method ?? rec.method;
         rec.url = r.url ?? rec.url;
-        // Merge, don't replace: requestWillBeSentExtraInfo carries the rest of the
-        // headers and may land before or after this event.
-        if (r.headers) rec.requestHeaders = { ...(rec.requestHeaders ?? {}), ...r.headers };
         if (r.postData != null) rec.postData = r.postData;
+        if (r.hasPostData) rec.hasPostData = true;
         rec.resourceType = (params.type as string) ?? rec.resourceType;
         rec.initiator = (params.initiator as NetworkRequestRecord["initiator"]) ?? rec.initiator;
         rec.startTs = (params.timestamp as number) ?? rec.startTs;
         if (params.wallTime) {
           rec.startedDateTime = new Date((params.wallTime as number) * 1000).toISOString();
         }
+        noteHeaders(rec, {
+          kind: "set",
+          headers: r.headers,
+          ...(params.redirectResponse
+            ? { previousHasWire: params.redirectHasExtraInfo as boolean | undefined }
+            : {}),
+        });
         break;
       }
       case "Network.responseReceived": {
@@ -165,6 +235,10 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         if (resp.headers) rec.responseHeaders = { ...(rec.responseHeaders ?? {}), ...resp.headers };
         rec.fromCache = resp.fromDiskCache;
         rec.resourceType = (params.type as string) ?? rec.resourceType;
+        noteHeaders(rec, {
+          kind: "response",
+          hasExtraInfo: params.hasExtraInfo as boolean | undefined,
+        });
         // Only a fetch(): Chrome reads the body of any other request itself.
         const length = params.type === "Fetch" ? unreadBodyLength(resp.headers) : undefined;
         if (length !== undefined) bodyBytesLeft.set(rec, length);
@@ -181,6 +255,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
           bodyBytesLeft.set(rec, after);
           if (after <= 0 && !rec.finished) {
             rec.finished = true;
+            noteHeaders(rec, { kind: "ended" });
             // Chrome stamps the loadingFinished of a body read later with when its
             // last byte arrived, so this is the duration it reports then.
             const at = params.timestamp as number | undefined;
@@ -192,11 +267,11 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
       // The *ExtraInfo events carry on-the-wire headers (Authorization, Set-Cookie, …)
       // the base events omit, and may arrive before them — hence `record()`, not `get()`.
       case "Network.requestWillBeSentExtraInfo": {
-        const h = params.headers as Record<string, string> | undefined;
-        if (h) {
-          const rec = record(params.requestId as string);
-          rec.requestHeaders = { ...(rec.requestHeaders ?? {}), ...h };
-        }
+        const rec = record(params.requestId as string);
+        noteHeaders(rec, {
+          kind: "wire",
+          headers: params.headers as Record<string, string> | undefined,
+        });
         break;
       }
       case "Network.responseReceivedExtraInfo": {
@@ -211,6 +286,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         const rec = byId.get(params.requestId as string);
         if (rec) {
           rec.finished = true;
+          noteHeaders(rec, { kind: "ended" });
           rec.encodedDataLength = params.encodedDataLength as number;
           if (rec.startTs) rec.durationMs = ((params.timestamp as number) - rec.startTs) * 1000;
         }
@@ -220,6 +296,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         const rec = byId.get(params.requestId as string);
         if (rec) {
           rec.failed = true;
+          noteHeaders(rec, { kind: "ended" });
           rec.errorText = params.errorText as string;
           rec.resourceType = (params.type as string) ?? rec.resourceType;
         }
