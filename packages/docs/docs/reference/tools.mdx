@@ -151,6 +151,12 @@ To move a full-screen app into Split View on an open iPhone Duo simulator, use o
 5. Keep y = 0.5. Send `Up` at the same point after 200 ms.
 6. Check that the app occupies the requested half and the Home Screen occupies the other half.
 
+On a remote iOS simulator:
+
+- The machine that hosts the simulator folds it and moves the input, the stream and a recording to the active panel.
+- The `fold` result does not give the size of the panel.
+- A fold made outside Argent must go through `sim-remote fold`.
+
 On an Android emulator:
 
 - The result gives `deviceState` (`CLOSED`, `HALF_OPENED` or `OPENED`) and the matching `posture`.
@@ -1173,6 +1179,7 @@ Argent hides these tools from MCP, so the agent does not see them. Call them wit
 | `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
 | `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
 | `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
+| `e2e-check`                              | Check an e2e test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
 | `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
 | `native-describe-screen`                 | Read the app's native accessibility screen description                   | `describe`                                       |
 | `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |
