@@ -897,3 +897,36 @@ describe("Registry -- dispose during a self-release", () => {
     expect(registry.getServiceState("Gated:x")).toBe(ServiceState.IDLE);
   });
 });
+
+describe("Registry -- self-release of a service with dependents", () => {
+  it("keeps waiting for the release when the service reports it twice", async () => {
+    const registry = new Registry();
+    const parents: Array<{ events: TypedEventEmitter<ServiceEvents> }> = [];
+    registry.registerBlueprint({
+      namespace: "Parent",
+      getURN: (payload: string) => `Parent:${payload}`,
+      factory: async () => {
+        const instance = {
+          api: { n: parents.length },
+          dispose: async () => {},
+          events: new TypedEventEmitter<ServiceEvents>(),
+        };
+        parents.push(instance);
+        return instance;
+      },
+    });
+    const child = gatedBlueprint();
+    registry.registerBlueprint({
+      ...child.blueprint,
+      getDependencies: (payload: string) => ({ parent: `Parent:${payload}` }),
+    });
+    await registry.resolveService("Gated:x");
+
+    parents[0]!.events.emit("terminated");
+    parents[0]!.events.emit("terminated");
+    const resolving = registry.resolveService("Parent:x");
+    child.releaseDispose();
+
+    await expect(resolving).resolves.toEqual({ n: 1 });
+  });
+});

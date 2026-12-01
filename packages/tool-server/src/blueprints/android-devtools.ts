@@ -100,11 +100,11 @@ const HELPER_EXIT_TIMEOUT_MS = 3_000;
 /** How long dispose waits for `am force-stop`; it takes about 0.2 s. */
 const DISPOSE_FORCE_STOP_WAIT_MS = 2_000;
 /**
- * How long the helper may go unused before it exits. Android allows one
- * UiAutomation connection per device, so while the helper runs, `uiautomator
- * dump`, instrumented tests and other UiAutomation clients on the device fail.
- * Well above the usual gap between an agent's tool calls, so a session rarely
- * pays the restart.
+ * How long the helper may go unused before it exits, ahead of the helper's own
+ * 5-minute idle exit. Android allows one UiAutomation connection per device, so
+ * while the helper runs, `uiautomator dump`, instrumented tests, and other
+ * UiAutomation clients on the device fail. Well above the usual gap between an
+ * agent's tool calls, so a session rarely pays the restart.
  */
 export const HELPER_IDLE_RELEASE_MS = 180_000;
 const HELPER_PORT_MARKER = /^INSTRUMENTATION_STATUS:\s*port=(\d+)/;

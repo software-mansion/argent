@@ -45,7 +45,7 @@ export class Registry {
   /**
    * Teardowns of services that ended themselves without a fault, for example
    * after an idle window. A resolve that arrives during one waits for it and starts the
-   * service again.
+   * service again, unless `dispose` or `disposeService` is running.
    */
   private selfReleases = new Map<URN, Promise<void>>();
   private disposeCalls = 0;
