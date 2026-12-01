@@ -101,7 +101,7 @@ export class DeviceClaims {
         for (const claim of held) {
           claim.activeCalls -= 1;
           claim.lastUsedAt = this.now();
-          claim.boot = this.identify(claim.device);
+          claim.boot = this.reidentify(claim);
           if (claim.released && claim.activeCalls === 0) this.drop(claim);
         }
       },
@@ -140,6 +140,12 @@ export class DeviceClaims {
     const [claimed, current] = await Promise.all([claim.boot, this.identify(claim.device)]);
     if (claim.activeCalls > 0 || claim.lastUsedAt !== seen) return false;
     return claimed !== null && current !== null && claimed !== current;
+  }
+
+  /** A failed read keeps the last known boot, so a restart during an outage is still caught. */
+  private reidentify(claim: Claim): Promise<string | null> {
+    const known = claim.boot;
+    return this.identify(claim.device).then((current) => current ?? known);
   }
 
   private drop(claim: Claim): void {

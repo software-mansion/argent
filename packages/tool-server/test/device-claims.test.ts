@@ -110,6 +110,19 @@ describe("DeviceClaims", () => {
     expect(await claims.claim("a", [EMU])).toEqual({ ok: false, device: EMU });
   });
 
+  it("ends a claim on a new boot after its session called while the device was down", async () => {
+    let boot: string | null = "chrome-1";
+    const claims = new DeviceClaims(60_000, Date.now, async () => boot);
+    const first = await claims.claim("a", [EMU]);
+    if (first.ok) first.done();
+    boot = null;
+    const retry = await claims.claim("a", [EMU]);
+    if (retry.ok) retry.done();
+
+    boot = "chrome-2";
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
   it("keeps a claim when its session calls while a contest probes the device", async () => {
     const probes: Array<(boot: string) => void> = [];
     const claims = new DeviceClaims(
