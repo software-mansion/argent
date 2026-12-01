@@ -282,6 +282,16 @@ By default, `describe` omits bare structural wrapper containers and redundant ch
 
 In `keyboard`, pass `repeat` with a named `key` to press that key from 1 to 100 times in one call. Argent rejects `repeat` when `key` is omitted. Pass `clear: true` to clear the focused text field before Argent types `text`, or pass `clear: true` alone to empty the field. Argent rejects `clear: true` with `key`. TV targets, Vega, Mac apps, and HarmonyOS do not support `clear: true`. On physical iPhones, `clear: true` deletes up to 100 characters before the caret without readback verification and omits `cleared: true`.
 
+On an Apple TV simulator, `keyboard` types these characters:
+
+- Printable ASCII characters and tabs.
+- The vowels a, e, i, o, and u with a grave, an acute, a circumflex, or a diaeresis.
+- The letter y with a diaeresis.
+- The letters a, n, and o with a tilde.
+- The letters ç, Ç, and ß.
+
+Each accented letter can be lowercase or uppercase. Argent types the accented letters with the dead keys of the US keyboard layout. Argent rejects text that contains a different character (for example, an emoji). Argent then types no part of the text.
+
 In `run-sequence`, Argent waits for the element tree to stop changing after some steps:
 
 - A tap or a `button` step.
