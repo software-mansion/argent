@@ -20,6 +20,9 @@ import {
 import { RECORDING_CAP_MS } from "../../../../utils/profiler-shared/types";
 import { TraceProcessorUnavailableError } from "@argent/native-devtools-android";
 
+/** How long a capture's hold on a cloud emulator may outlast the recording cap. */
+const CLOUD_HOLD_MARGIN_MS = 60_000;
+
 interface AndroidStartParams {
   device_id: string;
   app_process?: string;
@@ -106,8 +109,12 @@ export async function startNativeProfilerAndroid(
   api.wallClockStartMs = Date.now();
   // Until the stop pulls the trace: perfetto records with no adb traffic, and
   // a leased cloud emulator released meanwhile would take the trace with it.
+  // Bounded by the recording cap: the cap below ends it too, and from then on
+  // the lease's normal idle release leaves time to stop and pull the trace.
   api.releaseCloudLeaseHold?.();
-  api.releaseCloudLeaseHold = holdCloudAndroidLease(params.device_id);
+  api.releaseCloudLeaseHold = holdCloudAndroidLease(params.device_id, {
+    maxMs: RECORDING_CAP_MS + CLOUD_HOLD_MARGIN_MS,
+  });
   // This capture's own stop will succeed, so an earlier teardown breadcrumb
   // would never be consumed — and would later blame a genuine "no active
   // session" on an unrelated teardown.
@@ -127,6 +134,10 @@ export async function startNativeProfilerAndroid(
     api.profilingActive = false;
     api.recordingTimeout = null;
     api.recordingTimedOut = true;
+    // Perfetto has stopped: nothing records any more, so the emulator idles out
+    // as usual unless the trace is stopped and pulled first.
+    api.releaseCloudLeaseHold?.();
+    api.releaseCloudLeaseHold = null;
   }, RECORDING_CAP_MS);
 
   return {
@@ -174,6 +185,9 @@ export async function stopNativeProfilerAndroid(
   }
 
   if (!api.traceFile || !api.androidOnDeviceTracePath || !api.capturePid) {
+    // No trace can be pulled on these paths, so nothing is left to hold the emulator for.
+    api.releaseCloudLeaseHold?.();
+    api.releaseCloudLeaseHold = null;
     if (recoveringPartialTrace) {
       // Unreachable on Android: `recordingExitedUnexpectedly` is only set on the
       // iOS path, and the recording-cap timeout leaves the trace handles intact.

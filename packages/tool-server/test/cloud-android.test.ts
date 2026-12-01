@@ -402,13 +402,42 @@ describe("Argent Cloud Android leases", () => {
     __setCloudAndroidTimingForTesting({ heartbeatMs: 20, idleMs: 100 });
     useKey("invited-android-only");
     const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
-    const endHold = holdCloudAndroidLease(serial);
+    const endHold = holdCloudAndroidLease(serial, { maxMs: 60_000 });
 
     await new Promise((r) => setTimeout(r, 400));
     expect(requestsTo("/android/release")).toEqual([]);
 
     endHold();
     await until(() => requestsTo("/android/release").length === 1);
+  });
+
+  it("idles out an abandoned capture once its hold runs out", async () => {
+    // A capture started and never stopped, with a client keeping the tool-server up.
+    __setCloudAndroidTimingForTesting({ heartbeatMs: 20, idleMs: 200 });
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    holdCloudAndroidLease(serial, { maxMs: 300 });
+
+    await new Promise((r) => setTimeout(r, 400));
+    // The hold just ran out: the idle release counts from there.
+    expect(requestsTo("/android/release")).toEqual([]);
+    await until(() => requestsTo("/android/release").length === 1);
+    expect(cloudAndroidLeases()).toEqual([]);
+  });
+
+  it("gives the lease back when the account's markers directory is not private", async () => {
+    const { cloudAndroidMarkersDir } = await import("@argent/configuration-core");
+    const fs = await import("node:fs");
+    fs.mkdirSync(cloudAndroidMarkersDir(), { recursive: true, mode: 0o700 });
+    fs.chmodSync(cloudAndroidMarkersDir(), 0o777);
+    useKey("invited-android-only");
+
+    const failure = await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }).catch((e: unknown) => e);
+
+    expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED);
+    expect((failure as Error).message).toMatch(/other accounts can read or write it.*given back/);
+    await until(() => requestsTo("/android/release").length === 1);
+    expect(cloudAndroidLeases()).toEqual([]);
   });
 
   it("releases a held emulator once the router refuses the key", async () => {
@@ -1051,8 +1080,9 @@ describe("Argent Cloud Android leases through router outages", () => {
   it("leases nothing new after an idle release the router did not confirm", async () => {
     __setCloudAndroidTimingForTesting({ heartbeatMs: 20, idleMs: 50, releaseRetryMs: 60_000 });
     useKey("invited-android-only");
-    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+    // Set before the lease: on a slow machine the 50 ms idle release can come first.
     router.behavior.release = { status: 503, body: { error: "unavailable" } };
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
     await until(
       () => cloudAndroidLeases().length === 0 && requestsTo("/android/release").length >= 1
     );
@@ -1141,10 +1171,10 @@ describe("Argent Cloud Android leases through router outages", () => {
   });
 
   it("disconnects and forgets a serial whose tool-server died", async () => {
-    const { cloudAndroidMarkerFile, cloudAndroidMarkersDir } =
+    const { cloudAndroidMarkerFile, prepareCloudAndroidMarkersDir } =
       await import("@argent/configuration-core");
     const fs = await import("node:fs");
-    fs.mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+    prepareCloudAndroidMarkersDir();
     const file = cloudAndroidMarkerFile("127.0.0.1:10003");
     fs.writeFileSync(
       file,
@@ -1160,11 +1190,11 @@ describe("Argent Cloud Android leases through router outages", () => {
   });
 
   it("sees a lease another tool-server of this user holds", async () => {
-    const { cloudAndroidMarkerFile, cloudAndroidMarkersDir } =
+    const { cloudAndroidMarkerFile, prepareCloudAndroidMarkersDir } =
       await import("@argent/configuration-core");
     const fs = await import("node:fs");
     expect(hasHeldLease()).toBe(false);
-    fs.mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+    prepareCloudAndroidMarkersDir();
     fs.writeFileSync(
       cloudAndroidMarkerFile("127.0.0.1:10004"),
       JSON.stringify({ serial: "127.0.0.1:10004", pid: process.ppid, lease: "x" })

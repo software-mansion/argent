@@ -20,7 +20,7 @@ import {
   registerCloudAndroidSerial,
   unregisterCloudAndroidSerial,
 } from "../src/utils/cloud-android/config";
-import { cloudAndroidMarkerFile, cloudAndroidMarkersDir } from "@argent/configuration-core";
+import { cloudAndroidMarkerFile, prepareCloudAndroidMarkersDir } from "@argent/configuration-core";
 import { scopeCloudMarkers } from "./helpers/cloud-markers";
 
 scopeCloudMarkers();
@@ -29,7 +29,7 @@ const SERIAL = "127.0.0.1:10001";
 
 /** A marker as another tool-server process writes it, last refreshed `ageMs` ago. */
 function markAsOtherProcess(serial: string, pid: number, ageMs = 0): void {
-  fs.mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+  prepareCloudAndroidMarkersDir();
   const file = cloudAndroidMarkerFile(serial);
   fs.writeFileSync(file, JSON.stringify({ serial, pid, lease: "their-lease" }));
   const at = new Date(Date.now() - ageMs);
@@ -110,18 +110,15 @@ describe("a serial another tool-server leased", () => {
     expect(orphanedCloudAndroidSerials()).toEqual([]);
   });
 
-  it("is hidden from a tool-server with another Argent home or HOME", () => {
-    markAsOtherProcess(SERIAL, process.ppid);
-    const saved = { home: process.env.HOME, argent: process.env.ARGENT_HOME_DIR };
-    process.env.HOME = path.join(cloudAndroidMarkersDir(), "elsewhere");
-    process.env.ARGENT_HOME_DIR = path.join(cloudAndroidMarkersDir(), "other-argent");
-    try {
-      expect(isForeignCloudAndroidSerial(SERIAL)).toBe(true);
-    } finally {
-      process.env.HOME = saved.home;
-      if (saved.argent === undefined) delete process.env.ARGENT_HOME_DIR;
-      else process.env.ARGENT_HOME_DIR = saved.argent;
-    }
+  it("is marked under concurrent writers without a torn or shared temp file", () => {
+    // Several leases of this process registering and refreshing at once.
+    const serials = Array.from({ length: 20 }, (_, i) => `127.0.0.1:${11000 + i}`);
+    for (const serial of serials) registerCloudAndroidSerial(serial, `lease-${serial}`);
+    for (const serial of serials) registerCloudAndroidSerial(serial, `lease-${serial}`);
+
+    expect(fs.readdirSync(path.dirname(cloudAndroidMarkerFile(SERIAL))).sort()).toEqual(
+      serials.map((s) => path.basename(cloudAndroidMarkerFile(s))).sort()
+    );
   });
 
   it("gets 404 from a tool call that targets it", async () => {

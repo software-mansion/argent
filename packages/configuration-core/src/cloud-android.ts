@@ -46,19 +46,106 @@ export function parseCloudAndroidCredential(env: NodeJS.ProcessEnv): CloudAndroi
 }
 
 /**
+ * Where the lease markers live: one directory per OS account, the same for
+ * every process of that account.
+ *
  * Leased serials are `127.0.0.1:<port>` devices of the one adb server every
- * tool-server of this user shares, whatever its `HOME` or Argent home. So
- * their markers live per user, beside that adb server, not per Argent home.
+ * tool-server of the account shares, so every tool-server must find the same
+ * markers, whatever environment its client passed on. An MCP host often starts
+ * servers with a stripped environment (no `TMPDIR`), a sandbox may give one a
+ * private `/tmp`, and `HOME` and `ARGENT_HOME_DIR` may be overridden. So the
+ * directory hangs off the account's home as the OS records it (the passwd
+ * entry on POSIX, the profile directory on Windows), and reads no variable.
+ * Only an account without a passwd entry (`docker run --user`) falls back to
+ * `os.homedir()`.
  */
 export function cloudAndroidMarkersDir(): string {
-  let owner: string;
+  if (markersDirOverride) return markersDirOverride;
+  let home: string;
   try {
-    const info = os.userInfo();
-    owner = info.uid >= 0 ? String(info.uid) : info.username;
+    home = os.userInfo().homedir;
   } catch {
-    owner = "user";
+    home = "";
   }
-  return path.join(os.tmpdir(), `argent-cloud-android-${owner}`);
+  return path.join(home || os.homedir(), ".argent", "cloud-android-leases");
+}
+
+let markersDirOverride: string | null = null;
+
+/** Points the markers at `dir` in this process, or back to the account's directory. */
+export function __setCloudAndroidMarkersDirForTesting(dir: string | null): void {
+  markersDirOverride = dir;
+}
+
+export class UnsafeCloudAndroidMarkersError extends Error {
+  override name = "UnsafeCloudAndroidMarkersError";
+}
+
+function primaryGid(): number | undefined {
+  try {
+    return os.userInfo().gid;
+  } catch {
+    return process.getgid?.();
+  }
+}
+
+/**
+ * Why `dir` cannot hold this account's markers, or null when it can: it must
+ * be a real directory (no symlink) that the account owns and that no other
+ * account can write, inside a parent no other account can write either. A
+ * Linux private primary group may write, as for the Argent home. No check on
+ * Windows, where the profile directory is private to the account already.
+ */
+function untrusted(dir: string): string | null {
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  const otherCanWrite = (stat: fs.Stats) => {
+    const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+    return (stat.mode & 0o002) !== 0 || ((stat.mode & 0o020) !== 0 && !ownPrivateGroup);
+  };
+  let stat: fs.Stats;
+  let parent: fs.Stats;
+  try {
+    stat = fs.lstatSync(dir);
+    parent = fs.statSync(path.dirname(dir));
+  } catch {
+    return "it cannot be read";
+  }
+  if (!stat.isDirectory()) return "it is not a directory";
+  if (stat.uid !== uid) return "another account owns it";
+  if ((stat.mode & 0o077) !== 0) return "other accounts can read or write it";
+  if ((parent.uid !== uid && parent.uid !== 0) || otherCanWrite(parent)) {
+    return "other accounts can write its parent directory";
+  }
+  return null;
+}
+
+/**
+ * The markers directory, created private (0700) if missing, for an owner
+ * about to write. Throws when it is not private to this account, so a lease
+ * that could not be marked fails rather than go unseen by other servers.
+ */
+export function prepareCloudAndroidMarkersDir(): string {
+  const dir = cloudAndroidMarkersDir();
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const why = untrusted(dir);
+  if (why) {
+    throw new UnsafeCloudAndroidMarkersError(
+      `Argent cannot mark the Argent Cloud emulator in ${dir}: ${why}.`
+    );
+  }
+  return dir;
+}
+
+/** The markers directory for a reader, or null when it is missing or not private to this account. */
+export function trustedCloudAndroidMarkersDir(): string | null {
+  const dir = cloudAndroidMarkersDir();
+  return untrusted(dir) ? null : dir;
 }
 
 /**
@@ -96,7 +183,10 @@ export function readCloudAndroidMarker(file: string): CloudAndroidMarker | null 
   }
 }
 
-export function readCloudAndroidMarkers(dir = cloudAndroidMarkersDir()): CloudAndroidMarker[] {
+export function readCloudAndroidMarkers(
+  dir: string | null = trustedCloudAndroidMarkersDir()
+): CloudAndroidMarker[] {
+  if (!dir) return [];
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -127,7 +217,9 @@ export function isLiveCloudAndroidMarker(marker: CloudAndroidMarker, now = Date.
  * The tool-servers holding a live lease right now, by pid. The updater and
  * the launcher ask before they restart a server that may hold one.
  */
-export function cloudAndroidLeaseHolders(dir = cloudAndroidMarkersDir()): Set<number> {
+export function cloudAndroidLeaseHolders(
+  dir: string | null = trustedCloudAndroidMarkersDir()
+): Set<number> {
   const now = Date.now();
   return new Set(
     readCloudAndroidMarkers(dir)

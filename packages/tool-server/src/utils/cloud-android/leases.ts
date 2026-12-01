@@ -85,7 +85,7 @@ const CLOUD_ANDROID_IDLE_RELEASE_MS = 15 * 60_000;
 /** For notes shown only with a confirmed grant: when the emulator goes back. */
 export const CLOUD_ANDROID_LIFETIME_NOTE =
   "The lease is billed per started minute. Argent releases it 15 minutes after its last use " +
-  "(a tool call naming it, adb traffic to it, or a running native-profiler capture), when the tool server stops, " +
+  "(a tool call naming it, adb traffic to it, or a native-profiler capture, until it stops or reaches its 10-minute cap), when the tool server stops, " +
   "when boot-device with force replaces it (for every session using this credential), " +
   "when boot-device finds it no longer answering while the router can take it back, " +
   "or when the router refuses the API key or stops opening adb tunnels to it.";
@@ -628,7 +628,11 @@ async function tick(lease: Lease): Promise<void> {
       await endLease(lease, "idle", true);
       return;
     }
-    refreshCloudAndroidSerial(lease.serial, lease.leaseId);
+    try {
+      refreshCloudAndroidSerial(lease.serial, lease.leaseId);
+    } catch (err) {
+      log(`could not refresh the marker of ${lease.instanceId}: ${describe(err)}`);
+    }
     // Answered from a minute-long cache. Only a refused key ends the lease: an
     // outage, or a plan that reads as absent (which a dashboard outage also
     // produces), must not take an emulator away mid-task.
@@ -1114,7 +1118,18 @@ async function leaseWithin(
         signal.throwIfAborted();
         lease.serial = `127.0.0.1:${await listen(lease)}`;
         signal.throwIfAborted();
-        registerCloudAndroidSerial(lease.serial, lease.leaseId);
+        try {
+          registerCloudAndroidSerial(lease.serial, lease.leaseId);
+        } catch (err) {
+          // Unmarked, the emulator would be visible to every other tool-server
+          // of this account: give it back instead.
+          throw cloudFailure(
+            `${describe(err)} The lease was given back.`,
+            FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED,
+            "cloud_android_marker",
+            "unsupported"
+          );
+        }
         endedSerials.delete(lease.serial);
         leases.set(lease.serial, lease);
         starting.delete(lease);
@@ -1184,20 +1199,27 @@ export function hasHeldLease(): boolean {
 
 /**
  * Keeps a leased emulator from idling out while work outlives a tool call
- * (a profiler capture with no duration, say). Returns the hold's end. A no-op
- * for any other device.
+ * (a profiler capture with no duration, say), for at most `maxMs`. Returns
+ * the hold's end. A no-op for any other device.
  */
-export function holdCloudAndroidLease(deviceId: string): () => void {
+export function holdCloudAndroidLease(deviceId: string, options: { maxMs: number }): () => void {
   const lease = leases.get(deviceId);
   if (!lease) return () => {};
   lease.holds++;
   let done = false;
-  return () => {
+  const end = () => {
     if (done) return;
     done = true;
+    clearTimeout(bound);
     lease.holds--;
+    // The idle release counts from here, so whatever the hold protected (a
+    // trace still on the device) can still be collected.
     lease.lastActivityAt = Date.now();
   };
+  // A hold never outlives `maxMs`, whatever path forgets to end it.
+  const bound = setTimeout(end, options.maxMs);
+  bound.unref?.();
+  return end;
 }
 
 /**

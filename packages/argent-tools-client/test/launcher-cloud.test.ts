@@ -16,6 +16,7 @@ import { redirectHomeTo } from "./helpers/home-redirect.js";
 // for them, joined by every client with the same two variables and by no one
 // else. The shared tool-server never sees them, and no state file holds them.
 let launcher: typeof import("../src/launcher.js");
+let configurationCore: typeof import("@argent/configuration-core");
 let TEST_HOME: string;
 let CLOUD_DIR: string;
 let restoreHome: () => void;
@@ -38,6 +39,8 @@ beforeAll(async () => {
   restoreHome = redirectHomeTo(TEST_HOME);
   vi.resetModules();
   launcher = await import("../src/launcher.js");
+  // The instance the launcher reads, after the module reset.
+  configurationCore = await import("@argent/configuration-core");
   expect(launcher.STATE_PATHS.STATE_DIR.startsWith(TEST_HOME)).toBe(true);
   PKG_DIR = join(TEST_HOME, "pkg");
   mkdirSync(join(PKG_DIR, "dist"), { recursive: true });
@@ -50,15 +53,15 @@ afterAll(() => {
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
-let savedTmp: Record<string, string | undefined> = {};
 beforeEach(() => {
   process.env.FAKE_TTL_MS = "60000";
   stageDiskVersion("1.0.0");
-  // Lease markers live under os.tmpdir(): keep them in the sandbox.
-  savedTmp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
-  const tmp = join(TEST_HOME, "tmp");
-  mkdirSync(tmp, { recursive: true });
-  for (const key of Object.keys(savedTmp)) process.env[key] = tmp;
+  // Lease markers live in the account's directory: keep them in the sandbox.
+  const markersRoot = join(TEST_HOME, "markers");
+  mkdirSync(markersRoot, { recursive: true, mode: 0o700 });
+  configurationCore.__setCloudAndroidMarkersDirForTesting(
+    join(markersRoot, ".argent", "cloud-android-leases")
+  );
   CLOUD_DIR = join(TEST_HOME, "cloud-env");
   mkdirSync(CLOUD_DIR, { recursive: true });
   process.env.FAKE_CLOUD_DIR = CLOUD_DIR;
@@ -66,11 +69,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await launcher.killToolServerForInstallDir(PKG_DIR);
-  for (const [key, value] of Object.entries(savedTmp)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  rmSync(join(TEST_HOME, "tmp"), { recursive: true, force: true });
+  configurationCore.__setCloudAndroidMarkersDirForTesting(null);
+  rmSync(join(TEST_HOME, "markers"), { recursive: true, force: true });
   delete process.env.FAKE_TTL_MS;
   delete process.env.FAKE_CLOUD_DIR;
   rmSync(launcher.STATE_PATHS.STATE_DIR, { recursive: true, force: true });
@@ -174,13 +174,12 @@ describe("ensureToolsServer with Argent Cloud Android credentials", () => {
     "keeps serving its billed emulator after the package changed on disk",
     { timeout: 30_000 },
     async () => {
-      const { cloudAndroidMarkerFile, cloudAndroidMarkersDir } =
-        await import("@argent/configuration-core");
+      const { cloudAndroidMarkerFile, prepareCloudAndroidMarkersDir } = configurationCore;
       const first = await launcher.ensureToolsServer(paths(), invited);
       const { pid } = (await launcher.readAllToolsServerStates()).find(
         ({ state }) => state.port === portOf(first.url)
       )!.state;
-      mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+      prepareCloudAndroidMarkersDir();
       const marker = cloudAndroidMarkerFile("127.0.0.1:10005");
       writeFileSync(marker, JSON.stringify({ serial: "127.0.0.1:10005", pid, lease: "lease-1" }));
 

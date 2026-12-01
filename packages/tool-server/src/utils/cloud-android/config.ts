@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
+import { randomBytes } from "node:crypto";
 import {
   cloudAndroidMarkerFile,
-  cloudAndroidMarkersDir,
   isLiveCloudAndroidMarker,
+  prepareCloudAndroidMarkersDir,
+  trustedCloudAndroidMarkersDir,
   parseCloudAndroidCredential,
   readCloudAndroidMarker,
   readCloudAndroidMarkers,
@@ -62,7 +64,7 @@ export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig 
 
 /**
  * Which adb serials are leased emulators, across every tool-server of this
- * user: one marker file per serial (see `cloudAndroidMarkersDir`), naming the
+ * OS account: one marker file per serial (see `cloudAndroidMarkersDir`), naming the
  * process that holds it and the lease, never the credential. Another
  * tool-server (the shared one, another credential's, or one with another
  * Argent home) treats a marked serial as absent, in `adb devices` and as a
@@ -75,28 +77,43 @@ let markers: { mtimeMs: number; bySerial: Map<string, { pid: number; lease: stri
   null;
 
 function allMarkers(): Map<string, { pid: number; lease: string }> {
+  const dir = trustedCloudAndroidMarkersDir();
   let mtimeMs: number;
   try {
-    mtimeMs = fs.statSync(cloudAndroidMarkersDir()).mtimeMs;
+    if (!dir) throw new Error("no trusted markers directory");
+    mtimeMs = fs.statSync(dir).mtimeMs;
   } catch {
     markers = null;
     return new Map();
   }
   if (markers?.mtimeMs === mtimeMs) return markers.bySerial;
   const bySerial = new Map(
-    readCloudAndroidMarkers().map((m) => [m.serial, { pid: m.pid, lease: m.lease }])
+    readCloudAndroidMarkers(dir).map((m) => [m.serial, { pid: m.pid, lease: m.lease }])
   );
   markers = { mtimeMs, bySerial };
   return bySerial;
 }
 
+/**
+ * Marks `serial` as this process's lease. Throws when the account's markers
+ * directory cannot be made private (`prepareCloudAndroidMarkersDir`): the
+ * lease is then given back rather than left unseen by other tool-servers.
+ */
 export function registerCloudAndroidSerial(serial: string, lease: string): void {
-  const dir = cloudAndroidMarkersDir();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = prepareCloudAndroidMarkersDir();
   const file = cloudAndroidMarkerFile(serial, dir);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ serial, pid: process.pid, lease }), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  // A fresh name per write, so concurrent writers never share a temp file.
+  const tmp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ serial, pid: process.pid, lease }), {
+      flag: "wx",
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /** Keeps a held serial's marker fresh; see `CLOUD_ANDROID_MARKER_TTL_MS`. */

@@ -104,6 +104,10 @@ export {
 export {
   parseCloudAndroidCredential,
   cloudAndroidMarkersDir,
+  prepareCloudAndroidMarkersDir,
+  trustedCloudAndroidMarkersDir,
+  __setCloudAndroidMarkersDirForTesting,
+  UnsafeCloudAndroidMarkersError,
   cloudAndroidMarkerFile,
   readCloudAndroidMarker,
   readCloudAndroidMarkers,

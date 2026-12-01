@@ -2,23 +2,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach } from "vitest";
-import { redirectTmpdir } from "./tmpdir-env";
+import { __setCloudAndroidMarkersDirForTesting } from "@argent/configuration-core";
 
 /**
- * Argent Cloud Android markers live in a per-user directory under
- * `os.tmpdir()`, beside the adb server every tool-server shares. Point that at
- * a fresh directory around each test of the calling scope, so a test never
- * leaves a marker a real tool-server would act on.
+ * Argent Cloud Android markers live in one directory per OS account. Point it
+ * at a fresh private one around each test of the calling scope, so a test never
+ * leaves a marker a real tool-server would act on. The parent is private too,
+ * as the account's `~/.argent` is, so the directory passes the privacy check.
  */
 export function scopeCloudMarkers(): void {
-  let dir = "";
-  let restore = () => {};
+  let root = "";
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "argent-cloud-markers-"));
-    restore = redirectTmpdir(dir);
+    root = mkdtempSync(join(tmpdir(), "argent-cloud-markers-"));
+    __setCloudAndroidMarkersDirForTesting(join(root, ".argent", "cloud-android-leases"));
   });
   afterEach(() => {
-    restore();
-    rmSync(dir, { recursive: true, force: true });
+    __setCloudAndroidMarkersDirForTesting(null);
+    rmSync(root, { recursive: true, force: true });
   });
 }
