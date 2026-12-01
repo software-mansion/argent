@@ -250,7 +250,7 @@ async function openBlankPage(port: number): Promise<string | null> {
  * real blur or hidden state.
  */
 export async function primePageSession(cdp: CDPClient): Promise<void> {
-  for (const domain of ["Page", "DOM", "Runtime", "Accessibility"]) {
+  for (const domain of ["Page", "DOM", "Runtime", "Accessibility", "Log"]) {
     try {
       await cdp.send(`${domain}.enable`);
     } catch {
