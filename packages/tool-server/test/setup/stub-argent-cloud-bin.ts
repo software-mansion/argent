@@ -12,7 +12,7 @@ vi.mock("../../src/utils/argent-cloud-bin", async (importOriginal) => {
     ...actual,
     findArgentCloudBin: async () => ((await commandOnPath("sim-remote")) ? "sim-remote" : null),
     argentCloudBin: async () => "sim-remote",
-    argentCloudCommand: () => "sim-remote",
-    argentCloudVersion: async () => null,
+    argentCloudCommand: vi.fn(() => "sim-remote"),
+    argentCloudVersion: vi.fn(async () => null),
   };
 });

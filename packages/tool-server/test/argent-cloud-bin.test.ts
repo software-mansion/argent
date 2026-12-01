@@ -87,6 +87,13 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     expect(await findArgentCloudBin()).toBe(custom);
   });
 
+  it("finds nothing, and runs no other CLI, when ARGENT_CLOUD_BIN is not executable", async () => {
+    await stub(pathDir, "sim-remote", LIST_JSON);
+    process.env.ARGENT_CLOUD_BIN = join(root, "missing", "argent-cloud");
+    expect(await findArgentCloudBin()).toBeNull();
+    await expect(simctlListDevices()).rejects.toThrow(/ENOENT/);
+  });
+
   it("looks again after the cached binary disappears", async () => {
     const legacy = await stub(pathDir, "sim-remote", LIST_JSON);
     await simctlListDevices();
@@ -112,6 +119,20 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
   it("reads the version a newer CLI prints", async () => {
     await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.0.9"`);
     expect(await argentCloudVersion()).toBe("1.0.9");
+  });
+
+  it("reads the version again a minute later, so an in-place upgrade shows up", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.0.9"`);
+      expect(await argentCloudVersion()).toBe("1.0.9");
+      await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.1.0"`);
+      expect(await argentCloudVersion()).toBe("1.0.9");
+      vi.advanceTimersByTime(60_000);
+      expect(await argentCloudVersion()).toBe("1.1.0");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

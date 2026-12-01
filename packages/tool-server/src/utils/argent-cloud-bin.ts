@@ -13,9 +13,10 @@ export const MIN_ARGENT_CLOUD_VERSION = "1.1.0";
 
 const LEGACY_NAME = "sim-remote";
 const VERSION_TIMEOUT_MS = 5_000;
+const VERSION_TTL_MS = 60_000;
 
 let cachedBin: string | undefined;
-const versionCache = new Map<string, string | null>();
+const versionCache = new Map<string, { version: string | null; readAt: number }>();
 
 async function isExecutable(path: string): Promise<boolean> {
   try {
@@ -36,20 +37,32 @@ async function onPathOrLocalBin(name: string): Promise<string | null> {
  * The Argent Cloud CLI to run: `ARGENT_CLOUD_BIN`, then `argent-cloud`, then the
  * legacy `sim-remote`, each on PATH or in `~/.local/bin` (MCP clients often start
  * with a minimal PATH). A bare name is returned when PATH has it, so it prints
- * the way the user types it. Null when none is installed; that is not cached.
+ * the way the user types it. Null when none is installed, or when
+ * `ARGENT_CLOUD_BIN` is set but not executable; that is not cached.
  */
 export async function findArgentCloudBin(): Promise<string | null> {
   if (cachedBin) return cachedBin;
-  const fromEnv = process.env.ARGENT_CLOUD_BIN?.trim();
-  const found =
-    fromEnv || (await onPathOrLocalBin("argent-cloud")) || (await onPathOrLocalBin(LEGACY_NAME));
+  const found = await locateArgentCloudBin();
   if (found) cachedBin = found;
   return found;
 }
 
-/** The binary to spawn. With none installed, the legacy name, so the spawn fails with ENOENT. */
+async function locateArgentCloudBin(): Promise<string | null> {
+  const fromEnv = envArgentCloudBin();
+  if (fromEnv) return (await isExecutable(fromEnv)) ? fromEnv : null;
+  return (await onPathOrLocalBin("argent-cloud")) || (await onPathOrLocalBin(LEGACY_NAME));
+}
+
+function envArgentCloudBin(): string | undefined {
+  return process.env.ARGENT_CLOUD_BIN?.trim() || undefined;
+}
+
+/**
+ * The binary to spawn. With none found, `ARGENT_CLOUD_BIN` or else the legacy
+ * name, so the spawn fails instead of running a different CLI.
+ */
 export async function argentCloudBin(): Promise<string> {
-  return (await findArgentCloudBin()) ?? LEGACY_NAME;
+  return (await findArgentCloudBin()) ?? envArgentCloudBin() ?? LEGACY_NAME;
 }
 
 /** The command to quote to the agent: the last binary resolved, else the legacy name. */
@@ -59,6 +72,7 @@ export function argentCloudCommand(): string {
 
 export function forgetArgentCloudBin(): void {
   cachedBin = undefined;
+  versionCache.clear();
 }
 
 export function parseArgentCloudVersion(output: string): string | null {
@@ -86,17 +100,17 @@ async function readVersion(bin: string): Promise<string | null> {
 
 /**
  * The installed CLI's version, or null when none is installed or it has no
- * `--version` (1.0.x). Read once per binary.
+ * `--version` (1.0.x). Read again after a minute, so an upgrade shows up.
  */
 export async function argentCloudVersion(): Promise<string | null> {
   const bin = await findArgentCloudBin();
   if (!bin) return null;
-  if (!versionCache.has(bin)) versionCache.set(bin, await readVersion(bin));
-  return versionCache.get(bin) ?? null;
+  const cached = versionCache.get(bin);
+  if (cached && Date.now() - cached.readAt < VERSION_TTL_MS) return cached.version;
+  const version = await readVersion(bin);
+  versionCache.set(bin, { version, readAt: Date.now() });
+  return version;
 }
 
 /** Test-only: forget the resolved binary and the versions read. */
-export function __resetArgentCloudBinForTests(): void {
-  cachedBin = undefined;
-  versionCache.clear();
-}
+export const __resetArgentCloudBinForTests = forgetArgentCloudBin;
