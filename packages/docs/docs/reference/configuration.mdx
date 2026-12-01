@@ -267,7 +267,7 @@ Each directory has its own tool-server:
 - `argent server stop`, `argent update`, and `argent uninstall` do not stop a tool-server of a different directory.
 - When a tool-server of a different directory uses the port, the start fails. Use `--port 0` to get a free port.
 
-On macOS and Linux, the tool-server does not start when the directory belongs to another user or when other users can write to it. This also applies to the default `~/.argent`. Do not use a shared folder such as `/tmp/argent` as the directory. Use `mktemp -d` or a directory in your home folder.
+On macOS and Linux, Argent stops when the directory belongs to another user, or when other users can write to it. Argent accepts a directory that root owns when you can write to it. Argent does this check before it sends a call to the tool-server of the `argent link` file. The check also applies to the default `~/.argent`. On Linux, Argent accepts a directory that your primary group can write, for example a directory made with `umask 002`. This also applies when other users are in that group. Argent does not check the folders above the directory. Do not use a shared folder such as `/tmp/argent` for the directory or for a folder above it. Use `mktemp -d` or a directory in your home folder.
 
 Project-scope files in `<project-root>/.argent/` and screen recordings do not move. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
 

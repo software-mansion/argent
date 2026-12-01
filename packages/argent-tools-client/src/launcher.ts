@@ -474,16 +474,26 @@ function statHome(): fs.Stats | null {
   }
 }
 
+function isWritable(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Refuses a home that another user owns or can write: it holds the auth token
- * and the server records that clients trust.
+ * Refuses a home that another user owns or can write: it holds the auth token,
+ * the server records and the link that clients trust. Root may own a home that
+ * the user can write.
  */
 export function assertPrivateArgentHome(): void {
   const uid = process.getuid?.();
   if (uid === undefined) return;
   const stat = statHome();
   if (!stat) return;
-  if (stat.uid !== uid) {
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
     throw new UnsafeArgentHomeError(
       `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`
     );
