@@ -8,7 +8,7 @@ import { parseFlow, serializeFlow } from "../../../src/tools/flows/flow-utils";
 
 /**
  * Environment values for a `script` step, through a real run: the test file's
- * `env:`, a fragment's `env:`, the step's `env:` and the run's own values, and
+ * `vars:`, a fragment's `vars:`, the run's own vars and the step's `env:`, and
  * `{{secret:NAME}}` resolved from the project and redacted from what the
  * script prints.
  */
@@ -67,36 +67,37 @@ afterEach(async () => {
 });
 
 describe("where a script's environment values come from", () => {
-  it("layers the file, the step and the run, each replacing only the names it sets", async () => {
-    await write("scripts/print.mjs", PRINT_ENV(["A", "B", "C", "D"]));
+  it("layers the file's vars, the run's vars and the step's env, the step's env winning", async () => {
+    await write("scripts/print.mjs", PRINT_ENV(["A", "B", "C", "D", "E"]));
     await write(
       ".argent/e2e/layers.yaml",
       [
-        "env: { A: file, B: file, C: file }",
+        "vars: { A: file, B: file, C: file }",
         "steps:",
-        "  - script: { path: ../../scripts/print.mjs, env: { B: step, C: step } }",
+        '  - script: { path: ../../scripts/print.mjs, env: { B: step, C: step, E: "{{var:C}}" } }',
         "  - script: { path: ../../scripts/print.mjs }",
         "",
       ].join("\n")
     );
 
-    const result = await run("layers", { env: { C: "run", D: "run" } });
+    const result = await run("layers", { vars: { C: "run", D: "run" } });
 
     expect(result.ok).toBe(true);
-    expect(printed(result, 0)).toEqual({ A: "file", B: "step", C: "run", D: "run" });
+    // The step's literal wins over the run; a step that follows the run names the var.
+    expect(printed(result, 0)).toEqual({ A: "file", B: "step", C: "step", D: "run", E: "run" });
     // A step's own env stays with that step.
-    expect(printed(result, 1)).toEqual({ A: "file", B: "file", C: "run", D: "run" });
+    expect(printed(result, 1)).toEqual({ A: "file", B: "file", C: "run", D: "run", E: null });
   });
 
-  it("gives a fragment's env: to names its caller did not set", async () => {
+  it("gives a fragment's vars: to names its caller did not set", async () => {
     await write("scripts/print.mjs", PRINT_ENV(["SHARED", "OWN"]));
     await write(
       ".argent/e2e/login.yaml",
-      "env: { SHARED: fragment, OWN: fragment }\nsteps:\n  - script: { path: ../../scripts/print.mjs }\n"
+      "vars: { SHARED: fragment, OWN: fragment }\nsteps:\n  - script: { path: ../../scripts/print.mjs }\n"
     );
     await write(
       ".argent/e2e/caller.yaml",
-      "env: { SHARED: caller }\nsteps:\n  - run: login.yaml\n  - script: { path: ../../scripts/print.mjs }\n"
+      "vars: { SHARED: caller }\nsteps:\n  - run: login.yaml\n  - script: { path: ../../scripts/print.mjs }\n"
     );
 
     const result = await run("caller");
@@ -115,27 +116,28 @@ describe("where a script's environment values come from", () => {
     );
     await write(
       "fragment.yaml",
-      "env: { Mode: fragment }\nsteps:\n  - script: { path: scripts/print.mjs, env: { api_url: step } }\n"
+      "vars: { Mode: fragment }\nsteps:\n  - script: { path: scripts/print.mjs, env: { api_url: step } }\n"
     );
     await write(
       ".argent/e2e/layers.yaml",
-      "env: { API_URL: file, MODE: file }\nsteps:\n  - run: ../../fragment.yaml\n"
+      "vars: { API_URL: file, MODE: file }\nsteps:\n  - run: ../../fragment.yaml\n"
     );
 
     const real = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     let result: FlowRunResult;
     try {
-      result = await run("layers", { env: { Api_Url: "run" } });
+      result = await run("layers", { vars: { Api_Url: "run" } });
     } finally {
       Object.defineProperty(process, "platform", { value: real, configurable: true });
     }
 
     expect(result.ok).toBe(true);
     const log = result.steps.find((step) => step.scriptLog)!.scriptLog!;
+    // The run replaces the file's API_URL, and the step's api_url replaces the run's.
     expect(JSON.parse(log.trim())).toEqual([
-      ["Api_Url", "run"],
       ["MODE", "file"],
+      ["api_url", "step"],
     ]);
   });
 
@@ -151,7 +153,7 @@ describe("where a script's environment values come from", () => {
     let result: FlowRunResult;
     try {
       result = await run("mode", {
-        env: { MODE: "{{secret:NOT_DEFINED_ANYWHERE_42}}", mode: "fast" },
+        vars: { MODE: "{{secret:NOT_DEFINED_ANYWHERE_42}}", mode: "fast" },
       });
     } finally {
       Object.defineProperty(process, "platform", { value: real, configurable: true });
@@ -166,7 +168,7 @@ describe("where a script's environment values come from", () => {
     const parsed = createRunFlowTool(registry).zodSchema!.safeParse({
       project_root: root,
       name: "any",
-      env: { "1BAD": "x" },
+      vars: { "1BAD": "x" },
     });
     expect(parsed.success).toBe(false);
   });
@@ -193,9 +195,9 @@ describe("a secret in a script's environment", () => {
     await write(
       ".argent/e2e/leak.yaml",
       [
-        'env: { URL: "https://u:{{secret:API_KEY}}@api.example.com" }',
+        'vars: { URL: "https://u:{{secret:API_KEY}}@api.example.com" }',
         "steps:",
-        '  - script: { path: ../../scripts/leak.mjs, env: { API_KEY: "{{secret:API_KEY}}" } }',
+        '  - script: { path: ../../scripts/leak.mjs, env: { API_KEY: "{{secret:API_KEY}}", URL: "{{var:URL}}" } }',
         "",
       ].join("\n")
     );
@@ -222,7 +224,7 @@ describe("a secret in a script's environment", () => {
     );
     await write(
       ".argent/e2e/flood.yaml",
-      'env: { K: "{{secret:API_KEY}}" }\nsteps:\n  - script: { path: ../../scripts/flood.mjs }\n'
+      'steps:\n  - script: { path: ../../scripts/flood.mjs, env: { K: "{{secret:API_KEY}}" } }\n'
     );
 
     const step = (await run("flood")).steps[0]!;
@@ -253,7 +255,7 @@ describe("a secret in a script's environment", () => {
     );
     await write(
       ".argent/e2e/interleave.yaml",
-      'env: { K: "{{secret:API_KEY}}" }\nsteps:\n  - script: { path: ../../scripts/interleave.mjs }\n'
+      'steps:\n  - script: { path: ../../scripts/interleave.mjs, env: { K: "{{secret:API_KEY}}" } }\n'
     );
 
     const log = (await run("interleave")).steps[0]!.scriptLog!;
@@ -267,7 +269,7 @@ describe("a secret in a script's environment", () => {
     await write("scripts/noop.mjs", "");
     await write(
       ".argent/e2e/nul.yaml",
-      'env: { K: "{{secret:NUL_KEY}}" }\nsteps:\n  - script: { path: ../../scripts/noop.mjs }\n'
+      'steps:\n  - script: { path: ../../scripts/noop.mjs, env: { K: "{{secret:NUL_KEY}}" } }\n'
     );
 
     const step = (await run("nul")).steps[0]!;
@@ -277,27 +279,40 @@ describe("a secret in a script's environment", () => {
     expect(step.reason).not.toContain("abc");
   });
 
-  it("resolves a secret passed in the run's own values", async () => {
+  it("resolves a secret passed in the run's own vars where a step's env names the var", async () => {
     await write("scripts/check.mjs", `console.log(process.env.K === ${JSON.stringify(VALUE)});`);
     await write(
       ".argent/e2e/check.yaml",
-      "steps:\n  - script: { path: ../../scripts/check.mjs }\n"
+      'steps:\n  - script: { path: ../../scripts/check.mjs, env: { K: "{{var:K}}" } }\n'
     );
 
-    const result = await run("check", { env: { K: "{{secret:API_KEY}}" } });
+    const result = await run("check", { vars: { K: "{{secret:API_KEY}}" } });
 
     expect(result.ok).toBe(true);
     expect(result.steps[0]!.scriptLog!.trim()).toBe("true");
   });
 
-  it("errors the step without running the script when a file's secret is missing", async () => {
+  it("keeps a var that holds a secret out of a script whose env does not name it", async () => {
+    await write("scripts/print.mjs", PRINT_ENV(["K", "PLAIN"]));
+    await write(
+      ".argent/e2e/quiet.yaml",
+      'vars: { K: "{{secret:API_KEY}}", PLAIN: shown }\nsteps:\n  - script: { path: ../../scripts/print.mjs }\n'
+    );
+
+    const result = await run("quiet", { vars: { K: "{{secret:API_KEY}}" } });
+
+    expect(result.ok).toBe(true);
+    expect(printed(result)).toEqual({ K: null, PLAIN: "shown" });
+  });
+
+  it("errors the step without running the script when a var's secret is missing", async () => {
     await write(
       "scripts/marker.mjs",
       `import { writeFileSync } from "node:fs";\nwriteFileSync("ran", "");`
     );
     await write(
       ".argent/e2e/missing.yaml",
-      'env: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" }\nsteps:\n  - script: { path: ../../scripts/marker.mjs }\n'
+      'vars: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" }\nsteps:\n  - script: { path: ../../scripts/marker.mjs, env: { K: "{{var:K}}" } }\n'
     );
 
     const result = await run("missing");
@@ -312,7 +327,7 @@ describe("a secret in a script's environment", () => {
     const call = createRunFlowTool(registry).execute({}, {
       project_root: "relative/project",
       name: "any",
-      env: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" },
+      vars: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" },
     } as never);
     const error = await call.then(
       () => undefined,
@@ -322,32 +337,32 @@ describe("a secret in a script's environment", () => {
     expect(error?.message).not.toContain("NOT_DEFINED_ANYWHERE_42");
   });
 
-  it("refuses the run before any step when a run value's secret is missing", async () => {
+  it("refuses the run before any step when a run var's secret is missing", async () => {
     await write(".argent/e2e/any.yaml", "steps:\n  - echo: hi\n");
-    await expect(run("any", { env: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" } })).rejects.toThrow(
+    await expect(run("any", { vars: { K: "{{secret:NOT_DEFINED_ANYWHERE_42}}" } })).rejects.toThrow(
       /NOT_DEFINED_ANYWHERE_42/
     );
   });
 });
 
-describe("env in a test file", () => {
+describe("vars in a test file", () => {
   it("round-trips through the serializer", () => {
     const yaml =
-      'env:\n  API_URL: https://api.example.com\n  TOKEN: "{{secret:TOKEN}}"\nsteps:\n  - script: { path: s.mjs, env: { MODE: fast } }\n';
+      'vars:\n  API_URL: https://api.example.com\n  TOKEN: "{{secret:TOKEN}}"\nsteps:\n  - script: { path: s.mjs, env: { MODE: fast } }\n';
     const flow = parseFlow(yaml);
-    expect(flow.env).toEqual({ API_URL: "https://api.example.com", TOKEN: "{{secret:TOKEN}}" });
+    expect(flow.vars).toEqual({ API_URL: "https://api.example.com", TOKEN: "{{secret:TOKEN}}" });
     expect(parseFlow(serializeFlow(flow))).toEqual(flow);
   });
 
   it.each([
-    ["a non-string value", "env: { PORT: 8080 }", /quote it/],
-    ["an invalid name", 'env: { "1X": a }', /invalid variable name/],
-    ["a list", "env: [A]", /must be a map/],
-    ["an output reference", 'env: { A: "{{output:x}}" }', /reference in the value of A/],
-    ["a NUL in a value", 'env: { A: "x\\0" }', /NUL character/],
+    ["a non-string value", "vars: { PORT: 8080 }", /quote it/],
+    ["an invalid name", 'vars: { "1X": a }', /invalid name/],
+    ["a list", "vars: [A]", /must be a map/],
+    ["an output reference", 'vars: { A: "{{output:x}}" }', /A takes only literal text/],
+    ["a NUL in a value", 'vars: { A: "x\\0" }', /NUL character/],
     // Parsed to a Map and a Set, whose entries Object.entries never sees.
-    ["an ordered map", "env: !!omap [{ MODE: fast }]", /must be a map/],
-    ["a set", "env: !!set { MODE: null }", /must be a map/],
+    ["an ordered map", "vars: !!omap [{ MODE: fast }]", /must be a map/],
+    ["a set", "vars: !!set { MODE: null }", /must be a map/],
   ])("refuses %s at the top level", (_label, line, message) => {
     expect(() => parseFlow(`${line}\nsteps: []\n`)).toThrow(message);
   });

@@ -4,9 +4,17 @@ on:
   workflow_call:
     inputs:
       paths:
-        description: Git glob pathspecs, one per line
-        required: true
+        description: Git glob pathspecs, one per line. Defaults to changes outside documentation prose.
         type: string
+        # Markdown outside these locations can be runtime input (for example, skills).
+        default: |-
+          :(exclude)packages/docs/docs/**/*.mdx
+          :(exclude)README*.md
+          :(exclude)AGENTS.md
+          :(exclude)packages/docs/AGENTS.md
+          :(exclude)CONTRIBUTING.md
+          :(exclude)Telemetry.md
+          :(exclude)CODE_OF_CONDUCT.md
     outputs:
       relevant:
         description: Whether to run the check

@@ -47,6 +47,37 @@ export function isValidSession(session: string): boolean {
 }
 
 /**
+ * The request header in which an argent client on this machine describes the
+ * secret sources it looked names up in: base64 of a JSON array of
+ * `{ label, kind, present, names, needsPrefix? }`, names only, never values.
+ * An unknown-name error lists them in place of the tool-server's own.
+ */
+export const CLIENT_SECRET_SOURCES_HEADER = "x-argent-client-secret-sources";
+
+/** One secret source of a client, as {@link CLIENT_SECRET_SOURCES_HEADER} carries it. */
+export interface ClientSecretSourceSummary {
+  label: string;
+  kind: "env" | "file" | "client";
+  present: boolean;
+  names: string[];
+  needsPrefix?: boolean;
+}
+
+/**
+ * The secrets an argent client sent with one call: values by name, from
+ * {@link CLIENT_SECRETS_HEADER}. `exclusive` is set on a call that did not come
+ * over a link: the client runs on this machine, in the project and environment
+ * the call belongs to, so its values are the only ones a placeholder resolves
+ * against. The tool-server's own sources are wherever it happened to start,
+ * which belongs to no call. `sources` are the client's sources, for the error
+ * an unknown name gets.
+ */
+export interface ClientSecrets extends ReadonlyMap<string, string> {
+  readonly exclusive?: boolean;
+  readonly sources?: readonly ClientSecretSourceSummary[];
+}
+
+/**
  * True when a node holds (or is acquiring) a real process to tear down. ERROR
  * and TERMINATING nodes hold none — a start that threw (e.g. a tvOS UDID the
  * SimulatorServer blueprint rejects) leaves an ERROR node behind — so the stop
@@ -150,10 +181,11 @@ export interface InvokeToolOptions {
   legacyE2eDir?: boolean;
   /**
    * Secret values by name from the header `x-argent-client-secrets`, which
-   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources.
-   * Forwarded to every sub-tool call.
+   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
+   * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
+   * as the same object, so a sub-tool keeps the call's mode.
    */
-  clientSecrets?: ReadonlyMap<string, string>;
+  clientSecrets?: ClientSecrets;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
