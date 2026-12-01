@@ -1,6 +1,7 @@
 export { TypedEventEmitter } from "./event-emitter";
 export {
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
   ServiceState,
@@ -18,6 +19,8 @@ export type {
   ServiceRef,
   InvokeToolOptions,
   ToolContext,
+  ClientSecrets,
+  ClientSecretSourceSummary,
   Platform,
   DeviceKind,
   DeviceInfo,

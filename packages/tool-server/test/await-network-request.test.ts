@@ -76,9 +76,10 @@ interface WaitResult {
   success: boolean;
   elapsed: number;
   match?: WaitRecord;
+  values?: Record<string, string>;
   note?: string;
   cause?: string;
-  nearMisses?: Array<WaitRecord & { mismatch: string[] }>;
+  nearMisses?: Array<WaitRecord & { mismatch: string[]; reason?: string }>;
   layers?: Array<{ layer: string; armed: boolean; readable: boolean; stopped?: true }>;
 }
 
@@ -91,6 +92,17 @@ interface RecordSpec {
   errorText?: string;
   /** Epoch ms of the app's clock, from the agent's wallTime. */
   startedAt?: number;
+  method?: string;
+  /** The request body the app sent; none when undefined. */
+  postData?: string;
+  /** The response body the agent gives; with `cut`, only its start. */
+  responseBody?: string;
+  cut?: boolean;
+  /** The request headers the app set, and the ones the agent saw on the wire. */
+  headers?: Record<string, string>;
+  wireHeaders?: Record<string, string>;
+  /** The layer the agent reports the record for; Android's reports its wire headers in a later event. */
+  layer?: NativeNetworkRecord["layer"];
 }
 
 /** The simulator's native-devtools service, with one app's records, numbered across the tool-server. */
@@ -103,21 +115,68 @@ class FakeIos {
   readonly records: NativeNetworkRecord[] = [];
   /** What each read of the records asked for. */
   readonly asked: Array<{ port: number; includeHidden?: boolean }> = [];
+  /** The bodies of each record, by id. */
+  readonly bodies = new Map<string, { post?: string; response?: string; cut?: boolean }>();
+  /** Each body read the wait made, as `<kind> <id>`. */
+  readonly bodyReads: string[] = [];
 
-  add(n: number, { url, status, state = "complete", errorText, startedAt = 0 }: RecordSpec): void {
+  add(
+    n: number,
+    {
+      url,
+      status,
+      state = "complete",
+      errorText,
+      startedAt = 0,
+      method = "GET",
+      postData,
+      responseBody,
+      cut,
+      headers = {},
+      wireHeaders,
+      layer = "ios-native",
+    }: RecordSpec
+  ): void {
+    const id = `ios-t7-${n}`;
     this.records.push({
-      id: `ios-t7-${n}`,
-      layer: "ios-native",
+      id,
+      layer,
       layerId: String(n),
       connection: 1,
       state,
-      request: { url: `${API}${url}`, method: "GET", headers: {} },
+      request: {
+        url: `${API}${url}`,
+        method,
+        headers,
+        ...(wireHeaders ? { wireHeaders } : {}),
+        ...(postData !== undefined ? { hasPostData: true } : {}),
+      },
       ...(status !== undefined
-        ? { response: { url, status, statusText: "", headers: {}, mimeType: "text/plain" } }
+        ? {
+            response: {
+              url,
+              status,
+              statusText: "",
+              headers: {},
+              mimeType: responseBody?.startsWith("{") ? "application/json" : "text/plain",
+            },
+          }
         : {}),
       timing: { startedAt },
       ...(errorText !== undefined ? { errorText } : {}),
     });
+    this.bodies.set(id, { post: postData, response: responseBody, cut });
+  }
+
+  private body(id: string, kind: "post" | "response") {
+    this.bodyReads.push(`${kind} ${id}`);
+    const kept = this.bodies.get(id);
+    const text = kind === "post" ? kept?.post : kept?.response;
+    return Promise.resolve(
+      text === undefined
+        ? { available: false, body: "", base64Encoded: false, truncated: false, reason: "no body" }
+        : { available: true, body: text, base64Encoded: false, truncated: kept?.cut === true }
+    );
   }
 
   networkCaptureMark(bundleId: string) {
@@ -143,6 +202,9 @@ class FakeIos {
         this.asked.push({ port, ...options });
         return this.records;
       },
+      record: (id: string) => this.records.find((r) => r.id === id),
+      responseBody: (id: string) => this.body(id, "response"),
+      requestPostData: (id: string) => this.body(id, "post"),
     };
   }
 }
@@ -232,6 +294,16 @@ class FakeRuntime {
       request: { method: "GET", url: `${API}${url}`, headers: {} },
       response: { status, headers: {} },
     });
+  }
+
+  /** A request the interceptor logged, whole, as the detail read finds it by its request id. */
+  pushEntry(entry: { id: number; requestId: string } & Record<string, unknown>): void {
+    const context = this.context as {
+      __argent_network_log: unknown[];
+      __argent_network_by_id: Record<string, unknown>;
+    };
+    context.__argent_network_log.push(entry);
+    context.__argent_network_by_id[entry.requestId] = entry;
   }
 
   evaluate(expr: string): Promise<unknown> {
@@ -1106,6 +1178,748 @@ describe("absent: no matching request may be sent", () => {
   });
 });
 
+/** A signed-looking JWT with `payload`; the signature is not checked. */
+function jwt(payload: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "HS256", typ: "JWT" })}.${part(payload)}.c2lnbmF0dXJl`;
+}
+
+/** A token refresh's response, whose access token says whether analytics is allowed. */
+function refreshResponse(analytics: boolean): string {
+  return JSON.stringify({
+    access_token: jwt({ sub: "user-123", consents: { analytics, marketing: true } }),
+    expires_in: 3600,
+  });
+}
+
+const REFRESH = "/identity/v3/token/refresh";
+
+describe("body checks", () => {
+  it("waits for the refresh whose response token has the claim, and shows the value it checked", async () => {
+    await startIos();
+    ios.add(11, { url: REFRESH, method: "POST", status: 200, responseBody: refreshResponse(true) });
+    ios.add(12, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      responseBody: refreshResponse(false),
+    });
+
+    const result = await wait({
+      url: REFRESH,
+      method: "POST",
+      responseBody: { path: "access_token", claim: "consents.analytics", equals: "false" },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.match?.id).toBe("ios-t7-12");
+    expect(result.values).toEqual({ responseBody: "false" });
+  });
+
+  it("lists the claim a near miss had, and why it missed", async () => {
+    await startIos();
+    ios.add(11, { url: REFRESH, method: "POST", status: 200, responseBody: refreshResponse(true) });
+
+    const result = await wait({
+      url: REFRESH,
+      responseBody: { path: "access_token", claim: "consents.analytics", equals: false },
+    });
+
+    expect(result.cause).toBe("unmet");
+    expect(result.nearMisses?.[0]).toMatchObject({
+      id: "ios-t7-11",
+      mismatch: ["responseBody"],
+      reason: 'response body.access_token JWT consents.analytics is "true"',
+    });
+    expect(result.note).toContain(
+      'response body access_token JWT claim consents.analytics equals "false"'
+    );
+  });
+
+  it("checks a request body field, the whole body text, and a body that is absent", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      postData: JSON.stringify({ refresh_token: "rt-1", consents: { analytics: false } }),
+      responseBody: "plain text answer",
+    });
+    ios.add(12, { url: "/v1/config", status: 200 });
+
+    expect(
+      (await wait({ url: REFRESH, requestBody: { path: "consents.analytics", equals: "false" } }))
+        .values
+    ).toEqual({ requestBody: "false" });
+    expect((await wait({ url: REFRESH, responseBody: { contains: "text ans" } })).match?.id).toBe(
+      "ios-t7-11"
+    );
+    expect((await wait({ url: REFRESH, responseBody: { matches: "^plain" } })).success).toBe(true);
+    expect((await wait({ url: "/v1/config", requestBody: { exists: false } })).success).toBe(true);
+    const empty = await wait({ url: "/v1/config", requestBody: { contains: "x" } });
+    expect(empty.nearMisses?.[0]?.reason).toBe("request body is empty");
+  });
+
+  it("explains a body that is not JSON, a path that stops, and a value that is not a JWT", async () => {
+    await startIos();
+    ios.add(11, { url: "/q1", status: 200, responseBody: "not json" });
+    ios.add(12, { url: "/q2", status: 200, responseBody: '{"data":{"items":[]}}' });
+    ios.add(13, { url: "/q3", status: 200, responseBody: '{"token":"opaque-123"}' });
+
+    const reason = async (url: string, responseBody: Record<string, unknown>) =>
+      (await wait({ url, responseBody })).nearMisses?.[0]?.reason;
+
+    expect(await reason("/q1", { path: "x", exists: true })).toBe("response body is not JSON");
+    expect(await reason("/q2", { path: "data.items.0", exists: true })).toBe(
+      "response body.data.items is a list of 0 items, with no index 0"
+    );
+    expect(await reason("/q3", { path: "token", claim: "sub", exists: true })).toBe(
+      "response body.token is not a JWT: it has 1 dot-separated part, a signed JWT has 3"
+    );
+  });
+
+  it("reads each body once, and not before the response finished", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      state: "headers",
+      status: 200,
+      responseBody: refreshResponse(false),
+    });
+    setTimeout(() => (ios.records[0]!.state = "complete"), 120);
+
+    const result = await wait({
+      url: REFRESH,
+      timeoutMs: 1000,
+      responseBody: { path: "access_token", claim: "consents.analytics", equals: "false" },
+      outcome: "sent",
+    });
+
+    expect(result.match?.id).toBe("ios-t7-11");
+    expect(ios.bodyReads).toEqual(["response ios-t7-11"]);
+  });
+
+  it("does not judge a body the capture cut, and an absence then is not proven", async () => {
+    await startIos();
+    ios.add(11, {
+      url: "/analytics",
+      status: 200,
+      responseBody: '{"user":"a',
+      cut: true,
+    });
+
+    const present = await wait({ url: "/analytics", responseBody: { path: "user", exists: true } });
+    expect(present.cause).toBe("unmet");
+    expect(present.nearMisses?.[0]?.reason).toBe(
+      "response body: the capture kept only the start of the body"
+    );
+
+    const absent = await wait({
+      url: "/analytics",
+      responseBody: { contains: "secret-user" },
+      absent: true,
+    });
+    expect(absent.cause).toBe("unreadable");
+    expect(absent.note).toContain(
+      "ios-native ios-t7-11: response body: the capture kept only the start of the body"
+    );
+  });
+
+  it("forbids only the requests whose body matches, with absent", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      postData: '{"consents":{"analytics":false}}',
+    });
+
+    expect(
+      (await wait({ url: REFRESH, requestBody: { contains: '"analytics":true' }, absent: true }))
+        .success
+    ).toBe(true);
+    const broken = await wait({
+      url: REFRESH,
+      requestBody: { contains: '"analytics":false' },
+      absent: true,
+    });
+    expect(broken.cause).toBe("unmet");
+    expect(broken.values).toEqual({ requestBody: '{"consents":{"analytics":false}}' });
+  });
+
+  it("checks a body the JS layer recorded", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.pushEntry({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: { method: "POST", url: `${API}${REFRESH}`, headers: {}, postData: '{"a":1}' },
+      response: { status: 200, headers: {}, mimeType: "application/json" },
+      responseBody: refreshResponse(false),
+    });
+
+    const result = await wait({
+      url: REFRESH,
+      requestBody: { path: "a", equals: 1 },
+      responseBody: { path: "access_token", claim: "consents.analytics", equals: "false" },
+    });
+
+    expect(result.match).toMatchObject({ id: "rn-net-1", layer: "js" });
+    expect(result.values).toEqual({ requestBody: "1", responseBody: "false" });
+  });
+
+  it("reads a JS body from the context that recorded it, after a reload reused its id", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    const profile = (name: string) => ({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: { method: "GET", url: `${API}/v1/profile`, headers: {} },
+      response: { status: 200, headers: {}, mimeType: "application/json" },
+      responseBody: JSON.stringify({ name }),
+    });
+    runtime.pushEntry(profile("Alice"));
+    // The app reloads; its new context records a new request, numbered from 1 again.
+    setTimeout(() => {
+      reload(runtime);
+      runtime.afterInstall = () => runtime.pushEntry(profile("Bob"));
+    }, 150);
+
+    const result = await wait({
+      url: "/v1/profile",
+      responseBody: { path: "name", equals: "Bob" },
+      timeoutMs: 1500,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.values).toEqual({ responseBody: "Bob" });
+  });
+
+  it("gives a failed request no response body, so an absence over it holds", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/track", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/v1/track",
+      responseBody: { contains: "consent=granted" },
+      absent: true,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it("does not take the body of a request that failed after its response began for none", async () => {
+    await startIos();
+    ios.add(11, { url: "/stream", status: 200, state: "failed", errorText: "connection reset" });
+    ios.add(12, { url: "/stream", state: "failed", errorText: "offline" });
+
+    const result = await wait({
+      url: "/stream",
+      responseBody: { contains: "secret" },
+      absent: true,
+    });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-t7-11: response body: the request failed after its response began"
+    );
+    expect(result.note).not.toContain("ios-t7-12");
+  });
+
+  it("ends body reads shortly after the deadline", async () => {
+    await startIos();
+    for (let n = 11; n <= 14; n++) ios.add(n, { url: "/v1/feed", status: 200, responseBody: "x" });
+    const records = ios.networkRecords.bind(ios);
+    ios.networkRecords = () => ({ ...records(), responseBody: () => new Promise<never>(() => {}) });
+
+    const result = await wait({ url: "/v1/feed", responseBody: { contains: "y" }, timeoutMs: 300 });
+
+    expect(result.elapsed).toBeLessThan(2_000);
+    expect(result.nearMisses?.[0]?.reason).toContain("the wait ended before the body was read");
+  });
+
+  it("counts only a judgement of a record that still meets the other criteria", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const emit = (method: string, params: Record<string, unknown>) =>
+      (tab as unknown as { emit(m: string, p: Record<string, unknown>): void }).emit(
+        method,
+        params
+      );
+    emit("Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { method: "GET", url: `${API}/analytics/go` },
+      timestamp: 1,
+    });
+    // The request redirects away from the forbidden URL before its body could be read.
+    setTimeout(() => {
+      emit("Network.requestWillBeSent", {
+        requestId: "r1",
+        request: { method: "GET", url: `${API}/landing` },
+        redirectResponse: { status: 302 },
+        timestamp: 1.1,
+      });
+      emit("Network.responseReceived", { requestId: "r1", response: { status: 200 } });
+      emit("Network.loadingFinished", { requestId: "r1", timestamp: 1.2 });
+    }, 60);
+
+    const result = await wait(
+      { url: "/analytics", responseBody: { contains: "tracked" }, absent: true, timeoutMs: 400 },
+      CHROMIUM
+    );
+
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects a check with no comparator or two, a bad path, and a bad regex", async () => {
+    await startIos();
+    const problem = async (responseBody: Record<string, unknown>) =>
+      (await wait({ url: "/x", responseBody }).catch((err: Error) => err)) as Error;
+
+    expect((await problem({ path: "a" })).message).toContain(
+      "give exactly one of equals, contains, matches, exists"
+    );
+    expect((await problem({ equals: "a", contains: "b" })).message).toContain(
+      "(got equals, contains)"
+    );
+    expect((await problem({ path: "a..b", exists: true })).message).toContain("path must be");
+    expect((await problem({ matches: "(" })).message).toContain("not a valid regular expression");
+  });
+});
+
+describe("header checks", () => {
+  const revoked = jwt({ sub: "user-123", consents: { analytics: false } });
+
+  it("checks a claim of the Authorization token, and shows the claim", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      headers: { Authorization: `Bearer ${revoked}` },
+    });
+
+    const result = await wait({
+      url: REFRESH,
+      header: { name: "Authorization", claim: "consents.analytics", equals: "false" },
+    });
+
+    expect(result.match?.id).toBe("ios-t7-11");
+    expect(result.values).toEqual({ header: "false" });
+    expect(result.match).not.toHaveProperty("requestHeaders");
+  });
+
+  it("never shows a sensitive header's value, matched or not", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", status: 200, headers: { authorization: `Bearer ${revoked}` } });
+
+    const hit = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", contains: "Bearer " },
+    });
+    expect(hit.values).toEqual({ header: "[REDACTED]" });
+
+    const miss = await wait({ url: "/v1/me", header: { name: "authorization", equals: "nope" } });
+    expect(miss.nearMisses?.[0]?.reason).toBe(
+      "header authorization does not match (the value of the sensitive header authorization stays hidden)"
+    );
+    expect(JSON.stringify(miss)).not.toContain(revoked);
+
+    // A sensitive header that was not sent has no value to hide.
+    const unsent = await wait({ url: "/v1/me", header: { name: "cookie", exists: false } });
+    expect(unsent.success).toBe(true);
+    expect(unsent.values).toEqual({ header: "" });
+  });
+
+  it("refuses a header name that is a number, which could read an indexed pair", async () => {
+    await startIos();
+    const err = (await wait({ url: "/v1/me", header: { name: "0", contains: "x" } }).catch(
+      (e: Error) => e
+    )) as Error;
+    expect(err.message).toContain("a header name, not a number");
+  });
+
+  it("checks a plain header as text, the wire headers first, and a header that was not sent", async () => {
+    await startIos();
+    ios.add(11, {
+      url: "/v1/track",
+      status: 200,
+      headers: { "X-Consent-State": "granted" },
+      wireHeaders: { "x-consent-state": "denied" },
+    });
+
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-consent-state", equals: "denied" } }))
+        .values
+    ).toEqual({ header: "denied" });
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-missing", exists: false } })).success
+    ).toBe(true);
+    const missing = await wait({ url: "/v1/track", header: { name: "x-missing", equals: "a" } });
+    expect(missing.nearMisses?.[0]).toMatchObject({
+      mismatch: ["header"],
+      reason: "header x-missing was not sent",
+    });
+  });
+
+  it("forbids, with absent, only the requests whose header matches", async () => {
+    await startIos();
+    ios.add(11, { url: "/analytics", status: 204, headers: { "x-consent-state": "granted" } });
+
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "denied" },
+          absent: true,
+        })
+      ).success
+    ).toBe(true);
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "granted" },
+          absent: true,
+        })
+      ).cause
+    ).toBe("unmet");
+  });
+
+  it("reads the JS layer's headers only for a header check, also in whatwg-fetch's pair form", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.pushEntry({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: {
+        method: "GET",
+        url: `${API}/v1/me`,
+        headers: { "0": `authorization,Bearer ${revoked}` },
+      },
+      response: { status: 200, headers: {} },
+    });
+    const scripts: string[] = [];
+    const evaluate = runtime.evaluate.bind(runtime);
+    runtime.evaluate = (expr: string) => {
+      scripts.push(expr);
+      return evaluate(expr);
+    };
+
+    await wait({ url: "/v1/me" });
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(false);
+
+    const result = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", claim: "sub", equals: "user-123" },
+    });
+    expect(result.match?.id).toBe("rn-net-1");
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(true);
+  });
+
+  it("checks a header Chrome reported, wire headers included", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "c1",
+      request: { method: "GET", url: `${API}/v1/me`, headers: {} },
+      timestamp: 1,
+    });
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { "x-consent-state": "denied" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c1",
+      response: { status: 200 },
+    });
+    events.emit("event", "Network.loadingFinished", { requestId: "c1", timestamp: 1.5 });
+
+    const result = await wait(
+      { url: "/v1/me", header: { name: "x-consent-state", equals: "denied" } },
+      CHROMIUM
+    );
+
+    expect(result.match?.id).toBe("c1");
+  });
+
+  it("waits for Chrome's wire headers before it judges a header", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const sent = (requestId: string) =>
+      events.emit("event", "Network.requestWillBeSent", {
+        requestId,
+        request: { method: "GET", url: `${API}/v1/${requestId}`, headers: {} },
+        timestamp: 1,
+      });
+    const noCookie = (requestId: string, more: Record<string, unknown> = {}) =>
+      wait(
+        {
+          url: `/v1/${requestId}`,
+          outcome: "sent",
+          header: { name: "cookie", exists: false },
+          ...more,
+        },
+        CHROMIUM
+      );
+    const pendingReason = "header cookie: the headers sent on the wire are not known yet";
+
+    const responded = (requestId: string) =>
+      events.emit("event", "Network.responseReceived", {
+        requestId,
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
+
+    // The Cookie comes in the ExtraInfo event, after a poll read the request.
+    sent("c1");
+    const pending = noCookie("c1", { timeoutMs: 400 });
+    await new Promise((r) => setTimeout(r, 120));
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { cookie: "session=1" },
+    });
+    responded("c1");
+    const sentCookie = await pending;
+    expect(sentCookie.success).toBe(false);
+    expect(sentCookie.nearMisses?.[0]).toMatchObject({
+      id: "c1",
+      mismatch: ["header"],
+      reason:
+        "header cookie does not match (the value of the sensitive header cookie stays hidden)",
+    });
+
+    // Until the wire headers come, the check is not judged, and no absence is proven.
+    sent("c2");
+    const undecided = await noCookie("c2");
+    expect(undecided.success).toBe(false);
+    expect(undecided.nearMisses?.[0]?.reason).toBe(pendingReason);
+    const absent = await noCookie("c2", { absent: true });
+    expect(absent.cause).toBe("unreadable");
+    expect(absent.note).toContain(pendingReason);
+
+    // A response that says no ExtraInfo comes, as one from the cache, settles them.
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c2",
+      response: { status: 200 },
+      hasExtraInfo: false,
+    });
+    expect((await noCookie("c2")).match?.id).toBe("c2");
+
+    // An ExtraInfo event may come before its request. Until the response, it may also
+    // belong to a hop after this one.
+    events.emit("event", "Network.requestWillBeSentExtraInfo", { requestId: "c3", headers: {} });
+    sent("c3");
+    expect((await noCookie("c3")).nearMisses?.[0]?.reason).toBe(pendingReason);
+    responded("c3");
+    expect((await noCookie("c3")).match?.id).toBe("c3");
+
+    // A request that failed before it went out gets none.
+    sent("c4");
+    events.emit("event", "Network.loadingFailed", {
+      requestId: "c4",
+      errorText: "net::ERR_FAILED",
+    });
+    expect((await noCookie("c4", { outcome: "any" })).match?.id).toBe("c4");
+  });
+
+  it("keeps Chrome's wire headers to their redirect hop", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const emit = (method: string, params: Record<string, unknown>) =>
+      events.emit("event", method, { requestId: "r1", ...params });
+    emit("Network.requestWillBeSent", {
+      request: { method: "GET", url: "https://a.example/start", headers: { "X-App": "1" } },
+      timestamp: 1,
+    });
+    emit("Network.requestWillBeSentExtraInfo", { headers: { Cookie: "a=1" } });
+    emit("Network.requestWillBeSent", {
+      request: { method: "GET", url: "https://b.example/landing", headers: {} },
+      redirectResponse: { status: 302, headers: { location: "https://b.example/landing" } },
+      timestamp: 2,
+    });
+    emit("Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    emit("Network.responseReceived", { response: { status: 200 }, hasExtraInfo: true });
+
+    const landing = (header: Record<string, unknown>) =>
+      wait({ url: "b.example/landing", outcome: "sent", header }, CHROMIUM);
+    // The Cookie went to a.example only.
+    expect((await landing({ name: "cookie", exists: false })).match?.id).toBe("r1");
+    expect((await landing({ name: "host", equals: "b.example" })).match?.id).toBe("r1");
+    expect((await landing({ name: "x-app", exists: false })).match?.id).toBe("r1");
+
+    // A hop that never reached the network, as an internal HSTS redirect, has no ExtraInfo.
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "r2",
+      request: { method: "GET", url: "http://c.example/secure", headers: {} },
+      timestamp: 3,
+    });
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "r2",
+      request: { method: "GET", url: "https://c.example/secure", headers: {} },
+      redirectResponse: { status: 307, headers: {} },
+      redirectHasExtraInfo: false,
+      timestamp: 3,
+    });
+    const secure = (header: Record<string, unknown>) =>
+      wait({ url: "https://c.example/secure", outcome: "sent", header }, CHROMIUM);
+    expect((await secure({ name: "cookie", exists: false })).nearMisses?.[0]?.reason).toBe(
+      "header cookie: the headers sent on the wire are not known yet"
+    );
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "r2",
+      headers: { Cookie: "c=1" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "r2",
+      response: { status: 200 },
+      hasExtraInfo: true,
+    });
+    expect((await secure({ name: "cookie", exists: true })).match?.id).toBe("r2");
+  });
+
+  it("pairs Chrome's URL and headers of one hop, in either event order", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const emit = (requestId: string, method: string, params: Record<string, unknown> = {}) =>
+      events.emit("event", method, { requestId, ...params });
+    const hop = (requestId: string, url: string, more: Record<string, unknown> = {}) =>
+      emit(requestId, "Network.requestWillBeSent", {
+        request: { method: "GET", url, headers: {} },
+        timestamp: 1,
+        ...more,
+      });
+    const redirect = { redirectResponse: { status: 302, headers: {} } };
+    const sentTo = (url: string, header: Record<string, unknown>) =>
+      wait({ url, outcome: "sent", header }, CHROMIUM);
+    const unknown = "the headers sent on the wire are not known yet";
+    const responded = (requestId: string) =>
+      emit(requestId, "Network.responseReceived", {
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
+
+    // The destination's ExtraInfo comes before its request event: until that comes,
+    // the record names the source and never pairs it with the destination's headers.
+    hop("e1", "https://a.example/start");
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "a.example" } });
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    const source = await sentTo("a.example/start", { name: "host", equals: "b.example" });
+    expect(source.success).toBe(false);
+    expect(source.nearMisses?.[0]?.reason).toContain(unknown);
+    hop("e1", "https://b.example/landing", redirect);
+    responded("e1");
+    expect((await sentTo("b.example/landing", { name: "host", equals: "b.example" })).success).toBe(
+      true
+    );
+
+    // A source hop with no ExtraInfo, and the destination's ExtraInfo before its request event.
+    hop("e2", "http://c.example/secure");
+    emit("e2", "Network.requestWillBeSentExtraInfo", { headers: { Cookie: "c=1" } });
+    // The ExtraInfo may belong to a later hop until a response or a redirect says.
+    const early = await sentTo("http://c.example/secure", { name: "cookie", exists: true });
+    expect(early.success).toBe(false);
+    expect(early.nearMisses?.[0]?.reason).toBe(`header cookie: ${unknown}`);
+    hop("e2", "https://c.example/secure", { ...redirect, redirectHasExtraInfo: false });
+    responded("e2");
+    const secure = await sentTo("https://c.example/secure", { name: "cookie", exists: true });
+    expect(secure.success).toBe(true);
+    expect(secure.match?.id).toBe("e2");
+    emit("e2", "Network.loadingFinished", { timestamp: 2 });
+    expect(
+      (await sentTo("https://c.example/secure", { name: "cookie", exists: false })).success
+    ).toBe(false);
+  });
+
+  it("waits for the Android agent's wire headers before it judges a header", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", state: "pending", layer: "android-native" });
+    const noCookie = (url: string) =>
+      wait({ url, outcome: "sent", header: { name: "cookie", exists: false } });
+
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie: the headers sent on the wire are not known yet"
+    );
+
+    ios.records[0]!.request.wireHeaders = { cookie: "session=1" };
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie does not match (the value of the sensitive header cookie stays hidden)"
+    );
+
+    // The iOS agent reports no wire headers: the headers the app set are all it has.
+    ios.add(12, { url: "/v1/you", state: "pending" });
+    expect((await noCookie("/v1/you")).success).toBe(true);
+  });
+});
+
+describe("secret placeholders in the criteria", () => {
+  const TOKEN = "stored-token-0123456789";
+  const options = { clientSecrets: new Map([["TOKEN", TOKEN]]) };
+  const waitWith = (params: Record<string, unknown> & { url: string }) =>
+    registry.invokeTool<WaitResult>(
+      AWAIT_NETWORK_REQUEST_TOOL_ID,
+      { udid: IOS, bundleId: APP, pollIntervalMs: 50, timeoutMs: 150, ...params },
+      options
+    );
+
+  it("compares the secret's value, and shows only the placeholder", async () => {
+    await startIos();
+    ios.add(11, { url: `/v1/users/${TOKEN}`, status: 200, responseBody: `{"t":"${TOKEN}"}` });
+
+    const result = await waitWith({
+      url: "/v1/users/{{secret:TOKEN}}",
+      responseBody: { path: "t", equals: "{{secret:TOKEN}}" },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.match?.url).toBe(`${API}/v1/users/{{secret:TOKEN}}`);
+    expect(result.values).toEqual({ responseBody: "{{secret:TOKEN}}" });
+
+    const missed = await waitWith({
+      url: "/v1/users/{{secret:TOKEN}}",
+      responseBody: { path: "t", contains: "{{secret:TOKEN}}-x" },
+    });
+    expect(missed.note).toContain('URL containing "/v1/users/{{secret:TOKEN}}"');
+    expect(missed.note).toContain('t contains "{{secret:TOKEN}}-x"');
+    expect(JSON.stringify(missed)).not.toContain(TOKEN);
+  });
+
+  it("matches a secret in a regular expression as literal text", async () => {
+    await startIos();
+    const dotted = { clientSecrets: new Map([["HOST", "a.b"]]) };
+    ios.add(11, { url: "/x/axb", status: 200 });
+    ios.add(12, { url: "/x/a.b", status: 200 });
+
+    const result = await registry.invokeTool<WaitResult>(
+      AWAIT_NETWORK_REQUEST_TOOL_ID,
+      {
+        udid: IOS,
+        bundleId: APP,
+        timeoutMs: 150,
+        url: "/x/{{secret:HOST}}$",
+        urlMatch: "matches",
+      },
+      dotted
+    );
+
+    expect(result.match?.id).toBe("ios-t7-12");
+  });
+
+  it("fails for an unknown secret, naming the ones that exist", async () => {
+    await startIos();
+    const err = (await waitWith({ url: "/v1/{{secret:NOPE}}" }).catch((e: unknown) => e)) as Error;
+    expect(err.message).toContain('Unknown secret "NOPE"');
+    expect(err.message).toMatch(/Available secrets: [^\n]*\bTOKEN\b/);
+  });
+});
+
 describe("diagnostics: near misses and JS reinstall", () => {
   it("lists the closest requests and the criteria each missed, also in the note", async () => {
     await startIos();
@@ -1455,6 +2269,20 @@ describe("secret values in the result", () => {
     } finally {
       __resetTypedSecretsForTesting();
     }
+  });
+
+  it("redacts a near miss's body value, then cuts it", async () => {
+    await startIos();
+    // The token spans characters 193 to 215 of the reason, across its 200-character cut.
+    const text = `${"a".repeat(175)}${TOKEN}${"b".repeat(1024 * 1024)}`;
+    ios.add(11, { url: "/v1/big", status: 200, responseBody: text });
+
+    const result = await waitWith({ url: "/v1/big", responseBody: { equals: "other" } });
+
+    const reason = result.nearMisses?.[0]?.reason ?? "";
+    expect(reason.startsWith(`response body is "${"a".repeat(175)}{{secre`)).toBe(true);
+    expect(reason.length).toBeLessThanOrEqual(203);
+    expect(JSON.stringify(result)).not.toContain("stored-");
   });
 
   it("redacts a near miss's URL and error before the note cuts them, keeping ids and counts", async () => {

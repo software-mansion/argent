@@ -53,14 +53,14 @@ steps:
 
 The file has six top-level keys:
 
-| Key                     | Required | Description                                                                                          |
-| ----------------------- | -------- | ---------------------------------------------------------------------------------------------------- |
-| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                                    |
-| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)                     |
-| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it                              |
-| `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)                            |
-| `env`                   | no       | Environment values for each `script` step of the file. See [Environment values](#environment-values) |
-| `version`               | no       | The file format version. The value is `2`. Argent writes it. A file without `version` is version 1   |
+| Key                     | Required | Description                                                                                        |
+| ----------------------- | -------- | -------------------------------------------------------------------------------------------------- |
+| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                                  |
+| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)                   |
+| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it                            |
+| `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)                          |
+| `vars`                  | no       | The inputs of the e2e test, with their default values. See [Vars](#vars)                           |
+| `version`               | no       | The file format version. The value is `2`. Argent writes it. A file without `version` is version 1 |
 
 Argent refuses a file with a `version` that is higher than the version it reads. Update Argent to run that file.
 
@@ -276,7 +276,7 @@ An empty list leaves the tap unmodified. On other platforms, a nonempty list mak
 
 A direction in `swipe` and `scroll-to` is the direction that the user sees. Coordinates in `tap: { x, y }` and in the `from`, `to` and `by` of `swipe` use the space of the `describe` frames, which is the UI as the user sees it. Both are also true for a landscape UI, for example on a rotated device or an unfolded foldable. See [Rotated devices](/docs/reference/tools#rotated-devices).
 
-A `type` step can contain a `{{secret:NAME}}` placeholder. The tool-server fills the value at run time. The report of the step shows the placeholder, not the value. See [Secrets](/docs/reference/configuration#secrets) and [Typed secrets in a report](#typed-secrets-in-a-report).
+A `type` step can contain a `{{secret:NAME}}` placeholder. The tool-server fills the value at run time. The report of the step shows the placeholder, not the value. A [var](#vars) that holds a placeholder works the same way. See [Secrets](/docs/reference/configuration#secrets) and [Typed secrets in a report](#typed-secrets-in-a-report).
 
 A gesture that resolves no selector passes with a warning when the runner cannot read the UI tree. This covers a coordinate `tap`, a `swipe` with no selector at either end, and a `pinch` or `rotate` without `on`. The warning says that Argent sent the gesture, not that the gesture reached the element.
 
@@ -423,7 +423,30 @@ Use `tool: await-network-request` to check that an action sends a request. Start
   args: { bundleId: com.example.app }
 ```
 
-The runner supplies the device ID. Keep the `tool:` form. Argent rejects secret placeholders in `url`. Match on a URL fragment that contains no secret. The result includes the full matched URL.
+The runner supplies the device ID. Keep the `tool:` form.
+
+Use `requestBody` or `responseBody` to check a value in a body. This step checks the analytics consent claim in the refreshed access token.
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    method: POST
+    url: /identity/v3/token/refresh
+    responseBody: { path: access_token, claim: consents.analytics, equals: false }
+```
+
+Use `header` to check a request header. This step checks the analytics consent claim in the token sent with the request.
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    url: /identity/v3/token/refresh
+    header: { name: authorization, claim: consents.analytics, equals: false }
+```
+
+See [body checks](/docs/reference/tools#check-a-body) and [header checks](/docs/reference/tools#check-a-header) for comparators. Use [secret placeholders](/docs/reference/tools#secrets-in-the-criteria) to keep credentials out of the test file.
 
 Use `absent: true` to fail the step if any captured request matches. Start capture before an action to include requests it sends. In this example, the test starts capture after the app confirms that consent is off. The wait then watches for analytics requests for 10 seconds.
 
@@ -541,6 +564,54 @@ A fragment whose `run:` chain reaches a launch cannot declare `executionPrerequi
 
 A `tool: e2e-execute` step runs a different e2e test as a nested run. `run:` steps and nested runs make one chain of e2e tests. Argent stops the run at a step that closes a cycle in this chain, for example an e2e test that runs itself through `tool: e2e-execute`. The reason of the step contains `cyclic e2e test reference:` and the chain of e2e tests. Argent also stops the run at a step that makes the chain longer than 20 e2e tests. The reason contains `max run depth exceeded`. These rules apply with and without a link.
 
+## Vars
+
+Set test inputs under `vars:` and read them in steps with `{{var:NAME}}`.
+
+```yaml
+vars:
+  USER_NAME: alice
+  PASSWORD: "{{secret:ALICE_PASSWORD}}"
+steps:
+  - launch: com.example.app
+  - type: { into: { id: user }, text: "{{var:USER_NAME}}" }
+  - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
+```
+
+Override defaults for one run with `--var` or the `vars` argument of `e2e-execute`.
+
+```bash
+argent e2e run login --var USER_NAME=bob --var PASSWORD='{{secret:BOB_PASSWORD}}'
+```
+
+Run overrides take precedence over file defaults. A `run:` fragment inherits its caller’s vars and supplies defaults for any remaining names. A `tool: e2e-execute` step starts a separate run. Pass overrides to that run in its `vars` argument.
+
+Use names that match `[A-Za-z_][A-Za-z0-9_]*`, except `__proto__`. Names are case-insensitive on Windows. Quote YAML values such as `"8080"` or `"true"` to keep them as strings. Values can contain literal text and `{{secret:NAME}}` placeholders. Argent rejects NUL characters and other uses of `{{` in var values.
+
+### Var references
+
+Quote var references in YAML. Use them in [fields that accept output references](#fields-that-take-a-reference). Argent resolves vars before outputs. Write each secret placeholder or output reference in full. Argent rejects those formed from a var and surrounding text.
+
+Use `"{{var:USER_NAME ?? guest}}"` when a var can be unset. A tool argument that consists of one var reference receives a string. A fallback in that position keeps its JSON type.
+
+`argent e2e check` checks reference syntax. Argent validates a tool argument that contains a reference after substitution at run time.
+
+If a reference has no value or fallback, Argent rejects the test before the first step or fails the `run:` step that loads the fragment. Use the error to find the step and supply the missing var or add a fallback.
+
+### Secrets in vars
+
+Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
+
+Argent reports the placeholder. A typing step or tool step that uses a secret also suppresses failure screenshots for the rest of the run. See [Typed secrets in a report](#typed-secrets-in-a-report).
+
+### Set vars while recording
+
+Set defaults with `e2e-start-recording`, or call `e2e-set-vars` during a recording. Use `null` to remove a name. Starting over replaces the file, including its defaults. Invalid input or an unknown secret prevents Argent from saving the vars.
+
+`e2e-add-step` uses the recording’s vars during the call and saves the references. When you record a fragment that needs a caller’s var, set a recording default or provide a fallback.
+
+When `e2e-add-step` records `e2e-execute` as `run:`, the fragment inherits the recording’s vars. If the call supplies `vars`, Argent keeps the `tool: e2e-execute` step with those overrides.
+
 ## Snapshots
 
 ```yaml
@@ -603,7 +674,7 @@ The value is always a map. Parsing rejects a bare `script: scripts/seed.mjs`.
 | --------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `path`    | yes      | An `.mjs`, `.mts`, `.js` or `.ts` file, relative to the e2e test file that holds the step. Write the extension in lowercase, and match the letter case on disk |
 | `timeout` | no       | The time limit of the step in milliseconds. The minimum is 100, and the default is 30000                                                                       |
-| `env`     | no       | Environment values for this step only. See [Environment values](#environment-values)                                                                           |
+| `env`     | no       | Environment variables for this script only. See [Script environment](#script-environment)                                                                      |
 
 Argent runs the script with the project root as the working directory. Argent gives the script an allowlist of environment names. Argent copies each value from the tool-server, not from the shell that starts the run. The tool-server is a long-lived process, so the values are the ones it held when it started. A variable you export now reaches a script only after you restart the tool-server. See [Environment variables](/docs/reference/configuration#environment-variables). The allowlist holds these groups:
 
@@ -615,7 +686,7 @@ Argent runs the script with the project root as the working directory. Argent gi
 - The adb server names `ANDROID_ADB_SERVER_PORT`, `ANDROID_ADB_SERVER_ADDRESS` and `ADB_SERVER_SOCKET`. Thus `adb` in a script uses the same adb server as the tool-server. This includes a server that [`android.adbServerPort`](/docs/reference/configuration#available-keys) selects
 - `CI`, `SSH_AUTH_SOCK`, and each name that starts with `npm_config_`
 
-Argent removes each other name. Argent removes its own token, its own port and each `ARGENT_SECRET_` value. Argent does not read a project `.env` file, so a name such as `NODE_ENV` or `DATABASE_URL` is absent. To give the script more names, see [Environment values](#environment-values).
+Argent removes each other name. Argent removes its own token, its own port and each `ARGENT_SECRET_` value. Argent does not read a project `.env` file, so a name such as `NODE_ENV` or `DATABASE_URL` is absent. To give the script more names, see [Script environment](#script-environment).
 
 Three entries in the list give access to a credential. Each entry holds the value of the tool-server. `SSH_AUTH_SOCK` reaches the SSH agent of the session that started the tool-server. An `npm_config_` name can hold a registry token. `HOME` is the home directory of that session, so the script reads `~/.npmrc`, `~/.aws/credentials` and `~/.argent/` from there. Run a script only when you trust it.
 
@@ -653,7 +724,7 @@ A HarmonyOS id is `harmony-` and then the `hdc` connect key. Remove `harmony-` b
 
 A simulator in an additional device set of [`ios.additionalDeviceSets`](/docs/reference/configuration#available-keys), for example a Radon IDE simulator, is only in that set. `xcrun simctl` finds the simulator only with `--set <dir>`, where `<dir>` is the directory of the set.
 
-Argent reads the device when the step starts. A `launch` step that boots a new Chromium instance moves the run to that instance. A later `script` step then gets the id of the new instance. A run without a device sets none of the three variables. An e2e test of script steps alone has no device, unless you pass `--device`. Argent sets these variables itself. A value with the same name in the environment of the tool-server does not reach the script. An [environment value](#environment-values) with the same name replaces the value of Argent.
+Argent reads the device when the step starts. A `launch` step that boots a new Chromium instance moves the run to that instance. A later `script` step then gets the id of the new instance. A run without a device sets none of the three variables. An e2e test of script steps alone has no device, unless you pass `--device`. Argent sets these variables itself. A value with the same name in the environment of the tool-server does not reach the script. A [var](#vars) or an `env` value with the same name replaces the value of Argent.
 
 When the agent records a `script` step in an e2e test that runs on a device, the agent gives `e2e-add-script` that device in `udid`. The script then gets the same three variables as on a replay. For an e2e test of script steps alone, the agent omits `udid`, because a replay of that e2e test has no device. Argent does not write the device to the e2e test file. A replay gives the script the device of that run.
 
@@ -678,50 +749,31 @@ On iOS, Android, Vega and macOS, a `script` step above the `launch` step runs be
 
 On Chromium, Argent boots the app before step 1 only when the run has no `device` and the leading `launch` names a Chromium app alone, or the `requires` block allows only `chromium`. A `script` step above that `launch` then runs while the app is up. In every other case Argent boots nothing before step 1: the `script` step runs first, and the `launch` step attaches to a running instance. Two cases reach it — a run you pin with `--device`, and a `launch` that names more than one platform when you pass no `--platform` and the `requires` block does not allow only `chromium`.
 
-### Environment values
+### Script environment
 
-Set `env` in the e2e test file for defaults, or in a `script` step for values specific to that step. The script reads them from `process.env`.
+Scripts read test vars from `process.env`. Argent skips vars with secret placeholders, names on the host allowlist, and reserved names such as `NODE_OPTIONS`.
+
+Set `env` on a script step to pass a secret var or override a value for that script. The step’s `env` takes precedence even over `--var`. Use a var reference in `env` to keep that value configurable per run.
 
 ```yaml
-env:
+vars:
   API_URL: https://staging.example.com
+  API_TOKEN: "{{secret:API_TOKEN}}"
 steps:
   - script:
       path: ../../scripts/seed-order.mjs
       env:
         PORT: "8080"
-        API_TOKEN: "{{secret:API_TOKEN}}"
+        API_TOKEN: "{{var:API_TOKEN}}"
 ```
 
-For each name, Argent applies values in this order. The last value wins.
+Use the [var name and value rules](#vars) for `env` entries. Values can also contain var and [output references](#script-output). Argent rejects reserved names in `env` and lists them in the error.
 
-1. The tool-server environment allowlist.
-2. The device of the run: `ARGENT_DEVICE_ID`, `ARGENT_DEVICE_PLATFORM` and `ARGENT_DEVICE_KIND`.
-3. The e2e test file's `env`.
-4. The script step's `env`.
-5. The run's `--env NAME=value` options or the `env` argument of `e2e-execute`.
+#### Secrets in the script environment
 
-On Windows, variable names are case-insensitive.
+Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. See [Secret lookup](/docs/reference/configuration#secrets) for where Argent reads the value.
 
-A fragment called with `run:` inherits the caller's defaults. Its own `env` fills missing defaults for that fragment and any fragments it calls. A `tool: e2e-execute` step starts a separate run. Pass its overrides explicitly in the tool's `env` argument.
-
-Use names that match `[A-Za-z_][A-Za-z0-9_]*`, except `__proto__`. Quote YAML values such as `"8080"` or `"true"` to keep them as strings. Values cannot contain NUL characters. The script runner rejects reserved names such as `NODE_OPTIONS` and lists them in the error.
-
-To pass a value from an earlier script, put an [output reference](#script-output) in the script step's `env`. File defaults and run overrides support `{{secret:NAME}}` as their only placeholder.
-
-#### Set values while recording
-
-- Pass `env` to `e2e-start-recording` to set the file's defaults. Starting again under the same name replaces the file and its defaults.
-- Call `e2e-set-env` to update the defaults in an active recording. Use `null` to remove a name. If you remove the last name, Argent removes the top-level `env` key.
-- Pass `env` to `e2e-add-script` to override defaults for that step. Argent uses the values when it runs the script during recording and saves the overrides on the step.
-
-Invalid input or an unresolved secret stops the call before it writes the environment values. If the recording file is invalid, fix it before retrying `e2e-add-script`. Argent checks the file before it runs the script.
-
-#### Secrets in environment values
-
-Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. Argent looks up the name using the run's project root. See [Secrets](/docs/reference/configuration#secrets).
-
-If a secret is missing from the file or step environment, the script step errors before it starts. If a run override refers to a missing secret, Argent rejects the run before the first step.
+An unknown secret in a script’s `env` stops the step before the script starts. An unknown secret in a run override stops the run before the first step.
 
 Argent replaces resolved secrets with their placeholders in script logs and failure details. It matches raw, URL-encoded, and JSON-escaped forms. Argent also matches fragments of six or more characters. Unrelated text that matches a fragment can be redacted too. For shorter secrets, Argent matches the full value. Plain-text credentials and encodings such as base64 or hex can still appear in logs. Keep credentials out of script logs.
 
@@ -740,7 +792,7 @@ steps:
       env: { USER_ID: "{{output:user.id}}" }
 ```
 
-A `run:` fragment shares its caller's output. A `tool: e2e-execute` step starts with an empty output object and keeps its results in that run. Pass inputs to it through its `env` argument.
+A `run:` fragment shares its caller's output. A `tool: e2e-execute` step starts with an empty output object and keeps its results in that run. Pass inputs to it through its `vars` argument.
 
 #### References
 
@@ -752,11 +804,11 @@ Argent resolves references when the step runs. A missing or `null` value causes 
 
 Use references in tool arguments, selectors and their scopes, `type` text, `equals` or `contains` comparisons, and a script step's `env` values.
 
-- When a tool argument is exactly one reference, Argent keeps its JSON type. Return a string from the script if the argument requires text. The `env` argument of `tool: e2e-execute` accepts a reference to a whole map or references in individual values.
+- When a tool argument is exactly one reference, Argent keeps its JSON type. Return a string from the script if the argument requires text. The `vars` argument of `tool: e2e-execute` accepts a reference to a whole map or references in individual values.
 - In text fields, Argent converts numbers and booleans to text. A fallback uses its written form, so `1.10` remains `"1.10"`. Reference a scalar inside an object or list to use it as text.
 - After substitution, each selector value needs a visible character. The `type` text and `contains` value must be non-empty.
 
-Use literal values for `echo`, `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `env` accepts references.
+Use literal values for `echo`, `launch`, `run`, `snapshot.cropOn`, and `matches` regular expressions. For `tool: e2e-execute`, only `vars` accepts references. The same fields take [var references](#var-references).
 
 #### Check an output
 
@@ -773,7 +825,7 @@ Argent redacts resolved secrets from output strings using the same rules as scri
 
 #### Record a script output
 
-Record scripts one at a time so each script sees the previous script's output. `e2e-add-script` returns the updated object in `outputJson` and resolves its `env` references against prior output. If `outputTruncated` is true, the response shows only part of the object. Later steps still have the full object.
+Record scripts one at a time. `e2e-add-script` resolves `env` references using the recording’s vars and prior output. It returns the updated object in `outputJson`. If `outputTruncated` is true, later steps can still read the full object.
 
 `e2e-add-step` resolves references before running the call, then saves the original references in a `tool:` step. If a reference fails to resolve, the tool runs and records nothing. A call recorded as a `run:` fragment shares the recording's output. Editing the YAML during recording does not update the output object.
 
@@ -928,24 +980,25 @@ When you give `-r` without `<dir>`, Argent writes `e2e list --recursive requires
 
 When Argent finds no e2e test and no invalid `suite.config.yaml` file in `<dir>`, Argent writes `No e2e tests found in <dir>` on stderr, prints nothing on stdout and gives exit code 0. Without `-r`, Argent writes `Pass -r/--recursive to include subdirectories.` on the next line. With `--json`, Argent prints `{ "e2eTests": [] }`.
 
-| Option               | Description                                                                                                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--device <id>`      | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                                     |
-| `--platform <p>`     | `ios`, `android`, `chromium`, `vega`, `macos` or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either                      |
-| `--update-baselines` | Write the snapshot baselines instead of comparing them. Also writes the baselines of the e2e tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines`                   |
-| `--env NAME=value`   | Override a script environment value for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Environment values](#environment-values) |
-| `--output <dir>`     | Write the failed baseline, current and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload                                                             |
-| `-r, --recursive`    | With a directory, also run the e2e tests in subdirectories. Argent skips `__baselines__`, `node_modules` and dot-directories other than `.argent`                                               |
-| `--json`             | Print the JSON report of the e2e test, or the JSON aggregate of the directory                                                                                                                   |
-| `--json-stream`      | Print one JSON record per line: each step, then the result. One e2e test, and not with `--json`                                                                                                 |
-| `--`                 | End of options, for an e2e test name that starts with `-`                                                                                                                                       |
+| Option               | Description                                                                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--device <id>`      | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                   |
+| `--platform <p>`     | `ios`, `android`, `chromium`, `vega`, `macos` or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either    |
+| `--update-baselines` | Write the snapshot baselines instead of comparing them. Also writes the baselines of the e2e tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines` |
+| `--var NAME=value`   | Set a var for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Vars](#vars)                                     |
+| `--output <dir>`     | Write the failed baseline, current and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload                                           |
+| `-r, --recursive`    | With a directory, also run the e2e tests in subdirectories. Argent skips `__baselines__`, `node_modules` and dot-directories other than `.argent`                             |
+| `--json`             | Print the JSON report of the e2e test, or the JSON aggregate of the directory                                                                                                 |
+| `--json-stream`      | Print one JSON record per line: each step, then the result. One e2e test, and not with `--json`                                                                               |
+| `--`                 | End of options, for an e2e test name that starts with `-`                                                                                                                     |
 
 ```bash
 argent e2e run checkout --platform ios
 argent e2e run .argent/e2e/checkout.yaml --output e2e-artifacts --json
 argent e2e run ~/shared-e2e/checkout.yaml --device <UDID> --update-baselines
 argent e2e run .argent/e2e --recursive
-argent e2e run checkout --env API_URL=https://staging.example.com
+argent e2e run checkout --var API_URL=https://staging.example.com
+argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
 ```
 
 The file name without `.yaml` names the report and the artifacts. It contains only letters, numbers, `_` and `-`.
@@ -984,7 +1037,7 @@ The `Failed e2e tests` section has one entry for each e2e test that failed. Each
 - The e2e test path.
 - The first step that failed or errored, with its number. An e2e test without a report gives its outcome line instead.
 - The reason of that step, or the error message of an e2e test without a report. Then each baseline that the CLI could not write, with the path and the reason.
-- A `re-run:` command that runs only that e2e test. The command uses the same `--device`, `--platform`, `--update-baselines` and `--env` options as the directory run. If the directory run has `--output`, the command writes the images of that e2e test to the same directory as the directory run.
+- A `re-run:` command that runs only that e2e test. The command uses the same `--device`, `--platform`, `--update-baselines` and `--var` options as the directory run. If the directory run has `--output`, the command writes the images of that e2e test to the same directory as the directory run.
 
 The section does not include the e2e tests that Argent skipped.
 

@@ -544,6 +544,7 @@ interface CapturedRecord {
     headers: Record<string, string>;
     postData?: string;
     postDataTruncated?: boolean;
+    postDataShown?: string;
   };
   response?: {
     url: string;
@@ -2027,14 +2028,20 @@ describe("NETWORK_INTERCEPTOR_SCRIPT", () => {
         url: "https://api.test/upload",
         headers,
         postData: "[FormData] name=Ada; avatar=<file a.png image/png>",
+        postDataShown: "form",
       });
       expect(binaryRecord!.request).toEqual({
         method: "PUT",
         url: "https://api.test/bytes",
         headers: {},
         postData: "[binary 12 bytes]",
+        // This runtime has no TextDecoder, so the bytes may be text.
+        postDataShown: "bytes",
       });
-      expect(blobRecord!.request.postData).toBe("[Blob 3 bytes]");
+      expect(blobRecord!.request).toMatchObject({
+        postData: "[Blob 3 bytes]",
+        postDataShown: "blob",
+      });
     });
 
     it("keeps the response headers when the app aborts from its own HEADERS_RECEIVED handler", () => {
