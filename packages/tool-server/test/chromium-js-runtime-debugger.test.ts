@@ -458,6 +458,41 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       }
     });
 
+    it("keeps the secret out of a browser message's stack in the log file and the live event", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance } = await captureLogs();
+      const emitted: unknown[] = [];
+      instance.api.consoleEvents.on("log", (entry) => emitted.push(entry));
+      try {
+        fake.events.emit("event", "Log.entryAdded", {
+          entry: {
+            source: "javascript",
+            level: "warning",
+            text: "Deprecated API",
+            timestamp: 1710000000000.5,
+            stackTrace: {
+              callFrames: [
+                {
+                  functionName: "load",
+                  url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                  lineNumber: 3,
+                  columnNumber: 1,
+                  scriptId: "1",
+                },
+              ],
+            },
+          },
+        });
+        expect(emitted).toHaveLength(1);
+        expect(JSON.stringify(emitted)).not.toContain("zq7SECRETval991");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain("Deprecated API");
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
     it("drops the replay of a browser message after the secrets change", async () => {
       const { fake, instance, received } = await captureLogs();
       try {
@@ -522,9 +557,32 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       fake.events.emit("connected");
       log();
       log();
+      fake.events.emit("domainEnabled", "Runtime");
       expect(received.map((r) => r.message)).toEqual(["same", "same"]);
       log();
       expect(received).toHaveLength(3);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("records a live copy once the tab's Runtime.enable answers, even if fewer copies replayed", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const log = () =>
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          args: [{ type: "string", value: "same" }],
+          timestamp: 1710000000000.125,
+        });
+      log();
+      log();
+      log();
+      fake.events.emit("connected");
+      log();
+      fake.events.emit("domainEnabled", "Runtime");
+      log();
+      expect(received).toHaveLength(4);
     } finally {
       await instance.dispose();
     }
@@ -567,6 +625,8 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       replayBoth();
       fake.events.emit("connected");
       replayBoth();
+      fake.events.emit("domainEnabled", "Runtime");
+      fake.events.emit("domainEnabled", "Log");
       expect(received.map((r) => r.message)).toEqual([
         "Failed to load resource",
         "Uncaught Error: boom",

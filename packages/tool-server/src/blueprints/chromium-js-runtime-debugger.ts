@@ -68,20 +68,31 @@ function replayKey(targetId: string, { timestamp, level, message }: RecordedFiel
   return `${targetId}|${timestamp}|${level}|${message.length}|${prefix}`;
 }
 
+type ReplayDomain = "Runtime" | "Log";
+
 /**
  * Selecting a tab again replays its earlier messages with their original
- * timestamps, which Chrome gives to the microsecond. After each attach, a key
- * is a replay until it has come as many times as it was recorded.
+ * timestamps, which Chrome gives to the microsecond. Chrome sends a domain's
+ * replays before it answers that domain's `enable`, and may keep fewer copies
+ * than were logged. After each attach and until that answer, a key counts as a
+ * replay while it has come fewer times than it was recorded.
  */
 function createReplayFilter() {
   const recorded = new Map<string, number>();
   const seenSinceAttach = new Map<string, number>();
+  const replaying = new Set<ReplayDomain>();
   return {
-    attached: () => seenSinceAttach.clear(),
-    isReplay(key: string): boolean {
+    attached: () => {
+      seenSinceAttach.clear();
+      replaying.add("Runtime").add("Log");
+    },
+    enabled: (domain: string) => {
+      replaying.delete(domain as ReplayDomain);
+    },
+    isReplay(domain: ReplayDomain, key: string): boolean {
       const seen = seenSinceAttach.get(key) ?? 0;
       const count = recorded.get(key) ?? 0;
-      if (seen < count) {
+      if (replaying.has(domain) && seen < count) {
         seenSinceAttach.set(key, seen + 1);
         return true;
       }
@@ -108,7 +119,6 @@ function browserLogMessage(params: Record<string, unknown>): RecordedFields {
     text?: string;
     url?: string;
     timestamp?: number;
-    stackTrace?: StackTrace;
   };
   const text = entry.text ?? "";
   return {
@@ -116,7 +126,6 @@ function browserLogMessage(params: Record<string, unknown>): RecordedFields {
     level: entry.level === "verbose" ? "debug" : (entry.level ?? "info"),
     message: withEntryUrl(text, entry),
     timestamp: entry.timestamp ?? NaN,
-    stackTrace: entry.stackTrace,
   };
 }
 
@@ -251,12 +260,17 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
 
     const replays = createReplayFilter();
     cdp.events.on("connected", replays.attached);
-    const isReplay = (fields: RecordedFields): boolean =>
+    cdp.events.on("domainEnabled", replays.enabled);
+    const isReplay = (domain: ReplayDomain, fields: RecordedFields): boolean =>
       Number.isFinite(fields.timestamp) &&
-      replays.isReplay(replayKey(chromium.server.tabs.activeTargetId(), fields));
+      replays.isReplay(domain, replayKey(chromium.server.tabs.activeTargetId(), fields));
 
-    const record = (fields: RecordedFields, { redactSecrets = false } = {}) => {
-      if (isReplay(fields)) return;
+    const record = (
+      domain: ReplayDomain,
+      fields: RecordedFields,
+      { redactSecrets = false } = {}
+    ) => {
+      if (isReplay(domain, fields)) return;
       const message = redactSecrets ? networkSecretRedactor()(fields.message) : fields.message;
       // Timestamps are ms-since-epoch on Chrome as on Hermes (see
       // consoleTimestampToIso); keep them finite so streamed entries carry a
@@ -274,7 +288,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
     };
 
     const onConsoleAPI = (params: ConsoleAPICalledParams) => {
-      record({
+      record("Runtime", {
         level: params.type,
         args: params.args.map((a) => ({
           type: a.type,
@@ -290,9 +304,9 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
 
     const onBrowserEvent = (method: string, params: Record<string, unknown>) => {
       if (method === "Log.entryAdded") {
-        record(browserLogMessage(params), { redactSecrets: true });
+        record("Log", browserLogMessage(params), { redactSecrets: true });
       } else if (method === "Runtime.exceptionThrown") {
-        record(uncaughtExceptionMessage(params));
+        record("Runtime", uncaughtExceptionMessage(params));
       }
     };
     cdp.events.on("event", onBrowserEvent);
@@ -336,6 +350,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
         cdp.events.off("consoleAPICalled", onConsoleAPI);
         cdp.events.off("event", onBrowserEvent);
         cdp.events.off("connected", replays.attached);
+        cdp.events.off("domainEnabled", replays.enabled);
         cdp.events.off("disconnected", onDisconnected);
         await consoleServer.close();
         // `logWriter.close()` below unlinks the log file unless the socket
