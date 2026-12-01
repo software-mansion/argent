@@ -20,21 +20,20 @@ import {
   registerCloudAndroidSerial,
   unregisterCloudAndroidSerial,
 } from "../src/utils/cloud-android/config";
-import { argentHomeDir } from "@argent/configuration-core";
-import { scopeTempHome } from "./helpers/temp-home";
+import { cloudAndroidMarkerFile, cloudAndroidMarkersDir } from "@argent/configuration-core";
+import { scopeCloudMarkers } from "./helpers/cloud-markers";
 
-scopeTempHome("argent-cloud-owner-");
+scopeCloudMarkers();
 
 const SERIAL = "127.0.0.1:10001";
 
-/** A marker as another tool-server process writes it. */
-function markAsOtherProcess(serial: string, pid: number): void {
-  const dir = path.join(argentHomeDir(), "cloud-android", "serials");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, `${serial.replace(/[^A-Za-z0-9.-]/g, "_")}.json`),
-    JSON.stringify({ serial, pid, lease: "their-lease" })
-  );
+/** A marker as another tool-server process writes it, last refreshed `ageMs` ago. */
+function markAsOtherProcess(serial: string, pid: number, ageMs = 0): void {
+  fs.mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+  const file = cloudAndroidMarkerFile(serial);
+  fs.writeFileSync(file, JSON.stringify({ serial, pid, lease: "their-lease" }));
+  const at = new Date(Date.now() - ageMs);
+  fs.utimesSync(file, at, at);
 }
 
 /** A pid that no process has. */
@@ -58,7 +57,14 @@ describe("a serial another tool-server leased", () => {
     const listing = `List of devices attached\n${SERIAL}\tdevice\nemulator-5554\tdevice\n`;
 
     expect(parseAdbDevices(listing).map((d) => d.serial)).toEqual(["emulator-5554"]);
-    for (const alias of [SERIAL, `tcp:${SERIAL}`, "localhost:10001", "127.0.0.1", "localhost"]) {
+    for (const alias of [
+      SERIAL,
+      `tcp:${SERIAL}`,
+      `udp:${SERIAL}`,
+      "localhost:10001",
+      "127.0.0.1",
+      "localhost",
+    ]) {
       expect(isForeignCloudAndroidSerial(alias), alias).toBe(true);
       expect(() => adbArgv(["-s", alias, "shell"]), alias).toThrow("Device not found");
     }
@@ -77,7 +83,7 @@ describe("a serial another tool-server leased", () => {
     registerCloudAndroidSerial(SERIAL, "old-lease");
     registerCloudAndroidSerial(SERIAL, "new-lease");
 
-    const marker = path.join(argentHomeDir(), "cloud-android", "serials", "127.0.0.1_10001.json");
+    const marker = cloudAndroidMarkerFile(SERIAL);
 
     unregisterCloudAndroidSerial(SERIAL, "old-lease");
     // The old lease's cleanup did not take the new one's marker.
@@ -93,6 +99,29 @@ describe("a serial another tool-server leased", () => {
     expect(orphanedCloudAndroidSerials()).toEqual([SERIAL]);
     forgetOrphanedCloudAndroidSerial(SERIAL);
     expect(isForeignCloudAndroidSerial(SERIAL)).toBe(false);
+  });
+
+  it("is an orphan once its owner stopped refreshing it, even if the pid is alive", () => {
+    // A live pid that is not the owner any more (reused after a reboot, say).
+    markAsOtherProcess(SERIAL, process.ppid, 3 * 60_000);
+    expect(orphanedCloudAndroidSerials()).toEqual([SERIAL]);
+
+    markAsOtherProcess(SERIAL, process.ppid, 0);
+    expect(orphanedCloudAndroidSerials()).toEqual([]);
+  });
+
+  it("is hidden from a tool-server with another Argent home or HOME", () => {
+    markAsOtherProcess(SERIAL, process.ppid);
+    const saved = { home: process.env.HOME, argent: process.env.ARGENT_HOME_DIR };
+    process.env.HOME = path.join(cloudAndroidMarkersDir(), "elsewhere");
+    process.env.ARGENT_HOME_DIR = path.join(cloudAndroidMarkersDir(), "other-argent");
+    try {
+      expect(isForeignCloudAndroidSerial(SERIAL)).toBe(true);
+    } finally {
+      process.env.HOME = saved.home;
+      if (saved.argent === undefined) delete process.env.ARGENT_HOME_DIR;
+      else process.env.ARGENT_HOME_DIR = saved.argent;
+    }
   });
 
   it("gets 404 from a tool call that targets it", async () => {

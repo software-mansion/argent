@@ -20,6 +20,10 @@ import type { AddressInfo } from "node:net";
  * - `paid`: a runner key without an Android invitation.
  * - anything else: refused with 401.
  *
+ * Errors carry the router's codes (`4f236cf`): a refused key answers
+ * `401 authentication_failed`, a bad bearer `401 invalid_token`, a missing plan
+ * `403 android_access_not_enabled`.
+ *
  * `behavior.access` replaces every `/android/access` answer, so a test can
  * play an outage, a revocation or a router that predates the route (`404`).
  *
@@ -39,8 +43,17 @@ export interface FakeCloudRouter {
     loginStatus: number | null;
     /** How long the login takes to answer. */
     loginDelayMs: number;
-    /** Answers to the next acquires, in order, each after `delayMs`; then a grant. */
-    acquire: Array<{ status: number; body: unknown; delayMs?: number }>;
+    /** Refuse every key, as the router does once the dashboard revoked it. */
+    loginRefusesEveryKey: boolean;
+    /**
+     * Answers to the next acquires, in order, each after `delayMs`; then a
+     * grant. `bodyDelayMs` sends the headers at once and the body that much later.
+     */
+    acquire: Array<{ status: number; body: unknown; delayMs?: number; bodyDelayMs?: number }>;
+    /** Every release's answer, instead of `204`. */
+    release: { status: number; body: unknown } | null;
+    /** Drop every `/android/adb` connection without an answer, as an outage does. */
+    adbReset: boolean;
     /** Every acquire's answer once `acquire` is used up, instead of a grant. */
     acquireDefault: { status: number; body: unknown } | null;
     /** A JSON refusal of `/android/adb` instead of the upgrade; `times` limits how often. */
@@ -63,11 +76,14 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
     behavior: {
       loginStatus: null,
       loginDelayMs: 0,
+      loginRefusesEveryKey: false,
       acquire: [],
       heartbeat: { status: 204, body: null },
       access: null,
       acquireDefault: null,
       adbRefusal: null,
+      release: null,
+      adbReset: false,
     },
     adbTarget: null,
     abandonedAsks: 0,
@@ -102,6 +118,9 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       const token = req.headers.authorization?.replace(/^Bearer /, "");
 
       const answerLogin = (): void => {
+        if (state.behavior.loginRefusesEveryKey) {
+          return reply(401, { error: "invalid API key", code: "authentication_failed" });
+        }
         if (state.behavior.loginStatus !== null) {
           return reply(state.behavior.loginStatus, { error: "unavailable", code: "unavailable" });
         }
@@ -114,7 +133,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         if (key === "invited-android-only" && allowAndroidOnly === true) {
           return reply(200, { android_only: true, token: "token-android", protocol_version: 9 });
         }
-        return reply(401, { error: "invalid API key", code: "invalid_credentials" });
+        return reply(401, { error: "invalid API key", code: "authentication_failed" });
       };
       if (req.url === "/auth/login" && req.method === "POST") {
         if (state.behavior.loginDelayMs > 0) {
@@ -140,6 +159,19 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         const next = state.behavior.acquire.shift() ??
           state.behavior.acquireDefault ?? { status: 200, body: LEASE };
         const delayMs = (next as { delayMs?: number }).delayMs ?? 0;
+        const bodyDelayMs = (next as { bodyDelayMs?: number }).bodyDelayMs ?? 0;
+        if (bodyDelayMs > 0) {
+          const payload = JSON.stringify(next.body);
+          res.writeHead(next.status, {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          });
+          res.flushHeaders();
+          setTimeout(() => {
+            if (!res.destroyed) res.end(payload);
+          }, bodyDelayMs);
+          return;
+        }
         if (delayMs > 0) {
           // As the router does: an ask whose client is gone is dropped, not granted.
           let gone = false;
@@ -159,7 +191,10 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       if (req.url === "/android/heartbeat" && req.method === "POST") {
         return reply(state.behavior.heartbeat.status, state.behavior.heartbeat.body);
       }
-      if (req.url === "/android/release" && req.method === "POST") return reply(204, null);
+      if (req.url === "/android/release" && req.method === "POST") {
+        const answer = state.behavior.release;
+        return answer ? reply(answer.status, answer.body) : reply(204, null);
+      }
       return reply(404, { error: "not found", code: "not_found" });
     });
   });
@@ -174,6 +209,10 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
     });
     sockets.add(socket as net.Socket);
     socket.on("close", () => sockets.delete(socket as net.Socket));
+    if (state.behavior.adbReset) {
+      socket.destroy();
+      return;
+    }
     const refusal = state.behavior.adbRefusal;
     if (refusal && refusal.times !== undefined && --refusal.times <= 0) {
       state.behavior.adbRefusal = null;

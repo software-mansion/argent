@@ -1,5 +1,5 @@
 import { canonicalDeviceId } from "../debugger/device-alias";
-import { cloudAndroidLeases, noteCloudAndroidCall } from "./leases";
+import { noteCloudAndroidCall } from "./leases";
 
 /** Include every explicit target, including the tool arguments a recorder step wraps. */
 export function cloudCallTargets(tool: string, args: unknown): string[] {
@@ -22,26 +22,14 @@ export function cloudCallTargets(tool: string, args: unknown): string[] {
 }
 
 /**
- * Whether a call that names no device may still run on a leased emulator:
- * `e2e-execute` picks the booted device itself unless `platform` points it
- * elsewhere, and a recorder step without a target runs on the recording's
- * device. Nothing else counts: a debugger or profiler call names its device
- * in `device_id` (a Metro port alone may be another platform's app), and
- * Lens does not drive cloud emulators.
+ * Holds the leases a call names until it finishes; returns its end. A call
+ * that names no device holds nothing: what it does on a leased emulator goes
+ * through adb, and that traffic keeps the lease in use (`adb-use.ts`). So an
+ * `e2e-execute` on another platform's device, or a debugger call that names
+ * only a Metro port, no longer holds an Android lease it does not touch.
  */
-function mayRunOnLease(tool: string, args: unknown): boolean {
-  const platform = (args as { platform?: unknown } | null)?.platform;
-  if (tool === "e2e-execute") return platform === undefined || platform === "android";
-  return tool === "e2e-add-step";
-}
-
-/** Holds the leases a call runs on until it finishes; returns its end. */
-export function startCloudCall(tool: string, targets: string[], args?: unknown): () => void {
-  const ids =
-    !targets.length && mayRunOnLease(tool, args)
-      ? cloudAndroidLeases().map((l) => l.serial)
-      : targets;
-  const finish = ids.map((id) => noteCloudAndroidCall(id));
+export function startCloudCall(tool: string, targets: string[], _args?: unknown): () => void {
+  const finish = targets.map((id) => noteCloudAndroidCall(id));
   return () => {
     for (const end of finish) end();
   };

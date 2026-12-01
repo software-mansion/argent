@@ -20,9 +20,17 @@ import { CloudRouterError, androidAccess, login } from "./router";
  *
  * Everything else fails closed: no configuration, a refused key, an outage, a
  * `/android/access` that is missing or answers anything but `enabled: true`.
- * `denied` is kept apart from `unknown` only so a held lease ends when the
- * grant is gone but survives a router that is briefly unreachable. Neither
- * shows anything.
+ * None of those shows anything or leases anything new.
+ *
+ * A refusal counts only with the router's own codes; an answer without them
+ * (a gateway's `403`, a proxy's `401`) is unknown:
+ *
+ * - `keyRefused`: the login answered `401 authentication_failed` or
+ *   `403 forbidden`. The key is gone, so a held lease is released.
+ * - `denied` alone: `/android/access` answered `403 android_access_not_enabled`.
+ *   The router gives that answer when the organization's plan reads as absent,
+ *   which a dashboard outage past the router's grace window also produces. So
+ *   a held lease is kept until it idles out; only new leases stop.
  *
  * The router still enforces the grant on every acquire; this only decides what
  * Argent shows.
@@ -30,7 +38,9 @@ import { CloudRouterError, androidAccess, login } from "./router";
 
 export type CloudAndroidAccess =
   | { granted: true; config: CloudAndroidConfig; token: string }
-  | { granted: false; denied: boolean };
+  | { granted: false; denied: boolean; keyRefused: boolean };
+
+const UNKNOWN: CloudAndroidAccess = { granted: false, denied: false, keyRefused: false };
 
 /** How long one answer is reused, granted or not. */
 const ACCESS_TTL_MS = 60_000;
@@ -59,17 +69,18 @@ async function check(config: CloudAndroidConfig, budgetMs: number): Promise<Clou
   try {
     ({ token, androidOnly } = await login(config, { timeoutMs: budgetMs }));
   } catch (err) {
-    // 401 is the router's answer for a key it does not know or that was
-    // revoked; 403 for one it refuses. Anything else says nothing about the key.
-    const refused = err instanceof CloudRouterError && (err.status === 401 || err.status === 403);
-    return { granted: false, denied: refused };
+    const refused =
+      err instanceof CloudRouterError &&
+      ((err.status === 401 && err.code === "authentication_failed") ||
+        (err.status === 403 && err.code === "forbidden"));
+    return refused ? { granted: false, denied: true, keyRefused: true } : UNKNOWN;
   }
   if (androidOnly) return { granted: true, config, token };
   const left = deadline - Date.now();
-  if (left <= 0) return { granted: false, denied: false };
+  if (left <= 0) return UNKNOWN;
   const answer = await androidAccess(config, token, { timeoutMs: left });
   if (answer === "enabled") return { granted: true, config, token };
-  return { granted: false, denied: answer === "denied" };
+  return answer === "denied" ? { granted: false, denied: true, keyRefused: false } : UNKNOWN;
 }
 
 /**
@@ -93,7 +104,7 @@ export async function cloudAndroidAccess(
   } = {}
 ): Promise<CloudAndroidAccess> {
   const config = options.config ?? cloudAndroidConfig(options.env);
-  if (!config) return { granted: false, denied: false };
+  if (!config) return UNKNOWN;
   const key = cloudAndroidConfigKey(config);
   const hit = cache.get(key);
   if (!options.fresh && hit && Date.now() - hit.at < ACCESS_TTL_MS) return hit.access;
@@ -120,7 +131,7 @@ async function within(
 ): Promise<CloudAndroidAccess> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unknown = new Promise<CloudAndroidAccess>((resolve) => {
-    timer = setTimeout(() => resolve({ granted: false, denied: false }), Math.max(0, budgetMs));
+    timer = setTimeout(() => resolve(UNKNOWN), Math.max(0, budgetMs));
     timer.unref?.();
   });
   try {

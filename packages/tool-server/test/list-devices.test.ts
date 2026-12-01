@@ -135,6 +135,7 @@ import {
   releaseCloudAndroidLeases,
 } from "../src/utils/cloud-android/leases";
 import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
+import { scopeCloudMarkers } from "./helpers/cloud-markers";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -1298,6 +1299,9 @@ describe("list-devices — platform reach notes", () => {
 // An uninvited runner key, a refused key, an outage and a router without the
 // route must leave the answer exactly as without the integration.
 describe("list-devices and Argent Cloud Android", () => {
+  // Leases write markers beside the shared adb server: never the real one's.
+  scopeCloudMarkers();
+
   let router: FakeCloudRouter;
   let disconnected: string[];
   /** The rows `adb devices` prints, below its header. */
@@ -1320,6 +1324,7 @@ describe("list-devices and Argent Cloud Android", () => {
       disconnect: async (serial) => void disconnected.push(serial),
       state: async () => "device",
       bootCompleted: async () => true,
+      disconnectOrphan: async () => {},
     });
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
       cmd === "adb" && args[0] === "devices"

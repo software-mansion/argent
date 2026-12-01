@@ -1,3 +1,4 @@
+import { holdCloudAndroidLease } from "../../../../utils/cloud-android/leases";
 import * as path from "path";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { NativeProfilerSessionApi } from "../../../../blueprints/native-profiler-session";
@@ -103,6 +104,10 @@ export async function startNativeProfilerAndroid(
   api.androidOnDeviceTracePath = onDeviceTracePath;
   api.profilingActive = true;
   api.wallClockStartMs = Date.now();
+  // Until the stop pulls the trace: perfetto records with no adb traffic, and
+  // a leased cloud emulator released meanwhile would take the trace with it.
+  api.releaseCloudLeaseHold?.();
+  api.releaseCloudLeaseHold = holdCloudAndroidLease(params.device_id);
   // This capture's own stop will succeed, so an earlier teardown breadcrumb
   // would never be consumed — and would later blame a genuine "no active
   // session" on an unrelated teardown.
@@ -214,6 +219,8 @@ export async function stopNativeProfilerAndroid(
     api.recordingTimedOut = false;
     api.recordingExitedUnexpectedly = false;
     api.lastExitInfo = null;
+    api.releaseCloudLeaseHold?.();
+    api.releaseCloudLeaseHold = null;
   }
 
   const { hostTracePath, warning } = stopResult;

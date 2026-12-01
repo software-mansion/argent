@@ -5,6 +5,8 @@ import { constants, networkInterfaces } from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   killToolServer,
+  clientCloudProfile,
+  otherToolServersOfBundle,
   findFreePort,
   resolveToolsServerNode,
   spawnToolsServer,
@@ -41,14 +43,48 @@ async function describeForeignServers(ownBundlePath?: string): Promise<string | 
   return `Note: ${others.length} tool-server(s) from other argent installs: ${list}`;
 }
 
+/**
+ * The install's other servers, for the one line `status` and `stop` add. A
+ * client whose environment names its own tool-server (see
+ * `clientCloudProfile`) reaches that one; the others serve other clients.
+ * Listed by pid only.
+ */
+async function describeOtherServersOfInstall(paths?: ToolsServerPaths): Promise<{
+  line: string | null;
+  servers: Array<{ pid: number; url: string }>;
+}> {
+  if (!paths) return { line: null, servers: [] };
+  const others = await otherToolServersOfBundle(paths.bundlePath, clientCloudProfile());
+  const servers = others.map((state) => ({
+    pid: state.pid,
+    url: formatToolsServerUrl(state.host ?? "127.0.0.1", state.port),
+  }));
+  if (servers.length === 0) return { line: null, servers };
+  const list = servers.map((s) => `pid ${s.pid}`).join(", ");
+  return {
+    line:
+      `Note: this install also runs ${servers.length} tool-server(s) for clients with another environment: ${list}. ` +
+      "Run this command in that client's environment to reach one.",
+    servers,
+  };
+}
+
 async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void> {
-  const state = await readToolsServerState(paths?.bundlePath);
+  const state = await readToolsServerState(paths?.bundlePath, clientCloudProfile());
+  const others = await describeOtherServersOfInstall(paths);
   if (!state) {
     const foreign = await describeForeignServers(paths?.bundlePath);
     if (json) {
-      console.log(JSON.stringify({ running: false }, null, 2));
+      console.log(
+        JSON.stringify(
+          { running: false, ...(others.servers.length ? { otherServers: others.servers } : {}) },
+          null,
+          2
+        )
+      );
     } else {
       console.log("tool-server: not running (no state file for this install)");
+      if (others.line) console.log(others.line);
       if (foreign) console.log(foreign);
     }
     return;
@@ -61,7 +97,14 @@ async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void>
     const { token, ...publicState } = state;
     console.log(
       JSON.stringify(
-        { running: alive && healthy, ...publicState, hasToken: !!token, alive, healthy },
+        {
+          running: alive && healthy,
+          ...publicState,
+          hasToken: !!token,
+          alive,
+          healthy,
+          ...(others.servers.length ? { otherServers: others.servers } : {}),
+        },
         null,
         2
       )
@@ -77,18 +120,23 @@ async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void>
   if (!alive || !healthy) {
     console.log(`\nState file is stale; next \`argent\` invocation will respawn the server.`);
   }
+  if (others.line) console.log(`\n${others.line}`);
 }
 
 async function stopCmd(paths?: ToolsServerPaths): Promise<void> {
-  const state = await readToolsServerState(paths?.bundlePath);
+  const profile = clientCloudProfile();
+  const state = await readToolsServerState(paths?.bundlePath, profile);
+  const others = await describeOtherServersOfInstall(paths);
   if (!state) {
     console.log("tool-server: not running");
+    if (others.line) console.log(others.line);
     const foreign = await describeForeignServers(paths?.bundlePath);
     if (foreign) console.log(`${foreign}\nStop one with: kill <pid>`);
     return;
   }
-  if (await killToolServer(paths?.bundlePath)) {
+  if (await killToolServer(paths?.bundlePath, profile)) {
     console.log(`tool-server stopped (pid ${state.pid}).`);
+    if (others.line) console.log(others.line);
   } else {
     console.log(
       `tool-server: not running (pid ${state.pid} is gone or not an argent tool-server).`
@@ -354,6 +402,13 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
   if (flags.help) {
     printStartHelp();
     return;
+  }
+  if (clientCloudProfile()) {
+    // Only a client with both variables, so nobody else ever reads this.
+    console.error(
+      "argent server start: ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY are not passed to this server. " +
+        "A client with them starts and joins a tool-server of its own."
+    );
   }
 
   try {

@@ -68,6 +68,10 @@ async function post(
     leaseId?: string;
     body?: unknown;
     timeoutMs?: number;
+    /**
+     * Ends the request until the router's answer arrives, and no later: from
+     * its headers on, what the router did is decided, and the body says what.
+     */
     signal?: AbortSignal;
   }
 ): Promise<{ status: number; body: unknown }> {
@@ -75,16 +79,26 @@ async function post(
   if (options.token) headers.authorization = `Bearer ${options.token}`;
   if (options.leaseId) headers[LEASE_HEADER] = options.leaseId;
   if (options.body !== undefined) headers["content-type"] = "application/json";
-  const res = await fetch(`${config.baseUrl}${path}`, {
-    method: "POST",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    redirect: "error",
-    signal: AbortSignal.any([
-      AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
-      ...(options.signal ? [options.signal] : []),
-    ]),
-  });
+  const beforeAnswer = new AbortController();
+  const caller = options.signal;
+  const onAbort = () => beforeAnswer.abort(caller!.reason);
+  if (caller?.aborted) onAbort();
+  else caller?.addEventListener("abort", onAbort, { once: true });
+  let res: Response;
+  try {
+    res = await fetch(`${config.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      redirect: "error",
+      signal: AbortSignal.any([
+        AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+        beforeAnswer.signal,
+      ]),
+    });
+  } finally {
+    caller?.removeEventListener("abort", onAbort);
+  }
   return { status: res.status, body: res.status === 204 ? null : await readJson(res) };
 }
 
@@ -138,7 +152,9 @@ export async function androidAccess(
   }
   const body = (await readJson(res)) as { enabled?: unknown } | null;
   if (res.status === 200) return body?.enabled === true ? "enabled" : "unknown";
-  return res.status === 403 ? "denied" : "unknown";
+  // Only the router's own refusal: a gateway's 403 says nothing about the plan.
+  const code = (body as { code?: unknown } | null)?.code;
+  return res.status === 403 && code === "android_access_not_enabled" ? "denied" : "unknown";
 }
 
 export type AcquireAnswer =

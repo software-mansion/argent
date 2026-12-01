@@ -59,6 +59,7 @@ import {
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
 import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
 import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
+import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -1056,6 +1057,17 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // shared server asked about one) is not a device here.
       if (cloudTargets.some(isForeignCloudAndroidSerial)) {
         res.status(404).json({ error: "Device not found." });
+        return;
+      }
+      // One of this server's own emulators that ended (another client's
+      // `force`, the idle release): say why, not just that it is gone.
+      const endedTarget = cloudTargets.find((id) => endedCloudAndroidReason(id) !== undefined);
+      if (endedTarget) {
+        res.status(404).json({
+          error:
+            `${endedTarget} was an Argent Cloud emulator of this tool server; it was released: ` +
+            `${endedCloudAndroidReason(endedTarget)}. Call list-devices for the current one.`,
+        });
         return;
       }
       if (def.capability && deviceArg) {

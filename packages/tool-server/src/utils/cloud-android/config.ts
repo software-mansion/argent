@@ -1,6 +1,13 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
-import { argentHomeDir } from "@argent/configuration-core";
+import {
+  cloudAndroidMarkerFile,
+  cloudAndroidMarkersDir,
+  isLiveCloudAndroidMarker,
+  parseCloudAndroidCredential,
+  readCloudAndroidMarker,
+  readCloudAndroidMarkers,
+  type CloudAndroidCredential,
+} from "@argent/configuration-core";
 
 /**
  * Where an invited user's Argent Cloud Android emulators come from: the
@@ -21,31 +28,11 @@ import { argentHomeDir } from "@argent/configuration-core";
 const CLOUD_URL_ENV = "ARGENT_CLOUD_URL";
 const CLOUD_API_KEY_ENV = "ARGENT_CLOUD_API_KEY";
 
-export interface CloudAndroidConfig {
-  /** The router's origin and any path prefix, without a trailing slash. */
-  baseUrl: string;
-  apiKey: string;
-}
+export type CloudAndroidConfig = CloudAndroidCredential;
 
-function isLoopbackHost(hostname: string): boolean {
-  return hostname === "localhost" || hostname === "[::1]" || /^127(\.\d{1,3}){3}$/.test(hostname);
-}
-
+/** The launcher spells the credential the same way, so both name the same server. */
 function parse(env: NodeJS.ProcessEnv): CloudAndroidConfig | null {
-  const rawUrl = env[CLOUD_URL_ENV]?.trim();
-  const apiKey = env[CLOUD_API_KEY_ENV]?.trim();
-  if (!rawUrl || !apiKey) return null;
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    return null;
-  }
-  if (url.username || url.password || url.search || url.hash) return null;
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
-    return null;
-  }
-  return { baseUrl: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, apiKey };
+  return parseCloudAndroidCredential(env);
 }
 
 /** Set once the tool-server took its credential out of its environment. */
@@ -75,84 +62,64 @@ export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig 
 
 /**
  * Which adb serials are leased emulators, across every tool-server of this
- * Argent home: one marker file per serial, naming the process that holds it
- * and the lease, never the credential. Another tool-server (the shared one,
- * or one for another credential) treats a live marker's serial as absent, in
- * `adb devices` and as a command target alike.
+ * user: one marker file per serial (see `cloudAndroidMarkersDir`), naming the
+ * process that holds it and the lease, never the credential. Another
+ * tool-server (the shared one, another credential's, or one with another
+ * Argent home) treats a marked serial as absent, in `adb devices` and as a
+ * command target alike. The owner refreshes its markers on every heartbeat;
+ * one it stopped refreshing is an orphan, swept by the next listing.
  */
-function ownersDir(): string {
-  return path.join(argentHomeDir(), "cloud-android", "serials");
-}
 
-interface Marker {
-  pid: number;
-  lease: string;
-}
+/** Markers by serial, re-read only when the directory changed. */
+let markers: { mtimeMs: number; bySerial: Map<string, { pid: number; lease: string }> } | null =
+  null;
 
-function markerFile(serial: string): string {
-  return path.join(ownersDir(), `${serial.replace(/[^A-Za-z0-9.-]/g, "_")}.json`);
-}
-
-function readMarker(file: string): (Marker & { serial: string }) | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<Marker & { serial: string }>;
-    if (typeof raw.pid !== "number" || typeof raw.lease !== "string") return null;
-    if (typeof raw.serial !== "string") return null;
-    return { pid: raw.pid, lease: raw.lease, serial: raw.serial };
-  } catch {
-    return null;
-  }
-}
-
-/** Every marker, re-read only when the directory changed. */
-let markers: { mtimeMs: number; bySerial: Map<string, Marker> } | null = null;
-
-function allMarkers(): Map<string, Marker> {
+function allMarkers(): Map<string, { pid: number; lease: string }> {
   let mtimeMs: number;
   try {
-    mtimeMs = fs.statSync(ownersDir()).mtimeMs;
+    mtimeMs = fs.statSync(cloudAndroidMarkersDir()).mtimeMs;
   } catch {
     markers = null;
     return new Map();
   }
   if (markers?.mtimeMs === mtimeMs) return markers.bySerial;
-  const bySerial = new Map<string, Marker>();
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(ownersDir());
-  } catch {
-    /* gone since the stat */
-  }
-  for (const name of names) {
-    if (!name.endsWith(".json")) continue;
-    const marker = readMarker(path.join(ownersDir(), name));
-    if (marker) bySerial.set(marker.serial, { pid: marker.pid, lease: marker.lease });
-  }
+  const bySerial = new Map(
+    readCloudAndroidMarkers().map((m) => [m.serial, { pid: m.pid, lease: m.lease }])
+  );
   markers = { mtimeMs, bySerial };
   return bySerial;
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 export function registerCloudAndroidSerial(serial: string, lease: string): void {
-  const file = markerFile(serial);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const dir = cloudAndroidMarkersDir();
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = cloudAndroidMarkerFile(serial, dir);
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ serial, pid: process.pid, lease }), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 
+/** Keeps a held serial's marker fresh; see `CLOUD_ANDROID_MARKER_TTL_MS`. */
+export function refreshCloudAndroidSerial(serial: string, lease: string): void {
+  const file = cloudAndroidMarkerFile(serial);
+  const marker = readCloudAndroidMarker(file);
+  if (!marker || marker.pid !== process.pid || marker.lease !== lease) {
+    // Swept by mistake, or never written: put it back.
+    registerCloudAndroidSerial(serial, lease);
+    return;
+  }
+  const now = new Date();
+  try {
+    fs.utimesSync(file, now, now);
+  } catch {
+    /* gone since the read; the next heartbeat writes it again */
+  }
+}
+
 /** Removes the marker, unless a newer lease of this process took the serial since. */
 export function unregisterCloudAndroidSerial(serial: string, lease: string): void {
-  const file = markerFile(serial);
-  const marker = readMarker(file);
+  const file = cloudAndroidMarkerFile(serial);
+  const marker = readCloudAndroidMarker(file);
   if (!marker || marker.pid !== process.pid || marker.lease !== lease) return;
   try {
     fs.unlinkSync(file);
@@ -161,19 +128,24 @@ export function unregisterCloudAndroidSerial(serial: string, lease: string): voi
   }
 }
 
-/** Serials whose marker names a process that is gone, for the orphan cleanup. */
+/**
+ * Serials whose marker another process holds but no longer keeps fresh: its
+ * tool-server died, or its pid now belongs to something else.
+ */
 export function orphanedCloudAndroidSerials(): string[] {
-  return [...allMarkers()]
-    .filter(([, marker]) => marker.pid !== process.pid && !isAlive(marker.pid))
-    .map(([serial]) => serial);
+  const now = Date.now();
+  return readCloudAndroidMarkers()
+    .filter((marker) => marker.pid !== process.pid && !isLiveCloudAndroidMarker(marker, now))
+    .map((marker) => marker.serial);
 }
 
-/** Drops an orphan's marker once its adb row is gone. */
+/** Drops an orphan's marker, unless its owner refreshed it in the meantime. */
 export function forgetOrphanedCloudAndroidSerial(serial: string): void {
-  const marker = readMarker(markerFile(serial));
-  if (!marker || isAlive(marker.pid)) return;
+  const file = cloudAndroidMarkerFile(serial);
+  const marker = readCloudAndroidMarker(file);
+  if (!marker || marker.pid === process.pid || isLiveCloudAndroidMarker(marker)) return;
   try {
-    fs.unlinkSync(markerFile(serial));
+    fs.unlinkSync(file);
   } catch {
     /* already gone */
   }
@@ -183,16 +155,17 @@ const LOOPBACK_HOST = /^(?:127(?:\.\d{1,3}){3}|localhost)$/;
 
 /**
  * True when `id` names an emulator another tool-server leased, or one whose
- * tool-server is gone. adb also accepts `tcp:<serial>`, `localhost:<port>`
- * and, for a network device, the host alone, so those spellings count too.
+ * tool-server is gone. adb also accepts `tcp:<serial>`, `udp:<serial>`,
+ * `localhost:<port>` and, for a network device, the host alone, so those
+ * spellings count too.
  */
 export function isForeignCloudAndroidSerial(id: string): boolean {
-  let serial = id.startsWith("tcp:") ? id.slice(4) : id;
+  let serial = /^(?:tcp|udp):/.test(id) ? id.slice(4) : id;
   if (!serial.includes(":") && !LOOPBACK_HOST.test(serial)) return false;
   serial = serial.replace(/^localhost:/, "127.0.0.1:");
   const all = allMarkers();
   if (all.size === 0) return false;
-  const foreign = (marker: Marker) => marker.pid !== process.pid;
+  const foreign = (marker: { pid: number }) => marker.pid !== process.pid;
   if (LOOPBACK_HOST.test(serial)) return [...all.values()].some(foreign);
   const marker = all.get(serial);
   return marker !== undefined && foreign(marker);

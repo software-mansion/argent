@@ -1,6 +1,9 @@
 export {
   ensureToolsServer,
   killToolServer,
+  clientCloudProfile,
+  linkedCloudCredentialNotice,
+  otherToolServersOfBundle,
   killToolServerForInstallDir,
   readAllToolsServerStates,
   stateFileForBundle,

@@ -1,5 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -12,7 +20,12 @@ let TEST_HOME: string;
 let CLOUD_DIR: string;
 let restoreHome: () => void;
 
-const FAKE_BUNDLE = resolve(__dirname, "fixtures/fake-tool-server.cjs");
+const FIXTURE_BUNDLE = resolve(__dirname, "fixtures/fake-tool-server.cjs");
+/** A staged install, so the launcher's version gate reads a package.json above it. */
+let FAKE_BUNDLE: string;
+let PKG_DIR: string;
+const stageDiskVersion = (version: string) =>
+  writeFileSync(join(PKG_DIR, "package.json"), JSON.stringify({ name: "fake-argent", version }));
 const paths = (): import("../src/launcher.js").ToolsServerPaths => ({
   bundlePath: FAKE_BUNDLE,
   simulatorServerDir: "/unused/sim",
@@ -26,6 +39,10 @@ beforeAll(async () => {
   vi.resetModules();
   launcher = await import("../src/launcher.js");
   expect(launcher.STATE_PATHS.STATE_DIR.startsWith(TEST_HOME)).toBe(true);
+  PKG_DIR = join(TEST_HOME, "pkg");
+  mkdirSync(join(PKG_DIR, "dist"), { recursive: true });
+  FAKE_BUNDLE = join(PKG_DIR, "dist", "tool-server.cjs");
+  copyFileSync(FIXTURE_BUNDLE, FAKE_BUNDLE);
 });
 
 afterAll(() => {
@@ -33,15 +50,27 @@ afterAll(() => {
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
+let savedTmp: Record<string, string | undefined> = {};
 beforeEach(() => {
   process.env.FAKE_TTL_MS = "60000";
+  stageDiskVersion("1.0.0");
+  // Lease markers live under os.tmpdir(): keep them in the sandbox.
+  savedTmp = { TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP };
+  const tmp = join(TEST_HOME, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  for (const key of Object.keys(savedTmp)) process.env[key] = tmp;
   CLOUD_DIR = join(TEST_HOME, "cloud-env");
   mkdirSync(CLOUD_DIR, { recursive: true });
   process.env.FAKE_CLOUD_DIR = CLOUD_DIR;
 });
 
 afterEach(async () => {
-  await launcher.killToolServer(FAKE_BUNDLE);
+  await launcher.killToolServerForInstallDir(PKG_DIR);
+  for (const [key, value] of Object.entries(savedTmp)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(join(TEST_HOME, "tmp"), { recursive: true, force: true });
   delete process.env.FAKE_TTL_MS;
   delete process.env.FAKE_CLOUD_DIR;
   rmSync(launcher.STATE_PATHS.STATE_DIR, { recursive: true, force: true });
@@ -97,17 +126,73 @@ describe("ensureToolsServer with Argent Cloud Android credentials", () => {
     expect(raw).not.toContain("cloud.example.test");
   });
 
-  it("is stopped with the install's server and swept once dead", { timeout: 30_000 }, async () => {
-    await launcher.ensureToolsServer(paths(), {});
-    await launcher.ensureToolsServer(paths(), invited);
-    const pids = (await launcher.readAllToolsServerStates()).map(({ state }) => state.pid);
-    expect(pids).toHaveLength(2);
+  it("is reached by a client whose URL is spelled another way", { timeout: 30_000 }, async () => {
+    const plain = await launcher.ensureToolsServer(paths(), invited);
+    const slash = await launcher.ensureToolsServer(paths(), {
+      ...invited,
+      ARGENT_CLOUD_URL: `${invited.ARGENT_CLOUD_URL}/`,
+    });
 
+    expect(slash).toEqual(plain);
+  });
+
+  it("is stopped only by a stop that names it", { timeout: 30_000 }, async () => {
+    const shared = await launcher.ensureToolsServer(paths(), {});
+    const cloud = await launcher.ensureToolsServer(paths(), invited);
+    const pidOf = async (url: string) =>
+      (await launcher.readAllToolsServerStates()).find(({ state }) => state.port === portOf(url))!
+        .state.pid;
+    const sharedPid = await pidOf(shared.url);
+    const cloudPid = await pidOf(cloud.url);
+
+    // `argent server start --force` and the Node client's stopServer() stop the shared one only.
     expect(await launcher.killToolServer(FAKE_BUNDLE)).toBe(true);
+    expect(launcher.isToolsServerProcessAlive(sharedPid)).toBe(false);
+    expect(launcher.isToolsServerProcessAlive(cloudPid)).toBe(true);
+    expect(await launcher.otherToolServersOfBundle(FAKE_BUNDLE, undefined)).toHaveLength(1);
 
-    for (const pid of pids) expect(launcher.isToolsServerProcessAlive(pid)).toBe(false);
+    expect(await launcher.killToolServer(FAKE_BUNDLE, launcher.clientCloudProfile(invited))).toBe(
+      true
+    );
+    expect(launcher.isToolsServerProcessAlive(cloudPid)).toBe(false);
     expect(await launcher.readAllToolsServerStates()).toEqual([]);
   });
+
+  it(
+    "is stopped with every other server when the install is replaced",
+    { timeout: 30_000 },
+    async () => {
+      await launcher.ensureToolsServer(paths(), {});
+      await launcher.ensureToolsServer(paths(), invited);
+
+      expect(await launcher.killToolServerForInstallDir(PKG_DIR)).toBe(2);
+      expect(await launcher.readAllToolsServerStates()).toEqual([]);
+    }
+  );
+
+  it(
+    "keeps serving its billed emulator after the package changed on disk",
+    { timeout: 30_000 },
+    async () => {
+      const { cloudAndroidMarkerFile, cloudAndroidMarkersDir } =
+        await import("@argent/configuration-core");
+      const first = await launcher.ensureToolsServer(paths(), invited);
+      const { pid } = (await launcher.readAllToolsServerStates()).find(
+        ({ state }) => state.port === portOf(first.url)
+      )!.state;
+      mkdirSync(cloudAndroidMarkersDir(), { recursive: true });
+      const marker = cloudAndroidMarkerFile("127.0.0.1:10005");
+      writeFileSync(marker, JSON.stringify({ serial: "127.0.0.1:10005", pid, lease: "lease-1" }));
+
+      stageDiskVersion("1.0.1");
+      expect(await launcher.ensureToolsServer(paths(), invited)).toEqual(first);
+
+      // Once the lease is gone, the next client gets the new version.
+      rmSync(marker);
+      const next = await launcher.ensureToolsServer(paths(), invited);
+      expect(next.url).not.toBe(first.url);
+    }
+  );
 });
 
 describe("cloudProfileId", () => {

@@ -97,3 +97,18 @@ export {
   ConfigManagedElsewhereError,
   type ConfigEntryView,
 } from "./config-access.js";
+
+// Argent Cloud Android: the credential's canonical spelling and lease markers,
+// shared by the launcher and the tool-server.
+export {
+  parseCloudAndroidCredential,
+  cloudAndroidMarkersDir,
+  cloudAndroidMarkerFile,
+  readCloudAndroidMarker,
+  readCloudAndroidMarkers,
+  isLiveCloudAndroidMarker,
+  cloudAndroidLeaseHolders,
+  CLOUD_ANDROID_MARKER_TTL_MS,
+  type CloudAndroidCredential,
+  type CloudAndroidMarker,
+} from "./cloud-android.js";

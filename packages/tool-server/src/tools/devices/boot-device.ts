@@ -120,7 +120,7 @@ import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { UITEST_TIMEOUT_MS, harmonyDisplay, harmonyDumpLayout } from "../../utils/harmony-uitest";
 import {
   CLOUD_ANDROID_DEVICE_ID,
-  CLOUD_ANDROID_IDLE_RELEASE_MS,
+  CLOUD_ANDROID_LIFETIME_NOTE,
   CLOUD_ANDROID_SHELL_HINT,
   leaseCloudAndroidEmulator,
 } from "../../utils/cloud-android/leases";
@@ -2798,11 +2798,10 @@ async function bootCloudAndroid(
     cloud: { instanceId: emulator.instanceId },
     note:
       (emulator.reused
-        ? `Reused the Argent Cloud emulator this tool server already leased. Pass \`force: true\` for a freshly wiped one. `
+        ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
         : "") +
       `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
-      `The lease is billed per started minute. Argent releases it ${CLOUD_ANDROID_IDLE_RELEASE_MS / 60_000} minutes after the last tool call on it, or when the tool server stops. ` +
-      CLOUD_ANDROID_SHELL_HINT,
+      `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
   };
 }
 
