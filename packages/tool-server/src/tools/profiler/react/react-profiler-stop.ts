@@ -230,7 +230,7 @@ Returns \`{ duration_ms, sample_count, fiber_renders_captured, total_react_commi
             : "No active profiling session. The session may have been lost to a Metro reload, or " +
                 "torn down by a stop-all-simulator-servers — this session rides on the device's " +
                 "JS-runtime debugger, which that teardown reaps, and one tool-server serves every " +
-                "agent using this argent install. Call react-profiler-start to begin a new session.",
+                "agent using this Argent home. Call react-profiler-start to begin a new session.",
           {
             error_code: FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION,
             failure_stage: "react_profiler_stop_session_lookup",

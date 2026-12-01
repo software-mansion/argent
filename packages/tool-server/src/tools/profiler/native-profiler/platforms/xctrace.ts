@@ -269,7 +269,7 @@ export function commitXctraceRecording(
       `The native profiling session for ${api.deviceId} was torn down by a ` +
         `stop-all-simulator-servers while this start was waiting for xctrace to become ` +
         `ready, so nothing was recorded — one tool-server serves every agent using this ` +
-        `argent install, so this may have been another agent ending its session. Call ` +
+        `Argent home, so this may have been another agent ending its session. Call ` +
         `native-profiler-start again.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_SESSION_TORN_DOWN,

@@ -61,7 +61,7 @@ export const dismissUpdateTool: ToolDefinition<{ hours: number }, DismissUpdateR
       ? `v${pendingVersion} stays available and nothing was installed.`
       : `No update is pending right now; one that appears before then stays silent too.`;
     const scope = persisted
-      ? `on every Argent tool-server on this machine`
+      ? `on every Argent tool-server of this Argent home`
       : `in this tool-server only, and only until it restarts: the Argent home could not be written, so other tool-servers still show reminders`;
     return {
       message:

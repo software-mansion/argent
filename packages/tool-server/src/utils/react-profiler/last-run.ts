@@ -60,7 +60,7 @@ export function lostRunCauseText(
       return (
         "its session was torn down mid-run, typically by stop-all-simulator-servers: the run " +
         "rides on the device's JS-runtime debugger, which that teardown reaps, and one " +
-        "tool-server serves every agent using this argent install"
+        "tool-server serves every agent using this Argent home"
       );
     case "taken_over":
       return takenOverBy

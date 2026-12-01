@@ -80,7 +80,7 @@ export async function startNativeProfilerAndroid(
     throw new FailureError(
       `The native profiling session for ${api.deviceId} was torn down by a ` +
         `stop-all-simulator-servers while perfetto was starting, so nothing was recorded — ` +
-        `one tool-server serves every agent using this argent install, so this may have been ` +
+        `one tool-server serves every agent using this Argent home, so this may have been ` +
         `another agent ending its session. Call native-profiler-start again.`,
       {
         error_code: FAILURE_CODES.NATIVE_PROFILER_SESSION_TORN_DOWN,
