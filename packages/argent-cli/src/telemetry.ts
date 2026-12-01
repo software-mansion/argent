@@ -11,6 +11,7 @@ import {
   shutdown as telemetryShutdown,
   status as telemetryStatus,
 } from "@argent/telemetry";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 const SCOPES: readonly FlagScope[] = ["global", "project"];
 const SUBCOMMANDS: readonly string[] = ["status", "enable", "disable"];
@@ -81,6 +82,7 @@ function printUsage(): void {
 The default scope is global (<argent-home>/config.json). \`--scope project\` writes
 <project-root>/.argent/config.json instead — commit it and telemetry stays off
 for everyone who clones the repository. \`false\` in either scope wins.
+${ARGENT_HOME_LEGEND}
 `);
 }
 

@@ -12,6 +12,7 @@ import {
   SECRET_ENV_PREFIX,
 } from "@argent/configuration-core";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 const LIST_OPTIONS = {
   "json": { kind: "boolean" },
@@ -40,6 +41,7 @@ For local calls, lookup uses the working directory and environment of the
   2. <project>/.argent/secrets.env             every key (gitignore this file)
   3. <project>/.env.local, then <project>/.env  keys starting with ${SECRET_ENV_PREFIX}
   4. <argent-home>/secrets.env                 every key, any project
+${ARGENT_HOME_LEGEND}
 
 Run this command from the project to check secret setup. File changes apply to
 the next call. Restart the MCP server to pick up environment changes.

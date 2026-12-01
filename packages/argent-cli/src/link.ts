@@ -12,6 +12,7 @@ import {
 } from "@argent/tools-client";
 import { parsePort, parseOrStartFlagError, StartFlagError } from "./server.js";
 import { parseCommandArgs, type OptionSpecs } from "./command-args.js";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 interface LinkFlags {
   host: string | null;
@@ -144,6 +145,7 @@ Resolution order for the tool-server URL:
   1. ARGENT_TOOLS_URL environment variable (highest precedence)
   2. <argent-home>/link.json (this command)
   3. Auto-spawn a local tool-server (default)
+${ARGENT_HOME_LEGEND}
 
 Flags:
   --host <h>        Remote host or IP to connect to. Prompts interactively if
@@ -190,6 +192,7 @@ function printUnlinkHelp(): void {
 
 Remove the persisted remote tool-server link (<argent-home>/link.json) and return
 to default local auto-spawn behaviour.
+${ARGENT_HOME_LEGEND}
 
 Flags:
   --yes, -y     Skip the confirmation prompt.
