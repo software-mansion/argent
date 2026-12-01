@@ -159,4 +159,39 @@ describe("idle timeout", () => {
 
     handle.dispose();
   });
+
+  it("does not count GET /tools as a tool call", async () => {
+    const registry = stubRegistry();
+    (registry.getTool as ReturnType<typeof vi.fn>).mockReturnValue({
+      description: "test",
+      inputSchema: {},
+      services: () => ({}),
+      execute: async () => ({ ok: true }),
+    });
+    (registry.invokeTool as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+    });
+
+    const handle = createHttpApp(registry, {
+      idleTimeoutMs: 5 * 60_000,
+      onIdle: vi.fn(),
+    });
+    const createdAt = handle.getLastToolCallAt();
+
+    const request = await import("supertest").then((m) => m.default);
+
+    // A connected MCP session's health check lists tools every 30 seconds. It
+    // must not hold back the automatic update, which waits 10 minutes after
+    // the last tool call.
+    for (let i = 0; i < 24; i++) {
+      vi.advanceTimersByTime(30_000);
+      await request(handle.app).get("/tools").expect(200);
+    }
+    expect(handle.getLastToolCallAt()).toBe(createdAt);
+
+    await request(handle.app).post("/tools/test-tool").send({}).expect(200);
+    expect(handle.getLastToolCallAt()).toBe(Date.now());
+
+    handle.dispose();
+  });
 });

@@ -39,7 +39,7 @@ import {
 } from "./utils.js";
 import { execShellCommandSync } from "./shell.js";
 import { yarnClassicNote } from "./package-manager.js";
-import { removeCliRecordFor } from "./cli-record.js";
+import { cliRecordPath, removeCliRecordFor } from "./cli-record.js";
 import { parseTargetFlags, decideInstallTargets, promptInstallTargets } from "./install-targets.js";
 import { PACKAGE_NAME } from "./constants.js";
 import { killToolServerForInstallDir } from "@argent/tools-client";
@@ -744,7 +744,7 @@ export async function uninstall(args: string[]): Promise<void> {
          * install would break provider CLI discovery for no reason.
          */
         if (removed && removeCliRecordFor(removable.installDir)) {
-          p.log.info(pc.dim("Removed ~/.argent/cli.json (provider CLI discovery record)."));
+          p.log.info(pc.dim(`Removed ${cliRecordPath()} (provider CLI discovery record).`));
         }
         if (leftover) {
           throw new Error(

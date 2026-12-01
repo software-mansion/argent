@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -629,6 +637,31 @@ describe("startMcpServer tool calls", () => {
     } finally {
       unsetFlag("whats-new", "global", { homeDir: TEST_HOME });
       setWhatsNewSeenVersion(version);
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent home", () => {
+  it("refuses before it follows a link.json", async () => {
+    const stub = await startStub();
+    const home = join(TEST_HOME, ".argent");
+    mkdirSync(home, { recursive: true });
+    const link = { url: stub.url, host: "127.0.0.1", port: stub.port, createdAt: "2026-12-01" };
+    writeFileSync(join(home, "link.json"), JSON.stringify(link));
+    chmodSync(home, 0o777);
+    try {
+      await expect(
+        connect({
+          bundlePath: join(TEST_HOME, "missing.cjs"),
+          simulatorServerDir: "",
+          nativeDevtoolsDir: "",
+        })
+      ).rejects.toThrow(/writable by other users/);
+      expect(stub.requests).toEqual([]);
+    } finally {
+      chmodSync(home, 0o700);
+      rmSync(join(home, "link.json"));
+      await stub.close();
     }
   });
 });

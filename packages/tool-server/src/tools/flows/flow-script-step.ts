@@ -3,6 +3,8 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   canonicalFlowPath,
+  FAILURE_CODES,
+  getFailureSignal,
   resolveFlowRelativeFile,
   SCRIPT_FILE_NAME_PATTERN,
   type ClientSecrets,
@@ -47,6 +49,11 @@ interface FlowScriptStepRun {
   outcome: FlowScriptStepOutcome;
   result?: FlowScriptResult;
   ran: ScriptRan;
+  /**
+   * The step's `env:` names a `{{secret:NAME}}` that no source defines, and
+   * `outcome.reason` is the error a `tool:` step gets for that name.
+   */
+  unknownSecret?: true;
 }
 
 interface FlowScriptStepRequest {
@@ -267,6 +274,9 @@ export async function runFlowScriptStep(
     return {
       ran: "no",
       outcome: { status: "error", reason: err instanceof Error ? err.message : String(err) },
+      ...(getFailureSignal(err)?.error_code === FAILURE_CODES.SECRET_PLACEHOLDER_UNKNOWN
+        ? { unknownSecret: true }
+        : {}),
     };
   }
 
