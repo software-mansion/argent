@@ -31,8 +31,9 @@ const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 // Linux sends to a secondary IPv4 address from the primary. A client on another
 // machine can't use one of our addresses as its source, because our replies to
 // that address stay on this machine and its TCP handshake never completes.
-// Link-local IPv6 addresses are left out: one is unique only on its own link,
-// so a neighbor on another interface may have the same address as ours.
+// Link-local IPv6 addresses, the ones the OS gives a scope id, are left out: one
+// is unique only on its own link, so a neighbor on another interface may have
+// the same address as ours.
 function isOwnAddress(address: string): boolean {
   // A dual-stack bind reports an IPv4 peer as "::ffff:192.168.1.5".
   const ip = address.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
@@ -41,7 +42,12 @@ function isOwnAddress(address: string): boolean {
   );
 }
 
-/** Only a peer on this machine needs the header, so a network client never sees it. */
+/**
+ * Whether the peer is on this machine: its address is loopback, the address it
+ * connected to, or another address this machine owns. Decides who gets the
+ * `x-argent-home` header and who may use /preview and the Chromium WebSocket
+ * without a token (checkTokenExemptAccess in http.ts).
+ */
 export function isLocalConnection(socket: {
   remoteAddress?: string;
   localAddress?: string;
