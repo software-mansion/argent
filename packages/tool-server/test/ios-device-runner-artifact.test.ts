@@ -114,13 +114,6 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-async function until(cond: () => boolean): Promise<void> {
-  for (let i = 0; i < 1_000 && !cond(); i += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  expect(cond()).toBe(true);
-}
-
 describe("ensureRunnerArtifact", () => {
   let fakeProject: string;
   let emptyBin: string;
@@ -174,16 +167,10 @@ describe("ensureRunnerArtifact", () => {
     }
   }
 
-  /**
-   * A build seam that mints the base xctestrun exactly where the real build
-   * arm would, counting invocations; `gate` holds the build mid-flight (after
-   * the count, before any file exists) so a test can pin what happens while a
-   * build is provably in progress.
-   */
-  function fakeBuild(counter: { builds: number }, gate?: Promise<void>) {
+  /** Creates the same xctestrun as a real build and counts each invocation. */
+  function fakeBuild(counter: { builds: number }) {
     return async (derivedDataPath: string): Promise<RunnerArtifact> => {
       counter.builds += 1;
-      if (gate) await gate;
       const productsDir = path.join(derivedDataPath, "Build", "Products");
       await fsp.mkdir(productsDir, { recursive: true });
       const xctestrunPath = path.join(productsDir, "ArgentRunner_iphoneos18.0-arm64.xctestrun");
@@ -330,13 +317,19 @@ describe("ensureRunnerArtifact", () => {
   it("serializes concurrent same-key ensures into exactly one build", async () => {
     await withEnsureEnv("same-key", async () => {
       const counter = { builds: 0 };
+      const started = deferred();
       const gate = deferred();
-      const build = fakeBuild(counter, gate.promise);
+      const writeArtifact = fakeBuild(counter);
+      const build = async (derivedDataPath: string) => {
+        started.resolve();
+        await gate.promise;
+        return writeArtifact(derivedDataPath);
+      };
 
       const first = ensureRunnerArtifact(CONFIG, { build });
       // The first call provably holds the key's lock mid-build before the
       // second even starts, so the second MUST queue, not race.
-      await until(() => counter.builds === 1);
+      await Promise.race([started.promise, first]);
       const second = ensureRunnerArtifact(CONFIG, { build });
       gate.resolve();
 
