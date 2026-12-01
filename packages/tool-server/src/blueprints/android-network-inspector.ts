@@ -51,6 +51,7 @@ import {
   headerMap,
   isMetroTraffic,
   isOpen,
+  recordNumber,
   recordSize,
   toBody,
   unavailable,
@@ -229,6 +230,8 @@ export interface AndroidNetworkInspectorApi {
   state(): AndroidNetworkInspectorState;
   /** The listed records, oldest first; with `includeHidden`, also the records a `clear` hid. */
   records(metroPort: number, options?: { includeHidden?: boolean }): NativeNetworkRecord[];
+  /** The number of the newest record evicted, 0 before the first: every record up to it is gone. */
+  evictedThrough(): number;
   record(id: string): NativeNetworkRecord | undefined;
   responseBody(id: string): Promise<NativeNetworkBody>;
   requestPostData(id: string): Promise<NativeNetworkBody>;
@@ -521,6 +524,8 @@ function createInspector(
   const connections: AgentConnection[] = [];
   const records: NativeNetworkRecord[] = [];
   let recordChars = 0;
+  /** The number of the newest record evicted. */
+  let evictedThrough = 0;
   const recordSizes = new WeakMap<NativeNetworkRecord, number>();
   const byId = new Map<string, { record: NativeNetworkRecord; conn: AgentConnection }>();
   const bodies = new Map<string, Promise<NativeNetworkBody>>();
@@ -1754,6 +1759,7 @@ function createInspector(
     if (entry && entry.conn.byLayerId.get(record.layerId) === record) {
       entry.conn.byLayerId.delete(record.layerId);
     }
+    evictedThrough = Math.max(evictedThrough, recordNumber(record.id));
     byId.delete(record.id);
     recordChars -= recordSizes.get(record) ?? 0;
     recordSizes.delete(record);
@@ -2229,6 +2235,7 @@ function createInspector(
           (options?.includeHidden === true || !cleared.has(r)) &&
           !isMetroTraffic(r.request.url, port, { androidEmulatorHost: true })
       ),
+    evictedThrough: () => evictedThrough,
     record: (id) => byId.get(id)?.record,
     responseBody: (id) => fetchBody(id, "response"),
     requestPostData: (id) => fetchBody(id, "post"),

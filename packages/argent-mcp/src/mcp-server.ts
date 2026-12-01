@@ -1,5 +1,4 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -51,6 +50,7 @@ import { showsSchemaKeywords } from "./keyword-facts.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
 import { createToolCaller } from "./tool-caller.js";
+import { createCallLog } from "./call-log.js";
 import { takeWhatsNewNote, whatsNewEnabled } from "./whats-new.js";
 
 export { fetchWithReconnect } from "./tool-caller.js";
@@ -178,19 +178,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   }
 
   const LOG_FILE = process.env.ARGENT_MCP_LOG ?? join(argentHomeDir(), "mcp-calls.log");
-  let logDirReady = false;
-
-  async function spyLog(entry: Record<string, unknown>) {
-    try {
-      if (!logDirReady) {
-        await mkdir(dirname(LOG_FILE), { recursive: true });
-        logDirReady = true;
-      }
-      await appendFile(LOG_FILE, JSON.stringify(entry) + "\n");
-    } catch {
-      /* non-fatal */
-    }
-  }
+  const spyLog = createCallLog(LOG_FILE);
 
   const { fetchTools, callTool } = createToolCaller({
     getHandle: () => ({ url: TOOLS_URL, token: AUTH_TOKEN }),
