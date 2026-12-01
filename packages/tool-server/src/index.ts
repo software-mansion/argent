@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import { homedir } from "node:os";
 import {
+  argentHomeDir,
   getAndroidAdbServerPort,
   isFeatureEnabled,
   isFlagEnabled,
@@ -24,6 +24,7 @@ import { collectHostDepsReport } from "./utils/host-deps-report";
 import { probeArgentToolServer } from "./utils/probe-argent-tool-server";
 import { startSimulatorWatcher } from "./utils/simulator-watcher";
 import { startUpdateChecker } from "./utils/update-checker";
+import { scheduleAutomaticUpdate } from "./tools/system/update-argent";
 import { configuredAdbServerPort } from "./utils/adb-server";
 import { createPreviewWindowManager } from "./utils/preview-window";
 import {
@@ -192,7 +193,7 @@ export function start(): void {
   let eventLog: ReturnType<typeof createToolServerEventLog> | null = null;
   if (isFlagEnabled("tool-server-event-log")) {
     const eventLogPath =
-      process.env.ARGENT_EVENT_LOG || path.join(homedir(), ".argent", "tool-server-events.jsonl");
+      process.env.ARGENT_EVENT_LOG || path.join(argentHomeDir(), "tool-server-events.jsonl");
     try {
       eventLog = createToolServerEventLog({ filePath: eventLogPath });
     } catch (err) {
@@ -220,7 +221,7 @@ export function start(): void {
   const warmKeepAlive = setInterval(() => {}, 1_000);
   void identityWarm.finally(() => clearInterval(warmKeepAlive));
   const serverStartedAt = Date.now();
-  const updateChecker = startUpdateChecker();
+  let updateChecker: ReturnType<typeof startUpdateChecker> | undefined;
 
   const { stop: stopWatcher } = startSimulatorWatcher(registry);
 
@@ -351,7 +352,7 @@ export function start(): void {
     }
 
     previewWindow.dispose();
-    updateChecker.dispose();
+    updateChecker?.dispose();
     httpHandle.dispose();
 
     // A network capture start or stop under way ends first, as at
@@ -445,9 +446,18 @@ export function start(): void {
   identityWarm
     .then(() => {
       if (shuttingDown) return;
-      server = httpHandle.app.listen(PORT, HOST, () => {
+      server = httpHandle.app.listen(PORT, HOST, (err?: Error) => {
+        // Express 5 also calls back with a bind error; the `error` handler below owns it.
+        if (err) return;
         // Past this point a crash is a serving-time fault, not a startup fault.
         listening = true;
+        const serverActivity = {
+          lastActivityAt: httpHandle.getLastActivityAt,
+          toolCallsInFlight: httpHandle.getToolCallsInFlight,
+        };
+        updateChecker = startUpdateChecker({
+          onAutoUpdate: (version) => scheduleAutomaticUpdate(version, serverActivity),
+        });
         const addr = server!.address();
         const boundPort = typeof addr === "object" && addr ? addr.port : PORT;
         const origin = formatOrigin(HOST, boundPort);
