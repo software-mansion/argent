@@ -66,7 +66,7 @@ export async function discoverPrimaryPage(port: number, signal?: AbortSignal): P
     }
     throw new FailureError(
       `Chromium CDP on port ${port} answered but exposes no page target ` +
-        `(the app is running with no window). Open an app window and retry.`,
+        `(the app is running with no window). Open an app window and retry; in a browser, \`open-url\` opens a tab.`,
       {
         error_code: FAILURE_CODES.CHROMIUM_CDP_NO_PAGE_TARGET,
         failure_stage: "chromium_cdp_discover_page_none",
@@ -190,32 +190,34 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
  * header is suppressed because Chromium's devtools-target rejects WS upgrades
  * that carry one.
  */
-export async function connectCdp(port: number): Promise<{
+export async function connectCdp(
+  port: number,
+  opts: { openTabIfNone?: boolean } = {}
+): Promise<{
   cdp: CDPClient;
   wsUrl: string;
   target: CdpTarget;
-  openedBlank: boolean;
 }> {
   await ensureCdpReachable(port);
-  const { target, openedBlank } = await discoverOrOpenPage(port);
+  const target = opts.openTabIfNone
+    ? await discoverOrOpenPage(port)
+    : await discoverPrimaryPage(port);
   const wsUrl = target.webSocketDebuggerUrl!;
   const cdp = new CDPClient(wsUrl, { sendOrigin: false });
   await cdp.connect();
-  return { cdp, wsUrl, target, openedBlank };
+  return { cdp, wsUrl, target };
 }
 
-/** A browser with every tab closed gets a blank one; Electron cannot create one, so it still fails. */
-async function discoverOrOpenPage(
-  port: number
-): Promise<{ target: CdpTarget; openedBlank: boolean }> {
+/** Electron cannot create a target, so it keeps the no-page error. */
+async function discoverOrOpenPage(port: number): Promise<CdpTarget> {
   try {
-    return { target: await discoverPrimaryPage(port), openedBlank: false };
+    return await discoverPrimaryPage(port);
   } catch (err) {
     if (getFailureSignal(err)?.failure_stage !== "chromium_cdp_discover_page_none") throw err;
     const targetId = await openBlankPage(port);
     const target = targetId && (await listPageTargets(port)).find((t) => t.id === targetId);
     if (!target) throw err;
-    return { target, openedBlank: true };
+    return target;
   }
 }
 

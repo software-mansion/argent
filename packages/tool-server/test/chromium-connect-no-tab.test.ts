@@ -83,19 +83,28 @@ describe("connectCdp with no tab open", () => {
     const browser = await startWindowlessBrowser(true);
     browsers.push(browser);
 
-    const { cdp, target, openedBlank } = await connectCdp(browser.port);
+    const { cdp, target } = await connectCdp(browser.port, { openTabIfNone: true });
     await cdp.disconnect();
 
     expect(browser.createdUrls).toEqual(["about:blank"]);
     expect(target.id).toBe("page0");
-    expect(openedBlank).toBe(true);
+  });
+
+  it("opens no tab unless asked", async () => {
+    const browser = await startWindowlessBrowser(true);
+    browsers.push(browser);
+
+    const err = await connectCdp(browser.port).catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.CHROMIUM_CDP_NO_PAGE_TARGET);
+    expect(browser.createdUrls).toEqual([]);
   });
 
   it("keeps the no-page error when the runtime cannot create a target", async () => {
     const browser = await startWindowlessBrowser(false);
     browsers.push(browser);
 
-    const err = await connectCdp(browser.port).catch((e: unknown) => e);
+    const err = await connectCdp(browser.port, { openTabIfNone: true }).catch((e: unknown) => e);
 
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.CHROMIUM_CDP_NO_PAGE_TARGET);
   });

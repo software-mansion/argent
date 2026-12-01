@@ -10,6 +10,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const isOutsideAscii = (char: string) => char.codePointAt(0)! >= 0x80;
 
+function assertTypeable(char: string): void {
+  if (charToChromiumKey(char) || isOutsideAscii(char)) return;
+  throw new InvalidToolInputError(`No CDP key descriptor for character "${char}"`, {
+    error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
+    failure_stage: "keyboard_char_chromium",
+    error_kind: "unsupported",
+  });
+}
+
 async function runChromium(api: ChromiumCdpApi, params: KeyboardParams): Promise<KeyboardResult> {
   const delay = params.delayMs ?? 50;
   let keysPressed = 0;
@@ -20,13 +29,7 @@ async function runChromium(api: ChromiumCdpApi, params: KeyboardParams): Promise
     for (const char of params.text) {
       const desc = charToChromiumKey(char);
       if (!desc) {
-        if (!isOutsideAscii(char)) {
-          throw new InvalidToolInputError(`No CDP key descriptor for character "${char}"`, {
-            error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
-            failure_stage: "keyboard_char_chromium",
-            error_kind: "unsupported",
-          });
-        }
+        assertTypeable(char);
         await api.cdp.send("Input.insertText", { text: char });
         keysPressed++;
         await sleep(delay);
@@ -101,17 +104,7 @@ export function makeChromiumImpl(
   return {
     handler: async (_services, params, device) => {
       if (params.clear) {
-        if (params.text) {
-          for (const char of params.text) {
-            if (!charToChromiumKey(char)) {
-              throw new InvalidToolInputError(`No CDP key descriptor for character "${char}"`, {
-                error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
-                failure_stage: "keyboard_char_chromium",
-                error_kind: "unsupported",
-              });
-            }
-          }
-        }
+        for (const char of params.text ?? "") assertTypeable(char);
         await fillChromium(registry, device, "");
         if (!params.text && !params.key) {
           return { typed: "", keys: 0, cleared: true };
