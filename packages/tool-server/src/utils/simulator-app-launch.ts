@@ -4,7 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { withKeyedLock } from "./keyed-lock";
 import { PS_BIN } from "./vega-process";
-import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeDir, writeFileAtomicSync } from "@argent/configuration-core";
 
 const execFileAsync = promisify(execFile);
 
@@ -40,15 +40,7 @@ function loadVerdicts(): Record<string, Verdict> {
 function persistVerdict(key: string, verdict: Verdict): void {
   const filePath = verdictFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // Renamed into place, so another tool-server never reads a half-written file.
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify({ ...loadVerdicts(), [key]: verdict }, null, 2));
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    fs.rmSync(tmpPath, { force: true });
-    throw err;
-  }
+  writeFileAtomicSync(filePath, JSON.stringify({ ...loadVerdicts(), [key]: verdict }, null, 2));
 }
 
 async function bundleVersion(infoPlist: string): Promise<string> {
