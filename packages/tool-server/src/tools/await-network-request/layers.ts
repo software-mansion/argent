@@ -27,7 +27,19 @@ import {
   type NativeNetworkRecord,
 } from "../../utils/native-network-record";
 import { metroPort } from "../../utils/debugger/metro-port";
-import { makeNetworkWaitReadScript } from "../../utils/debugger/scripts/network-interceptor";
+import {
+  makeNetworkDetailReadScript,
+  makeNetworkWaitReadScript,
+} from "../../utils/debugger/scripts/network-interceptor";
+import {
+  chromiumBodyText,
+  jsBodyText,
+  nativeBodyText,
+  type BodyKind,
+  type BodyText,
+  type JsBodyEntry,
+  type NativeBodies,
+} from "../network/network-request";
 import { classifyNotConnected } from "../debugger/not-connected";
 import {
   errorMessage,
@@ -67,6 +79,27 @@ export interface MarkedLayer {
    * waits on the app, at most `budgetMs` for its answer.
    */
   read(budgetMs: number): Promise<LayerRead>;
+  /**
+   * The whole text of a record's request or response body, which this layer
+   * read. Never rejects. Only the JS layer waits on the app's JS thread, at
+   * most `budgetMs`; a native layer may ask the app's agent for the body.
+   */
+  body(record: LayerRecord, kind: BodyKind, budgetMs: number): Promise<BodyText>;
+}
+
+function unknownBody(reason: string, final = false): BodyText {
+  return { kind: "unknown", reason, final };
+}
+
+/** A native layer's body read, from the store that holds the record. */
+function nativeBody(
+  store: (NativeBodies & { record(id: string): NativeNetworkRecord | undefined }) | undefined,
+  record: WaitRecord,
+  kind: BodyKind
+): Promise<BodyText> {
+  const held = store?.record(record.id);
+  if (!store || !held) return Promise.resolve(unknownBody(CAPTURE_ENDED));
+  return nativeBodyText(held, store, kind).catch((err: unknown) => unknownBody(errorMessage(err)));
 }
 
 const CAPTURE_ENDED =
@@ -229,6 +262,9 @@ async function iosLayer(
   if (!startWindow.current("ios-native", found.isNetworkCaptureStopped(bundleId))) return undefined;
   return {
     layer: "ios-native",
+    async body(record, kind) {
+      return nativeBody((await resolve())?.networkRecords(bundleId), record, kind);
+    },
     async read() {
       const api = await resolve();
       // A later start moves the mark; a new service has none.
@@ -271,6 +307,9 @@ async function androidLayer(
   if (!startWindow.current("android-native", found.isStopped())) return undefined;
   return {
     layer: "android-native",
+    async body(record, kind) {
+      return nativeBody(await resolve(), record, kind);
+    },
     async read() {
       const api = await resolve();
       const mark = api?.captureMark();
@@ -318,6 +357,9 @@ async function macosLayer(
   if (!startWindow.current("macos-native", found.isNetworkCaptureStopped())) return undefined;
   return {
     layer: "macos-native",
+    async body(record, kind) {
+      return nativeBody((await resolve())?.networkRecords(), record, kind);
+    },
     async read() {
       const app = await resolve();
       const mark = app?.networkCaptureMark();
@@ -373,6 +415,14 @@ async function chromiumLayer(
   if (!(await resolve())?.server.network.captureMark()) return undefined;
   return {
     layer: "chromium",
+    async body(record, kind) {
+      const api = await resolve();
+      const rec = api?.server.network.get(record.id);
+      if (!api || !rec) return unknownBody("argent no longer holds the request", true);
+      return chromiumBodyText(api.cdp, rec, kind).catch((err: unknown) =>
+        unknownBody(errorMessage(err))
+      );
+    },
     async read() {
       const network = (await resolve())?.server.network;
       const mark = network?.captureMark();
@@ -416,7 +466,10 @@ interface WaitReadAnswer {
   }>;
 }
 
-function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRecord {
+function fromJs(
+  entry: NonNullable<WaitReadAnswer["entries"]>[number],
+  install: string | null | undefined
+): LayerRecord {
   const state =
     entry.state === "finished"
       ? "complete"
@@ -435,6 +488,7 @@ function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRec
     ...(typeof entry.durationMs === "number" ? { durationMs: Math.round(entry.durationMs) } : {}),
     ...(entry.errorText ? { errorText: entry.errorText } : {}),
     ...(typeof entry.timestamp === "number" ? { startedAt: entry.timestamp * 1000 } : {}),
+    ...(install ? { install } : {}),
   };
 }
 
@@ -456,6 +510,40 @@ function jsLayer(
   if (!startWindow.current("js", found.capture.intent === "stopped")) return undefined;
   return {
     layer: "js",
+    async body(record: LayerRecord, kind, budgetMs) {
+      const found = findJsCaptureOfDevice(device.id, bundleId);
+      if (!found?.capture.mark) return unknownBody(CAPTURE_ENDED);
+      const physical = found.capture.physicalDeviceId ?? device.id;
+      if (captureSweepUnderWay(physical)) return unknownBody(SWEEP_UNDER_WAY);
+      // A body read never opens a debugger: the record's read had one.
+      const urn = `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${found.payload}`;
+      if (!isLiveService(registry, urn)) {
+        return unknownBody("the app's JS runtime is not connected");
+      }
+      try {
+        const dbg = await registry.resolveService<JsRuntimeDebuggerApi>(urn);
+        // Only the context that recorded the request holds its body under that id.
+        const read = makeNetworkDetailReadScript(record.id);
+        const script =
+          record.install === undefined
+            ? read
+            : `(globalThis.__argent_network_install === ${JSON.stringify(record.install)} ? ${read} : JSON.stringify({ reloaded: true }))`;
+        const answer = JSON.parse(
+          String(await dbg.cdp.evaluate(script, { timeout: Math.max(1, budgetMs) }))
+        ) as JsBodyEntry | { error: string } | { reloaded: true };
+        if ("reloaded" in answer) {
+          return unknownBody(
+            "the app's JS runtime reloaded since the request, which cleared its body",
+            true
+          );
+        }
+        // The interceptor keeps a bounded log, so an old entry can be gone.
+        if ("error" in answer) return unknownBody(`the app's JS runtime: ${answer.error}`, true);
+        return jsBodyText(answer, kind);
+      } catch (err) {
+        return unknownBody(`the app's JS runtime did not answer: ${errorMessage(err)}`);
+      }
+    },
     async read(budgetMs) {
       // A later start replaces the entry, and a teardown forgets it.
       const found = findJsCaptureOfDevice(device.id, bundleId);
@@ -568,7 +656,7 @@ function jsLayer(
               readable: true,
               armed: false,
               stopped,
-              records: (answer.entries ?? []).map(fromJs),
+              records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
               note,
             };
           }
@@ -593,7 +681,7 @@ function jsLayer(
           readable: true,
           armed: true,
           stopped,
-          records: (answer.entries ?? []).map(fromJs),
+          records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
           ...(note ? { note } : {}),
           ...(gap ? { gap: true as const } : {}),
         };

@@ -130,12 +130,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-type Lookup = { found: true; value: unknown } | { found: false; why: string };
+export type Lookup = { found: true; value: unknown } | { found: false; why: string };
 
 /** The value at `path`. Missing and null are both "not found". */
 function lookupOutput(output: FlowOutput, path: string): Lookup {
-  let node: unknown = output;
-  let walked = "output";
+  return lookupPath(output, path, "output");
+}
+
+/**
+ * The value at `path` (keys and array indexes joined by dots) in `root`, which
+ * a reason calls `rootName`. Missing and null are both "not found".
+ */
+export function lookupPath(root: unknown, path: string, rootName: string): Lookup {
+  let node: unknown = root;
+  let walked = rootName;
   for (const segment of path.split(".")) {
     if (Array.isArray(node)) {
       const index = /^\d+$/.test(segment) ? Number(segment) : -1;
@@ -257,9 +265,14 @@ export interface OutputCheck {
 
 export const OUTPUT_CHECK_TESTS = ["exists", "equals", "contains", "matches"] as const;
 
+/** Whether `path` is keys and array indexes joined by dots, as an `output:` path is. */
+export function isValuePath(path: unknown): path is string {
+  return typeof path === "string" && PATH_RE.test(path);
+}
+
 /** Why `path` cannot be an `output:` check path, or undefined. */
 export function outputPathProblem(path: unknown): string | undefined {
-  if (typeof path === "string" && PATH_RE.test(path)) return undefined;
+  if (isValuePath(path)) return undefined;
   return (
     "output needs a path of keys and array indexes joined by dots, without braces, " +
     "e.g. `output: user.id`"
@@ -275,10 +288,26 @@ export function evaluateOutputCheck(
   check: OutputCheck,
   output: FlowOutput
 ): { ok: boolean; reason: string } {
-  const expected = check.expected;
-  const hit = lookupOutput(output, check.path);
-  const at = `output.${check.path}`;
-  if (check.test === "exists") {
+  return evaluateValueCheck(
+    check.test,
+    check.expected,
+    lookupOutput(output, check.path),
+    `output.${check.path}`
+  );
+}
+
+/**
+ * Whether a looked-up value passes `test`, and a reason that names it as `at`.
+ * The `output:` checks and the network matcher compare alike: strings, numbers
+ * and booleans as exact, case-sensitive text.
+ */
+export function evaluateValueCheck(
+  test: OutputCheck["test"],
+  expected: boolean | string,
+  hit: Lookup,
+  at: string
+): { ok: boolean; reason: string } {
+  if (test === "exists") {
     const ok = hit.found === expected;
     return { ok, reason: hit.found ? `${at} is set` : hit.why };
   }
@@ -293,9 +322,9 @@ export function evaluateOutputCheck(
   const actual = String(value);
   const want = String(expected);
   const ok =
-    check.test === "equals"
+    test === "equals"
       ? actual === want
-      : check.test === "contains"
+      : test === "contains"
         ? actual.includes(want)
         : new RegExp(want).test(actual);
   return { ok, reason: `${at} is ${JSON.stringify(actual)}` };

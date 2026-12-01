@@ -2,6 +2,7 @@
  * The request matcher of await-network-request: which records satisfy the
  * call's criteria, and which come closest when none does.
  */
+import type { ValueCheck } from "./value-check";
 
 /** The layers the wait reads, as network-capture-start names them. */
 export type WaitLayer = "js" | "ios-native" | "android-native" | "macos-native" | "chromium";
@@ -32,9 +33,12 @@ export interface WaitRecord {
  */
 export interface LayerRecord extends WaitRecord {
   startedAt?: number;
+  /** The JS interceptor that recorded the request: a reload counts its ids from 1 again. */
+  install?: string;
 }
 
-function withoutStart({ startedAt: _, ...record }: LayerRecord): WaitRecord {
+/** A record as the result shows it. */
+export function withoutStart({ startedAt: _, install: __, ...record }: LayerRecord): WaitRecord {
   return record;
 }
 
@@ -43,20 +47,38 @@ export type StatusClass = "1xx" | "2xx" | "3xx" | "4xx" | "5xx";
 type Outcome = "complete" | "failed" | "any" | "sent";
 
 export interface RequestCriteria {
+  /** With its secrets filled in. */
   url: string;
+  /** `url` as the caller wrote it, placeholders kept, for messages; when it differs from `url`. */
+  urlShown?: string;
   urlMatch: UrlMatch;
   /** `url` compiled, for `matches`: at the first test, as each poll tests every record again. */
   regex?: RegExp;
   method?: string;
   status?: number | StatusClass;
   outcome: Outcome;
+  /** Checks of the bodies, judged only for a record that meets every other criterion. */
+  requestBody?: ValueCheck;
+  responseBody?: ValueCheck;
 }
 
-export type Criterion = "url" | "method" | "status" | "outcome";
+export type Criterion = "url" | "method" | "status" | "outcome" | BodyCriterion;
+export type BodyCriterion = "requestBody" | "responseBody";
+export const BODY_CRITERIA: readonly BodyCriterion[] = ["requestBody", "responseBody"];
+
+/** What the body checks found of a record that met the other criteria. */
+export interface BodyJudgement {
+  /** The body checks that failed, or could not be judged. */
+  mismatch: BodyCriterion[];
+  /** Why, in a few words; it quotes the app's data. */
+  reason?: string;
+}
 
 export interface NearMiss extends WaitRecord {
   /** The criteria the request does not meet. */
   mismatch: Criterion[];
+  /** Why a body check failed, or was not judged. */
+  reason?: string;
 }
 
 export const STATUS_CLASSES: readonly StatusClass[] = ["1xx", "2xx", "3xx", "4xx", "5xx"];
@@ -104,7 +126,7 @@ export function mismatches(criteria: RequestCriteria, record: WaitRecord): Crite
   return failed;
 }
 
-/** The first request, oldest first, that meets every criterion. */
+/** The first request, oldest first, that meets every criterion but the body checks. */
 export function firstMatch(
   criteria: RequestCriteria,
   records: readonly LayerRecord[]
@@ -140,9 +162,18 @@ function sameRequest(a: LayerRecord, b: LayerRecord): boolean {
  * stands for one record of the other layer at most. `records` is each layer's
  * list, oldest first.
  */
-export function nearMisses(criteria: RequestCriteria, records: readonly LayerRecord[]): NearMiss[] {
+export function nearMisses(
+  criteria: RequestCriteria,
+  records: readonly LayerRecord[],
+  judged: (record: LayerRecord) => BodyJudgement | undefined = () => undefined
+): NearMiss[] {
   const ranked = records
-    .map((record, index) => ({ record, mismatch: mismatches(criteria, record), index }))
+    .map((record, index) => {
+      const mismatch: Criterion[] = mismatches(criteria, record);
+      const body = mismatch.length === 0 ? judged(record) : undefined;
+      if (body) mismatch.push(...body.mismatch);
+      return { record, mismatch, index, reason: body?.reason };
+    })
     .sort(
       (a, b) =>
         Number(a.mismatch.includes("url")) - Number(b.mismatch.includes("url")) ||
@@ -151,14 +182,23 @@ export function nearMisses(criteria: RequestCriteria, records: readonly LayerRec
         (b.record.startedAt ?? -Infinity) - (a.record.startedAt ?? -Infinity) ||
         b.index - a.index
     );
-  const listed: { record: LayerRecord; mismatch: Criterion[]; twin: boolean }[] = [];
-  for (const { record, mismatch } of ranked) {
+  const listed: {
+    record: LayerRecord;
+    mismatch: Criterion[];
+    reason?: string;
+    twin: boolean;
+  }[] = [];
+  for (const { record, mismatch, reason } of ranked) {
     if (listed.length === MAX_NEAR_MISSES) break;
     const of = listed.find((entry) => !entry.twin && sameRequest(entry.record, record));
     if (of) of.twin = true;
-    else listed.push({ record, mismatch, twin: false });
+    else listed.push({ record, mismatch, reason, twin: false });
   }
-  return listed.map(({ record, mismatch }) => ({ ...withoutStart(record), mismatch }));
+  return listed.map(({ record, mismatch, reason }) => ({
+    ...withoutStart(record),
+    mismatch,
+    ...(reason !== undefined ? { reason } : {}),
+  }));
 }
 
 /** URLs in the note are cut to this many characters. */
@@ -170,10 +210,11 @@ function shortUrl(url: string): string {
 
 /** What the call asked for, in a few words: `POST, URL containing "/v1/login", status 2xx, complete`. */
 export function describeCriteria(criteria: RequestCriteria): string {
+  const wanted = shortUrl(criteria.urlShown ?? criteria.url);
   const url =
     criteria.urlMatch === "matches"
-      ? `URL matching the regular expression "${shortUrl(criteria.url)}"`
-      : `URL ${criteria.urlMatch === "equals" ? "equal to" : "containing"} "${shortUrl(criteria.url)}"`;
+      ? `URL matching the regular expression "${wanted}"`
+      : `URL ${criteria.urlMatch === "equals" ? "equal to" : "containing"} "${wanted}"`;
   return [
     criteria.method ? criteria.method.toUpperCase() : undefined,
     url,
@@ -183,6 +224,8 @@ export function describeCriteria(criteria: RequestCriteria): string {
       : criteria.outcome === "sent"
         ? "sent (in any state)"
         : criteria.outcome,
+    criteria.requestBody ? `request body ${criteria.requestBody.description}` : undefined,
+    criteria.responseBody ? `response body ${criteria.responseBody.description}` : undefined,
   ]
     .filter(Boolean)
     .join(", ");
@@ -197,6 +240,9 @@ export function describeRecord(record: WaitRecord | NearMiss): string {
     record.errorText ? `"${shortUrl(record.errorText)}"` : undefined,
     `[${record.layer} ${record.id}]`,
   ];
-  const mismatch = "mismatch" in record ? ` (mismatch: ${record.mismatch.join(", ")})` : "";
+  const mismatch =
+    "mismatch" in record
+      ? ` (mismatch: ${record.mismatch.join(", ")}${record.reason ? `: ${shortUrl(record.reason)}` : ""})`
+      : "";
   return `${parts.filter(Boolean).join(" ")}${mismatch}`;
 }

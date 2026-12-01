@@ -247,6 +247,8 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
       // Expo hands its native request the body as bytes: they show as text when they are UTF-8.
       var post = utf8Text(entry.postBytes);
       entry.request.postData = post === undefined ? '[binary ' + entry.postSize + ' bytes]' : post;
+      // Without a decoder, the bytes may be text.
+      if (post === undefined) entry.request.postDataShown = typeof TextDecoder === 'function' ? 'binary' : 'bytes';
       if (post !== undefined && entry.postSize > BODY_CAP) entry.request.postDataTruncated = true;
       delete entry.postBytes;
       delete entry.postSize;
@@ -267,21 +269,26 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
   }
   g.__argent_network_decode = decodeBodies;
 
-  // What a request body shows, and whether that is only its start.
+  // What a request body shows, whether that is only its start, and what stands in for a body
+  // that is not text (shown: 'form', 'blob' or 'binary').
   function describeBody(body) {
-    var text;
+    var text, shown;
     try {
       if (body == null) return undefined;
       if (typeof body === 'string') text = body;
-      else if (typeof FormData === 'function' && body instanceof FormData) text = describeFormData(body);
-      else if (typeof Blob === 'function' && body instanceof Blob) text = '[Blob ' + body.size + ' bytes]';
+      else if (typeof FormData === 'function' && body instanceof FormData) { text = describeFormData(body); shown = 'form'; }
+      else if (typeof Blob === 'function' && body instanceof Blob) { text = '[Blob ' + body.size + ' bytes]'; shown = 'blob'; }
       else if (typeof Uint8Array === 'function' && body instanceof Uint8Array) return { bytes: keepBytes(body), size: body.byteLength };
       else if (typeof ArrayBuffer === 'function' && (body instanceof ArrayBuffer || ArrayBuffer.isView(body))) {
         text = '[binary ' + body.byteLength + ' bytes]';
+        // Bytes the interceptor does not read, which may be text.
+        shown = 'bytes';
       }
     } catch (e) {}
     if (text === undefined) return undefined;
-    return text.length > BODY_CAP ? { text: text.slice(0, BODY_CAP), cut: true } : { text: text, cut: false };
+    var out = text.length > BODY_CAP ? { text: text.slice(0, BODY_CAP), cut: true } : { text: text, cut: false };
+    if (shown) out.shown = shown;
+    return out;
   }
 
   function createRecord(resourceType, method, url, headers, body, startedAt) {
@@ -301,6 +308,7 @@ export const NETWORK_INTERCEPTOR_SCRIPT = `(function() {
     } else if (postData) {
       entry.request.postData = postData.text;
       if (postData.cut) entry.request.postDataTruncated = true;
+      if (postData.shown) entry.request.postDataShown = postData.shown;
     }
     log.push(entry);
     byId[entry.requestId] = entry;

@@ -17,6 +17,8 @@ export interface NetworkRequestRecord {
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
   postData?: string;
+  /** The request has a body, which `postData` lacks when Chrome left it out. */
+  hasPostData?: boolean;
   initiator?: { type: string; url?: string; lineNumber?: number };
   /** ISO timestamp, from CDP wallTime. */
   startedDateTime: string;
@@ -134,6 +136,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
           url?: string;
           headers?: Record<string, string>;
           postData?: string;
+          hasPostData?: boolean;
         };
         const rec = record(params.requestId as string);
         rec.method = r.method ?? rec.method;
@@ -142,6 +145,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         // headers and may land before or after this event.
         if (r.headers) rec.requestHeaders = { ...(rec.requestHeaders ?? {}), ...r.headers };
         if (r.postData != null) rec.postData = r.postData;
+        if (r.hasPostData) rec.hasPostData = true;
         rec.resourceType = (params.type as string) ?? rec.resourceType;
         rec.initiator = (params.initiator as NetworkRequestRecord["initiator"]) ?? rec.initiator;
         rec.startTs = (params.timestamp as number) ?? rec.startTs;
