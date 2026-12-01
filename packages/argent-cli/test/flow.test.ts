@@ -300,6 +300,18 @@ describe("parseRunArgs", () => {
     ).toEqual({ A: "2", URL: "https://x.test/?q=a=b", EMPTY: "" });
   });
 
+  it("resolves --secrets-file against the working directory, and refuses an empty one", () => {
+    expect(parseRunArgs(["checkout.yaml", "--secrets-file", "run-42.env"]).secretsFile).toBe(
+      path.resolve("run-42.env")
+    );
+    expect(parseRunArgs(["checkout.yaml", "--secrets-file=/tmp/a.env"]).secretsFile).toBe(
+      path.resolve("/tmp/a.env")
+    );
+    expect(() => parseRunArgs(["checkout.yaml", "--secrets-file", ""])).toThrow(
+      "--secrets-file requires a value"
+    );
+  });
+
   it("moves a repeated --var name to where it was last given", () => {
     // The server folds names case-insensitively on Windows in this order, so
     // the last flag has to come last.
@@ -4158,6 +4170,37 @@ describe("argent e2e run <dir>", () => {
     expect(logs.join("\n")).toContain(
       `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --var MODE=fast --var 'KEY={{secret:API_KEY}}'`
     );
+  });
+
+  it("hands --secrets-file to the tools client and repeats it in the re-run line", async () => {
+    const suiteDir = path.join(tempRoot, "secrets-suite");
+    await fsp.mkdir(suiteDir, { recursive: true });
+    await fsp.writeFile(path.join(suiteDir, "one.yaml"), "steps: []\n");
+    const runFile = path.join(tempRoot, "run 42.env");
+    await fsp.writeFile(runFile, "ARGENT_SECRET_APP_PASSWORD=run-password\n");
+    toolsClientMock.callTool.mockRejectedValueOnce(new Error("tool stream ended"));
+    const { createToolsClient } = await import("@argent/tools-client");
+
+    await expect(flow(["run", suiteDir, "--secrets-file", runFile], opts)).rejects.toThrow(
+      "process.exit:1"
+    );
+
+    expect(vi.mocked(createToolsClient).mock.calls.at(-1)![0]).toMatchObject({
+      secretsFile: runFile,
+    });
+    expect(logs.join("\n")).toContain(
+      `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --secrets-file '${runFile}'`
+    );
+    expect(logs.join("\n")).not.toContain("run-password");
+  });
+
+  it("stops before any call when the --secrets-file cannot be read", async () => {
+    const missing = path.join(tempRoot, "missing.env");
+    await expect(flow(["run", "checkout", "--secrets-file", missing], opts)).rejects.toThrow(
+      "process.exit:2"
+    );
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(errs.join("\n")).toContain(`Cannot read the secrets file ${missing}: no such file`);
   });
 
   it("re-runs a flow outside the working directory by its absolute path, quoted", async () => {

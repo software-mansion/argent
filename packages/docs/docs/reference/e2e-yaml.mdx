@@ -980,17 +980,18 @@ When you give `-r` without `<dir>`, Argent writes `e2e list --recursive requires
 
 When Argent finds no e2e test and no invalid `suite.config.yaml` file in `<dir>`, Argent writes `No e2e tests found in <dir>` on stderr, prints nothing on stdout, and gives exit code 0. Without `-r`, Argent writes `Pass -r/--recursive to include subdirectories.` on the next line. With `--json`, Argent prints `{ "e2eTests": [] }`.
 
-| Option               | Description                                                                                                                                                                   |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--device <id>`      | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                   |
-| `--platform <p>`     | `ios`, `android`, `chromium`, `vega`, `macos`, or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either   |
-| `--update-baselines` | Write the snapshot baselines instead of comparing them. Also writes the baselines of the e2e tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines` |
-| `--var NAME=value`   | Set a var for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Vars](#vars)                                     |
-| `--output <dir>`     | Write the failed baseline, current, and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload                                          |
-| `-r, --recursive`    | With a directory, also run the e2e tests in subdirectories. Argent skips `__baselines__`, `node_modules`, and dot-directories other than `.argent`                            |
-| `--json`             | Print the JSON report of the e2e test, or the JSON aggregate of the directory                                                                                                 |
-| `--json-stream`      | Print one JSON record per line: each step, then the result. One e2e test, and not with `--json`                                                                               |
-| `--`                 | End of options, for an e2e test name that starts with `-`                                                                                                                     |
+| Option                  | Description                                                                                                                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--device <id>`         | The device to run on. Argent detects the device when you omit the option. A physical iPhone is never detected; name it here                                                                                                    |
+| `--platform <p>`        | `ios`, `android`, `chromium`, `vega`, `macos`, or `ios-remote`. Narrows the detection. `ios` still never picks a physical iPhone, and never picks a remote simulator either                                                    |
+| `--update-baselines`    | Write the snapshot baselines instead of comparing them. Also writes the baselines of the e2e tests that `tool: e2e-execute` steps run, unless the step sets `updateBaselines`                                                  |
+| `--var NAME=value`      | Set a var for this run. The value starts after the first `=`. Repeat for more names. For one name, the last value wins. See [Vars](#vars)                                                                                      |
+| `--secrets-file <path>` | Read `{{secret:NAME}}` values from the `ARGENT_SECRET_<NAME>` keys of this dotenv file first. The other sources supply the other names. See [Secrets file for one run](/docs/reference/configuration#secrets-file-for-one-run) |
+| `--output <dir>`        | Write the failed baseline, current, and diff images and the screenshots of failed steps to `<dir>/<test>/`, for a CI artifact upload                                                                                           |
+| `-r, --recursive`       | With a directory, also run the e2e tests in subdirectories. Argent skips `__baselines__`, `node_modules`, and dot-directories other than `.argent`                                                                             |
+| `--json`                | Print the JSON report of the e2e test, or the JSON aggregate of the directory                                                                                                                                                  |
+| `--json-stream`         | Print one JSON record per line: each step, then the result. One e2e test, and not with `--json`                                                                                                                                |
+| `--`                    | End of options, for an e2e test name that starts with `-`                                                                                                                                                                      |
 
 ```bash
 argent e2e run checkout --platform ios
@@ -999,6 +1000,7 @@ argent e2e run ~/shared-e2e/checkout.yaml --device <UDID> --update-baselines
 argent e2e run .argent/e2e --recursive
 argent e2e run checkout --var API_URL=https://staging.example.com
 argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
+argent e2e run login --secrets-file /tmp/run-42.env
 ```
 
 The file name without `.yaml` names the report and the artifacts. It contains only letters, numbers, `_`, and `-`.
@@ -1037,7 +1039,7 @@ The `Failed e2e tests` section has one entry for each e2e test that failed. Each
 - The e2e test path.
 - The first step that failed or errored, with its number. An e2e test without a report gives its outcome line instead.
 - The reason of that step, or the error message of an e2e test without a report. Then each baseline that the CLI could not write, with the path and the reason.
-- A `re-run:` command that runs only that e2e test. The command uses the same `--device`, `--platform`, `--update-baselines`, and `--var` options as the directory run. If the directory run has `--output`, the command writes the images of that e2e test to the same directory as the directory run.
+- A `re-run:` command that runs only that e2e test. The command uses the same `--device`, `--platform`, `--update-baselines`, `--var`, and `--secrets-file` options as the directory run. If the directory run has `--output`, the command writes the images of that e2e test to the same directory as the directory run.
 
 The section does not include the e2e tests that Argent skipped.
 
