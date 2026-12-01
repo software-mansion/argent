@@ -412,4 +412,18 @@ describe("a dead simulator-server is replaced from an input command", () => {
     expect(live.received.map((m) => m.type)).toEqual(["Down", "Up"]);
     await live.close();
   });
+
+  it("tears down every instance that shares the refused socket", async () => {
+    const dead = await startServer();
+    await dead.close();
+    const older = { ...dead.api, onConnectionRefused: vi.fn() };
+    const newer = { ...dead.api, onConnectionRefused: vi.fn() };
+    const touch = { cmd: "touch", type: "Down", x: 0.5, y: 0.5 };
+
+    const sends = [sendCommand(older, touch), sendCommand(newer, touch)];
+
+    for (const send of sends) await expect(send).rejects.toThrow("new simulator-server");
+    expect(older.onConnectionRefused).toHaveBeenCalled();
+    expect(newer.onConnectionRefused).toHaveBeenCalled();
+  });
 });

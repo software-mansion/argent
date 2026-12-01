@@ -113,6 +113,8 @@ interface Connection {
    * order. Released on this socket when it is dropped (`releaseHeldKeys`).
    */
   heldKeys: number[];
+  /** Every api that sent on this socket: instances that share an apiUrl share the socket. */
+  apis: Set<SimulatorServerApi>;
 }
 
 const connections = new Map<string, Connection>();
@@ -235,6 +237,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
     existing &&
     (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING)
   ) {
+    existing.apis.add(api);
     return existing;
   }
   /**
@@ -245,7 +248,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
    */
   const { host } = new URL(api.apiUrl);
   const ws = new WebSocket(`ws://${host}/ws`);
-  const conn: Connection = { ws, pending: new Map(), heldKeys: [] };
+  const conn: Connection = { ws, pending: new Map(), heldKeys: [], apis: new Set([api]) };
 
   ws.on("message", (data: WebSocket.RawData) => {
     const text = Buffer.isBuffer(data)
@@ -304,7 +307,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
     connections.delete(key);
     if (isConnectionRefused(err)) {
       failAllPending(conn, (cmd) => connectionRefusedError(cmd, err.message));
-      api.onConnectionRefused?.();
+      for (const user of conn.apis) user.onConnectionRefused?.();
       return;
     }
     failAllPending(conn, (cmd) => transportError(cmd, key, err.message));

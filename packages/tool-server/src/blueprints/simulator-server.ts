@@ -273,8 +273,9 @@ async function buildAttachedInstance(
   /**
    * Read by the caller in this same factory run, which is the whole
    * reconnection story. A restarted simulator-server rebinds an ephemeral port,
-   * the next call gets `ECONNREFUSED`, `recoverable()` disposes, the registry
-   * re-runs this factory and that fresh read picks up the new port.
+   * the next call gets `ECONNREFUSED`, `onConnectionRefused` or `recoverable()`
+   * disposes, the registry re-runs this factory and that fresh read picks up the
+   * new port.
    */
   externalDevice: ExternalDevice
 ): Promise<ServiceInstance<SimulatorServerApi>> {
