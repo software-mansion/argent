@@ -3,6 +3,7 @@ import * as path from "node:path";
 import pc from "picocolors";
 import { argentHomeDir } from "@argent/configuration-core";
 import {
+  assertPrivateArgentHome,
   readLinkConfig,
   writeLinkConfig,
   clearLinkConfig,
@@ -343,6 +344,7 @@ export async function link(argv: string[]): Promise<void> {
     printLinkHelp();
     return;
   }
+  assertPrivateArgentHome();
 
   if (flags.yes && flags.host === null) {
     console.error("Error: --yes requires --host (port defaults to 3001).\n");

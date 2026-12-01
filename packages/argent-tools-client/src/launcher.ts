@@ -6,7 +6,7 @@ import * as readline from "node:readline";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, readdir, unlink } from "node:fs/promises";
-import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeDir, writeFileAtomicSync } from "@argent/configuration-core";
 
 const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
@@ -513,22 +513,14 @@ export async function writeToolsServerState(state: ToolsServerState): Promise<vo
   writeToolsServerStateSync(state);
 }
 
-/**
- * Publishes the record (0600, it may hold an auth token) through a fresh temp
- * file and rename(2), so a reader never sees a half-written file and an
- * existing file or link at either path is never written into.
- */
+/** 0600: the record may hold an auth token. */
 export function writeToolsServerStateSync(state: ToolsServerState): void {
-  const target = stateFileForBundle(state.bundlePath);
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  const tmp = `${target}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { flag: "wx", mode: 0o600 });
-    fs.renameSync(tmp, target);
-  } catch (err) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
-  }
+  writeFileAtomicSync(
+    stateFileForBundle(state.bundlePath),
+    JSON.stringify(state, null, 2) + "\n",
+    0o600
+  );
 }
 
 /**
