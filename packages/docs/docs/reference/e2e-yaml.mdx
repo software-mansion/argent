@@ -385,7 +385,7 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root.
+- Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read spends a bounded time on covers, so on a crowded page some covers go unseen.
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 

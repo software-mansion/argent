@@ -218,9 +218,20 @@ elementProto.matches = function (this: Record<string, unknown>, sel: string) {
   if (sel !== this.__topLayer) throw new SyntaxError(`unsupported selector ${sel}`);
   return true;
 };
+const domRect = (r: Rect) => ({
+  left: r.x,
+  top: r.y,
+  right: r.x + r.w,
+  bottom: r.y + r.h,
+  width: r.w,
+  height: r.h,
+});
 elementProto.getBoundingClientRect = function (this: Record<string, unknown>) {
-  const r = this.__rect as Rect;
-  return { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h, width: r.w, height: r.h };
+  return domRect(this.__rect as Rect);
+};
+// One box per line of a wrapped inline element (the fixture's lines), else the border box.
+elementProto.getClientRects = function (this: Record<string, unknown>) {
+  return ((this.__lines as Rect[] | undefined) ?? [this.__rect as Rect]).map(domRect);
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -244,6 +255,7 @@ type Opts = {
   disabledState?: boolean; // matches :disabled (a disabled control, or one in a disabled fieldset)
   painted?: Rect; // where document.elementsFromPoint hits it
   content?: Rect | null; // painted extent of own inline content (Range)
+  lines?: Rect[]; // getClientRects: the line boxes of a wrapped inline element
   style?: Record<string, string>;
   attrs?: Record<string, string>;
   children?: MockElement[];
@@ -284,6 +296,7 @@ function el(opts: Opts = {}): MockElement {
   node.__topLayer = opts.topLayer;
   node.__disabledState = opts.disabledState;
   node.__painted = opts.painted;
+  node.__lines = opts.lines;
   if (opts.client) {
     node.__clientLeft = opts.client.left;
     node.__clientTop = opts.client.top;
@@ -483,6 +496,11 @@ function run(
       return {
         selectNodeContents: (e: Record<string, unknown>) => {
           target = e;
+        },
+        // Over a text node: its painted text, one box (the fixture's content).
+        getClientRects: () => {
+          const r = target?.__content as Rect | null | undefined;
+          return r ? [domRect(r)] : [];
         },
         // Model a real Range over selectNodeContents(el): the union of the element's own
         // painted inline content (__content) AND the layout boxes of its descendants that
@@ -7741,6 +7759,8 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
   // Only a node whose centre is where an element out of the flow paints is hit tested: a
   // fixed layer over the window that takes no taps (no hit) puts every node there.
   const glass = () => el({ rect: WINDOW, style: { position: "fixed" } });
+  // A box the hit paints (a background).
+  const OPAQUE = { backgroundColor: "rgb(204, 0, 0)" };
 
   it("names the element a tap at a node's centre reaches, unless it is the node's own", () => {
     const page = () => [
@@ -7751,14 +7771,14 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
         attrs: { "role": "menuitem", "aria-label": "Rename", "id": "menu" },
         rect: { x: 0, y: 0, w: 300, h: 300 },
         painted: { x: 0, y: 0, w: 300, h: 300 },
-        style: { position: "absolute" },
+        style: { position: "absolute", ...OPAQUE },
       }),
       el({
         attrs: { "data-testid": "toast" },
         text: "Saved to your files",
         rect: { x: 450, y: 600, w: 400, h: 100 },
         painted: { x: 450, y: 600, w: 400, h: 100 },
-        style: { position: "fixed" },
+        style: { position: "fixed", ...OPAQUE },
       }),
     ];
     const { tree } = runner(page());
@@ -7778,21 +7798,14 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(JSON.stringify(run(page()).tree)).not.toContain('"cover"');
   });
 
-  it("finds a cover that takes taps but the walk leaves out or folds away", () => {
+  it("finds a cover the walk folds away", () => {
     const { tree } = runner([
-      button("under-catcher", LEFT),
       button("beside-panel", { x: 0, y: 500, w: 200, h: 100 }),
-      // A transparent click catcher (hidden() prunes it).
-      el({
-        rect: { x: 0, y: 0, w: 300, h: 300 },
-        painted: { x: 0, y: 0, w: 300, h: 300 },
-        style: { position: "fixed", opacity: "0" },
-      }),
       // A backdrop that gives way to its only child, the dialog panel.
       el({
         rect: { x: 0, y: 400, w: W, h: 600 },
         painted: { x: 0, y: 400, w: W, h: 600 },
-        style: { position: "fixed" },
+        style: { position: "fixed", backgroundColor: "rgba(0, 0, 0, 0.5)" },
         children: [
           el({
             attrs: { id: "panel" },
@@ -7802,7 +7815,6 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
         ],
       }),
     ]);
-    expect(coverOf(tree, "under-catcher")).toEqual({ role: "div" });
     expect(coverOf(tree, "beside-panel")).toEqual({ role: "div" });
   });
 
@@ -7858,7 +7870,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
         attrs: { id: "sheet" },
         rect: { x: 0, y: 0, w: W, h: 200 },
         painted: { x: 0, y: 0, w: W, h: 200 },
-        style: { position: "absolute" },
+        style: { position: "absolute", ...OPAQUE },
       }),
     ]);
     expect(coverOf(tree, "status")).toBeUndefined();
@@ -7878,7 +7890,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
             attrs: { id: "shadow-sheet" },
             rect: { x: 0, y: 0, w: 300, h: 400 },
             painted: { x: 0, y: 0, w: 300, h: 400 },
-            style: { position: "absolute" },
+            style: { position: "absolute", ...OPAQUE },
           }),
         ],
       }),
@@ -7911,7 +7923,9 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
       const label = el({
         tag: "label",
         rect,
-        children: [el({ tag: "span", attrs: { "aria-label": "Box" }, rect, painted: rect })],
+        children: [
+          el({ tag: "span", attrs: { "aria-label": "Box" }, rect, painted: rect, style: OPAQUE }),
+        ],
       });
       (label as Record<string, unknown>).control = control;
       return label;
@@ -7939,6 +7953,180 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(coverOf(tree, "own")).toBeUndefined();
     expect(coverOf(tree, "under-label")).toBeUndefined();
     expect(coverOf(tree, "other")).toEqual({ role: "span", label: "Box" });
+  });
+
+  it("marks no node under a hit that shows nothing at the point", () => {
+    const CARD = { x: 0, y: 0, w: 400, h: 200 };
+    const card = (id: string, cover: MockElement) =>
+      el({
+        rect: CARD,
+        children: [
+          el({ tag: "p", attrs: { id }, text: id, rect: { x: 0, y: 50, w: 400, h: 100 } }),
+          cover,
+        ],
+      });
+    const page = (cover: MockElement) => runner([card("under", cover), glass()]).tree;
+    // A stretched link: a clear span over the card, inside the link.
+    const stretched = el({
+      tag: "a",
+      attrs: { href: "/post" },
+      text: "Post",
+      rect: { x: 0, y: 0, w: 100, h: 20 },
+      content: { x: 0, y: 0, w: 100, h: 20 },
+      children: [el({ tag: "span", rect: CARD, painted: CARD, style: { position: "absolute" } })],
+    });
+    expect(coverOf(page(stretched), "under")).toBeUndefined();
+    // A transparent catcher, or a painted one under a transparent ancestor.
+    const catcher = el({
+      rect: CARD,
+      painted: CARD,
+      style: { position: "absolute", opacity: "0" },
+    });
+    expect(coverOf(page(catcher), "under")).toBeUndefined();
+    const inClear = el({
+      rect: CARD,
+      style: { position: "absolute", opacity: "0" },
+      children: [el({ rect: CARD, painted: CARD, style: OPAQUE })],
+    });
+    expect(coverOf(page(inClear), "under")).toBeUndefined();
+    // A link styled as a button, hit over the card through its ::after: its own box is away
+    // from the point.
+    const button = (pseudo?: Record<string, string>) => {
+      const link = el({
+        tag: "a",
+        attrs: { href: "#" },
+        text: "Go",
+        rect: { x: 0, y: 160, w: 60, h: 30 },
+        content: { x: 10, y: 165, w: 40, h: 20 },
+        painted: CARD,
+        style: OPAQUE,
+      });
+      if (pseudo) (link as Record<string, unknown>).__pseudo = { "::after": pseudo };
+      return link;
+    };
+    expect(coverOf(page(button({ content: '""' })), "under")).toBeUndefined();
+    // A ::after that paints a box (where, the script cannot tell) covers.
+    expect(coverOf(page(button({ content: '""', ...OPAQUE })), "under")).toEqual({
+      role: "a",
+      label: "Go",
+    });
+    // A clear hit whose own text is at the point covers.
+    const label = el({
+      text: "Overlay text",
+      rect: CARD,
+      painted: CARD,
+      content: { x: 0, y: 90, w: 400, h: 20 },
+      style: { position: "absolute" },
+    });
+    expect(coverOf(page(label), "under")).toEqual({ role: "div", label: "Overlay text" });
+    // The hit's ancestor below the one it shares with the node paints there.
+    const menu = el({
+      attrs: { role: "menu" },
+      rect: CARD,
+      style: { position: "absolute", ...OPAQUE },
+      children: [el({ attrs: { role: "menuitem" }, rect: CARD, painted: CARD })],
+    });
+    expect(coverOf(page(menu), "under")).toEqual({ role: "menuitem" });
+    // A modal's ::backdrop spans the window.
+    const modal = (backdrop: Record<string, string>) => {
+      const dialog = el({
+        tag: "dialog",
+        attrs: { id: "dlg" },
+        rect: { x: 600, y: 300, w: 200, h: 100 },
+        painted: WINDOW,
+        topLayer: ":modal",
+        style: { position: "fixed" },
+      });
+      (dialog as Record<string, unknown>).__pseudo = { "::backdrop": backdrop };
+      return dialog;
+    };
+    expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0.1)" })), "under")).toEqual({
+      role: "dialog",
+      identifier: "dlg",
+    });
+    expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0)" })), "under")).toBeUndefined();
+  });
+
+  it("marks no wrapped inline node whose centre lies between its lines", () => {
+    // Two lines: the end of the first, the start of the second. The box centre is in neither.
+    const lines = [
+      { x: 250, y: 0, w: 150, h: 20 },
+      { x: 0, y: 20, w: 100, h: 20 },
+    ];
+    const page = (rows: Rect[]) =>
+      runner([
+        el({
+          tag: "p",
+          rect: { x: 0, y: 0, w: 400, h: 40 },
+          children: [
+            el({
+              tag: "a",
+              attrs: { id: "link", href: "#" },
+              rect: { x: 0, y: 0, w: 400, h: 40 },
+              lines: rows,
+            }),
+            el({
+              tag: "i",
+              text: "after",
+              rect: { x: 100, y: 20, w: 300, h: 20 },
+              painted: { x: 0, y: 0, w: 400, h: 40 },
+              content: { x: 100, y: 20, w: 300, h: 20 },
+            }),
+          ],
+        }),
+        glass(),
+      ]).tree;
+    expect(coverOf(page(lines), "link")).toBeUndefined();
+    // A line at the centre: what is there covers it.
+    expect(coverOf(page([...lines, { x: 150, y: 10, w: 100, h: 20 }]), "link")).toEqual({
+      role: "i",
+      label: "after",
+    });
+  });
+
+  it("covers a node a modal turns off with the page, not one turned off on its own", () => {
+    const none = { pointerEvents: "none" };
+    const sheet = el({
+      attrs: { id: "sheet" },
+      rect: WINDOW,
+      painted: WINDOW,
+      style: { position: "fixed", pointerEvents: "auto", backgroundColor: "rgba(0, 0, 0, 0.5)" },
+    });
+    const page = (body: Record<string, string>, wrapper: Record<string, string>) =>
+      withLimits(RUNNER, () =>
+        run(
+          [
+            el({
+              rect: LEFT,
+              style: wrapper,
+              children: [button("behind", LEFT, { painted: undefined, style: none })],
+            }),
+            sheet,
+          ],
+          el({ tag: "body", rect: WINDOW, style: body })
+        )
+      ).tree;
+    // The body turns the page off (a modal's): the sheet covers.
+    expect(coverOf(page(none, none), "behind")).toEqual({ role: "div", identifier: "sheet" });
+    // A part of the page turns it off: it takes no taps.
+    expect(coverOf(page({}, none), "behind")).toBeUndefined();
+  });
+
+  it("stops hit testing at the read's budget", () => {
+    const rows = Array.from({ length: 302 }, (_, i) =>
+      button(`row-${i}`, { x: (i % 20) * 40, y: Math.floor(i / 20) * 40, w: 40, h: 40 })
+    );
+    const sheet = el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed", ...OPAQUE } });
+    const covered = (tree: unknown) => rows.filter((_, i) => coverOf(tree, `row-${i}`)).length;
+    // 300 points.
+    expect(covered(runner([...rows, sheet]).tree)).toBe(300);
+    // 8 ms: a clock 5 ms on at each read lets one through.
+    let t = 0;
+    const clock = { now: () => (t += 5) };
+    const slow = withLimits(RUNNER, () =>
+      run([...rows, sheet], undefined, {}, "CSS1Compat", { performance: clock })
+    );
+    expect(covered(slow.tree)).toBe(1);
   });
 
   it("takes disabled from :disabled alone in the runner read, and as before in describe", () => {
