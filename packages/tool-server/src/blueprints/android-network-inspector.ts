@@ -44,6 +44,7 @@ import {
   PROCESS_ENDED,
   PROCESS_GONE,
   RECORD_CHARS_BUDGET,
+  appendRedirect,
   asObject,
   asString,
   capString,
@@ -51,11 +52,13 @@ import {
   headerMap,
   isMetroTraffic,
   isOpen,
+  recordNumber,
   recordSize,
   toBody,
   unavailable,
   type NativeNetworkBody,
   type NativeNetworkRecord,
+  type RedirectHop,
 } from "../utils/native-network-record";
 import {
   AGENT_ABIS,
@@ -110,8 +113,6 @@ const MIN_SDK = 26;
 const PACKAGE_NAME = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/;
 const PROTOCOL_VERSION = 2;
 
-const MAX_REDIRECTS = 32;
-
 /** An authenticated agent's sealed frames: a body can be several MiB of base64. */
 const MAX_FRAME_CHARS = 8 * 1024 * 1024;
 /** The handshake frames are a few hundred bytes; the port is reachable from every app on the device. */
@@ -140,11 +141,11 @@ const STOP_DISABLE_TIMEOUT_MS = 5_000;
 const SESSION_REMOVE_TIMEOUT_MS = 5_000;
 
 export const AGENT_BINARIES_MISSING_REASON = "agent binaries not present in this build";
-const AGENT_GONE_REASON =
+export const AGENT_GONE_REASON =
   "the agent that recorded the request is no longer in the app, as after an emulator snapshot load";
-const LOST_WHILE_DISCONNECTED =
+export const LOST_WHILE_DISCONNECTED =
   "the agent lost this request's final events while it was disconnected";
-const STOPPED_BEFORE_FINISH = "capture stopped before the request finished";
+export const STOPPED_BEFORE_FINISH = "capture stopped before the request finished";
 const DROPPED_NOTE = "the agent's connection dropped; it reconnects by itself while the app runs";
 const NOT_RECONNECTED_NOTE =
   "the agent's connection dropped, and it did not reconnect; network-capture-start connects it again";
@@ -227,7 +228,10 @@ export interface AndroidNetworkInspectorApi {
   /** Where the last start began: records numbered higher came after it. */
   captureMark(): { lastRecord: number; metroPort: number } | undefined;
   state(): AndroidNetworkInspectorState;
-  records(metroPort: number): NativeNetworkRecord[];
+  /** The listed records, oldest first; with `includeHidden`, also the records a `clear` hid. */
+  records(metroPort: number, options?: { includeHidden?: boolean }): NativeNetworkRecord[];
+  /** The number of the newest record evicted, 0 before the first: every record up to it is gone. */
+  evictedThrough(): number;
   record(id: string): NativeNetworkRecord | undefined;
   responseBody(id: string): Promise<NativeNetworkBody>;
   requestPostData(id: string): Promise<NativeNetworkBody>;
@@ -257,6 +261,11 @@ interface InspectorHandle {
  */
 const liveInspectors = new Map<string, Set<InspectorHandle>>();
 let nextRecordNumber = 1;
+
+/** The number of the last record issued: a record numbered higher came after this call. */
+export function lastAndroidRecordNumber(): number {
+  return nextRecordNumber - 1;
+}
 
 function allHandles(): InspectorHandle[] {
   return [...liveInspectors.values()].flatMap((set) => [...set]);
@@ -515,6 +524,8 @@ function createInspector(
   const connections: AgentConnection[] = [];
   const records: NativeNetworkRecord[] = [];
   let recordChars = 0;
+  /** The number of the newest record evicted. */
+  let evictedThrough = 0;
   const recordSizes = new WeakMap<NativeNetworkRecord, number>();
   const byId = new Map<string, { record: NativeNetworkRecord; conn: AgentConnection }>();
   const bodies = new Map<string, Promise<NativeNetworkBody>>();
@@ -527,7 +538,7 @@ function createInspector(
    */
   const failedAtStopTimeout = new WeakSet<NativeNetworkRecord>();
   /** The URL and method of each record's latest hop. */
-  const hops = new WeakMap<NativeNetworkRecord, { url: string; method: string }>();
+  const hops = new WeakMap<NativeNetworkRecord, RedirectHop>();
   const startArrivals = new WeakMap<NativeNetworkRecord, number>();
   const armWaiters = new Set<() => void>();
   /** One attach at a time: starts, stops and launches. */
@@ -1639,24 +1650,16 @@ function createInspector(
   function addHop(record: NativeNetworkRecord, p: Record<string, unknown>): void {
     revive(record);
     const previous = hops.get(record) ?? { url: record.request.url, method: record.request.method };
-    const response = asObject(p.redirectResponse);
-    const next = asObject(p.request);
-    const redirects = (record.redirects ??= []);
-    const sent = record.request.wireHeaders;
-    if (redirects.length < MAX_REDIRECTS) {
-      redirects.push({
-        url: capString(asString(response.url)) || previous.url,
-        method: previous.method,
-        status: typeof response.status === "number" ? response.status : 0,
-        statusText: capString(asString(response.statusText)),
-        headers: headerMap(response.headers),
-        ...(sent ? { requestHeaders: sent } : {}),
-      });
-    }
-    hops.set(record, {
-      url: capString(asString(next.url)) || previous.url,
-      method: capString(asString(next.method), 100) || previous.method,
-    });
+    hops.set(
+      record,
+      appendRedirect(
+        record,
+        previous,
+        p,
+        (_status, reported) => reported,
+        record.request.wireHeaders
+      )
+    );
     // The hop's wire headers went with it; the next hop's come when the agent reports them.
     delete record.request.wireHeaders;
     resize(record);
@@ -1748,6 +1751,7 @@ function createInspector(
     if (entry && entry.conn.byLayerId.get(record.layerId) === record) {
       entry.conn.byLayerId.delete(record.layerId);
     }
+    evictedThrough = Math.max(evictedThrough, recordNumber(record.id));
     byId.delete(record.id);
     recordChars -= recordSizes.get(record) ?? 0;
     recordSizes.delete(record);
@@ -2217,11 +2221,13 @@ function createInspector(
         ...(!conn && note && !stopped ? { note: shownNote() } : {}),
       };
     },
-    records: (port) =>
+    records: (port, options) =>
       records.filter(
         (r) =>
-          !cleared.has(r) && !isMetroTraffic(r.request.url, port, { androidEmulatorHost: true })
+          (options?.includeHidden === true || !cleared.has(r)) &&
+          !isMetroTraffic(r.request.url, port, { androidEmulatorHost: true })
       ),
+    evictedThrough: () => evictedThrough,
     record: (id) => byId.get(id)?.record,
     responseBody: (id) => fetchBody(id, "response"),
     requestPostData: (id) => fetchBody(id, "post"),

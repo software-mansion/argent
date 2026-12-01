@@ -36,6 +36,7 @@ export type CDPClientEvents = {
   paused: (params: Record<string, unknown>) => void;
   resumed: () => void;
   consoleAPICalled: (params: ConsoleAPICalledParams) => void;
+  domainEnabled: (domain: string) => void;
 };
 
 /**
@@ -800,8 +801,12 @@ export class CDPClient {
     if (dotIdx < 0) return;
     const domain = method.slice(0, dotIdx);
     const action = method.slice(dotIdx + 1);
-    if (action === "enable") this.enabledDomains.add(domain);
-    else if (action === "disable") this.enabledDomains.delete(domain);
+    if (action === "enable") {
+      this.enabledDomains.add(domain);
+      this.events.emit("domainEnabled", domain);
+    } else if (action === "disable") {
+      this.enabledDomains.delete(domain);
+    }
   }
 
   private cleanup(): void {

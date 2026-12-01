@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import { getUpdateState, suppressUpdateNote } from "../../utils/update-checker";
+import { isUpdateCheckDisabled } from "../../utils/update-check-env";
 
 // Ten years: a real answer to "never", and far inside what a Date can print.
 const MAX_HOURS = 24 * 365 * 10;
@@ -18,7 +19,7 @@ interface DismissUpdateResult {
   message: string;
   /** ISO 8601 end of the silence; null after `hours: 0`. */
   remindersResumeAt: string | null;
-  /** False when ~/.argent could not be written: it holds only in this tool-server. */
+  /** False when the Argent home could not be written: it holds only in this tool-server. */
   persisted: boolean;
   /** The version the reminder would offer, or null when nothing is pending. */
   pendingVersion: string | null;
@@ -27,8 +28,9 @@ interface DismissUpdateResult {
 export const dismissUpdateTool: ToolDefinition<{ hours: number }, DismissUpdateResult> = {
   id: "dismiss-update",
   description:
-    "Postpone the Argent update reminder, on every tool-server on this machine, when the user wants it later or tomorrow, wants it stopped, or never wants it (87600 hours). Installs nothing. A memory or a reminder of your own does not change it. Returns { message, remindersResumeAt, persisted, pendingVersion }: tell the user when reminders resume, and if persisted is false, that it did not fully hold.",
+    "Postpone the Argent update reminder and the automatic update, on every tool-server of this Argent home, when the user wants it later or tomorrow, wants it stopped, or never wants it (87600 hours). Installs nothing. A memory or a reminder of your own does not change it. Returns { message, remindersResumeAt, persisted, pendingVersion }: tell the user when reminders resume, and if persisted is false, that it did not fully hold.",
   zodSchema,
+  hideWhen: isUpdateCheckDisabled,
   interaction: {
     startedMsg: () => "Dismissing Argent update",
     completedMsg: () => "Dismissed Argent update",
@@ -59,8 +61,8 @@ export const dismissUpdateTool: ToolDefinition<{ hours: number }, DismissUpdateR
       ? `v${pendingVersion} stays available and nothing was installed.`
       : `No update is pending right now; one that appears before then stays silent too.`;
     const scope = persisted
-      ? `on every Argent tool-server on this machine`
-      : `in this tool-server only, and only until it restarts: ~/.argent could not be written, so other tool-servers still show reminders`;
+      ? `on every Argent tool-server of this Argent home`
+      : `in this tool-server only, and only until it restarts: the Argent home could not be written, so other tool-servers still show reminders`;
     return {
       message:
         `Update reminders are off until ${local} (${end.toISOString()}) ${scope}. ${pending} ` +

@@ -18,6 +18,7 @@ import {
   type FlagScope,
   type FlagDefinition,
 } from "@argent/configuration-core";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 // Pad before coloring so column alignment ignores ANSI escapes. Gate on isTTY
 // ourselves because picocolors also enables color when CI is set, which would
@@ -79,8 +80,9 @@ ${summary}
 ${formatAvailableFlags(registry)}
 
 Storage:
-  ~/.argent/flags.json                 (global, default)
+  <argent-home>/flags.json             (global, default)
   <project-root>/.argent/flags.json    (project, with --scope project)
+${ARGENT_HOME_LEGEND}
 
 Options:
   --scope <global|project>   Where to write (default: global)

@@ -1,4 +1,5 @@
 export {
+  assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
   killToolServerForInstallDir,
@@ -7,6 +8,7 @@ export {
   buildToolsServerEnv,
   resolveToolsServerNode,
   spawnToolsServer,
+  parseListeningPort,
   findFreePort,
   isToolsServerHealthy,
   isToolsServerProcessAlive,
@@ -15,6 +17,7 @@ export {
   writeToolsServerStateSync,
   clearToolsServerState,
   formatToolsServerUrl,
+  healthCheckHost,
   generateAuthToken,
   AUTH_TOKEN_ENV,
   STATE_PATHS,

@@ -2014,6 +2014,8 @@ describe("AndroidNetworkInspector against a fake agent socket", () => {
     );
     expect(kept.length).toBeLessThan(sent + 1);
     expect(kept[0]!.request.url).not.toBe("https://example.com/1");
+    // Every record before the oldest kept one is gone, which a wait over their window must know.
+    expect(api.evictedThrough()).toBe(recordNumber(kept[0]!.id) - 1);
     expect(total).toBeLessThanOrEqual(32 * 1024 * 1024);
     // Every value is capped, and a value past the cap says how much was left out.
     expect(kept[0]!.request.headers["req-0"]).toBe(`${"v".repeat(65_536)}…[4464 more chars]`);
@@ -3657,6 +3659,40 @@ describe("timing and filtering", () => {
     expect(api.records(8081).map((r) => r.request.url)).toEqual([
       "https://example.com/api",
       "http://localhost:3000/mock-api",
+    ]);
+  });
+
+  it("lists with includeHidden also the records a clear hid, the one in flight too, still without Metro's traffic on the port", async () => {
+    const api = await armedInspector();
+    const agent = agents[0]!;
+    agent.request(agent.rid(1), "https://example.com/done");
+    agent.started(agent.rid(2), "https://example.com/open");
+    agent.request(agent.rid(3), "http://10.0.2.2:8081/status");
+    await vi.waitFor(() =>
+      expect(api.records(0).map((r) => r.state)).toEqual(["complete", "pending", "complete"])
+    );
+
+    api.clear();
+    expect(api.records(8081)).toEqual([]);
+    const hidden = (): Array<[string, string]> =>
+      api.records(8081, { includeHidden: true }).map((r) => [r.request.url, r.state]);
+    expect(hidden()).toEqual([
+      ["https://example.com/done", "complete"],
+      ["https://example.com/open", "pending"],
+    ]);
+    // The Metro request is still in the buffer: only the port leaves it out.
+    expect(api.records(0, { includeHidden: true })).toHaveLength(3);
+
+    agent.request(agent.rid(4), "https://example.com/after");
+    await vi.waitFor(() =>
+      expect(api.records(8081).map((r) => [r.request.url, r.state])).toEqual([
+        ["https://example.com/after", "complete"],
+      ])
+    );
+    expect(hidden()).toEqual([
+      ["https://example.com/done", "complete"],
+      ["https://example.com/open", "pending"],
+      ["https://example.com/after", "complete"],
     ]);
   });
 
