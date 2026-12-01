@@ -5,10 +5,14 @@ import {
   canonicalFlowPath,
   resolveFlowRelativeFile,
   SCRIPT_FILE_NAME_PATTERN,
+  type DeviceInfo,
+  type DeviceKind,
 } from "@argent/registry";
+import { listVegaDevices } from "../../utils/vega-devices";
 import type { FlowEnv, FlowStep } from "./flow-utils";
 import {
   flowScriptExecutor,
+  mergeScriptEnv,
   type FlowScriptFailure,
   type FlowScriptFailureKind,
   type FlowScriptLogBudget,
@@ -49,6 +53,12 @@ interface FlowScriptStepRequest {
   flowDir: string;
   step: Extract<FlowStep, { kind: "script" }>;
   projectRoot: string;
+  /**
+   * The device the run is on when this step starts. A run reads it at each
+   * step, not once, because a Chromium relaunch moves the run onto a new
+   * instance. None for a run that resolved no device.
+   */
+  device?: DeviceInfo | null;
   /** The step's environment values, already merged across layers; placeholders unresolved. */
   env?: FlowEnv;
   /** The run's output document: the script's `output`, and what env references read. */
@@ -57,6 +67,39 @@ interface FlowScriptStepRequest {
   clientSecrets?: ReadonlyMap<string, string>;
   logBudget?: FlowScriptLogBudget;
   signal?: AbortSignal;
+}
+
+/**
+ * A VVD and a physical Fire TV have ids of the same shape, so `resolveDevice`
+ * calls both `vvd`. The Vega listing that `list-devices` prints tells them
+ * apart. A serial never changes kind, so each serial is listed once.
+ */
+const vegaKindBySerial = new Map<string, DeviceKind>();
+
+async function scriptDeviceKind(device: DeviceInfo): Promise<DeviceKind> {
+  if (device.platform !== "vega") return device.kind;
+  const known = vegaKindBySerial.get(device.id);
+  if (known) return known;
+  const listed = (await listVegaDevices().catch(() => [])).find((d) => d.serial === device.id);
+  if (!listed) return device.kind;
+  vegaKindBySerial.set(device.id, listed.kind);
+  return listed.kind;
+}
+
+/**
+ * The run's device as environment values. All three are left unset, not set
+ * empty, when the run has no device, so `process.env.ARGENT_DEVICE_ID ===
+ * undefined` is the whole check a script needs.
+ */
+async function scriptDeviceEnv(
+  device: DeviceInfo | null | undefined
+): Promise<Record<string, string> | null> {
+  if (!device) return null;
+  return {
+    ARGENT_DEVICE_ID: device.id,
+    ARGENT_DEVICE_PLATFORM: device.platform,
+    ARGENT_DEVICE_KIND: await scriptDeviceKind(device),
+  };
 }
 
 /**
@@ -111,11 +154,14 @@ function outputsInEnv(env: FlowEnv, output: FlowOutput): FlowEnv {
   return resolved;
 }
 
-export async function runFlowScriptStep(
-  request: FlowScriptStepRequest
-): Promise<FlowScriptStepRun> {
-  const { flowDir, step } = request;
-  const target = step.path;
+/**
+ * The file a `script:` step names, resolved against `flowDir` as the runner
+ * resolves it, or the outcome that fails the step before it runs.
+ */
+export async function locateScript(
+  flowDir: string,
+  target: string
+): Promise<{ canonical: string } | { refused: FlowScriptStepOutcome }> {
   const { canonical, spelling } = await resolveFlowRelativeFile(
     flowDir,
     target,
@@ -134,8 +180,7 @@ export async function runFlowScriptStep(
       ? `Use "${target.slice(0, target.length - suppliedBase.length)}${spelling.actual}".`
       : `Rename "${spelling.actual}" to "${suppliedBase}".`;
     return {
-      ran: "no",
-      outcome: {
+      refused: {
         status: "error",
         reason: `Script path "${target}" has the wrong letter case. ${recovery}`,
       },
@@ -145,13 +190,23 @@ export async function runFlowScriptStep(
   const missing = await scriptFileProblem(canonical);
   if (missing) {
     return {
-      ran: "no",
-      outcome: {
+      refused: {
         status: "fail",
         reason: `Script "${target}" ${missing}. Resolved path: ${canonical}.`,
       },
     };
   }
+  return { canonical };
+}
+
+export async function runFlowScriptStep(
+  request: FlowScriptStepRequest
+): Promise<FlowScriptStepRun> {
+  const { flowDir, step } = request;
+  const target = step.path;
+  const located = await locateScript(flowDir, target);
+  if ("refused" in located) return { ran: "no", outcome: located.refused };
+  const { canonical } = located;
 
   // Asked of the name the flow spells, not of `canonical`: Node picks a module's
   // format from the real path's extension, but a symlink that renames a file
@@ -179,13 +234,19 @@ export async function runFlowScriptStep(
     };
   }
 
+  // Under the test's own values: a name the author sets in `env:` or `--env`
+  // wins over the one Argent derives, as each later layer does.
+  const deviceEnv = await scriptDeviceEnv(request.device);
+  const env = deviceEnv ? mergeScriptEnv(deviceEnv, resolved?.env) : resolved?.env;
+
   const result = await flowScriptExecutor().execute({
     scriptPath: canonical,
     output: request.output ?? {},
     ...(step.timeout !== undefined ? { timeoutMs: step.timeout } : {}),
     projectRoot: request.projectRoot,
     flowDir,
-    ...(resolved ? { env: resolved.env, secrets: resolved.secrets } : {}),
+    ...(env ? { env } : {}),
+    ...(resolved ? { secrets: resolved.secrets } : {}),
     ...(request.logBudget ? { logBudget: request.logBudget } : {}),
     ...(request.signal ? { signal: request.signal } : {}),
   });

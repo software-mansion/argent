@@ -23,10 +23,23 @@ import type { NetworkRequestRecord } from "../../chromium-server";
 import {
   NOT_RECONNECTED,
   PROCESS_ENDED,
+  recordNumber,
   type NativeNetworkRecord,
 } from "../../utils/native-network-record";
 import { metroPort } from "../../utils/debugger/metro-port";
-import { makeNetworkWaitReadScript } from "../../utils/debugger/scripts/network-interceptor";
+import {
+  makeNetworkDetailReadScript,
+  makeNetworkWaitReadScript,
+} from "../../utils/debugger/scripts/network-interceptor";
+import {
+  chromiumBodyText,
+  jsBodyText,
+  nativeBodyText,
+  type BodyKind,
+  type BodyText,
+  type JsBodyEntry,
+  type NativeBodies,
+} from "../network/network-request";
 import { classifyNotConnected } from "../debugger/not-connected";
 import {
   errorMessage,
@@ -34,6 +47,8 @@ import {
   jsNotReached,
   captureSweepUnderWay,
   lastCaptureStart,
+  noteLayerArmed,
+  noteLayerUnarmed,
   resolveJsRuntime,
   withCaptureLock,
 } from "../network/network-capture";
@@ -52,6 +67,8 @@ export interface LayerRead {
   records: LayerRecord[];
   /** Why the layer is not armed, or was not read, or what it may have missed. */
   note?: string;
+  /** The layer missed requests in the window, as `note` says: their absence proves nothing. */
+  gap?: true;
 }
 
 /** A layer that network-capture-start marked for the device and the app. */
@@ -62,12 +79,38 @@ export interface MarkedLayer {
    * waits on the app, at most `budgetMs` for its answer.
    */
   read(budgetMs: number): Promise<LayerRead>;
+  /**
+   * The whole text of a record's request or response body, which this layer
+   * read. Never rejects. Only the JS layer waits on the app's JS thread, at
+   * most `budgetMs`; a native layer may ask the app's agent for the body.
+   */
+  body(record: LayerRecord, kind: BodyKind, budgetMs: number): Promise<BodyText>;
+}
+
+function unknownBody(reason: string, final = false): BodyText {
+  return { kind: "unknown", reason, final };
+}
+
+/** A native layer's body read, from the store that holds the record. */
+function nativeBody(
+  store: (NativeBodies & { record(id: string): NativeNetworkRecord | undefined }) | undefined,
+  record: WaitRecord,
+  kind: BodyKind
+): Promise<BodyText> {
+  const held = store?.record(record.id);
+  if (!store || !held) return Promise.resolve(unknownBody(CAPTURE_ENDED));
+  return nativeBodyText(held, store, kind).catch((err: unknown) => unknownBody(errorMessage(err)));
 }
 
 const CAPTURE_ENDED =
   "its capture ended after the start (stop-all-simulator-servers, a stop of the device's services, or a tool-server restart); call network-capture-start again";
 const SWEEP_UNDER_WAY =
   "stop-all-simulator-servers or the tool-server's exit is ending the app's capture";
+const STOPPED_UNARMED =
+  "the layer was not armed when network-capture-stop stopped it, so it may have missed requests in the window";
+const EVICTED =
+  "its history is full, so it dropped requests sent since the start; call network-capture-start again closer to the action";
+const JS_EVICTED = `the app's JS log is full, so it dropped requests sent since the start; call network-capture-start again closer to the action`;
 const CAPTURE_CHANGED =
   "the app's capture changed during the read (a network-capture-start or -stop, or a teardown of the device), so the read left the app's JS runtime as it was";
 
@@ -81,13 +124,16 @@ async function liveService<T>(
     : undefined;
 }
 
-function unreadable(layer: WaitLayer, note: string, stopped = false): LayerRead {
-  return { layer, readable: false, armed: false, stopped, records: [], note };
-}
-
-/** The number in a native id `<layer>-<run tag>-<n>`, which counts up across every app of the tool-server. */
-function recordNumber(id: string): number {
-  return Number(id.slice(id.lastIndexOf("-") + 1));
+function unreadable(layer: WaitLayer, note: string, stopped = false, gap = false): LayerRead {
+  return {
+    layer,
+    readable: false,
+    armed: false,
+    stopped,
+    records: [],
+    note,
+    ...(gap ? { gap } : {}),
+  };
 }
 
 /**
@@ -122,7 +168,34 @@ function fromNative(record: NativeNetworkRecord): LayerRecord {
     ...(record.errorText ? { errorText: record.errorText } : {}),
     // From the agent's wallTime, on the app's clock, as the start of a JS request.
     startedAt: record.timing.startedAt,
+    // The headers sent on the wire hold what the app's HTTP stack added, so they come first.
+    requestHeaders: record.request.wireHeaders
+      ? [record.request.wireHeaders, record.request.headers]
+      : [record.request.headers],
+    // The Android agent reports them in a later event, before the response or a failure.
+    ...(record.layer === "android-native" &&
+    record.state === "pending" &&
+    !record.request.wireHeaders
+      ? { headersPending: true as const }
+      : {}),
   };
+}
+
+/**
+ * What a native read says besides its records: why the layer does not record, or what it missed
+ * since the start, which makes the read a gap.
+ */
+function windowNote(
+  armed: boolean,
+  stopped: boolean,
+  unarmed: () => string,
+  missed: string | undefined,
+  evicted: boolean
+): Pick<LayerRead, "note" | "gap"> {
+  const gaps = [missed, evicted ? EVICTED : undefined].filter((note) => note !== undefined);
+  const gap = gaps.length > 0 ? { gap: true as const } : {};
+  if (!armed) return { note: stopped ? STOPPED_UNARMED : unarmed(), ...gap };
+  return gaps.length > 0 ? { note: gaps.join("; "), ...gap } : {};
 }
 
 function nativeAfter(records: NativeNetworkRecord[], floor: number): LayerRecord[] {
@@ -137,7 +210,9 @@ function nativeAfter(records: NativeNetworkRecord[], floor: number): LayerRecord
 export async function markedLayers(
   registry: Registry,
   device: DeviceInfo,
-  bundleId: string
+  bundleId: string,
+  /** The JS layer reads each request's headers too; the other layers always have them. */
+  options: { headers?: boolean } = {}
 ): Promise<MarkedLayer[]> {
   const layers: MarkedLayer[] = [];
   const start = lastCaptureStart(device.id, bundleId);
@@ -147,6 +222,16 @@ export async function markedLayers(
   const startWindow: Window = {
     current: (layer, stopped) => !start || start.layers.has(layer) || (layer !== "js" && !stopped),
     floor: (mark) => Math.max(mark.lastRecord, start?.nativeFloor ?? 0),
+    armed: (layer, stopped, armedNow) => {
+      if (!stopped) {
+        if (armedNow) noteLayerArmed(device.id, bundleId, layer);
+        else noteLayerUnarmed(device.id, bundleId, layer);
+        return armedNow;
+      }
+      // A stop disarms the layer: it recorded the window only if it was armed at the stop.
+      return lastCaptureStart(device.id, bundleId)?.armed.has(layer) === true;
+    },
+    missed: (layer) => lastCaptureStart(device.id, bundleId)?.missed.get(layer),
   };
   const native =
     device.platform === "chromium"
@@ -159,7 +244,7 @@ export async function markedLayers(
   if (native) layers.push(native);
   // Chromium's one layer records the page's JavaScript requests too.
   if (device.platform !== "chromium") {
-    const js = jsLayer(registry, device, bundleId, startWindow);
+    const js = jsLayer(registry, device, bundleId, startWindow, options.headers === true);
     if (js) layers.push(js);
   }
   return layers;
@@ -170,6 +255,10 @@ interface Window {
   current(layer: WaitLayer, stopped: boolean): boolean;
   /** The record number after which a native layer's requests count. */
   floor(mark: { lastRecord: number }): number;
+  /** Whether a native layer records, or recorded until its stop, given whether it is armed now. */
+  armed(layer: WaitLayer, stopped: boolean, armedNow: boolean): boolean;
+  /** Why a native layer may have missed requests since the start, though armed now. */
+  missed(layer: WaitLayer): string | undefined;
 }
 
 async function iosLayer(
@@ -185,6 +274,9 @@ async function iosLayer(
   if (!startWindow.current("ios-native", found.isNetworkCaptureStopped(bundleId))) return undefined;
   return {
     layer: "ios-native",
+    async body(record, kind) {
+      return nativeBody((await resolve())?.networkRecords(bundleId), record, kind);
+    },
     async read() {
       const api = await resolve();
       // A later start moves the mark; a new service has none.
@@ -193,19 +285,21 @@ async function iosLayer(
       const stopped = api.isNetworkCaptureStopped(bundleId);
       const store = api.networkRecords(bundleId);
       const state = store?.state();
-      const armed = stopped || state?.armed === true;
+      const armed = startWindow.armed("ios-native", stopped, state?.armed === true);
+      const floor = startWindow.floor(mark);
       return {
         layer: "ios-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          store?.records(mark.metroPort, { includeHidden: true }) ?? [],
-          startWindow.floor(mark)
+        records: nativeAfter(store?.records(mark.metroPort, { includeHidden: true }) ?? [], floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () => state?.note ?? "the app has not connected yet; capture arms when it does",
+          startWindow.missed("ios-native"),
+          (store?.evictedThrough() ?? 0) > floor
         ),
-        ...(armed
-          ? {}
-          : { note: state?.note ?? "the app has not connected yet; capture arms when it does" }),
       };
     },
   };
@@ -225,6 +319,9 @@ async function androidLayer(
   if (!startWindow.current("android-native", found.isStopped())) return undefined;
   return {
     layer: "android-native",
+    async body(record, kind) {
+      return nativeBody(await resolve(), record, kind);
+    },
     async read() {
       const api = await resolve();
       const mark = api?.captureMark();
@@ -232,25 +329,29 @@ async function androidLayer(
       const stopped = api.isStopped();
       const state = api.state();
       // An agent that acknowledged Network.enable hooks no client while its capture is unavailable.
-      const armed = stopped || (state.armed && state.capture?.state !== "unavailable");
+      const armed = startWindow.armed(
+        "android-native",
+        stopped,
+        state.armed && state.capture?.state !== "unavailable"
+      );
+      const floor = startWindow.floor(mark);
       return {
         layer: "android-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          api.records(mark.metroPort, { includeHidden: true }),
-          startWindow.floor(mark)
+        records: nativeAfter(api.records(mark.metroPort, { includeHidden: true }), floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () =>
+            state.note ??
+            state.capture?.detail ??
+            api.unavailableReason() ??
+            "the app's agent has not armed yet",
+          startWindow.missed("android-native"),
+          api.evictedThrough() > floor
         ),
-        ...(armed
-          ? {}
-          : {
-              note:
-                state.note ??
-                state.capture?.detail ??
-                api.unavailableReason() ??
-                "the app's agent has not armed yet",
-            }),
       };
     },
   };
@@ -268,6 +369,9 @@ async function macosLayer(
   if (!startWindow.current("macos-native", found.isNetworkCaptureStopped())) return undefined;
   return {
     layer: "macos-native",
+    async body(record, kind) {
+      return nativeBody((await resolve())?.networkRecords(), record, kind);
+    },
     async read() {
       const app = await resolve();
       const mark = app?.networkCaptureMark();
@@ -275,23 +379,27 @@ async function macosLayer(
       const stopped = app.isNetworkCaptureStopped();
       const store = app.networkRecords();
       const state = store.state();
-      const armed = stopped || state.armed;
+      const armed = startWindow.armed("macos-native", stopped, state.armed);
+      const floor = startWindow.floor(mark);
       return {
         layer: "macos-native",
         readable: true,
         armed,
         stopped,
-        records: nativeAfter(
-          store.records(mark.metroPort, { includeHidden: true }),
-          startWindow.floor(mark)
+        records: nativeAfter(store.records(mark.metroPort, { includeHidden: true }), floor),
+        ...windowNote(
+          armed,
+          stopped,
+          () => state.note ?? "the app has not connected to argent yet",
+          startWindow.missed("macos-native"),
+          store.evictedThrough() > floor
         ),
-        ...(armed ? {} : { note: state.note ?? "the app has not connected to argent yet" }),
       };
     },
   };
 }
 
-function fromChromium(record: NetworkRequestRecord): WaitRecord {
+function fromChromium(record: NetworkRequestRecord): LayerRecord {
   return {
     id: record.requestId,
     layer: "chromium",
@@ -307,6 +415,8 @@ function fromChromium(record: NetworkRequestRecord): WaitRecord {
           : "pending",
     ...(record.durationMs !== undefined ? { durationMs: Math.round(record.durationMs) } : {}),
     ...(record.errorText ? { errorText: record.errorText } : {}),
+    requestHeaders: [record.requestHeaders ?? {}],
+    ...(record.wireHeadersPending ? { headersPending: true as const } : {}),
   };
 }
 
@@ -319,11 +429,22 @@ async function chromiumLayer(
   if (!(await resolve())?.server.network.captureMark()) return undefined;
   return {
     layer: "chromium",
+    async body(record, kind) {
+      const api = await resolve();
+      const rec = api?.server.network.get(record.id);
+      if (!api || !rec) return unknownBody("argent no longer holds the request", true);
+      return chromiumBodyText(api.cdp, rec, kind).catch((err: unknown) =>
+        unknownBody(errorMessage(err))
+      );
+    },
     async read() {
       const network = (await resolve())?.server.network;
       const mark = network?.captureMark();
       if (!network || !mark) return unreadable("chromium", CAPTURE_ENDED);
       const stopped = mark.stoppedSeq !== undefined;
+      // The oldest records go first, so the window lost one when the newest evicted is in it.
+      const evicted =
+        Math.min(network.evictedThrough(), mark.stoppedSeq ?? Infinity) > mark.lastSeq;
       return {
         layer: "chromium",
         readable: true,
@@ -333,6 +454,7 @@ async function chromiumLayer(
           .requestsAfter(mark.lastSeq)
           .filter(({ seq }) => mark.stoppedSeq === undefined || seq <= mark.stoppedSeq)
           .map(({ record }) => fromChromium(record)),
+        ...(evicted ? { note: EVICTED, gap: true as const } : {}),
       };
     },
   };
@@ -343,6 +465,8 @@ interface WaitReadAnswer {
   xhr?: boolean;
   token?: string | null;
   paused?: boolean;
+  /** The log dropped a request of the window: an eviction, or a clear. */
+  lost?: boolean;
   entries?: Array<{
     requestId?: string;
     state?: string;
@@ -353,10 +477,15 @@ interface WaitReadAnswer {
     errorText?: string;
     /** When the request started, in epoch seconds of the app's clock. */
     timestamp?: number;
+    /** The request headers, when the read asked for them. */
+    headers?: Record<string, string>;
   }>;
 }
 
-function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRecord {
+function fromJs(
+  entry: NonNullable<WaitReadAnswer["entries"]>[number],
+  install: string | null | undefined
+): LayerRecord {
   const state =
     entry.state === "finished"
       ? "complete"
@@ -375,6 +504,8 @@ function fromJs(entry: NonNullable<WaitReadAnswer["entries"]>[number]): LayerRec
     ...(typeof entry.durationMs === "number" ? { durationMs: Math.round(entry.durationMs) } : {}),
     ...(entry.errorText ? { errorText: entry.errorText } : {}),
     ...(typeof entry.timestamp === "number" ? { startedAt: entry.timestamp * 1000 } : {}),
+    ...("headers" in entry ? { requestHeaders: [entry.headers ?? {}] } : {}),
+    ...(install ? { install } : {}),
   };
 }
 
@@ -389,13 +520,48 @@ function jsLayer(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
-  startWindow: Window
+  startWindow: Window,
+  withHeaders: boolean
 ): MarkedLayer | undefined {
   const found = findJsCaptureOfDevice(device.id, bundleId);
   if (!found?.capture.mark) return undefined;
   if (!startWindow.current("js", found.capture.intent === "stopped")) return undefined;
   return {
     layer: "js",
+    async body(record: LayerRecord, kind, budgetMs) {
+      const found = findJsCaptureOfDevice(device.id, bundleId);
+      if (!found?.capture.mark) return unknownBody(CAPTURE_ENDED);
+      const physical = found.capture.physicalDeviceId ?? device.id;
+      if (captureSweepUnderWay(physical)) return unknownBody(SWEEP_UNDER_WAY);
+      // A body read never opens a debugger: the record's read had one.
+      const urn = `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${found.payload}`;
+      if (!isLiveService(registry, urn)) {
+        return unknownBody("the app's JS runtime is not connected");
+      }
+      try {
+        const dbg = await registry.resolveService<JsRuntimeDebuggerApi>(urn);
+        // Only the context that recorded the request holds its body under that id.
+        const read = makeNetworkDetailReadScript(record.id);
+        const script =
+          record.install === undefined
+            ? read
+            : `(globalThis.__argent_network_install === ${JSON.stringify(record.install)} ? ${read} : JSON.stringify({ reloaded: true }))`;
+        const answer = JSON.parse(
+          String(await dbg.cdp.evaluate(script, { timeout: Math.max(1, budgetMs) }))
+        ) as JsBodyEntry | { error: string } | { reloaded: true };
+        if ("reloaded" in answer) {
+          return unknownBody(
+            "the app's JS runtime reloaded since the request, which cleared its body",
+            true
+          );
+        }
+        // The interceptor keeps a bounded log, so an old entry can be gone.
+        if ("error" in answer) return unknownBody(`the app's JS runtime: ${answer.error}`, true);
+        return jsBodyText(answer, kind);
+      } catch (err) {
+        return unknownBody(`the app's JS runtime did not answer: ${errorMessage(err)}`);
+      }
+    },
     async read(budgetMs) {
       // A later start replaces the entry, and a teardown forgets it.
       const found = findJsCaptureOfDevice(device.id, bundleId);
@@ -452,7 +618,7 @@ function jsLayer(
         }
         const answer = JSON.parse(
           String(
-            await dbg.cdp.evaluate(makeNetworkWaitReadScript(mark, port), {
+            await dbg.cdp.evaluate(makeNetworkWaitReadScript(mark, port, withHeaders), {
               timeout: Math.max(1, budgetMs),
             })
           )
@@ -474,6 +640,7 @@ function jsLayer(
               stopped,
               records: [],
               note: "the app's JS runtime reloaded since the stop, which cleared its requests",
+              gap: true,
             };
           }
           const installed = await whileStarted(() =>
@@ -481,14 +648,14 @@ function jsLayer(
           );
           if ("note" in installed) return unreadable("js", installed.note);
           const install = installed.value;
-          return unreadable(
-            "js",
-            install.installed
-              ? "the app's JS runtime had no interceptor (it reloaded, or its JavaScript had not loaded at the start), so the wait installed it: requests from now on are recorded, earlier ones in that runtime are missing"
-              : `the interceptor did not install: ${install.reason}`
-          );
+          const note = install.installed
+            ? "the app's JS runtime had no interceptor (it reloaded, or its JavaScript had not loaded at the start), so the wait installed it: requests from now on are recorded, earlier ones in that runtime are missing"
+            : `the interceptor did not install: ${install.reason}`;
+          if (install.installed) capture.missed = note;
+          return unreadable("js", note, false, install.installed);
         }
         let note: string | undefined;
+        let gap = false;
         if (resume) {
           // A stop's pause that the start did not reach: the start asked to record.
           const resumed = await whileStarted(() =>
@@ -499,30 +666,42 @@ function jsLayer(
           note = install.installed
             ? "a stop's pause was still in the app's JS runtime, so the wait resumed the capture: requests sent while it was paused are missing"
             : `a stop's pause is still in the app's JS runtime, and the wait could not resume it: ${install.reason}`;
+          gap = install.installed;
+          if (install.installed) capture.missed = note;
           if (!install.installed) {
             return {
               layer: "js",
               readable: true,
               armed: false,
               stopped,
-              records: (answer.entries ?? []).map(fromJs),
+              records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
               note,
             };
           }
         } else if (mark.install !== null && answer.token !== mark.install) {
           note =
             "the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing";
+          gap = true;
+        } else if (capture.missed !== undefined) {
+          // An earlier read of this window installed or resumed the interceptor.
+          note = capture.missed;
+          gap = true;
         } else if (pauseMissed) {
           note =
             "the stop's pause did not reach the app's JS runtime, which still records: requests after the stop count";
+        }
+        if (answer.lost === true) {
+          note = note ? `${note}; ${JS_EVICTED}` : JS_EVICTED;
+          gap = true;
         }
         return {
           layer: "js",
           readable: true,
           armed: true,
           stopped,
-          records: (answer.entries ?? []).map(fromJs),
+          records: (answer.entries ?? []).map((entry) => fromJs(entry, answer.token)),
           ...(note ? { note } : {}),
+          ...(gap ? { gap: true as const } : {}),
         };
       } catch (err) {
         const reason = classifyNotConnected(err);

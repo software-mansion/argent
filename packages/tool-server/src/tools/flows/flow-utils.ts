@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, type Stats } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { MIN_SCRIPT_TIMEOUT_MS } from "@argent/configuration-core";
 import {
@@ -9,6 +9,7 @@ import {
   E2E_DIRS,
   FAILURE_CODES,
   FailureError,
+  isUnexpandedPath,
   LEGACY_E2E_DIRS,
   e2eDirFor,
 } from "@argent/registry";
@@ -305,6 +306,72 @@ export function flowNameCasingError(
       error_kind: "validation",
     }
   );
+}
+
+/**
+ * The refusal of an `e2e_test_path` whose basename is not in its directory's listing
+ * as spelled. Thrown for the listing on this host (`resolveFlowSource` in flow-run.ts)
+ * and for the one on the client, which a linked run that composes reads from
+ * the root's wire (`clientRootCanonical` in flow-run.ts), so one call fails alike on
+ * both routes.
+ */
+export function flowPathCasingError(
+  clientPath: string,
+  spelling: Exclude<OnDiskSpelling, { state: "listed" }>
+): FailureError {
+  const suppliedBase = path.basename(clientPath);
+  // Hint the real spelling only when this same ladder would accept it (a
+  // stem-case slip like Checkout.yaml); an invalid real name (Upper.YAML)
+  // needs a rename.
+  const recovery =
+    spelling.state === "absent"
+      ? `Pass the basename exactly as it appears on disk.`
+      : spelling.addressable
+        ? `Pass e2e_test_path with the on-disk basename "${spelling.actual}".`
+        : `Rename "${spelling.actual}" to "${suppliedBase}" to run it — e2e test files must be lowercase .yaml.`;
+  return new FailureError(
+    `Invalid e2e_test_path "${clientPath}": the file must be named as it appears on disk — this ` +
+      `filesystem matched "${suppliedBase}" case-insensitively` +
+      (spelling.state === "case_folded" ? ` to "${spelling.actual}"` : "") +
+      `, so the e2e test name (which keys the report and __baselines__/) would be one no ` +
+      `directory entry carries. ${recovery}`,
+    {
+      error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+      failure_stage: "flow_path_casing",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
+/**
+ * The stats of a `tool:` step's file argument `target` on this host, or why it
+ * is not a readable file there.
+ */
+export async function hostFileArgumentStat(
+  toolId: string,
+  target: string,
+  filePath: string
+): Promise<{ stats: Stats } | { refusal: string }> {
+  const where = `"${escapeInline(filePath)}" (argument ${target} of ${toolId})`;
+  let st: Stats;
+  try {
+    st = await fs.stat(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      return { refusal: `cannot read ${where}: ${escapeInline(String(code ?? err))}` };
+    }
+    const relative =
+      path.isAbsolute(filePath) || path.win32.isAbsolute(filePath)
+        ? ""
+        : isUnexpandedPath(filePath)
+          ? `; nothing expands "~", variables, commands or URLs in a file argument, so pass the file's absolute path`
+          : `; a relative path is looked up in the tool server's working directory, not the e2e test's, so pass the file's absolute path`;
+    return { refusal: `there is no file at ${where}${relative}` };
+  }
+  if (!st.isFile()) return { refusal: `${where} is not a file` };
+  return { stats: st };
 }
 
 /**
@@ -1869,13 +1936,17 @@ function renderEntry(raw: unknown): string {
   return rendered;
 }
 
-function badEntry(raw: unknown, detail: string): never {
-  throw new FailureError(`Unrecognized e2e test entry (${detail}): ${renderEntry(raw)}`, {
+function entryError(raw: unknown, detail: string): FailureError {
+  return new FailureError(`Unrecognized e2e test entry (${detail}): ${renderEntry(raw)}`, {
     error_code: FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED,
     failure_stage: "flow_file_parse_step",
     failure_area: "tool_server",
     error_kind: "validation",
   });
+}
+
+function badEntry(raw: unknown, detail: string): never {
+  throw entryError(raw, detail);
 }
 
 /**
@@ -2665,6 +2736,20 @@ type BlockDirectiveKind = (typeof BLOCK_DIRECTIVE_KEYS)[number];
 export type BlockStep = Extract<FlowStep, { kind: BlockDirectiveKind }>;
 
 /**
+ * One level of a step's position: its 1-based number in its list, as written
+ * (`echo` included), whether that list is `shutdown:`, and what the step holds
+ * that the next level is in.
+ */
+export type StepLevel = { step: number; shutdown?: true; run?: string; e2e?: string } & Partial<
+  Record<BlockDirectiveKind, true>
+>;
+
+/** `at` with its last level marked as holding `holds`. */
+export function intoStep(at: StepLevel[], holds: Omit<StepLevel, "step">): StepLevel[] {
+  return [...at.slice(0, -1), { ...at[at.length - 1]!, ...holds }];
+}
+
+/**
  * Every step kind whose type carries a `steps` property, whatever its spelling:
  * optional, `readonly`, any element type. Distributes over the union and asks
  * `keyof` rather than matching structurally, because the obvious
@@ -3163,11 +3248,61 @@ const MAX_BLOCK_DEPTH = 20;
 function assertBlockDepth(raw: unknown, depth: number): void {
   if (depth >= MAX_BLOCK_DEPTH) {
     const directives = BLOCK_DIRECTIVE_KEYS.map((key) => `\`${key}:\``).join("/");
-    badEntry(
+    const err = entryError(
       raw,
       `${directives} blocks nest deeper than ${MAX_BLOCK_DEPTH} levels — check for a cyclic YAML alias (\`steps: &s … steps: *s\`)`
     );
+    blockDepthErrors.add(err);
+    throw err;
   }
+}
+
+/** Depth cap errors, which stop a collecting parse: a cyclic alias would make it visit every path. */
+const blockDepthErrors = new WeakSet<object>();
+
+/** A step that {@link parseFlowCollecting} refused, at its authored position (see `walkSteps`). */
+interface StepParseError {
+  at: StepLevel[];
+  error: unknown;
+}
+
+/** Where a collecting parse puts the errors of one step list, and the levels above it. */
+interface StepErrorSink {
+  errors: StepParseError[];
+  within: StepLevel[];
+}
+
+/**
+ * Parse a step list at block depth `depth`. Without `sink` the first bad step
+ * throws; with it, each bad step goes into the sink and the rest still parse.
+ * A depth cap error goes up to the top-level step that holds it, and ends the parse.
+ * `shutdown` marks a file's `shutdown:` list.
+ */
+function parseStepList(
+  entries: unknown[],
+  depth: number,
+  sink?: StepErrorSink,
+  shutdown = false
+): FlowStep[] {
+  const steps: FlowStep[] = [];
+  for (const [i, entry] of entries.entries()) {
+    const at: StepLevel[] = [
+      ...(sink?.within ?? []),
+      shutdown ? { step: i + 1, shutdown: true } : { step: i + 1 },
+    ];
+    try {
+      if (entry === null || typeof entry !== "object") {
+        badEntry(entry, `${shutdown ? "shutdown step" : "step"} must be an object`);
+      }
+      steps.push(fromYamlStep(entry as YamlStep, depth, sink, at));
+    } catch (err) {
+      const tooDeep = blockDepthErrors.has(err as object);
+      if (!sink || (tooDeep && depth > 0)) throw err;
+      sink.errors.push({ at, error: err });
+      if (tooDeep) break;
+    }
+  }
+  return steps;
 }
 
 /**
@@ -3185,14 +3320,12 @@ function assertBlockDepth(raw: unknown, depth: number): void {
 function parseBlockSteps(
   raw: Record<string, unknown>,
   depth: number,
-  emptyDetail: string
+  emptyDetail: string,
+  sink?: StepErrorSink
 ): FlowStep[] {
   assertBlockDepth(raw, depth);
   if (!Array.isArray(raw.steps) || raw.steps.length === 0) badEntry(raw, emptyDetail);
-  return (raw.steps as unknown[]).map((s) => {
-    if (s !== null && typeof s === "object") return fromYamlStep(s as YamlStep, depth + 1);
-    return badEntry(s, "step must be an object");
-  });
+  return parseStepList(raw.steps as unknown[], depth + 1, sink);
 }
 
 /**
@@ -3201,7 +3334,12 @@ function parseBlockSteps(
  * a when block exists to restore determinism (dismiss the interstitial, get back
  * on the known path), so paths may only reconverge, never diverge.
  */
-function parseWhenStep(raw: Record<string, unknown>, depth: number): FlowStep {
+function parseWhenStep(
+  raw: Record<string, unknown>,
+  depth: number,
+  sink?: StepErrorSink,
+  at: StepLevel[] = []
+): FlowStep {
   assertBlockDepth(raw, depth);
   if ("else" in raw) {
     badEntry(
@@ -3213,7 +3351,12 @@ function parseWhenStep(raw: Record<string, unknown>, depth: number): FlowStep {
     badEntry(raw, "a when step takes exactly { when: <condition>, steps: [...] }");
   }
   const condition = parseWhenCondition(raw.when);
-  const steps = parseBlockSteps(raw, depth, "when needs a non-empty steps list to guard");
+  const steps = parseBlockSteps(
+    raw,
+    depth,
+    "when needs a non-empty steps list to guard",
+    sink && { errors: sink.errors, within: intoStep(at, { when: true }) }
+  );
   return { kind: "when", condition, steps };
 }
 
@@ -4006,7 +4149,13 @@ function parseSwipe(body: unknown, entry: unknown): FlowStep {
   return step;
 }
 
-function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
+/** `sink` and `at` are the collecting parse's sink for the list that holds this step, and its position. */
+function fromYamlStep(
+  raw: YamlStep,
+  blockDepth = 0,
+  sink?: StepErrorSink,
+  at: StepLevel[] = []
+): FlowStep {
   const entry = raw as Record<string, unknown>;
   // There is deliberately no per-step `optional:` — a `when:` block already
   // expresses it once for every action directive. Rejected, not ignored:
@@ -4062,7 +4211,7 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
   if ("echo" in raw) return { kind: "echo", message: String(raw.echo) };
   if ("launch" in raw) return { kind: "launch", app: parseLaunch(raw.launch) };
   if ("run" in raw) return { kind: "run", flow: parseRunTarget(raw, raw.run) };
-  if ("when" in raw) return parseWhenStep(entry, blockDepth);
+  if ("when" in raw) return parseWhenStep(entry, blockDepth, sink, at);
 
   if ("tap" in raw) return parseTap((raw as { tap: unknown }).tap, raw);
 
@@ -4339,6 +4488,24 @@ export function validateFlow(flow: FlowFile): void {
 
 /** Parse a YAML flow file into a FlowFile. */
 export function parseFlow(content: string): FlowFile {
+  return parseFlowContent(content)!;
+}
+
+/**
+ * {@link parseFlow}, but each bad step is collected instead of thrown. A file
+ * error still throws. With a bad step it stops before `requires` and
+ * {@link validateFlow}, which need every step.
+ */
+export function parseFlowCollecting(
+  content: string
+): { flow: FlowFile } | { stepErrors: StepParseError[] } {
+  const stepErrors: StepParseError[] = [];
+  const flow = parseFlowContent(content, stepErrors);
+  return flow ? { flow } : { stepErrors };
+}
+
+/** The flow in `content`, or null when `stepErrors` is given and a step went into it. */
+function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowFile | null {
   const trimmed = content.trim();
   if (trimmed.length === 0) {
     return { executionPrerequisite: "", steps: [] };
@@ -4421,11 +4588,6 @@ export function parseFlow(content: string): FlowFile {
     );
   }
 
-  const steps = parsed.steps.map((raw) => {
-    if (raw !== null && typeof raw === "object") return fromYamlStep(raw as YamlStep);
-    return badEntry(raw, "step must be an object");
-  });
-
   if (parsed.shutdown !== undefined && !Array.isArray(parsed.shutdown)) {
     throw new FailureError("Invalid e2e test file: shutdown must be a list of steps", {
       error_code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -4434,10 +4596,10 @@ export function parseFlow(content: string): FlowFile {
       error_kind: "validation",
     });
   }
-  const shutdown = (parsed.shutdown ?? []).map((raw) => {
-    if (raw !== null && typeof raw === "object") return fromYamlStep(raw as YamlStep);
-    return badEntry(raw, "shutdown step must be an object");
-  });
+  const sink = stepErrors && { errors: stepErrors, within: [] };
+  const steps = parseStepList(parsed.steps, 0, sink);
+  const shutdown = parseStepList(parsed.shutdown ?? [], 0, sink, true);
+  if (stepErrors?.length) return null;
 
   if (parsed.env !== undefined) {
     const problem = flowEnvProblem(parsed.env);
