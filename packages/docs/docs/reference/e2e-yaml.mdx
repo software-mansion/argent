@@ -423,7 +423,43 @@ Use `tool: await-network-request` to check that an action sends a request. Start
   args: { bundleId: com.example.app }
 ```
 
-The runner supplies the device ID. Keep the `tool:` form. Argent rejects secret placeholders in `url`. Match on a URL fragment that contains no secret. The result includes the full matched URL.
+The runner supplies the device ID. Keep the `tool:` form.
+
+Use `requestBody` or `responseBody` to check a value in a body. This step checks the analytics consent claim in the refreshed access token.
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    method: POST
+    url: /identity/v3/token/refresh
+    responseBody: { path: access_token, claim: consents.analytics, equals: false }
+```
+
+Use `header` to check a request header. This step checks the analytics consent claim in the token sent with the request.
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    url: /identity/v3/token/refresh
+    header: { name: authorization, claim: consents.analytics, equals: false }
+```
+
+See [body checks](/docs/reference/tools#check-a-body) and [header checks](/docs/reference/tools#check-a-header) for comparators. Use [secret placeholders](/docs/reference/tools#secrets-in-the-criteria) to keep credentials out of the test file.
+
+Use `absent: true` to fail the step if any captured request matches. Start capture before an action to include requests it sends. In this example, the test starts capture after the app confirms that consent is off. The wait then watches for analytics requests for 10 seconds.
+
+```yaml
+- tap: { id: revoke-consent }
+- await: { visible: { id: consent-revoked } }
+- tool: network-capture-start
+  args: { bundleId: com.example.app }
+- tool: await-network-request
+  args: { bundleId: com.example.app, url: analytics.example.com, absent: true, timeoutMs: 10000 }
+- tool: network-capture-stop
+  args: { bundleId: com.example.app }
+```
 
 The step reports `fail` when the wait returns `success: false`. The failure reason includes any near misses and the criteria they missed. The step reports `error` if capture has no start for the target. A failed step skips the remaining steps. If replay skips the stop, stop capture before you rerun the test. See [Wait for a request](/docs/reference/tools#wait-for-a-request).
 
@@ -608,6 +644,42 @@ Three entries in the list give access to a credential. Each entry holds the valu
 
 `PATH` is the value of the tool-server too. A script that runs `psql`, `docker` or `pnpm` finds the binary on that `PATH`. An editor that starts the tool-server gives it the `PATH` of the editor. The script also runs under the Node binary of the tool-server, not the binary on the `PATH` of your shell.
 
+Argent also gives the script the device of the run in three environment variables:
+
+| Variable                 | Value                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `ARGENT_DEVICE_ID`       | The id of the device that `list-devices` prints, for example an iOS UDID, an Android serial or `chromium-cdp-9222` |
+| `ARGENT_DEVICE_PLATFORM` | `ios`, `ios-remote`, `android`, `chromium`, `vega`, `harmony` or `macos`                                           |
+| `ARGENT_DEVICE_KIND`     | `simulator`, `emulator`, `device`, `vvd` for a Vega Virtual Device, `app`, or `catalyst` for a Mac Catalyst app    |
+
+The kind `device` is a physical iPhone, a physical Android device or a physical Fire TV. On HarmonyOS, `device` is each target that `hdc` connects to, also a booted emulator. `ARGENT_DEVICE_KIND` is `app` for a Chromium app and for a Mac app. The kind is `catalyst` for a Mac Catalyst app, as in `list-devices`.
+
+The script reads the variables from `process.env`. This script adds a photo to an iOS simulator and clears the data of an Android app:
+
+```js
+// scripts/seed.mjs
+import { execFileSync } from "node:child_process";
+
+const { ARGENT_DEVICE_ID, ARGENT_DEVICE_PLATFORM, ARGENT_DEVICE_KIND } = process.env;
+
+if (ARGENT_DEVICE_PLATFORM === "ios" && ARGENT_DEVICE_KIND === "simulator") {
+  execFileSync("xcrun", ["simctl", "addmedia", ARGENT_DEVICE_ID, "fixtures/photo.jpg"]);
+}
+if (ARGENT_DEVICE_PLATFORM === "android") {
+  execFileSync("adb", ["-s", ARGENT_DEVICE_ID, "shell", "pm", "clear", "com.example.notes"]);
+}
+```
+
+Some ids are not the ids of the platform tools. A remote simulator has the platform `ios-remote`. A device from a [device provider](/docs/reference/device-providers) has an id that starts with `ext:`. `xcrun simctl` and `adb` do not accept these ids.
+
+A HarmonyOS id is `harmony-` and then the `hdc` connect key. Remove `harmony-` before you give the id to `hdc -t`.
+
+A simulator in an additional device set of [`ios.additionalDeviceSets`](/docs/reference/configuration#available-keys), for example a Radon IDE simulator, is only in that set. `xcrun simctl` finds the simulator only with `--set <dir>`, where `<dir>` is the directory of the set.
+
+Argent reads the device when the step starts. A `launch` step that boots a new Chromium instance moves the run to that instance. A later `script` step then gets the id of the new instance. A run without a device sets none of the three variables. An e2e test of script steps alone has no device, unless you pass `--device`. Argent sets these variables itself. A value with the same name in the environment of the tool-server does not reach the script. An [environment value](#environment-values) with the same name replaces the value of Argent.
+
+When the agent records a `script` step in an e2e test that runs on a device, the agent gives `e2e-add-script` that device in `udid`. The script then gets the same three variables as on a replay. For an e2e test of script steps alone, the agent omits `udid`, because a replay of that e2e test has no device. Argent does not write the device to the e2e test file. A replay gives the script the device of that run.
+
 The verdict identifies whether the script or the host caused the failure.
 
 | Verdict | Cause      | Examples                                                                                                                                                                             |
@@ -647,9 +719,10 @@ steps:
 For each name, Argent applies values in this order. The last value wins.
 
 1. The tool-server environment allowlist.
-2. The e2e test file's `env`.
-3. The script step's `env`.
-4. The run's `--env NAME=value` options or the `env` argument of `e2e-execute`.
+2. The device of the run: `ARGENT_DEVICE_ID`, `ARGENT_DEVICE_PLATFORM` and `ARGENT_DEVICE_KIND`.
+3. The e2e test file's `env`.
+4. The script step's `env`.
+5. The run's `--env NAME=value` options or the `env` argument of `e2e-execute`.
 
 On Windows, variable names are case-insensitive.
 
@@ -835,15 +908,17 @@ Without these options, `tsc` rejects an import that ends in `.ts` or `.mts`, and
 
 `argent e2e run` replays an e2e test without an agent and exits non-zero on failure. The command sends the e2e test to the tool-server that the CLI uses. See [E2E tests over a link](#e2e-tests-over-a-link).
 
-| Command                      | Description                                                                                                           |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `argent e2e run <name>`      | Run `.argent/e2e/<name>.yaml`, or `.argent/flows/<name>.yaml` when the first file does not exist                      |
-| `argent e2e run <path>.yaml` | Run any e2e test file. The path must not contain `..`                                                                 |
-| `argent e2e run <dir>`       | Run the e2e tests in the directory. Only a suite has a set order. See [Suites](#suites)                               |
-| `argent e2e list`            | List the e2e test files in `.argent/e2e` and `.argent/flows`                                                          |
-| `argent e2e list <dir>`      | List the e2e tests that `argent e2e run <dir>` runs. The path must not contain `..`                                   |
-| `argent e2e list <dir> -r`   | List the e2e tests that `argent e2e run <dir> -r` runs                                                                |
-| `argent e2e list --json`     | Print the same list as a JSON document. See [The `argent e2e list` JSON document](#the-argent-e2e-list-json-document) |
+| Command                        | Description                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent e2e run <name>`        | Run `.argent/e2e/<name>.yaml`, or `.argent/flows/<name>.yaml` when the first file does not exist                                            |
+| `argent e2e run <path>.yaml`   | Run any e2e test file. The path must not contain `..`                                                                                       |
+| `argent e2e run <dir>`         | Run the e2e tests in the directory. Only a suite has a set order. See [Suites](#suites)                                                     |
+| `argent e2e list`              | List the e2e test files in `.argent/e2e` and `.argent/flows`                                                                                |
+| `argent e2e list <dir>`        | List the e2e tests that `argent e2e run <dir>` runs. The path must not contain `..`                                                         |
+| `argent e2e list <dir> -r`     | List the e2e tests that `argent e2e run <dir> -r` runs                                                                                      |
+| `argent e2e list --json`       | Print the same list as a JSON document. See [The `argent e2e list` JSON document](#the-argent-e2e-list-json-document)                       |
+| `argent e2e check <name>`      | Check the e2e test that `argent e2e run <name>` runs, without a device. See [The `argent e2e check` command](#the-argent-e2e-check-command) |
+| `argent e2e check <path>.yaml` | Check any e2e test file without a device. The path must not contain `..`                                                                    |
 
 `argent e2e list` skips the same subdirectories as `argent e2e run <dir> --recursive`: `__baselines__`, `node_modules` and dot-directories other than `.argent`, at any depth. Argent always reads the directory that you name, also when it is one of these directories.
 
@@ -1128,6 +1203,95 @@ When a file has a suite code and a file code, the entry holds the suite code.
 When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array is empty and the exit code is 0. When neither `.argent/e2e` nor `.argent/flows` exists, the document also holds a top-level `warning` field with the code `no-e2e-directory`. The top-level `warning` field is not the `warning` field of an entry. With `--json`, Argent writes no notes on stderr. With `--json`, a usage error writes one JSON object with `event` and `error` on stderr and gives exit code 2.
 
 `argent e2e list <dir> --json` gives each entry only the `path` field, and the `suite` and `warning` fields when they apply. With `--json`, Argent writes each `<dir>` error as the JSON error object on stderr.
+
+### The `argent e2e check` command
+
+`argent e2e check` checks one e2e test without a device. The command runs no step. The command accepts a name or a path, and applies the same path rules as `argent e2e run`. The command finds the problems that make `argent e2e run` reject the e2e test before the first step:
+
+- The file is not a valid e2e test file.
+- A `tool:` step gives an argument that its tool no longer accepts.
+- A `script:` step runs a TypeScript file, and the Node.js of the tool-server cannot run TypeScript.
+- The e2e test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
+- The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
+
+When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps or the files that the steps reach. A problem with the full file, for example a YAML syntax error or an unknown top-level key, is one problem.
+
+The command also finds the problems that make a step fail when it runs:
+
+- A `tool:` step names a tool that the tool-server does not have, or a tool behind a feature flag that is off.
+- A `tool:` step gives arguments that its tool rejects. For example, an argument has the wrong type, or a required argument is missing.
+- A `script:` step names a file that does not exist, or a file name with the wrong case.
+
+A `tool:` step does not need the device arguments `udid`, `device_id`, `device` and `devices`. The run sets them.
+
+The command also checks the files that the steps and the `shutdown` steps of the e2e test reach, at all depths and also in `when:` blocks:
+
+- For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, and the argument and TypeScript problems above.
+- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`.
+
+In each file that the e2e test reaches, the command also finds the problems that make a step fail.
+
+The command reports the problems of a file that the e2e test reaches more than one time only one time. The command reports a problem in a file that the e2e test reaches on the step that reaches the file.
+
+The tool-server that the CLI uses does the check. Thus the check uses the tools, the feature flags and the Node.js of that tool-server. For a remote tool-server, the CLI sends the e2e test, its `run:` fragments and its nested e2e tests, as `argent e2e run` does.
+
+The command does not do the checks that depend on the target of a run:
+
+- The checks that depend on `--device` or `--platform`. For example, a run with `--device chromium-cdp-<port>` accepts a leading launch that the command reports.
+- The `requires` block, the selectors, the apps and the snapshot baselines.
+
+The command checks the tool arguments with the same rules as the tool uses in a run. The command does not check the arguments of the tools that a `run-sequence` step calls.
+
+Argent writes each problem on stderr as `<path>: <position>: <message>`, or as `<path>: <message>` when the problem has no position. The message is the same message that `argent e2e run` gives. One exception: for a step that is not valid in a `run:` fragment, the position names that step, and the message has no `could not load fragment` prefix. Then Argent prints a summary line on stdout.
+
+The position names the steps from the e2e test to the problem, for example `step 7 > run: login.yaml: step 2`, `step 4 > when: step 2` or `shutdown step 1 > run: logout.yaml: step 3`. Argent counts the steps as the file gives them, `echo` steps included.
+
+| Exit code | Meaning                                                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | The e2e test has no problem                                                                                                                                |
+| 1         | The e2e test has one or more problems                                                                                                                      |
+| 2         | A usage error, a directory, a file that Argent cannot read, a tool-server that is not reachable, or a tool-server from an Argent version without the check |
+
+`argent e2e check --json` writes one document on stdout. The document holds `ok` and an `e2eTests` array with one entry. The entry holds `path`, `ok` and a `problems` array. Each problem holds these fields:
+
+| Field     | Description                                                                                                                                                                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                     |
+| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript and leading launch problems of the e2e test itself: their message gives the location |
+| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                   |
+| `message` | The problem                                                                                                                                                                                                                                                                                  |
+
+Each entry of `at` holds these fields:
+
+| Field      | Description                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `step`     | The number of the step in its list, from 1. Argent counts the steps as the file gives them, `echo` steps included |
+| `shutdown` | `true`. Only when the step is in the `shutdown` list of its file                                                  |
+| `run`      | The `run:` target of the step, as the file gives it. Only when the next entry is in that fragment                 |
+| `e2e`      | The name or the `e2e_test_path` of the `tool: e2e-execute` step. Only when the next entry is in that e2e test     |
+| `when`     | `true`. Only when the next entry is in the `when:` block of the step                                              |
+
+```json
+{
+  "ok": false,
+  "e2eTests": [
+    {
+      "path": ".argent/e2e/checkout.yaml",
+      "ok": false,
+      "problems": [
+        {
+          "file": ".argent/e2e/checkout.yaml",
+          "at": [{ "step": 3 }],
+          "code": "FLOW_ENTRY_UNRECOGNIZED",
+          "message": "Unrecognized e2e test entry (unrecognized step kind (did you mean `tap`?)): {\"tapp\":\"Pay\"}"
+        }
+      ]
+    }
+  ]
+}
+```
+
+With `--json`, an error that gives exit code 2 writes one JSON object with `event` and `error` on stderr.
 
 <a id="flows-over-a-link" />
 
