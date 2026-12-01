@@ -49,6 +49,13 @@ export interface DescribeNode {
   // with no field of its own (`any: true`), it gives way to a match inside it.
   // Set by the Android flow adapter only; the describe tool leaves it unset.
   tapOnly?: boolean;
+  // Android reports the element as hidden from the user (`visible-to-user` is
+  // false): it is fully transparent, or behind another window such as the
+  // keyboard. It stays in the tree with its frame, so `exists` holds and an
+  // action can take it, but the `visible` and `hidden` conditions do not count
+  // it as shown, and an action takes a shown match before it. Set by the
+  // Android flow adapter only; the describe tool leaves it unset.
+  hidden?: boolean;
   clickable?: boolean;
   longClickable?: boolean;
   scrollable?: boolean;
@@ -104,6 +111,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       typedValue: z.boolean().optional(),
       borrowedLabel: z.boolean().optional(),
       tapOnly: z.boolean().optional(),
+      hidden: z.boolean().optional(),
       clickable: z.boolean().optional(),
       longClickable: z.boolean().optional(),
       scrollable: z.boolean().optional(),

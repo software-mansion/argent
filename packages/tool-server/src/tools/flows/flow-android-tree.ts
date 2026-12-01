@@ -95,6 +95,17 @@ function isTextField(attrs: Record<string, string>): boolean {
   return isUiAutomatorTextInputClass(attrs.class ?? "") || attrIsTrue(attrs, "editable");
 }
 
+/**
+ * Whether Android reports the view as hidden from the user: it, or an
+ * ancestor, is fully transparent, or another window (the keyboard, an opaque
+ * navigation bar, a full-screen input method) covers all of it. The helper
+ * writes the flag on each such view, its descendants included. `uiautomator
+ * dump` leaves these views out; the helper keeps them.
+ */
+function isHiddenFromUser(attrs: Record<string, string>): boolean {
+  return attrs["visible-to-user"] === "false";
+}
+
 // A tappable view over more of the screen than this is a full-screen wrapper or
 // a scrim, not a row: the text under it is the whole screen's.
 const BORROW_MAX_SCREEN_SHARE = 0.5;
@@ -103,8 +114,9 @@ const BORROW_MAX_SCREEN_SHARE = 0.5;
  * The label a tappable view with no label of its own borrows from the views
  * under it, joined as `describe` joins them. Only text the screen shows and the
  * view owns: a view with no on-screen frame and a password field give none, a
- * view the flatten prunes as scrolled out of `scrollClip` gives none from its
- * whole subtree, and a view that can be tapped itself gives none from its whole
+ * view the flatten prunes as scrolled out of `scrollClip` and a view hidden
+ * from the user ({@link isHiddenFromUser}) give none from their whole
+ * subtrees, and a view that can be tapped itself gives none from its whole
  * subtree (that text is the inner button's). "" when the view holds a text
  * field or a scroller (a wrapper that closes the keyboard around a form or a
  * list), so typed text and a screenful of rows never become a label. No
@@ -127,6 +139,7 @@ function borrowedLabel(
       if (
         isTappable(a) ||
         attrIsTrue(a, "password") ||
+        isHiddenFromUser(a) ||
         (!keepSystem && isSystemChrome(a)) ||
         isNoisyUiAutomatorClass(a.class ?? "")
       ) {
@@ -169,6 +182,7 @@ function projectAndroidNode(
   const identifier = (attrs["resource-id"] ?? "").trim();
   const isPassword = attrs.password === "true";
   const isFocused = attrs.focused === "true";
+  const hidden = isHiddenFromUser(attrs);
   const ownLabel = isPassword ? "[password]" : labelOf(attrs);
   const rawText = (attrs.text ?? "").trim();
   const hasValue = !isPassword && Boolean(rawText) && rawText !== ownLabel;
@@ -230,15 +244,16 @@ function projectAndroidNode(
       if (attrs.enabled === "false") leaf.disabled = true;
       if (isPassword) leaf.password = true;
       if (isFocused) leaf.focused = true;
+      if (hidden) leaf.hidden = true;
     }
   }
 
   return {
     skip,
     children: childNodes(node),
-    // Off-screen text must not hoist, or an ancestor text assert would pass on
-    // content the screen doesn't show.
-    ownText: frame ? ownText : "",
+    // Off-screen or hidden text must not hoist, or an ancestor text assert
+    // would pass on content the screen doesn't show.
+    ownText: frame && !hidden ? ownText : "",
     leaf,
     // A password field shields even when it carries no id, so nothing from it
     // bubbles into an ancestor's hoisted text.
@@ -369,7 +384,7 @@ function holdsScroller(node: ParsedXmlNode, screenW: number, screenH: number): b
   return childNodes(node).some(
     (c) =>
       (c.attrs.scrollable === "true" &&
-        c.attrs["visible-to-user"] !== "false" &&
+        !isHiddenFromUser(c.attrs) &&
         isVisibleRect(parseUiAutomatorBounds(c.attrs.bounds ?? ""), screenW, screenH)) ||
       holdsScroller(c, screenW, screenH)
   );

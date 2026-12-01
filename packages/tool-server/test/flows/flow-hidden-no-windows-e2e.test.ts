@@ -133,7 +133,7 @@ describe("assert against a cut-short tree (end-to-end)", () => {
     expect(result.ok).toBe(true);
     expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["assert:pass"]);
     expect(result.steps[0].warning).toBe(
-      'The UI tree was cut at a size limit, and no element before the cut matched id="General". ' +
+      'The UI tree was cut at a size limit, and no element shown before the cut matched id="General". ' +
         "An element past the cut is not in the tree, so this result does not prove that the " +
         "element is absent."
     );
