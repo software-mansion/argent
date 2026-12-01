@@ -293,7 +293,8 @@ These stay shared between homes:
 - The global install and its automatic update. A tool-server of one home can update it while a tool-server of another home records.
 - Devices. Two homes can drive the same simulator at once.
 - Mac apps. `boot-device` with `force` in one home quits an app that another home started.
-- Device providers that run without your `ARGENT_HOME_DIR`, for example an IDE. They write to `~/.argent/providers/`, so a moved home does not see their devices.
+
+A device provider that runs without your `ARGENT_HOME_DIR`, for example an IDE, writes to `~/.argent/providers/`. Only the default home sees its devices.
 
 ### Tool-server
 

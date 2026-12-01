@@ -106,7 +106,7 @@ export function describeReapedSession(entry: ReapedSession, what: string): strin
     `stop-all-simulator-servers, which reaps every service a device owns, or by another ` +
     `teardown that reaches the same services (a stop-simulator-server on Chromium or a Mac app, or a ` +
     `react-profiler-start reclaiming the session with force). One tool-server serves every ` +
-    `agent using this Argent home, so this may have been another agent rather than your own ` +
+    `agent using this Argent install and home, so this may have been another agent rather than your own ` +
     `call. It was not a session that never started.${salvage}`
   );
 }

@@ -44,9 +44,9 @@ The TypeScript side (build orchestration, transport, command client) lives in
 1. The tool-server builds this project lazily with `xcodebuild
 build-for-testing` (signed with the user's team; see the environment
    variables below) into `ios-device-runner/derived/<team>` in the Argent home
-   (`~/.argent` unless `ARGENT_HOME_DIR` moves it), one directory per team, stamped with a fingerprint of sources + Xcode + signing;
-   a stamp mismatch (an Argent or Xcode update) rebuilds in place. Switching to
-   a team reuses that team's build when it is still current. The build passes
+   (`~/.argent` unless `ARGENT_HOME_DIR` moves it), one directory per team,
+   stamped with a fingerprint of sources + Xcode + signing; a stamp mismatch
+   (an Argent or Xcode update) rebuilds in place. Switching to a team reuses that team's build when it is still current. The build passes
    `SYMROOT`, `OBJROOT` and `SHARED_PRECOMPS_DIR`, so the Build Location in
    Xcode's settings cannot move the products out of that directory.
 2. Per session it launches `xcodebuild test-without-building` detached;

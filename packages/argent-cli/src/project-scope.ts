@@ -10,10 +10,10 @@ import {
 /**
  * Warns when "project" resolves somewhere surprising: to the home directory
  * (`~/.argent` is itself a project marker, and there the project file is the
- * default home's global one), or to the bare cwd because no marker was found. Must run BEFORE
- * the write: a project-scope write creates `.argent` in the resolved root,
- * hiding the no-marker case afterwards. `file` is the project-scope file the
- * command writes.
+ * default home's global one), or to the bare cwd because no marker was found.
+ * Must run BEFORE the write: a project-scope write creates `.argent` in the
+ * resolved root, hiding the no-marker case afterwards. `file` is the
+ * project-scope file the command writes.
  */
 export function degenerateProjectScopeWarning(scope: FlagScope, file: string): string | null {
   if (scope !== "project") return null;
