@@ -365,7 +365,7 @@ A launch from another git worktree produces a warning, including builds in that 
 
 Use `tool` steps for `file-panel` and `menu-bar`. For prepared file answers, set `panelKind: open` or `panelKind: save` explicitly. Otherwise, a save can create the destination and cause a later replay to infer an open answer. Recording fills in `panelKind` automatically.
 
-Use a `tool: gesture-hover` step to check a hover effect. For example, hover over a row, then check that its delete button shows:
+Use `tool: gesture-hover` immediately before a check that depends on hover. This example reveals a row’s delete button and checks that it is visible.
 
 ```yaml
 - tool: gesture-hover
@@ -373,9 +373,7 @@ Use a `tool: gesture-hover` step to check a hover effect. For example, hover ove
 - assert: { visible: { id: delete-row } }
 ```
 
-A `tap` step moves the pointer to its point first. Thus a tap does not need a hover step before it.
-
-See [Hover](/docs/reference/tools#hover) for the parameters and for how the pointer moves.
+Use `tap` directly for a control that is already visible. See the [hover parameters](/docs/reference/tools#hover) to set the move duration or clear the hover.
 
 ### Swipe
 

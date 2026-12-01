@@ -30,21 +30,23 @@ function hoverDescription(params: Params, tense: "present" | "past"): string {
 
 const zodSchema = z
   .object({
-    udid: z.string().describe("Mac app id from `list-devices` (macos-app-<bundle id>)."),
+    udid: z.string().describe("Mac app device ID from `list-devices`."),
     x: z
       .number()
       .min(0)
       .max(1)
       .optional()
       .describe(
-        "Horizontal position, a fraction of the area describe reports (0 = left edge, 1 = right edge). Required unless leave."
+        "Horizontal fraction of the area reported by `describe`, measured from the left. Required unless `leave` is true."
       ),
     y: z
       .number()
       .min(0)
       .max(1)
       .optional()
-      .describe("Vertical position (0 = top edge, 1 = bottom edge). Required unless leave."),
+      .describe(
+        "Vertical fraction of the area reported by `describe`, measured from the top. Required unless `leave` is true."
+      ),
     durationMs: z
       .number()
       .int()
@@ -52,13 +54,13 @@ const zodSchema = z
       .max(MAX_DURATION_MS)
       .optional()
       .describe(
-        `How long the pointer takes to glide to x/y from where argent last left it (default ${MACOS_HOVER_DURATION_MS}): a menu that reacts to the route sees the pointer cross what lies between. 0 jumps straight there.`
+        `Approximate move duration in milliseconds from Argent's last pointer position (default ${MACOS_HOVER_DURATION_MS}). Use 0 to move directly. The pointer also moves directly when there is no starting position, such as immediately after \`leave\`.`
       ),
     leave: z
       .boolean()
       .optional()
       .describe(
-        "true: move the pointer out of the window, so nothing in the app is hovered. Takes no x, y or durationMs."
+        "Set true to move the pointer out of the window and clear the hover. Omit `x`, `y`, and `durationMs`."
       ),
   })
   .refine(
@@ -76,11 +78,9 @@ type Params = z.infer<typeof zodSchema>;
 
 export const gestureHoverTool: ToolDefinition<Params, Result> = {
   id: "gesture-hover",
-  description: `Move argent's mouse pointer to a point of a Mac app. x/y are fractions of the area describe reports, as in gesture-tap.
-Use to check a hover effect: a highlighted row, a button that shows only on mouse-over. Not needed before gesture-tap, which moves the pointer to its point first.
-argent has one pointer in the app. It stays where the last gesture-hover, gesture-tap, gesture-drag or gesture-scroll put it, and the app shows the hover state of whatever is under it. Hover another point to move it there (the old point stops being hovered); leave: true moves it out of the window, so nothing is hovered, also under the user's own pointer. Check the effect in the returned element tree and screenshot, or with await-ui-element. Tooltips do not appear.
-When the user clicks, scrolls or types in the app, the pointer is theirs again; describe says so after a hover. If they do it during the glide, the call fails with \`MACOS_APP_POINTER_TAKEN_OVER\`: hover again once they are done.
-Returns { hovered: true, timestampMs }, or { left: true, timestampMs } for leave. Fails with \`MACOS_APP_LIBRARY_OUTDATED\` when the app's argent library cannot hover: run restart-app, then hover again.`,
+  description: `Move Argent's pointer in a Mac app to check hover effects, such as controls that appear on hover. Standard macOS tooltips are unavailable. Use \`gesture-tap\` directly to click a visible control. It moves the pointer before clicking.
+The pointer stays in place until another pointer action or until the user clicks, scrolls, or presses a key in the app. If user input interrupts the move, the call fails with \`MACOS_APP_POINTER_TAKEN_OVER\`. Retry once the user finishes.
+On \`MACOS_APP_LIBRARY_OUTDATED\`, run \`restart-app\` to reload the library, then retry.`,
   zodSchema,
   searchHint:
     "hover mouse over mouseover pointer rollover mouseEnter mouse enter leave highlight reveal mac app",

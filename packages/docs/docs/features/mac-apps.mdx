@@ -39,9 +39,9 @@ Context menus and pop-up menus can temporarily bring the app window to the front
 
 ### Hover and your pointer
 
-Argent has its own pointer in the app. The agent moves it to check hover effects, such as a button that shows only when the pointer is over a row. Your Mac pointer does not move.
+The agent can reveal controls that appear on hover, such as a delete button on a row. Argent moves its own pointer inside the app and leaves your Mac pointer in place.
 
-While Argent holds the pointer, the app ignores the movement of your mouse over its window. Thus your mouse does not end the hover of the agent. Your clicks, scrolls, and keys always work in the app. The first of them gives the pointer back to you, and the hover ends. The agent then sees that you took the pointer back.
+While Argent controls the pointer, the app ignores your mouse movement. To take back control and end a hover, click, scroll, or press a key in the app.
 
 ## What the agent can do
 
@@ -162,6 +162,6 @@ Most distributed or notarized apps do not allow Argent to control them. Use your
 - **App types:** Apple apps and [“Designed for iPad” apps](#test-mac-catalyst-apps) are unsupported. Use [Chromium support](/docs/fundamentals/supported-platforms#desktop-and-web-targets) for Electron apps and browsers.
 - **Windows:** The app needs a standard window. Apps with only a menu bar icon, panels, or borderless windows are unsupported.
 - **System dialogs:** The agent cannot control macOS permission prompts or content shown by another process, such as share sheets.
-- **Input:** Tooltips do not appear on hover. Pinch and rotate gestures are unavailable. Drag and drop works only within the app.
+- **Input:** Standard macOS tooltips do not appear on hover. Pinch and rotate gestures are unavailable. Drag and drop works only within the app.
 
 See the [Mac app tools reference](/docs/reference/tools#mac-apps) for tool parameters and additional limitations.
