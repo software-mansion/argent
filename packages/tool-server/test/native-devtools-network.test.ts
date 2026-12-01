@@ -120,6 +120,8 @@ interface Frame {
     result?: unknown;
     error?: { message: string };
     bundleId?: string;
+    pid?: number;
+    dial?: number;
   };
 }
 
@@ -155,7 +157,14 @@ async function connectApp(
     acknowledge = true,
     holdDisable = false,
     bundleId = BUNDLE,
-  }: { acknowledge?: boolean; holdDisable?: boolean; bundleId?: string } = {}
+    handshake = {},
+  }: {
+    acknowledge?: boolean;
+    holdDisable?: boolean;
+    bundleId?: string;
+    /** More handshake fields: the pid, and the number of the dial, of an agent that dials again. */
+    handshake?: { pid?: number; dial?: number };
+  } = {}
 ): Promise<FakeApp> {
   const received: Frame[] = [];
   const sock = net.createConnection(socketPath);
@@ -170,7 +179,7 @@ async function connectApp(
     if (answers) write({ type: "CDP", payload: { id: frame.payload.id, result: {} } });
   });
   const closed = new Promise<void>((resolve) => sock.once("close", () => resolve()));
-  write({ type: "Control", payload: { bundleId } });
+  write({ type: "Control", payload: { bundleId, ...handshake } });
   return {
     received,
     send: write,
@@ -768,6 +777,294 @@ describe("native-devtools network capture", () => {
     expect(outcome).toBe(false);
     await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
     second.close();
+  });
+});
+
+const DROPPED =
+  "argent's connection to the app dropped while this request ran, so argent can have missed its end; the request completes if its end comes later";
+
+describe("native-devtools with an agent that dials again", () => {
+  const agent = (pid: number, dial: number) => ({ handshake: { pid, dial } });
+
+  it("takes the pid from the handshake without reading it from the host", async () => {
+    // The host lists no process, so only the handshake can give the pid.
+    appGone();
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    await connectApp(api.socketPath, agent(4711, 1));
+
+    await vi.waitFor(() =>
+      expect(api.networkRecords(BUNDLE)?.state()).toEqual({ armed: true, pid: 4711 })
+    );
+  });
+
+  it("keeps a request open across a reconnect of the same process, which completes it", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of requestEvents("open", "https://example.com/slow")) first.send(frame);
+    await recordOf(api, "https://example.com/slow", "pending");
+
+    first.close();
+    // While the app is away, the request may still run.
+    await vi.waitFor(() =>
+      expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({
+        state: "failed",
+        errorText: DROPPED,
+      })
+    );
+
+    const second = await connectApp(api.socketPath, agent(4711, 2));
+    // Capture is on for the app, so the new connection is asked to enable it.
+    await vi.waitFor(() => expect(enableRequests(second)).toHaveLength(1));
+    for (const frame of finishEvents("open")) second.send(frame);
+
+    const id = await recordOf(api, "https://example.com/slow", "complete");
+    const record = api
+      .networkRecords(BUNDLE)!
+      .records(8081)
+      .find((r) => r.id === id)!;
+    expect(record.errorText).toBeUndefined();
+    expect(api.networkRecords(BUNDLE)!.records(8081)).toHaveLength(1);
+  });
+
+  it("marks a request dropped at the close, also when the same process is back before the host's check answers", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of requestEvents("open", "https://example.com/slow")) first.send(frame);
+    await recordOf(api, "https://example.com/slow", "pending");
+
+    let release!: () => void;
+    probe.psHeld = new Promise<void>((resolve) => (release = resolve));
+    const checks = probe.launchctlCalls;
+    first.close();
+    await vi.waitFor(() => expect(probe.launchctlCalls).toBeGreaterThan(checks));
+    // The request may have ended while the app was away, and that end is lost.
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({
+      state: "failed",
+      errorText: DROPPED,
+    });
+    const second = await connectApp(api.socketPath, agent(4711, 2));
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+    release();
+    await sleep(50);
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ errorText: DROPPED });
+
+    // An end that does come completes it.
+    for (const frame of finishEvents("open")) second.send(frame);
+    await recordOf(api, "https://example.com/slow", "complete");
+  });
+
+  it("takes a dial-1 handshake with the pid of an earlier process for a new process", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of [
+      ...requestEvents("done", "https://example.com/a"),
+      ...finishEvents("done"),
+    ])
+      first.send(frame);
+    const id = await recordOf(api, "https://example.com/a");
+    first.close();
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+
+    // A later launch that the system gave the same pid.
+    const relaunched = await connectApp(api.socketPath, { ...agent(4711, 1), acknowledge: false });
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+
+    await expect(api.networkRecords(BUNDLE)!.responseBody(id)).resolves.toEqual(
+      noBody(PROCESS_GONE)
+    );
+    expect(responseBodyReads(relaunched)).toHaveLength(0);
+  });
+
+  it("supersedes an open connection of the same process, whose requests can still complete", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of requestEvents("open", "https://example.com/slow")) first.send(frame);
+    await recordOf(api, "https://example.com/slow", "pending");
+
+    const second = await connectApp(api.socketPath, agent(4711, 2));
+    await first.closed;
+    await sleep(50);
+    // The agent dials again only after it lost the earlier socket, with what it sent there.
+    expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ errorText: DROPPED });
+    for (const frame of finishEvents("open")) second.send(frame);
+    await recordOf(api, "https://example.com/slow", "complete");
+  });
+
+  it("ends the requests a process left open when a new process of the app connects", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of requestEvents("open", "https://example.com/slow")) first.send(frame);
+    await recordOf(api, "https://example.com/slow", "pending");
+    first.close();
+    await vi.waitFor(() =>
+      expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({ errorText: DROPPED })
+    );
+
+    appRunsAs(4712);
+    const relaunched = await connectApp(api.socketPath, agent(4712, 1));
+    await vi.waitFor(() =>
+      expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({
+        state: "failed",
+        errorText: "the app process ended before the request finished",
+      })
+    );
+    // The new process's request with the same agent id is a new record.
+    for (const frame of requestEvents("open", "https://example.com/next")) relaunched.send(frame);
+    for (const frame of finishEvents("open")) relaunched.send(frame);
+    await recordOf(api, "https://example.com/next", "complete");
+    expect(
+      api
+        .networkRecords(BUNDLE)!
+        .records(8081)
+        .find((r) => r.request.url === "https://example.com/slow")
+    ).toMatchObject({ state: "failed" });
+  });
+
+  it("reads the body of a request from before a reconnect on the new connection", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of [
+      ...requestEvents("done", "https://example.com/a"),
+      ...finishEvents("done"),
+    ])
+      first.send(frame);
+    const id = await recordOf(api, "https://example.com/a");
+
+    first.close();
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+    // While the app is away, the read says it can be read again once it is back.
+    await expect(api.networkRecords(BUNDLE)!.responseBody(id)).resolves.toEqual(
+      noBody(
+        "the agent's connection closed before this body was read; read it again once the app has reconnected, within a few seconds"
+      )
+    );
+
+    const second = await connectApp(api.socketPath, { ...agent(4711, 2), acknowledge: false });
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+    const read = api.networkRecords(BUNDLE)!.responseBody(id);
+    await vi.waitFor(() => expect(responseBodyReads(second)).toHaveLength(1));
+    const request = responseBodyReads(second)[0]!;
+    expect(request.payload.params).toEqual({ requestId: "done" });
+    second.reply(request.payload.id!, { body: "hi", base64Encoded: false });
+    await expect(read).resolves.toEqual(textBody("hi"));
+  });
+
+  it("says capture missed the launch of a process that ran before this tool-server heard it", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    // Capture is on before the app connects, as when a start waits for it.
+    await api.startNetworkCapture(BUNDLE, 8081);
+    // A later dial of the process: its first reached an earlier tool-server, or no one.
+    await connectApp(api.socketPath, agent(4711, 2));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+
+    expect(api.takeCaptureGap(BUNDLE)).toBe(true);
+  });
+
+  it("says nothing was missed for a process heard at its launch, also after it reconnects", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    expect(api.takeCaptureGap(BUNDLE)).toBe(false);
+
+    first.close();
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+    await connectApp(api.socketPath, agent(4711, 2));
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    // A stop and a start keep the launch the process was recorded from.
+    await api.stopNetworkCapture(BUNDLE);
+    await api.startNetworkCapture(BUNDLE, 8081);
+    expect(api.takeCaptureGap(BUNDLE)).toBe(false);
+  });
+
+  it("says capture missed the launch when it starts while a process heard with capture off is away", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    // The launch, with capture off.
+    const first = await connectApp(api.socketPath, agent(4711, 1));
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+    first.close();
+    await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+
+    const started = api.startNetworkCapture(BUNDLE, 8081, 5000);
+    await connectApp(api.socketPath, agent(4711, 2));
+    await started;
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+
+    expect(api.takeCaptureGap(BUNDLE)).toBe(true);
+  });
+
+  it("reports connecting, not unregistered, while a process this listener heard dials again", async () => {
+    const api = await startService();
+    // A process launched after the listener, which has run past the connect budget.
+    probe.launchctlList = `4711\t0\tUIKitApplication:${BUNDLE}[dffa][rb-legacy]\n`;
+    probe.psOutput = `00:30 /Devices/${UDID}/Example.app/Example NATIVE_DEVTOOLS_IOS_CDP_SOCKET=${api.socketPath} DYLD_INSERT_LIBRARIES=/fake/libArgentInjectionBootstrap.dylib\n`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      const app = await connectApp(api.socketPath, agent(4711, 1));
+      await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(true));
+      app.close();
+      await vi.waitFor(() => expect(api.isConnected(BUNDLE)).toBe(false));
+
+      await expect(api.appConnectionState(BUNDLE)).resolves.toBe("connecting");
+      // Past the seconds in which its agent dials again, its silence counts.
+      vi.setSystemTime(Date.now() + 10_000);
+      await expect(api.appConnectionState(BUNDLE)).resolves.toBe("unregistered");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a connection whose Control frame has no payload", async () => {
+    const api = await startService();
+    const sock = net.createConnection(api.socketPath);
+    await new Promise<void>((resolve) => sock.once("connect", () => resolve()));
+    const closed = new Promise<void>((resolve) => sock.once("close", () => resolve()));
+    sock.write(JSON.stringify({ type: "Control" }) + "\n");
+    await closed;
+    expect(api.listConnectedBundleIds()).toEqual([]);
+  });
+
+  it("does not wait for an agent that numbers its dials but sends no pid", async () => {
+    appRunsAs(4711);
+    const api = await startService();
+    await api.startNetworkCapture(BUNDLE, 8081);
+    const app = await connectApp(api.socketPath, { handshake: { dial: 1 } });
+    await vi.waitFor(() => expect(api.networkRecords(BUNDLE)?.state().armed).toBe(true));
+    for (const frame of requestEvents("open", "https://example.com/slow")) app.send(frame);
+    await recordOf(api, "https://example.com/slow", "pending");
+
+    app.close();
+    // No later handshake can name the same process, so the request cannot complete.
+    await vi.waitFor(() =>
+      expect(api.networkRecords(BUNDLE)!.records(8081)[0]).toMatchObject({
+        state: "failed",
+        errorText:
+          "the agent did not reconnect after its connection dropped, so this request's final events never arrived",
+      })
+    );
   });
 });
 
