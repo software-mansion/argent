@@ -491,7 +491,7 @@ Use `match.id` with `view-network-request-details` on the same target and port a
 
 - `unmet` means Argent found no matching request in the available capture. With `absent: true`, it means `match` contains a request that broke the check.
 - `unreadable` means Argent could not verify the check. Follow `note` and the layer notes before repeating the action and wait.
-- `canceled` means the client ended the wait. Retry if needed.
+- `cancelled` means the client ended the wait. Retry if needed.
 
 For a wait for a match, `nearMisses` shows up to three requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for examples.
 
@@ -842,7 +842,7 @@ After opening a save dialog, choose a destination:
 | --------- | ----------------------------------------------------------------------------------------------------- |
 | `list`    | `{ panels }` with each panel’s number, kind, title, folder, and options.                              |
 | `choose`  | `{ chosen, panel, kind, paths }`. Closes the dialog and delivers the paths to the app.                |
-| `cancel`  | `{ canceled, panel }`.                                                                                |
+| `cancel`  | `{ cancelled, panel }`.                                                                                |
 | `discard` | `{ discarded, panel }`. Closes a new document without saving. Requires a Delete or Don’t Save button. |
 | `stub`    | `{ armed, mode, panelKind }`. Prepares an answer for the next matching dialog, without showing it.    |
 
