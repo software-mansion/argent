@@ -1058,7 +1058,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `device_id` reach this gate today — `stop-all-simulator-servers`, the one
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
-      const cloudTargets = cloudCallTargets(def.id, parsedData);
+      const toolId = def.id ?? name;
+      const cloudTargets = cloudCallTargets(toolId, parsedData);
       if (cloudTargets.some(isForeignCloudAndroidSerial)) {
         res.status(404).json({ error: "Device not found." });
         return;
@@ -1225,7 +1226,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
-      const endCloudCall = startCloudCall(def.id, cloudTargets);
+      const endCloudCall = startCloudCall(toolId, cloudTargets);
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
