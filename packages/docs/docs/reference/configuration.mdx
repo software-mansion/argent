@@ -191,6 +191,24 @@ A name that no source defines fails the step at run time. Argent redacts each re
 
 A text field that is not secure shows the typed value on the screen. A tool that reads the screen, for example `describe`, returns the value. For the text that a failed check of an e2e test quotes from the screen, see [Typed secrets in a report](/docs/reference/e2e-yaml#typed-secrets-in-a-report).
 
+### Secrets file for one run
+
+`argent e2e run --secrets-file <path>` reads secrets from a dotenv file for that run. Argent looks up this file first, before the environment variables. The sources in the table above supply the names that the file does not define.
+
+- Only keys with the `ARGENT_SECRET_` prefix are secrets. Write `ARGENT_SECRET_APP_USER=...` for the placeholder `{{secret:APP_USER}}`. Argent ignores a bare `APP_USER=...` line.
+- Argent resolves a relative path from the working directory.
+- When Argent cannot read the file, the run stops before the first step with exit code 2.
+
+Use the option to give each run its own values. For example, a CI job writes a new file with the user and password of each run. Two parallel runs then use different accounts:
+
+```bash
+argent e2e run login --secrets-file /tmp/run-42.env
+```
+
+Run `argent secrets --secrets-file <path>` to see the names that the run can resolve.
+
+With a link, the client sends the values from the file also when `forward-secrets` is off. The client sends only the values of the placeholders in the call. The linked tool-server looks up the other names in its own sources. The `https://` and loopback rules of [Secrets over a link](#secrets-over-a-link) apply.
+
 ### Secrets in network results
 
 `view-network-logs`, `view-network-request-details`, `native-network-logs`, and `await-network-request` show each secret value as its placeholder, on every capture layer. The values come from these places:
@@ -212,7 +230,7 @@ Argent does not find a value that the app or a URL parser changed, for example a
 
 ### Secrets over a link
 
-With `argent link` or `ARGENT_TOOLS_URL`, Argent uses the linked tool-server’s sources by default. Enable `forward-secrets` on the client to try the client’s sources first.
+With `argent link` or `ARGENT_TOOLS_URL`, Argent uses the linked tool-server’s sources by default. Enable `forward-secrets` on the client to try the client’s sources first. A [secrets file for one run](#secrets-file-for-one-run) sends its values without the flag.
 
 ```bash
 argent enable forward-secrets
@@ -232,11 +250,12 @@ The client does not follow a redirect for a call that sends secret values, and t
 
 ### Commands
 
-| Command                 | Description                                                      |
-| ----------------------- | ---------------------------------------------------------------- |
-| `argent secrets`        | List the names that a placeholder can resolve, and their sources |
-| `argent secrets list`   | Same as `argent secrets`                                         |
-| `argent secrets --json` | Print the same list as JSON                                      |
+| Command                                | Description                                                                         |
+| -------------------------------------- | ----------------------------------------------------------------------------------- |
+| `argent secrets`                       | List the names that a placeholder can resolve, and their sources                    |
+| `argent secrets list`                  | Same as `argent secrets`                                                            |
+| `argent secrets --json`                | Print the same list as JSON                                                         |
+| `argent secrets --secrets-file <path>` | List the names and sources of `argent e2e run --secrets-file <path>`, file included |
 
 The command prints names only. It never prints a value. When two sources define the same name, the command marks the later copy as shadowed.
 
