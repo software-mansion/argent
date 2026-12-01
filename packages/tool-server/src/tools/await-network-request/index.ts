@@ -61,9 +61,15 @@ const zodSchema = z
       .optional()
       .describe('Exact HTTP status or class (e.g. "2xx").'),
     outcome: z
-      .enum(["complete", "failed", "any"])
+      .enum(["complete", "failed", "any", "sent"])
       .optional()
-      .describe("`complete` (default, incl. HTTP errors), `failed` (network error), or `any`."),
+      .describe(
+        "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
+      ),
+    absent: z
+      .boolean()
+      .optional()
+      .describe("Set to true to fail on the first match and require complete capture to pass."),
     timeoutMs: z
       .number()
       .int()
@@ -118,14 +124,17 @@ interface LayerSummary {
 interface WaitResult {
   success: boolean;
   elapsed: number;
-  /** The first request since the start that meets every criterion. */
+  /**
+   * The first request since the start that meets every criterion. With
+   * `absent`, the request that broke the absence.
+   */
   match?: WaitRecord;
   note?: string;
   /** Why a wait that did not hold came back success: false; only `unmet` is a verdict. */
   cause?: UnmetWaitCause;
   /** The closest requests since the start, on a wait that did not hold. */
   nearMisses?: NearMiss[];
-  /** Each layer the start marked, on a wait that did not hold. */
+  /** Each layer the start marked, on a wait that did not hold, and on an absence that held. */
   layers?: LayerSummary[];
 }
 
@@ -137,7 +146,7 @@ function criteriaOf(params: Params): RequestCriteria {
     urlMatch: params.urlMatch ?? "contains",
     ...(params.method !== undefined ? { method: params.method } : {}),
     ...(params.status !== undefined ? { status: params.status as RequestCriteria["status"] } : {}),
-    outcome: params.outcome ?? "complete",
+    outcome: params.outcome ?? (params.absent ? "sent" : "complete"),
   };
 }
 
@@ -160,7 +169,8 @@ function isOpen(record: WaitRecord): boolean {
 }
 
 /** A read and when it settled. */
-type TimedRead = LayerRead & { at: number };
+/** A read, with when it was sent (`from`) and answered (`at`). */
+type TimedRead = LayerRead & { from: number; at: number };
 
 export function createAwaitNetworkRequestTool(
   registry: Registry
@@ -168,9 +178,8 @@ export function createAwaitNetworkRequestTool(
   return {
     // A literal, so scripts/extract-tools.mjs finds the description it scores.
     id: "await-network-request",
-    description: `Check for a matching HTTP request in the latest \`network-capture-start\` window (unsupported on physical iPhones and Vega; Chromium matches post-redirect URL/method).
-Use when asserting or synchronizing on an API call after triggering a UI action.
-Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
+    description: `Wait for an HTTP request or check for no match with \`absent: true\`. Requires a \`network-capture-start\` window for the target. Unavailable on physical iPhones and Vega. On Chromium, match the final URL and method after redirects.
+Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",
@@ -178,11 +187,23 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
     longRunning: true,
     capability: CAPTURE_CAPABILITY,
     interaction: {
-      startedMsg: ({ params }) => `Waiting for a request to ${params.url}`,
-      completedMsg: ({ params, result }) =>
-        result.success && result.match
-          ? `Request matched: ${result.match.method} ${result.match.url}${result.match.status !== undefined ? ` ${result.match.status}` : ""}`
-          : `No request to ${params.url} matched (${result.cause ?? "unmet"})`,
+      startedMsg: ({ params }) =>
+        params.absent
+          ? `Checking that no request to ${params.url} is sent`
+          : `Waiting for a request to ${params.url}`,
+      completedMsg: ({ params, result }) => {
+        const sent = (match: WaitRecord) =>
+          `${match.method} ${match.url}${match.status !== undefined ? ` ${match.status}` : ""}`;
+        if (params.absent) {
+          if (result.success) return `No request to ${params.url} was sent`;
+          return result.match
+            ? `A request that must not be sent was: ${sent(result.match)}`
+            : `Could not check that no request to ${params.url} is sent (${result.cause ?? "unmet"})`;
+        }
+        return result.success && result.match
+          ? `Request matched: ${sent(result.match)}`
+          : `No request to ${params.url} matched (${result.cause ?? "unmet"})`;
+      },
       failedMsg: ({ failureSignal }) =>
         `Failed while waiting for a network request: ${failureSignal.error_code}`,
     },
@@ -244,11 +265,20 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
       const jsBound = Math.max(pollIntervalMs, MIN_JS_READ_MS);
       /** Every note a read gave in this call, by layer: a later read may not repeat one. */
       const notesSeen = new Map<WaitLayer, Set<string>>();
+      /**
+       * Why a layer cannot vouch for an absence: the first read in this call
+       * that missed requests, or that reached the layer while it did not record.
+       */
+      const blind = new Map<WaitLayer, string>();
       const keep = (read: TimedRead): void => {
         latest.set(read.layer, read);
         if (read.note) {
           const seen = notesSeen.get(read.layer) ?? new Set<string>();
           notesSeen.set(read.layer, seen.add(read.note));
+        }
+        if (!blind.has(read.layer)) {
+          if (read.gap) blind.set(read.layer, read.note ?? "it missed requests");
+          else if (read.readable && !read.armed) blind.set(read.layer, read.note ?? "not armed");
         }
         if (!read.readable) return;
         latestReadable.set(read.layer, read);
@@ -261,9 +291,10 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
       let jsRead: Promise<TimedRead> | undefined;
       const readJs = (layer: MarkedLayer, budgetMs: number): Promise<TimedRead> => {
         if (jsRead) return jsRead;
+        const from = Date.now();
         const read = layer
           .read(budgetMs)
-          .then((answer) => ({ ...answer, at: Date.now() }))
+          .then((answer) => ({ ...answer, from, at: Date.now() }))
           .finally(() => {
             if (jsRead === read) jsRead = undefined;
           });
@@ -286,6 +317,10 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
         };
       };
 
+      /** A matching request: what the wait waits for, or what an absence forbids. */
+      const found = (match: WaitRecord): WaitResult =>
+        params.absent ? sentWhileAbsent(match) : success(match);
+
       for (;;) {
         const atDeadline = Date.now() >= deadline;
         if (signal?.aborted) {
@@ -294,16 +329,36 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
         // The native layers are read in memory, so they come first and cost the app nothing.
         const reads: TimedRead[] = [];
         for (const layer of native) {
-          const read = { ...(await layer.read(0)), at: Date.now() };
+          const from = Date.now();
+          const read = { ...(await layer.read(0)), from, at: Date.now() };
           keep(read);
           reads.push(read);
           const match = firstMatch(criteria, read.records);
-          if (match) return success(match);
+          if (match) return found(match);
         }
         const remaining = deadline - Date.now();
-        // The pass at the deadline reads only the native layers: a JS read there gets no time to answer.
-        if (js && (remaining > 0 || !latest.has("js"))) {
-          const bound = Math.min(jsBound, Math.max(1, remaining));
+        // The pass at the deadline reads only the native layers: a JS read there gets no time to
+        // answer. An absence needs the JS layer read to the end of the window, so it waits for one.
+        const lastAbsentRead = params.absent === true && remaining <= 0;
+        if (js && (remaining > 0 || !latest.has("js") || lastAbsentRead)) {
+          if (lastAbsentRead && jsRead) {
+            // A read sent before the deadline cannot vouch for its end: it finishes, then one more is sent.
+            const pending = await settleWithin(jsRead, jsBound, signal);
+            if (pending.type === "aborted") {
+              return {
+                success: false,
+                elapsed: elapsed(),
+                note: CANCELLED_NOTE,
+                cause: "cancelled",
+              };
+            }
+            if (pending.type === "value") {
+              keep(pending.value);
+              const match = firstMatch(criteria, pending.value.records);
+              if (match) return found(match);
+            }
+          }
+          const bound = lastAbsentRead ? jsBound : Math.min(jsBound, Math.max(1, remaining));
           const settled = await settleWithin(readJs(js, bound), bound, signal);
           if (settled.type === "aborted") {
             return { success: false, elapsed: elapsed(), note: CANCELLED_NOTE, cause: "cancelled" };
@@ -312,7 +367,7 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
             keep(settled.value);
             reads.push(settled.value);
             const match = firstMatch(criteria, settled.value.records);
-            if (match) return success(match);
+            if (match) return found(match);
           } else if (settled.type === "timeout" && bound < jsBound && latest.has("js")) {
             // The deadline cut the read short, which says nothing of the runtime: the layer keeps its last read.
           } else {
@@ -321,6 +376,7 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
                 ? `the app's JS runtime did not answer within ${bound} ms`
                 : `the read of the app's JS runtime failed: ${settled.error}`;
             const read: TimedRead = {
+              from: Date.now() - bound,
               layer: "js",
               readable: false,
               armed: false,
@@ -338,7 +394,7 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
           reads.length === layers.length &&
           reads.every((read) => read.readable && read.stopped && !read.records.some(isOpen))
         ) {
-          return timedOut("unmet", true);
+          return params.absent ? absenceVerdict(true) : timedOut("unmet", true);
         }
         if (atDeadline) break;
         // A JS read that ran into the deadline: the native layers get one more read at it.
@@ -348,6 +404,8 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
           return { success: false, elapsed: elapsed(), note: CANCELLED_NOTE, cause: "cancelled" };
         }
       }
+
+      if (params.absent) return absenceVerdict(false);
 
       // As for await-ui-element, a miss is `unmet` only while an armed layer's last read is
       // recent, for the JS layer at its own pace: a read takes up to jsBound, then a poll.
@@ -359,9 +417,9 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
           now - lastArmedJsAt <= Math.max(tolerance, jsBound + pollIntervalMs));
       return timedOut(fresh ? "unmet" : "unreadable", false);
 
-      function timedOut(cause: UnmetWaitCause, allStopped: boolean): WaitResult {
-        readSecretsAgain();
-        const summaries: LayerSummary[] = layers.map(({ layer }) => {
+      /** What the reads in this call saw of each marked layer. */
+      function layerSummaries(): LayerSummary[] {
+        return layers.map(({ layer }) => {
           const last = latest.get(layer);
           const readable = latestReadable.get(layer);
           return {
@@ -373,15 +431,84 @@ Returns \`{ success, elapsed, match?, cause?, nearMisses?, layers? }\` (pass \`m
             ...(last?.note ? { note: redact(last.note) } : {}),
           };
         });
-        const seen = [...latestReadable.values()].flatMap((read) => read.records);
-        // Redacted before describeRecord cuts a URL, so a cut value leaves no start of it.
-        const misses = nearMisses(criteria, seen).map(shown);
-        const counts = summaries
+      }
+
+      function requestCounts(summaries: LayerSummary[]): string {
+        return summaries
           .map(
             (s) =>
               `${s.layer} ${s.readable ? s.requests : "not read"}${s.armed ? "" : " (not armed)"}`
           )
           .join(", ");
+      }
+
+      /** With `absent`: the request that broke it, which ends the wait at once. */
+      function sentWhileAbsent(match: WaitRecord): WaitResult {
+        readSecretsAgain();
+        const shownMatch = shown(match);
+        return {
+          success: false,
+          elapsed: elapsed(),
+          cause: "unmet",
+          match: shownMatch,
+          note: `A request that must not be sent was captured since network-capture-start (forbidden: ${describeCriteria(criteria)}): ${describeRecord(shownMatch)}.`,
+          layers: layerSummaries(),
+        };
+      }
+
+      /**
+       * With `absent` and no match: the absence holds only when every marked
+       * layer recorded the whole window. A layer that missed requests, did not
+       * record, or was not read near the end cannot vouch for it, which is
+       * `unreadable`, never a pass.
+       */
+      function absenceVerdict(allStopped: boolean): WaitResult {
+        readSecretsAgain();
+        const unproven: string[] = [];
+        for (const { layer } of layers) {
+          const read = latestReadable.get(layer);
+          const why = blind.get(layer);
+          if (why) unproven.push(`${layer}: ${redact(why)}`);
+          else if (!read)
+            unproven.push(
+              `${layer}: never read (${redact(latest.get(layer)?.note ?? "no answer")})`
+            );
+          else if (!read.armed) unproven.push(`${layer}: not armed`);
+          else if (!read.stopped && !allStopped && read.from < deadline) {
+            // A stopped layer's records are final; a running one must be read at the end of the window.
+            unproven.push(
+              `${layer}: last read ${deadline - read.from} ms before the end of the window (${redact(latest.get(layer)?.note ?? "no answer since")})`
+            );
+          }
+        }
+        const summaries = layerSummaries();
+        const window = allStopped
+          ? "between network-capture-start and network-capture-stop"
+          : `since network-capture-start, watched for ${timeoutMs} ms`;
+        if (unproven.length > 0) {
+          return {
+            success: false,
+            elapsed: elapsed(),
+            cause: "unreadable",
+            note: `No forbidden request was seen ${window} (forbidden: ${describeCriteria(criteria)}), but not every capture layer recorded the whole window, so the absence is not proven: ${unproven.join("; ")}. Requests since the start: ${requestCounts(summaries)}.`,
+            layers: summaries,
+          };
+        }
+        return {
+          success: true,
+          elapsed: elapsed(),
+          note: `No forbidden request was captured ${window} (forbidden: ${describeCriteria(criteria)}). Requests since the start: ${requestCounts(summaries)}.`,
+          layers: summaries,
+        };
+      }
+
+      function timedOut(cause: UnmetWaitCause, allStopped: boolean): WaitResult {
+        readSecretsAgain();
+        const summaries = layerSummaries();
+        const seen = [...latestReadable.values()].flatMap((read) => read.records);
+        // Redacted before describeRecord cuts a URL, so a cut value leaves no start of it.
+        const misses = nearMisses(criteria, seen).map(shown);
+        const counts = requestCounts(summaries);
         const head = allStopped
           ? `No request matched (wanted: ${describeCriteria(criteria)}): capture is stopped on every marked layer, so only the requests captured between network-capture-start and network-capture-stop were searched.`
           : `No request since network-capture-start matched within this ${timeoutMs} ms wait (wanted: ${describeCriteria(criteria)}).`;
