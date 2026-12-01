@@ -37,6 +37,7 @@ import {
   inspectMacosApp,
   macosAppLogPath,
   macosFailure,
+  MAX_SOCKET_PATH_BYTES,
   macosListenSocket,
   macosVersionRefusal,
   noListenSocketNote,
@@ -1232,7 +1233,7 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       throw macosFailure(
         `${bundleId} is running (pid ${app.pid}), but argent reaches it only through the ` +
           `connection of its start, which this tool-server does not hold: no path for its ` +
-          `listening socket fits in 103 bytes. Quit the app, or run restart-app (or boot-device with ` +
+          `listening socket fits in ${MAX_SOCKET_PATH_BYTES} bytes. Quit the app, or run restart-app (or boot-device with ` +
           `force: true) to quit it and start it again.`,
         FAILURE_CODES.MACOS_APP_NOT_CONNECTED,
         "macos_app_reconnect",

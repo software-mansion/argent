@@ -104,7 +104,7 @@ describe("prepareListenSocket", () => {
     fs.mkdirSync(path.join(dir, "shared"), { mode: 0o777 });
     fs.chmodSync(path.join(dir, "shared"), 0o777);
     expect(() => prepareListenSocket(path.join(dir, "shared", "app.sock"))).toThrow(
-      /only you can open/
+      /belongs to another user or others can open it/
     );
   });
 });

@@ -334,7 +334,7 @@ export async function stageLibraryFor(
 }
 
 /** The longest path `sun_path` holds on macOS (104 bytes with the NUL). */
-const MAX_SOCKET_PATH_BYTES = 103;
+export const MAX_SOCKET_PATH_BYTES = 103;
 
 /**
  * Where the library listens for a reconnect, as the value for
@@ -380,7 +380,7 @@ export function prepareListenSocket(socketPath: string): void {
   const stat = fs.lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
     throw macosFailure(
-      `${dir} must be a directory that only you can open; remove it and start the app again.`,
+      `${dir} belongs to another user or others can open it, so argent cannot keep the app's socket private there.`,
       FAILURE_CODES.MACOS_APP_SPAWN_FAILED,
       "macos_app_listen_socket",
       "validation"
@@ -396,7 +396,7 @@ function fitsSocketPath(p: string): boolean {
 /** For an app with no listening socket: argent reaches it only through the connection of its start. */
 export function noListenSocketNote(bundleId: string): string {
   return (
-    `No path for a listening socket of ${bundleId} fits in 103 bytes, so argent reaches the app ` +
+    `No path for a listening socket of ${bundleId} fits in ${MAX_SOCKET_PATH_BYTES} bytes, so argent reaches the app ` +
     `only through the connection of this start. Once that closes (a tool-server restart, ` +
     `stop-simulator-server), quit the app or start it again with restart-app or boot-device ` +
     `force: true.`
