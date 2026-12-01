@@ -6,7 +6,7 @@ import { CLIENT_FILE_MARKER, type Registry } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
-import { flowSetEnvTool } from "../../src/tools/flows/flow-set-env";
+import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import {
@@ -536,7 +536,7 @@ describe("recording into shutdown:", () => {
     for (const after of [
       "finish",
       "an append",
-      "e2e-set-env",
+      "e2e-set-vars",
       "a call that records nothing",
     ] as const) {
       it(`then ${after}`, async () => {
@@ -575,8 +575,8 @@ describe("recording into shutdown:", () => {
             {},
             { name: "t", project_root: root, message: "x", shutdown: true }
           );
-        } else if (after === "e2e-set-env") {
-          await flowSetEnvTool.execute({}, { name: "t", project_root: root, env: { A: "1" } });
+        } else if (after === "e2e-set-vars") {
+          await flowSetVarsTool.execute({}, { name: "t", project_root: root, vars: { A: "1" } });
         } else if (after === "a call that records nothing") {
           await createFlowAddStepTool(registry).execute(
             {},
