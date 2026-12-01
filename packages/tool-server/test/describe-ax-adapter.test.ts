@@ -343,4 +343,43 @@ describe("describe ax-service adapter", () => {
     expect(rendered).toContain('AXAdjustable "Section index"');
     expect(rendered).toContain('id="customScrollBar"');
   });
+  describe("a toggle that spans its label and its switch", () => {
+    // The Settings app's Camera > Grid toggle on an iPhone 18 Pro (iOS 27.2). The
+    // switch is drawn from x 0.759 to 0.915; a touch at the element's center misses it.
+    const grid = {
+      label: "Grid",
+      value: "0",
+      identifier: "CameraGridSwitch",
+      frame: { x: 0.0896, y: 0.7464, width: 0.8209, height: 0.032 },
+      traits: ["button", "staticText", "toggleButton"],
+    };
+    const screenFrame = { width: 402, height: 874 };
+    const center = (f: { x: number; y: number; width: number; height: number }) => ({
+      x: f.x + f.width / 2,
+      y: f.y + f.height / 2,
+    });
+
+    it("frames the switch at the trailing edge, so its center is on the switch", () => {
+      const node = adaptAXElement(grid, { screenFrame, interfaceOrientation: "portrait" })!;
+      const tap = center(node.frame);
+      expect(tap.x).toBeGreaterThan(0.759);
+      expect(tap.x).toBeLessThan(0.915);
+      expect(tap.y).toBeCloseTo(center(grid.frame).y);
+    });
+
+    it("finds the trailing edge on a turned UI", () => {
+      // landscapeRight: the UI's right edge is the native bottom edge.
+      const turned = { ...grid, frame: { x: 0.4, y: 0.05, width: 0.07, height: 0.8 } };
+      const node = adaptAXElement(turned, { screenFrame, interfaceOrientation: "landscapeRight" })!;
+      expect(node.frame.x).toBeCloseTo(0.4);
+      expect(node.frame.height).toBeCloseTo(63 / 874);
+      expect(node.frame.y + node.frame.height).toBeCloseTo(0.85);
+    });
+
+    it("leaves a toggle no wider than a switch as it is", () => {
+      const frame = { x: 0.8, y: 0.5, width: 0.15, height: 0.03 };
+      const node = adaptAXElement({ frame, traits: ["button", "toggleButton"] }, { screenFrame })!;
+      expect(node.frame).toEqual(frame);
+    });
+  });
 });
