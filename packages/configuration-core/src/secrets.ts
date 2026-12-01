@@ -434,7 +434,8 @@ export function secretPlacementAdvice(name: string, options: SecretSourceOptions
 export function callerSecretPlacementAdvice(name: string): string {
   return (
     `To make it available, ask the user to add \`${name}=…\` to \`.argent/${SECRETS_FILE_NAME}\` in the ` +
-    `project the call came from, or to ~/.argent/${SECRETS_FILE_NAME}, or \`${SECRET_ENV_PREFIX}${name}=…\` to the ` +
+    `project the call came from, or to ${SECRETS_FILE_NAME} in the Argent home (\`~/.argent\` unless ` +
+    `ARGENT_HOME_DIR moves it), or \`${SECRET_ENV_PREFIX}${name}=…\` to the ` +
     `project's .env / .env.local; a file applies to the next call. An environment variable ` +
     `${SECRET_ENV_PREFIX}${name} must be set where the call starts: in the shell that runs \`argent\`, ` +
     `or in the environment of the editor or agent that starts the argent MCP server, which then needs a ` +
