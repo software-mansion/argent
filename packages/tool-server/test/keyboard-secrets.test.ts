@@ -447,9 +447,9 @@ describe("keyboard tool with secret placeholders", () => {
     const description = createKeyboardTool(registryWith({})).zodSchema!.shape.text.description!;
     const spellings = secretSources(sandbox.options).map((source) => {
       if (source.kind === "env") return `\`${SECRET_ENV_PREFIX}NAME\``;
-      const inProject = path.relative(sandbox.project, source.label);
+      const inProject = path.relative(sandbox.project, source.label).replaceAll("\\", "/");
       return inProject.startsWith("..")
-        ? `\`~/${path.relative(sandbox.home, source.label)}\``
+        ? `\`~/${path.relative(sandbox.home, source.label).replaceAll("\\", "/")}\``
         : `\`${inProject}\``;
     });
 
