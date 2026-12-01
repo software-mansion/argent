@@ -220,8 +220,9 @@ Examples:
 After an interaction tool (gestures, key presses, app launches), argent run
 waits for the screen to settle, then prints a screenshot path and the element
 tree; after describe it adds only the screenshot. --out also saves that
-screenshot. The disable-auto-screenshot and disable-auto-describe flags turn
-these off. --json prints only the result.
+screenshot. \`argent enable disable-auto-screenshot\` and
+\`argent enable disable-auto-describe\` turn these off. --json prints only the
+result.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
