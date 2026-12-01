@@ -500,32 +500,46 @@ describe("view-network-request-details (chromium branch)", () => {
 });
 
 describe("initiatorSummary", () => {
-  it("keeps the type, url and line and drops the call stack", () => {
-    const frame = {
-      functionName: "layer",
-      scriptId: "1",
-      url: "http://x/app.js",
-      lineNumber: 4,
-      columnNumber: 2,
-    };
-    expect(
-      initiatorSummary({
+  it("records a request's initiator with the stack cut to ten frames, across async parents", () => {
+    const f = fakeCdp();
+    const net = createNetworkManager({ cdp: f.cdp });
+    const frame = { functionName: "layer", scriptId: "1", url: "http://x/app.js", columnNumber: 2 };
+    f.events.emit("event", "Network.requestWillBeSent", {
+      requestId: "1",
+      request: { method: "GET", url: "http://x/data" },
+      timestamp: 1,
+      initiator: {
         type: "script",
-        stack: { callFrames: [frame, ...Array(150).fill({ ...frame, lineNumber: 9 })] },
-      })
-    ).toEqual({ type: "script", url: "http://x/app.js", lineNumber: 5 });
+        stack: {
+          callFrames: [{ ...frame, lineNumber: 0 }],
+          parent: {
+            callFrames: Array.from({ length: 150 }, (_, i) => ({ ...frame, lineNumber: i + 1 })),
+          },
+        },
+      },
+    });
+    const initiator = net.get("1")?.initiator;
+    expect(initiator?.type).toBe("script");
+    expect(initiator?.stack).toHaveLength(10);
+    expect(initiator?.stack?.[9]).toBe("layer http://x/app.js:10:3");
   });
 
-  it("reads the first frame with a url, through the async parents", () => {
+  it("shows the app frame that called a fetch wrapper", () => {
     expect(
       initiatorSummary({
         type: "script",
         stack: {
-          callFrames: [{ url: "", lineNumber: 0 }],
-          parent: { callFrames: [{ url: "http://x/a.js", lineNumber: 7 }] },
+          callFrames: [
+            { functionName: "get", url: "http://x/lib.js", lineNumber: 3, columnNumber: 11 },
+            { functionName: "", url: "", lineNumber: 0, columnNumber: 0 },
+            { functionName: "", url: "http://x/app.js", lineNumber: 7, columnNumber: 0 },
+          ],
         },
       })
-    ).toEqual({ type: "script", url: "http://x/a.js", lineNumber: 8 });
+    ).toEqual({
+      type: "script",
+      stack: ["get http://x/lib.js:4:12", "(anonymous) http://x/app.js:8:1"],
+    });
   });
 
   it("keeps a parser initiator's own url and line", () => {
@@ -534,7 +548,11 @@ describe("initiatorSummary", () => {
     ).toEqual({ type: "parser", url: "http://x/", lineNumber: 4 });
   });
 
-  it("returns undefined when CDP sent no initiator", () => {
-    expect(initiatorSummary(undefined)).toBeUndefined();
+  it("keeps the request a preflight was sent for", () => {
+    expect(initiatorSummary({ type: "preflight", url: "http://x/", requestId: "7.1" })).toEqual({
+      type: "preflight",
+      url: "http://x/",
+      requestId: "7.1",
+    });
   });
 });

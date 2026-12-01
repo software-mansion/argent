@@ -17,7 +17,13 @@ export interface NetworkRequestRecord {
   requestHeaders?: Record<string, string>;
   responseHeaders?: Record<string, string>;
   postData?: string;
-  initiator?: { type: string; url?: string; lineNumber?: number };
+  initiator?: {
+    type: string;
+    url?: string;
+    lineNumber?: number;
+    requestId?: string;
+    stack?: string[];
+  };
   /** ISO timestamp, from CDP wallTime. */
   startedDateTime: string;
   /** Monotonic CDP timestamp of requestWillBeSent, in seconds. */
@@ -35,8 +41,10 @@ export interface NetworkRequestRecord {
 }
 
 interface CdpCallFrame {
+  functionName?: string;
   url?: string;
   lineNumber?: number;
+  columnNumber?: number;
 }
 
 interface CdpStackTrace {
@@ -44,27 +52,45 @@ interface CdpStackTrace {
   parent?: CdpStackTrace;
 }
 
+interface CdpInitiator {
+  type?: string;
+  url?: string;
+  lineNumber?: number;
+  requestId?: string;
+  stack?: CdpStackTrace;
+}
+
+const MAX_INITIATOR_FRAMES = 10;
+
 /**
- * The initiator without its call stack, which on a real app can run to
- * hundreds of kilobytes. `lineNumber` is 1-based; CDP's is 0-based.
+ * The initiator with its call stack cut to the first frames that have a URL.
+ * Line and column numbers are 1-based; CDP's are 0-based.
  */
 export function initiatorSummary(raw: unknown): NetworkRequestRecord["initiator"] {
   if (!raw || typeof raw !== "object") return undefined;
-  const initiator = raw as CdpCallFrame & { type?: string; stack?: CdpStackTrace };
-  const source = initiator.url ? initiator : firstFrameWithUrl(initiator.stack);
+  const initiator = raw as CdpInitiator;
+  const frames = framesWithUrl(initiator.stack);
   return {
     type: initiator.type ?? "other",
-    ...(source?.url ? { url: source.url } : {}),
-    ...(source?.lineNumber != null ? { lineNumber: source.lineNumber + 1 } : {}),
+    url: initiator.url || undefined,
+    lineNumber: initiator.lineNumber != null ? initiator.lineNumber + 1 : undefined,
+    requestId: initiator.requestId,
+    stack: frames.length ? frames.map(formatFrame) : undefined,
   };
 }
 
-function firstFrameWithUrl(stack: CdpStackTrace | undefined): CdpCallFrame | undefined {
-  for (let trace = stack; trace; trace = trace.parent) {
-    const frame = trace.callFrames?.find((f) => f.url);
-    if (frame) return frame;
+function framesWithUrl(stack: CdpStackTrace | undefined): CdpCallFrame[] {
+  const frames: CdpCallFrame[] = [];
+  for (let trace = stack; trace && frames.length < MAX_INITIATOR_FRAMES; trace = trace.parent) {
+    frames.push(...(trace.callFrames ?? []).filter((f) => f.url));
   }
-  return undefined;
+  return frames.slice(0, MAX_INITIATOR_FRAMES);
+}
+
+function formatFrame(frame: CdpCallFrame): string {
+  const line = (frame.lineNumber ?? 0) + 1;
+  const column = (frame.columnNumber ?? 0) + 1;
+  return `${frame.functionName || "(anonymous)"} ${frame.url}:${line}:${column}`;
 }
 
 /**

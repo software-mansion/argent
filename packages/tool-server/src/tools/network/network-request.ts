@@ -238,7 +238,7 @@ interface NetworkRequestDetails {
     body?: string;
   };
   errorText?: string;
-  initiator?: { type: string; url?: string; lineNumber?: number };
+  initiator?: NetworkRequestRecord["initiator"];
 }
 
 const zodSchema = z.object({

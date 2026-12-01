@@ -519,7 +519,7 @@ Start and stop mark the window for `await-network-request`. Start connects if ne
 
 If start cannot connect, check that the app exposes the CDP port from the device ID. If stop reports there was no start, start capture before repeating the action. Ending the debugging session clears the log and window.
 
-On Chromium, `view-network-request-details` returns `initiator` with the type of the initiator and the URL and line (counted from 1) of the script or document that sent the request. It leaves out the call stack.
+On Chromium, `view-network-request-details` returns `initiator` with its type. A document that sent the request adds its `url` and `lineNumber` (from 1). A script adds `stack`: up to 10 call frames that have a URL, innermost first, as `function url:line:column`. A preflight adds the `url` and `requestId` of the request it was sent for.
 
 ## Mac apps
 
