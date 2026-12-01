@@ -11,7 +11,7 @@ import {
   externalSupportHint,
   isExternalId,
 } from "../../utils/external-devices";
-import { nodeText } from "../../utils/ui-tree-match";
+import { coverName, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
 import { describeIosDevice } from "../describe/platforms/ios-device";
@@ -19,6 +19,7 @@ import { tcpArtifactHint } from "../describe/platforms/ios";
 import { adaptAxTree } from "../ui-tree/ios";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 import type { FlowTreeTarget } from "./flow-actions";
+import { readIosHitCovers, type HitCover } from "./flow-ios-hit";
 import { flattenHoisting, type FlatNode, type NodeProjection } from "./flow-tree-flatten";
 import {
   type DescribeFrame,
@@ -116,8 +117,16 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
  * label and value is what `quoted` makes of it. Which nodes become leaves does
  * not depend on either text, so the two projections of one tree give the same
  * nodes in the same order.
+ *
+ * `covers` names what a tap at the center of a node reaches instead of it
+ * (see `flow-ios-hit`); the leaf carries it as `coveredBy`, its label quoted
+ * like every other.
  */
-function projectAxNode(node: UiTreeNode, quoted?: (text: string) => string): FlatNode<UiTreeNode> {
+function projectAxNode(
+  node: UiTreeNode,
+  quoted?: (text: string) => string,
+  covers?: ReadonlyMap<UiTreeNode, HitCover>
+): FlatNode<UiTreeNode> {
   const frame = node.frame && onScreenFrame(node.frame);
   const scrollable = node.type !== undefined && SCROLLING_TYPES.has(node.type);
   const addressable =
@@ -129,6 +138,7 @@ function projectAxNode(node: UiTreeNode, quoted?: (text: string) => string): Fla
   const value =
     quoted && read !== undefined ? (node.editable ? WITHHELD_INPUT_TEXT : quoted(read)) : read;
   const label = quoted && node.label !== undefined ? quoted(node.label) : node.label;
+  const cover = covers?.get(node);
   let leaf: DescribeNode | null = null;
   if (frame && addressable) {
     leaf = {
@@ -148,6 +158,13 @@ function projectAxNode(node: UiTreeNode, quoted?: (text: string) => string): Fla
       ...(node.password ? { password: true } : {}),
       ...(node.checked !== undefined ? { checked: node.checked } : {}),
       ...(scrollable ? { scrollable: true } : {}),
+      ...(cover
+        ? {
+            coveredBy: coverName(
+              quoted && cover.label !== undefined ? { ...cover, label: quoted(cover.label) } : cover
+            ),
+          }
+        : {}),
     };
   }
   return {
@@ -217,14 +234,16 @@ function flattenWindow(
  * be in place (the same projection, the same scroll clip), so a miss can tell
  * a covered target from an absent one. Their text never hoists onto an
  * uncovered container, so the tree is the same with or without `coveredOut`.
+ * `covers` gives leaves their `coveredBy` (see {@link projectAxNode}).
  */
 export function adaptIosUiTreeForFlows(
   tree: UiTree,
   quoted?: (text: string) => string,
-  coveredOut?: DescribeNode[]
+  coveredOut?: DescribeNode[],
+  covers?: ReadonlyMap<UiTreeNode, HitCover>
 ): DescribeNode {
   const children: DescribeNode[] = [];
-  const keep = (node: UiTreeNode): FlatNode<UiTreeNode> => projectAxNode(node, quoted);
+  const keep = (node: UiTreeNode): FlatNode<UiTreeNode> => projectAxNode(node, quoted, covers);
   const project: NodeProjection<UiTreeNode> = (node, clip, unbounded) => {
     if (!node.covered) return keep(node);
     if (coveredOut) flattenHoisting(node, keep, coveredOut, clip, unbounded);
@@ -421,6 +440,11 @@ export async function readIosSimulatorUiTree(
  * longer in the foreground (it crashed, or a tap opened another app), and on a
  * blind read: an app serving no accessible elements must not settle or satisfy
  * `hidden`. A walk the service cut short is returned flagged `truncated`.
+ *
+ * An element whose center a tap would not reach gets `coveredBy`: from the
+ * app's own hit test when the injected library can answer (`flow-ios-hit`),
+ * and "the keyboard" where the on-screen keyboard draws, which needs no
+ * library.
  */
 export async function queryIosSimulatorFlowTree(
   registry: Registry,
@@ -449,14 +473,28 @@ export async function queryIosSimulatorFlowTree(
             `draw, or relaunch it with \`restart-app\`, then run the e2e test again.`
     );
   }
+  // The keyboard is another process: the app's hit test answers as if it
+  // were absent, so its windows are left to `stampKeyboardCovers`.
+  const covers = await readIosHitCovers(
+    registry,
+    device,
+    tree,
+    tree.roots
+      .filter((root) => !root.covered)
+      .flatMap((root) => root.children)
+      .filter((window) => !holdsKeyboard(window))
+  );
   // A field can hold a typed secret in a form no value matches, so once a
   // secret was typed on the device a quote reads a second projection, in which
-  // that text is never present (see `utils/typed-secrets`).
+  // that text is never present (see `utils/typed-secrets`). It carries the
+  // same covers, which a failed step can quote.
   const quotableTree = secretTypedOn(device.id)
-    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text))
+    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text), undefined, covers)
     : undefined;
   const covered: DescribeNode[] = [];
-  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covered);
+  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covered, covers);
+  stampKeyboardCovers(flowTree);
+  if (quotableTree) stampKeyboardCovers(quotableTree);
   return {
     tree: flowTree,
     ...(quotableTree ? { quotableTree } : {}),
@@ -526,7 +564,9 @@ function adaptIosDeviceTreeForFlows(tree: DescribeNode): DescribeNode {
 /**
  * Physical-device flow tree from the XCUITest runner snapshot, with the nodes
  * of the keyboard's window marked `keyboard` (the runner keeps that boundary;
- * see `holdsKeyboard` in its snapshot code).
+ * see `holdsKeyboard` in its snapshot code), and `coveredBy: "the keyboard"`
+ * on each app element whose center is where the keys draw. No library runs in
+ * the app, so the keyboard is the only cover a device read finds.
  * Throws on a blind read: an empty tree must not settle or satisfy hidden.
  * A snapshot the runner cut at its node budget comes flagged `truncated` (see
  * `describeIosDevice`).
@@ -544,5 +584,7 @@ export async function queryIosDeviceFlowTree(
         `rather than treating the unreadable screen as empty.`
     );
   }
-  return { ...data, tree: adaptIosDeviceTreeForFlows(data.tree) };
+  const tree = adaptIosDeviceTreeForFlows(data.tree);
+  stampKeyboardCovers(tree);
+  return { ...data, tree };
 }
