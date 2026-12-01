@@ -22,14 +22,16 @@ When a machine returns to your team, Argent Cloud revokes the credentials of the
 
 ## Limits
 
-| Limit                       | Value                                         | Notes                                                                                            |
-| --------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Idle release                | 900 seconds (15 minutes)                      | Set `SIM_REMOTE_IDLE_TIMEOUT_SECS` to change it. The server has its own idle limit of 16 minutes |
-| Maximum time on one machine | 24 hours                                      | Enforced by the server                                                                           |
-| Session token               | 24 hours                                      | Run `sim-remote login` again after it expires                                                    |
-| Wait for a free machine     | 1800 seconds by default, 3600 seconds maximum | `--timeout` sets the client value. The server caps it                                            |
-| Upload size                 | 1 GiB                                         | Applies to every file that `sim-remote` uploads                                                  |
-| Machines per user           | More than one                                 | Each `acquire` reserves one more machine                                                         |
+| Limit                       | Value                                         | Notes                                                                                                                                                                                  |
+| --------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Idle release                | 900 seconds (15 minutes)                      | Set `SIM_REMOTE_IDLE_TIMEOUT_SECS` to change it. The server has its own idle limit of 16 minutes                                                                                       |
+| Maximum time on one machine | 24 hours                                      | Enforced by the server                                                                                                                                                                 |
+| Session token               | 24 hours                                      | Run `sim-remote login` again after it expires                                                                                                                                          |
+| Wait for a free machine     | 1800 seconds by default, 3600 seconds maximum | `--timeout` sets the client value. The server caps it                                                                                                                                  |
+| Upload size                 | 1 GiB                                         | Applies to every file that `sim-remote` uploads                                                                                                                                        |
+| Machines per session        | 1                                             | `acquire` in a session that holds a machine reserves nothing and prints the machine that it holds                                                                                      |
+| Machines per user           | More than one                                 | Run one session per machine. See [Several sessions on one computer](#several-sessions-on-one-computer)                                                                                 |
+| Processes per session       | 1000 or more, set per machine                 | The simulators and the apps in them count. At the limit, commands fail with `this session has reached its process limit`. See [Troubleshooting](/docs/cloud/reference/troubleshooting) |
 
 ## The daemon
 
