@@ -2550,8 +2550,8 @@ export const buildDescribeDomScript = ({
         // mirroring the role === "div" gate on the boxed structural collapse
         // below.
         if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
-          coverSources.push(childResults[0]);
-          coverBoxes.push(selfFrame);
+          coverSources.push(el, childResults[0]);
+          coverBoxes.push(el, selfFrame);
         }
         return childResults[0];
       }
@@ -2601,8 +2601,8 @@ export const buildDescribeDomScript = ({
     ) {
       if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
         // Its own box too: a backdrop around a dialog panel takes the taps around it.
-        coverSources.push(childResults[0]);
-        coverBoxes.push(selfFrame);
+        coverSources.push(el, childResults[0]);
+        coverBoxes.push(el, selfFrame);
       }
       return childResults[0];
     }
@@ -2652,7 +2652,7 @@ export const buildDescribeDomScript = ({
     }
     if (HIT_TEST) {
       // linearTransform gives a new matrix for an element's own transform, rotate or scale.
-      if (coverSource(selfFrame, childResults, t !== base, style)) coverSources.push(node);
+      if (coverSource(selfFrame, childResults, t !== base, style)) coverSources.push(el, node);
       if (!invisibleSelf && addressable(node)) hitCandidates.push(el, node);
     }
     return node;
@@ -2778,16 +2778,18 @@ export const buildDescribeDomScript = ({
   //
   // A hit test costs up to 0.2 ms on a long page (the browser looks through the siblings
   // after the hit), and far more on a pathological one, so only a node whose centre lies
-  // where an element that paints over the flow (paintsOver) paints is hit tested, each
-  // point once, within HIT_POINTS and HIT_MS; the nodes past that get no cover. Content
+  // where an element that paints over the flow (paintsOver) paints, and that element is not
+  // the node's ancestor (it paints below its own content), is hit tested, each point once,
+  // within HIT_POINTS and HIT_MS; the nodes past that get no cover. So a painted ::before
+  // or ::after over a positioned element's own content is a cover the runner misses. Content
   // that overflows its box onto the next element in the flow, and grid items placed in one
   // cell, are covers the runner does not see.
   // Each walked element that can be tested, and its node, in pairs.
   const hitCandidates = [];
-  // The nodes of the elements that paint over the flow, inner ones first.
+  // The elements that paint over the flow and their nodes, in pairs, inner ones first.
   const coverSources = [];
-  // Normalized boxes where an element that paints over the flow gave way to its only child,
-  // so the walk emits no node for it.
+  // The elements that paint over the flow and gave way to their only child, so the walk
+  // emits no node for them, and their normalized boxes, in pairs.
   const coverBoxes = [];
   // A top layer element is open: its backdrop covers the window.
   let coversWindow = false;
@@ -2820,7 +2822,7 @@ export const buildDescribeDomScript = ({
   const HIT_POINTS = 300;
   // A safety net for a pathological page: a time cap makes marks differ between reads
   // under load, so the point cap is the limit a normal page meets.
-  const HIT_MS = 50;
+  const HIT_MS = 20;
   const perf = globalThis.performance;
   const now = perf && typeof perf.now === "function" ? () => perf.now() : () => Date.now();
   // Hit tests run so far (one per point).
@@ -2830,47 +2832,76 @@ export const buildDescribeDomScript = ({
   // runs out.
   function stampCovers() {
     if (!hitCandidates.length) return;
-    const boxes = coverBoxes;
+    // Each source element, and the box of its node's subtree.
+    const owners = [];
+    const boxes = [];
+    const isOwner = nodeMap();
     if (!coversWindow) {
-      const seen = nodeMap();
-      for (let i = coverSources.length - 1; i >= 0; i--) {
-        if (seen.has(coverSources[i])) continue;
-        let left = 1;
-        let top = 1;
-        let right = 0;
-        let bottom = 0;
-        const stack = [coverSources[i]];
-        while (stack.length) {
-          const n = stack.pop();
-          seen.set(n, true);
-          const f = n.frame;
-          if (f.width > 0 && f.height > 0) {
-            if (f.x < left) left = f.x;
-            if (f.y < top) top = f.y;
-            if (f.x + f.width > right) right = f.x + f.width;
-            if (f.y + f.height > bottom) bottom = f.y + f.height;
-          }
-          for (let k = 0; k < n.children.length; k++) stack.push(n.children[k]);
-        }
-        if (right > left && bottom > top) boxes.push({ x: left, y: top, width: right - left, height: bottom - top });
+      const memo = nodeMap();
+      for (let i = 0; i < coverSources.length; i += 2) {
+        const b = subtreeBox(coverSources[i + 1], memo);
+        if (!b) continue;
+        owners.push(coverSources[i]);
+        boxes.push(b);
+        isOwner.set(coverSources[i], true);
+      }
+      for (let i = 0; i < coverBoxes.length; i += 2) {
+        const f = coverBoxes[i + 1];
+        owners.push(coverBoxes[i]);
+        boxes.push({ left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height });
+        isOwner.set(coverBoxes[i], true);
       }
     }
     const until = now() + HIT_MS;
     for (let i = 0; i < hitCandidates.length; i += 2) {
+      const el = hitCandidates[i];
       const f = hitCandidates[i + 1].frame;
       const cx = f.x + f.width / 2;
       const cy = f.y + f.height / 2;
       // A point outside the window hits nothing.
       if (cx < 0 || cx >= 1 || cy < 0 || cy >= 1) continue;
       let under = coversWindow;
+      let inside = null;
       for (let k = 0; k < boxes.length && !under; k++) {
         const b = boxes[k];
-        under = cx >= b.x && cx <= b.x + b.width && cy >= b.y && cy <= b.y + b.height;
+        if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+        // The source elements el is in (or is) paint below it.
+        if (!inside) {
+          inside = nodeMap();
+          for (let n = el, d = 0; n && d < 4096; n = flatParent(n), d++) {
+            if (getNodeType.call(n) !== 1) break;
+            if (isOwner.has(n)) inside.set(n, true);
+          }
+        }
+        under = !inside.has(owners[k]);
       }
       if (!under) continue;
       if (hitPoints >= HIT_POINTS || now() > until) return;
-      stampCover(hitCandidates[i], hitCandidates[i + 1]);
+      stampCover(el, hitCandidates[i + 1]);
     }
+  }
+  // The normalized bounding box of a node's frames and its descendants' frames, or null.
+  function subtreeBox(n, memo) {
+    if (memo.has(n)) return memo.get(n);
+    const f = n.frame;
+    let b = null;
+    if (f.width > 0 && f.height > 0) {
+      b = { left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height };
+    }
+    for (let k = 0; k < n.children.length; k++) {
+      const c = subtreeBox(n.children[k], memo);
+      if (!c) continue;
+      if (!b) {
+        b = { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+        continue;
+      }
+      if (c.left < b.left) b.left = c.left;
+      if (c.top < b.top) b.top = c.top;
+      if (c.right > b.right) b.right = c.right;
+      if (c.bottom > b.bottom) b.bottom = c.bottom;
+    }
+    memo.set(n, b);
+    return b;
   }
   const centreHits = Object.create(null);
   const coverData = nodeMap();

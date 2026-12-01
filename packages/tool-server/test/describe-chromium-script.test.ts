@@ -8104,6 +8104,34 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     });
   });
 
+  it("tests a node only against covers outside it: its positioned ancestor paints below it", () => {
+    const BELOW = { x: 0, y: 300, w: 200, h: 100 };
+    const { tree } = runner([
+      // An app root out of the flow, over the whole window.
+      el({
+        attrs: { id: "app" },
+        rect: WINDOW,
+        style: { position: "absolute" },
+        children: [
+          button("in-app", LEFT),
+          // A cover in the flow: the census does not see it, and the root is no source for
+          // what is inside it.
+          el({ rect: LEFT, painted: LEFT, style: OPAQUE }),
+          button("under-header", BELOW),
+          // A source inside the root still covers.
+          el({
+            attrs: { id: "header" },
+            rect: BELOW,
+            painted: BELOW,
+            style: { position: "sticky", ...OPAQUE },
+          }),
+        ],
+      }),
+    ]);
+    expect(coverOf(tree, "in-app")).toBeUndefined();
+    expect(coverOf(tree, "under-header")).toEqual({ role: "div", identifier: "header" });
+  });
+
   it("marks no wrapped inline node whose centre lies between its lines", () => {
     // Two lines: the end of the first, the start of the second. The box centre is in neither.
     const lines = [
@@ -8188,9 +8216,9 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     const covered = (tree: unknown) => rows.filter((_, i) => coverOf(tree, `row-${i}`)).length;
     // 300 points.
     expect(covered(runner([...rows, sheet]).tree)).toBe(300);
-    // 50 ms: a clock 30 ms on at each read lets one through.
+    // 20 ms: a clock 15 ms on at each read lets one through.
     let t = 0;
-    const clock = { now: () => (t += 30) };
+    const clock = { now: () => (t += 15) };
     const slow = withLimits(RUNNER, () =>
       run([...rows, sheet], undefined, {}, "CSS1Compat", { performance: clock })
     );
