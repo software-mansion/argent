@@ -41,8 +41,10 @@ interface HitView {
   id?: string;
   /** A React Native `nativeID`. */
   nid?: string;
-  /** Cut by the library at 80 characters. */
+  /** Cut by the library at 1000 characters; `labelCut` says it was. */
   label?: string;
+  /** `label` is the start of a longer label. */
+  labelCut?: boolean;
   /** The view is an accessibility element. */
   ax?: boolean;
   f?: Rect4;
@@ -56,16 +58,19 @@ interface HitPoint {
   self?: boolean;
   /** `view` or its nearest ancestor with an id, a `nativeID`, a label, or that is an accessibility element. */
   owner?: HitView;
-  /** The receiver is inside web or SwiftUI content, which the hit test names only as a surface. */
-  opaque?: "web" | "swiftui";
+  /**
+   * The receiver is inside web or SwiftUI content, or content another process
+   * draws (an `SFSafariViewController`), which the hit test names only as a surface.
+   */
+  opaque?: "web" | "swiftui" | "remote";
 }
 
 /**
  * The most points one read asks about; the nodes past it get no cover. A point
- * costs UIKit's hit test up to about 0.12 ms (360 sibling buttons, whose tree
- * read takes about 220 ms), so 150 keep the read within 10% of its time.
+ * costs UIKit's hit test up to about 0.13 ms (360 sibling buttons, whose tree
+ * read takes about 200 ms), so 120 keep the read within 10% of its time.
  */
-export const MAX_HIT_POINTS = 150;
+export const MAX_HIT_POINTS = 120;
 
 /** The cells of the grid that finds the nodes near a point, along each side of the screen. */
 const GRID = 16;
@@ -126,10 +131,10 @@ function isAncestor(ancestor: Placed, node: Placed): boolean {
   return false;
 }
 
-/** The library cuts a label at 80 characters, so a cut one is compared by its start. */
-function sameLabel(viewLabel: string | undefined, nodeLabel: string | undefined): boolean {
-  if (!viewLabel || !nodeLabel) return false;
-  return viewLabel.length >= 80 ? nodeLabel.startsWith(viewLabel) : viewLabel === nodeLabel;
+/** Whether a view's label is a node's: by its start when the library cut it. */
+function sameLabel(view: HitView, nodeLabel: string | undefined): boolean {
+  if (!view.label || !nodeLabel) return false;
+  return view.labelCut ? nodeLabel.startsWith(view.label) : view.label === nodeLabel;
 }
 
 /** A node that `describe` prints: the nodes a selector can name. */
@@ -167,7 +172,7 @@ function matchView(
     if (byId) return byId;
   }
   if (view.label) {
-    const byLabel = best((p) => sameLabel(view.label, p.node.label));
+    const byLabel = best((p) => sameLabel(view, p.node.label));
     if (byLabel.at && (byLabel.score >= 0.3 || contains(byLabel.at.frame, frame))) {
       return byLabel.at;
     }
@@ -194,9 +199,9 @@ function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitC
   // receiver is a surface whose own elements the hit test does not name.
   if (!view || hit.self || hit.opaque) return undefined;
   const owner = hit.owner;
-  // An unnamed native view takes a touch from web content over which it lies;
-  // elsewhere such a view (a wrapper, a dimming view) names nothing.
-  if (!owner) return target.inWeb ? { role: view.cls ?? "UIView" } : undefined;
+  // A receiver with nothing to name: a wrapper, a dimming view, or the host of
+  // content another process draws, in which the tap may well reach the element.
+  if (!owner) return undefined;
   const frame = viewFrame(owner);
   if (!frame) return undefined;
   // For an element the library could not look for, a view inside its frame
@@ -214,7 +219,13 @@ function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitC
   // A named view the tree does not have. With no ancestry to tell, a wrapper
   // of the element and a cover look the same.
   if (!target.inWeb && (contains(frame, target.frame) || inside)) return undefined;
-  return { role: owner.cls ?? "UIView", label: owner.label, identifier: owner.id ?? owner.nid };
+  // A cut label is never quoted: a typed secret the cut splits is no longer
+  // one the runner can redact.
+  return {
+    role: owner.cls ?? "UIView",
+    ...(owner.labelCut ? {} : { label: owner.label }),
+    identifier: owner.id ?? owner.nid,
+  };
 }
 
 /**

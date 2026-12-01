@@ -220,11 +220,51 @@ describe("readIosHitCovers", () => {
       ).toBeUndefined();
     });
 
-    it("an unnamed view only over web content", async () => {
-      expect(await coverWith({ view: { cls: "DimmingView" } })).toBeUndefined();
-      expect(await coverWith({ view: { cls: "DimmingView" } }, true)).toEqual({
-        role: "DimmingView",
-      });
+    it("not a view with nothing to name, also over web content", async () => {
+      // The host view of an SFSafariViewController takes the touches of the
+      // web page another process draws in it.
+      expect(await coverWith({ view: { cls: "UIView" } })).toBeUndefined();
+      expect(await coverWith({ view: { cls: "UIView" } }, true)).toBeUndefined();
+    });
+
+    it("never quotes a label the library cut, which a split secret could leak from", async () => {
+      expect(
+        await coverWith(
+          view({
+            cls: "ToastView",
+            id: "toast",
+            label: "Connected with key sk_live_abc",
+            labelCut: true,
+            f: [0, 0.48, 1, 0.2],
+          })
+        )
+      ).toEqual({ role: "ToastView", identifier: "toast" });
+    });
+
+    it("finds the node of a cut label by its start, whatever the cut's length", async () => {
+      // The library backs up from the cut to keep an emoji whole, so a cut
+      // label can be one unit short: the flag, not the length, says it was cut.
+      const long = "a".repeat(999) + "\u{1F600}tail";
+      const child = el("AXStaticText", frame(0.1, 0.45, 0.8, 0.1), { label: long });
+      const card = el("AXGroup", frame(0, 0.3, 1, 0.4), { label: "Card" }, [child]);
+      const bg = el("AXImage", frame(0, 0, 1, 1), { identifier: "bg" });
+      const window = el("AXGroup", frame(0, 0, 1, 1), {}, [bg, card]);
+      const { registry } = rig((p) =>
+        p[3] === "Card"
+          ? {
+              view: { cls: "UILabel" },
+              owner: {
+                cls: "UILabel",
+                label: long.slice(0, 999),
+                labelCut: true,
+                f: [0.1, 0.45, 0.8, 0.1],
+              },
+            }
+          : { self: true }
+      );
+      expect(
+        (await readIosHitCovers(registry, SIMULATOR, READ, [window]))?.get(card)
+      ).toBeUndefined();
     });
 
     it("not a view inside an element that has no name for the library to look for", async () => {
