@@ -499,6 +499,7 @@ settled=false or debugger-status's not_connected.
 
   if (!json) {
     const capture = await captureAfterAction({ client, toolName, payload, profiling });
+    if (readerClosed) return;
     const { screenshot } = capture;
     if (screenOut && screenshot) {
       await saveImage(async () => writeImageFile(screenOut, screenshot.data));

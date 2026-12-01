@@ -136,7 +136,8 @@ interface RunResult {
 
 async function tapIntoEarlyClosingReader(
   tapResult: Record<string, unknown>,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
+  closeAt: "first-line" | "start" = "first-line"
 ): Promise<RunResult> {
   let closeReader = () => {};
   const readerClosed = new Promise<void>((resolve) => (closeReader = resolve));
@@ -166,10 +167,12 @@ async function tapIntoEarlyClosingReader(
         );
         let stderr = "";
         child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
-        child.stdout.once("data", () => {
+        const close = () => {
           child.stdout.destroy();
           closeReader();
-        });
+        };
+        if (closeAt === "start") close();
+        else child.stdout.once("data", close);
         child.on("error", reject);
         child.on("exit", (code) => resolve({ exitCode: code, stderr }));
       }
@@ -201,6 +204,24 @@ describe("argent run into a reader that closes early", () => {
 
     expect(result).toEqual({ exitCode: 0, stderr: "", fatalLogged: false, events: [] });
     expect(fs.readFileSync(outFile)).toEqual(PNG);
+  });
+
+  it("leaves --out unwritten and reports it when the reader closes before any output", async () => {
+    const outFile = path.join(tmp, "never.png");
+
+    const result = await tapIntoEarlyClosingReader(
+      { data: { tapped: true } },
+      ["--out", outFile],
+      "start"
+    );
+
+    expect(result).toEqual({
+      exitCode: 1,
+      stderr: `The output closed before ${outFile} was written.\n`,
+      fatalLogged: false,
+      events: ["cli:run_fail cli_run_save_image", "flushed"],
+    });
+    expect(fs.existsSync(outFile)).toBe(false);
   });
 
   it("still exits 1 with the reason and sends the failure event when the result reports a failure", async () => {
