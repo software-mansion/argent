@@ -285,41 +285,56 @@ describe("parseRunArgs", () => {
     );
   });
 
-  it("collects repeated --env values, splitting each on its first =", () => {
+  it("collects repeated --var values, splitting each on its first =", () => {
     expect(
       parseRunArgs([
         "checkout.yaml",
-        "--env",
+        "--var",
         "A=1",
-        "--env=URL=https://x.test/?q=a=b",
-        "--env",
+        "--var=URL=https://x.test/?q=a=b",
+        "--var",
         "A=2",
-        "--env",
+        "--var",
         "EMPTY=",
-      ]).env
+      ]).vars
     ).toEqual({ A: "2", URL: "https://x.test/?q=a=b", EMPTY: "" });
   });
 
-  it("moves a repeated --env name to where it was last given", () => {
+  it("moves a repeated --var name to where it was last given", () => {
     // The server folds names case-insensitively on Windows in this order, so
     // the last flag has to come last.
-    const env = parseRunArgs([
+    const vars = parseRunArgs([
       "checkout.yaml",
-      "--env",
+      "--var",
       "MODE=one",
-      "--env",
+      "--var",
       "mode=two",
-      "--env",
+      "--var",
       "MODE=three",
-    ]).env;
-    expect(Object.entries(env!)).toEqual([
+    ]).vars;
+    expect(Object.entries(vars!)).toEqual([
       ["mode", "two"],
       ["MODE", "three"],
     ]);
   });
 
-  it.each(["NOEQUALS", "=value", "1A=x", "A-B=x", "__proto__=x"])("refuses --env %s", (entry) => {
-    expect(() => parseRunArgs(["checkout.yaml", "--env", entry])).toThrow(/--env takes NAME=value/);
+  it.each(["NOEQUALS", "=value", "1A=x", "A-B=x", "__proto__=x"])("refuses --var %s", (entry) => {
+    expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(/--var takes NAME=value/);
+  });
+
+  it.each(["A={{var:B}}", "A={{output:x}}", "A=x{{secret:"])(
+    "refuses a --var value with a reference other than a whole secret: %s",
+    (entry) => {
+      expect(() => parseRunArgs(["checkout.yaml", "--var", entry])).toThrow(
+        /takes only literal text and \{\{secret:NAME\}\} placeholders/
+      );
+    }
+  );
+
+  it("accepts a --var value of literal text and whole secret placeholders", () => {
+    expect(
+      parseRunArgs(["checkout.yaml", "--var", "P={{secret:A}}-{{secret:B}}", "--var", "Q={x}"]).vars
+    ).toEqual({ P: "{{secret:A}}-{{secret:B}}", Q: "{x}" });
   });
 
   it.each([
@@ -4152,21 +4167,22 @@ describe("argent e2e run <dir>", () => {
     ]);
   });
 
-  it("forwards --env to e2e-execute and repeats it, quoted, in the re-run line", async () => {
-    const suiteDir = path.join(tempRoot, "env-suite");
+  it("forwards --var to e2e-execute and repeats it, quoted, in the re-run line", async () => {
+    const suiteDir = path.join(tempRoot, "vars-suite");
     await fsp.mkdir(suiteDir, { recursive: true });
     await fsp.writeFile(path.join(suiteDir, "one.yaml"), "steps: []\n");
     toolsClientMock.callTool.mockRejectedValueOnce(new Error("tool stream ended"));
 
     await expect(
-      flow(["run", suiteDir, "--env", "MODE=fast", "--env", "KEY={{secret:API_KEY}}"], opts)
+      flow(["run", suiteDir, "--var", "MODE=fast", "--var", "KEY={{secret:API_KEY}}"], opts)
     ).rejects.toThrow("process.exit:1");
 
     expect(toolsClientMock.callTool.mock.calls[0]![1]).toMatchObject({
-      env: { MODE: "fast", KEY: "{{secret:API_KEY}}" },
+      vars: { MODE: "fast", KEY: "{{secret:API_KEY}}" },
     });
+    expect(toolsClientMock.callTool.mock.calls[0]![1]).not.toHaveProperty("env");
     expect(logs.join("\n")).toContain(
-      `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --env MODE=fast --env 'KEY={{secret:API_KEY}}'`
+      `    re-run: argent e2e run ${path.join(suiteDir, "one.yaml")} --var MODE=fast --var 'KEY={{secret:API_KEY}}'`
     );
   });
 

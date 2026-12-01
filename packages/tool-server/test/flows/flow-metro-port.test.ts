@@ -213,6 +213,29 @@ describe("a run with metroPort", () => {
     expect(result.steps[0]!.args).toEqual({ port: 8097, label: "ref" });
   });
 
+  it("replaces a port written as an unset var, which the run would otherwise refuse", async () => {
+    await writeTest(
+      "var",
+      `steps:\n  - tool: metro-tool\n    args: { port: "{{var:METRO}}" }\n  - run: frag.yaml\n`
+    );
+    await writeTest("frag", `steps:\n  - tool: metro-tool\n    args: { port: "{{var:METRO}}" }\n`);
+    await expect(run(registry(), "var")).rejects.toThrow(/METRO/);
+    expect(calls).toEqual([]);
+
+    const result = await run(registry(), "var", { metroPort: 8097 });
+    expect(result.ok).toBe(true);
+    expect(portsOf("metro-tool")).toEqual([8097, 8097]);
+  });
+
+  it("still refuses an unset var in a port no metroPort replaces", async () => {
+    await writeTest(
+      "var",
+      `steps:\n  - tool: console-port-tool\n    args: { port: "{{var:CONSOLE}}" }\n`
+    );
+    await expect(run(registry(), "var", { metroPort: 8097 })).rejects.toThrow(/CONSOLE/);
+    expect(calls).toEqual([]);
+  });
+
   it("still resolves the step's other output references", async () => {
     await writeTest(
       "ref",

@@ -181,7 +181,7 @@ describe("e2e-check", () => {
     expect((await check("bad-top")).problems).toEqual([
       expect.objectContaining({
         message:
-          "Invalid e2e test file: unknown key `bogus` — allowed top-level keys: version, executionPrerequisite, requires, env, steps, shutdown",
+          "Invalid e2e test file: unknown key `bogus` — allowed top-level keys: version, executionPrerequisite, requires, vars, steps, shutdown",
       }),
     ]);
   });
@@ -309,6 +309,23 @@ describe("e2e-check", () => {
       {
         at: [{ step: 1, run: "steps-frag.yaml" }, { step: 2 }],
         message: expect.stringContaining('Invalid params for tool "keyboard": `text`'),
+      },
+    ]);
+  });
+
+  it("leaves an argument that holds a var or output reference to the run, which resolves its type", async () => {
+    await write(
+      "refs",
+      'vars:\n  X: "0.4"\nsteps:\n' +
+        '  - tool: gesture-swipe\n    args:\n      fromX: "{{var:X ?? 0.5}}"\n      fromY: "{{output:y}}"\n      toX: 0.5\n      toY: "0.2"\n'
+    );
+
+    expect((await check("refs")).problems).toEqual([
+      {
+        at: [{ step: 1 }],
+        message: expect.stringMatching(
+          /^Invalid params for tool "gesture-swipe": `toY`: [^`]*expected number/
+        ),
       },
     ]);
   });
