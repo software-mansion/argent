@@ -66,7 +66,7 @@ Use a local script for setup or cleanup that device steps cannot do. The script 
 
 A script can return a value, such as the ID of a user it creates. Later steps can use that ID to find the user in the app or pass it to a cleanup script.
 
-An e2e test can have inputs, called vars. Each run can give a var a different value, for example a different user account or a different server. A var can hold a secret placeholder. The secret stays hidden in the report.
+Use [vars](/docs/reference/e2e-yaml#vars) to run the same test with different accounts or server URLs. Use a secret placeholder for credentials.
 
 Use shutdown steps to clean up data the e2e test creates, such as a test user. Argent runs them after the main steps pass or fail. Canceling the run skips any remaining cleanup. Ask the agent to record cleanup after the main steps. See [Shutdown](/docs/reference/e2e-yaml#shutdown).
 
@@ -116,6 +116,6 @@ The e2e tests in a directory without a `suite.config.yaml` file are independent.
 - Over a link, the agent cannot record a step that a replay over the same link rejects. The agent also cannot record a step that runs a different e2e test when that e2e test fails. In both cases, Argent records no step.
 - An argent client that is older than the tool-server can write the e2e test file on the computer of the tool-server. It can also record a step that a replay over the same link rejects. Keep the argent client and the tool-server at the same version. The [Tool-server API reference](/docs/reference/tool-server-api#the-x-argent-linked-header) gives the details.
 
-Ask the agent to set the vars of the e2e test before it records the steps that use them. See [Set vars while recording](/docs/reference/e2e-yaml#set-vars-while-recording).
+If the test needs inputs, ask the agent to [set vars before recording the steps that use them](/docs/reference/e2e-yaml#set-vars-while-recording).
 
 Argent does this with the `e2e-start-recording`, `e2e-add-step`, `e2e-add-echo`, `e2e-add-script`, `e2e-finish-recording`, and `e2e-execute` tools, and with the `argent e2e` command. The [tools reference](/docs/reference/tools) contains all tools. The [E2E YAML reference](/docs/reference/e2e-yaml) contains the file format and the command options.

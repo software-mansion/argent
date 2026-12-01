@@ -35,7 +35,7 @@ Obey these lifecycle rules:
 3. If a call says the recording is inactive, do not restart under that name. The completed take can still be on disk. Copy it aside or record under a fresh name.
 4. Read `recorded` after each call. The recorder does not always store the tool call you made, and that line is where a rewrite shows up. The recorder still appends `await-ui-element` and `await-network-request` steps that return `success: false`. Check the warning before continuing. To see the whole file mid-recording, read it at `savedTo`. A `null` `savedTo` means only the write on your side failed: the step is still in the recording, the next step rewrites the whole file, and `e2e-finish-recording` returns `e2eTestFile` regardless.
 5. Edit or reorder the YAML only after `e2e-finish-recording`.
-6. Set the test's vars with `e2e-start-recording.vars` or call `e2e-set-vars` directly before recording the steps that read them. Use `e2e-add-script.env` for values specific to one script. The tool runs the script immediately. If a secret is missing, check the project’s secret sources before retrying.
+6. Set vars with `e2e-start-recording.vars` or call `e2e-set-vars` directly before recording steps that use them. For a fragment that expects a caller's var, set a recording default or add a fallback. See [Vars](e2e-yaml.md#vars) before adding references to the YAML.
 
 ## Record cleanup after the main steps
 

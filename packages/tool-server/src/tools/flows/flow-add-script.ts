@@ -156,7 +156,7 @@ const zodSchema = z.object({
   env: nameRecordSchema(z.string(), "env")
     .optional()
     .describe(
-      "Environment variables for this script only, over the test's vars (supports `{{secret:NAME}}`, `{{var:NAME}}` and `{{output:PATH}}`)."
+      "Environment values for this script. Override same-name vars. Supports `{{secret:NAME}}`, `{{var:NAME}}`, and `{{output:PATH}}`."
     ),
   shutdown: z
     .boolean()

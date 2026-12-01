@@ -543,7 +543,7 @@ A `tool: e2e-execute` step runs a different e2e test as a nested run. `run:` ste
 
 ## Vars
 
-Vars are the inputs of an e2e test. Set their default values in the top-level `vars:` key. Read a var in a step with `{{var:NAME}}`.
+Set test inputs under `vars:` and read them in steps with `{{var:NAME}}`.
 
 ```yaml
 vars:
@@ -555,53 +555,39 @@ steps:
   - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
 ```
 
-A run can replace the value of a var:
+Override defaults for one run with `--var` or the `vars` argument of `e2e-execute`.
 
-- `argent e2e run login --var USER_NAME=bob --var PASSWORD='{{secret:BOB_PASSWORD}}'`
-- The `vars` argument of `e2e-execute`, also in a `tool: e2e-execute` step
+```bash
+argent e2e run login --var USER_NAME=bob --var PASSWORD='{{secret:BOB_PASSWORD}}'
+```
 
-For each name, Argent applies values in this order. The last value wins.
+Run overrides take precedence over file defaults. A `run:` fragment inherits its caller’s vars and supplies defaults for any remaining names. A `tool: e2e-execute` step starts a separate run. Pass overrides to that run in its `vars` argument.
 
-1. The `vars:` of a `run:` fragment, for the steps of that fragment.
-2. The `vars:` of the e2e test file. A caller replaces the default of the fragment that it runs.
-3. The values of the run.
-
-A `tool: e2e-execute` step starts a separate run. That run gets only the vars of its own file and its `vars` argument.
-
-Use names that match `[A-Za-z_][A-Za-z0-9_]*`, except `__proto__`. Quote YAML values such as `"8080"` or `"true"` to keep them as strings. A value cannot contain a NUL character. A value is literal text with zero or more `{{secret:NAME}}` placeholders. A value cannot contain any other `{{`, for example a `{{var:...}}` or `{{output:...}}` reference.
+Use names that match `[A-Za-z_][A-Za-z0-9_]*`, except `__proto__`. Names are case-insensitive on Windows. Quote YAML values such as `"8080"` or `"true"` to keep them as strings. Values can contain literal text and `{{secret:NAME}}` placeholders. Argent rejects NUL characters and other uses of `{{` in var values.
 
 ### Var references
 
-Quote each YAML value that contains `{{var:NAME}}`. Argent resolves the reference when the step runs.
+Quote var references in YAML. Use them in [fields that accept output references](#fields-that-take-a-reference). Argent resolves vars before outputs. Write each secret placeholder or output reference in full. Argent rejects those formed from a var and surrounding text.
 
-- A var reference works in the same fields as an [output reference](#fields-that-take-a-reference). Argent refuses a var reference in the fields that refuse an output reference.
-- Argent resolves var references first and output references second, in one pass. Argent does not read the inserted text for a reference.
-- A fallback works as for an output reference, for example `{{var:USER_NAME ?? guest}}`.
-- When a tool argument is exactly one var reference, the argument is the text of the var. A fallback keeps its JSON type.
-- On Windows, the letter case of a name does not matter.
+Use `"{{var:USER_NAME ?? guest}}"` when a var can be unset. A tool argument that consists of one var reference receives a string. A fallback in that position keeps its JSON type.
 
-Argent refuses the run before the first step when a step references a var that the file and the run do not set and the reference has no fallback. The error names the step and the vars that the run sets. Argent checks a `run:` fragment when the `run:` step loads it. A missing var then stops the `run:` step with an error.
+`argent e2e check` checks reference syntax. Argent validates a tool argument that contains a reference after substitution at run time.
+
+If a reference has no value or fallback, Argent rejects the test before the first step or fails the `run:` step that loads the fragment. Use the error to find the step and supply the missing var or add a fallback.
 
 ### Secrets in vars
 
-Write a credential as `{{secret:NAME}}` in a var, never as the value itself. A var that holds a secret placeholder stays a secret:
+Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
 
-- `type` text and tool arguments accept the var. The tool fills the secret, as for a placeholder in the step.
-- The report and the logs show the placeholder, not the value.
-- Argent takes no screenshot of a failed step after a step that types the var or gives it to a tool.
-
-Argent refuses the var in a selector, in the text that a condition compares, and in an output check. These fields compare the placeholder as literal text, and the placeholder is never on the screen.
-
-A literal credential in `--var` is not a secret. Your shell history keeps it, and a directory run prints it in each `re-run:` command. Use `--var PASSWORD='{{secret:NAME}}'` instead.
+Argent reports the placeholder. A typing step or tool step that uses a secret also suppresses failure screenshots for the rest of the run. See [Typed secrets in a report](#typed-secrets-in-a-report).
 
 ### Set vars while recording
 
-- Pass `vars` to `e2e-start-recording` to set the defaults of the file. Starting again under the same name replaces the file and its defaults.
-- Call `e2e-set-vars` to update the defaults in an active recording. Use `null` to remove a name. If you remove the last name, Argent removes the top-level `vars` key.
-- `e2e-add-step` resolves var references against the defaults of the recording before it runs the call. The step keeps the references. A fragment that reads a var of its caller needs a fallback while you record it.
-- `e2e-add-step` with `e2e-execute` runs a fragment with the vars of the recording and records a `run:` step, as a replay runs it. A call that passes its own `vars` is recorded as a `tool: e2e-execute` step, which keeps them.
+Set defaults with `e2e-start-recording`, or call `e2e-set-vars` during a recording. Use `null` to remove a name. Starting over replaces the file, including its defaults. Invalid input or an unknown secret prevents Argent from saving the vars.
 
-Invalid input or an unresolved secret stops the call before it writes the vars.
+`e2e-add-step` uses the recording’s vars during the call and saves the references. When you record a fragment that needs a caller’s var, set a recording default or provide a fallback.
+
+When `e2e-add-step` records `e2e-execute` as `run:`, the fragment inherits the recording’s vars. If the call supplies `vars`, Argent keeps the `tool: e2e-execute` step with those overrides.
 
 ## Snapshots
 
@@ -742,12 +728,9 @@ On Chromium, Argent boots the app before step 1 only when the run has no `device
 
 ### Script environment
 
-Each script gets the vars of the test as environment variables. Two kinds of var reach a script only through the `env` of its step:
+Scripts read test vars from `process.env`. Argent skips vars with secret placeholders, names on the host allowlist, and reserved names such as `NODE_OPTIONS`.
 
-- A var that holds a `{{secret:NAME}}` placeholder.
-- A var with the name of a variable that the script gets from the tool-server, such as `PATH`, `HOME` or `USER`, or with a reserved name such as `NODE_OPTIONS`. The script keeps the value of the tool-server, and gets no reserved variable at all.
-
-Use the `env` of the step to set or override environment variables for that script only, for example `env: { PORT: "{{var:PORT}}" }`.
+Set `env` on a script step to pass a secret var or override a value for that script. The step’s `env` takes precedence even over `--var`. Use a var reference in `env` to keep that value configurable per run.
 
 ```yaml
 vars:
@@ -761,24 +744,13 @@ steps:
         API_TOKEN: "{{var:API_TOKEN}}"
 ```
 
-For each name, Argent applies values in this order. The last value wins.
-
-1. The tool-server environment allowlist.
-2. The device of the run: `ARGENT_DEVICE_ID`, `ARGENT_DEVICE_PLATFORM` and `ARGENT_DEVICE_KIND`.
-3. The vars of the run. See [Vars](#vars) for their own order.
-4. The `env` of the script step.
-
-The `env` of the step replaces a var with the same name, also a value from `--var`. To let a run replace a step value, write the step value as a var reference, for example `PORT: "{{var:PORT}}"`.
-
-On Windows, variable names are case-insensitive.
-
-The `env` of a step takes the same names and values as `vars:`. Its values can also contain `{{var:NAME}}` and [output references](#script-output). The script runner rejects a reserved name such as `NODE_OPTIONS` in the `env` of a step and lists the reserved names in the error.
+Use the [var name and value rules](#vars) for `env` entries. Values can also contain var and [output references](#script-output). Argent rejects reserved names in `env` and lists them in the error.
 
 #### Secrets in the script environment
 
 Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. The client that starts the run looks up the name, as for a `type` step. The client is the `argent` command, or the MCP server of an agent. See [Secrets](/docs/reference/configuration#secrets).
 
-If a secret in the environment of a script step is missing, the step errors before it starts. If a var of the run (`--var` or the `vars` argument of `e2e-execute`) refers to a missing secret, Argent rejects the run before the first step.
+An unknown secret in a script’s `env` stops the step before the script starts. An unknown secret in a run override stops the run before the first step.
 
 Argent replaces resolved secrets with their placeholders in script logs and failure details. It matches raw, URL-encoded, and JSON-escaped forms. Argent also matches fragments of six or more characters. Unrelated text that matches a fragment can be redacted too. For shorter secrets, Argent matches the full value. Plain-text credentials and encodings such as base64 or hex can still appear in logs. Keep credentials out of script logs.
 
@@ -830,7 +802,7 @@ Argent redacts resolved secrets from output strings using the same rules as scri
 
 #### Record a script output
 
-Record scripts one at a time so each script sees the previous script's output. `e2e-add-script` returns the updated object in `outputJson`. It runs the script with the vars of the recording and resolves the references in its `env` against those vars and the prior output. If `outputTruncated` is true, the response shows only part of the object. Later steps still have the full object.
+Record scripts one at a time. `e2e-add-script` resolves `env` references using the recording’s vars and prior output. It returns the updated object in `outputJson`. If `outputTruncated` is true, later steps can still read the full object.
 
 `e2e-add-step` resolves references before running the call, then saves the original references in a `tool:` step. If a reference fails to resolve, the tool runs and records nothing. A call recorded as a `run:` fragment shares the recording's output. Editing the YAML during recording does not update the output object.
 

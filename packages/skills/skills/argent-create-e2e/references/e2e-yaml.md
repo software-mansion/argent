@@ -264,9 +264,9 @@ Use the map form shown above. A bare `script: scripts/seed.mjs` is invalid.
 
 `path` is relative to the test file that contains the step. Use an `.mjs` or `.js` file, or an `.mts` or `.ts` file for TypeScript, and match the file name's letter case. `timeout` is in milliseconds, as in `e2e-add-script`.
 
-A script gets each var (see below) as an environment variable, except a var that holds `{{secret:NAME}}`: pass that one through the step's `env`, as above. Use step `env` for values of one script. Step `env` wins over every var, also over `--var`; to keep a step value overridable, write it as `"{{var:NAME}}"`.
+Scripts get ordinary [vars](#vars) through `process.env`. Use step `env` to pass a secret var explicitly or override a value for one script. To let `--var` override an `env` entry, use `"{{var:NAME}}"` as its value.
 
-Quote non-string YAML scalars, such as `PORT: "8080"`. Use `{{secret:NAME}}` for credentials and keep credentials out of logs. If a secret is missing, the error lists the sources the client checked: the argent MCP server or `argent` command, in the project it started in, not `project_root`. See [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#script-environment) for the value rules and redaction limits.
+Quote numbers and booleans in `env`, for example `PORT: "8080"`. If a secret is missing, check the sources listed in the error. For a local call, check where the `argent` command or the MCP server started. See [Secret lookup](https://docs.swmansion.com/argent/docs/reference/configuration#secrets) for setup and [Script environment](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#script-environment) for excluded host names and redaction limits.
 
 `.mjs` and `.mts` are always ES modules. `.js` and `.ts` take their module type from the project's `package.json` `type` field; with no `type`, Node reads a file with `import`, `export` or top-level `await` as an ES module, and each other file as CommonJS. So prefer `.mjs` or `.mts` for a new script and use `.js` or `.ts` for a script the project already has. `.cjs` and `.cts` are invalid: under `"type": "module"`, use `import` in the script, not `require`.
 
@@ -284,7 +284,7 @@ Over a link (`argent link` or `ARGENT_TOOLS_URL`, also to 127.0.0.1), `e2e-add-s
 
 ### Vars
 
-Vars are the test's inputs. Set defaults in top-level `vars:` and read them in any step with `"{{var:NAME}}"` or `"{{var:NAME ?? fallback}}"`. A run overrides them with `--var NAME=value` or `e2e-execute.vars`; a `run:` fragment's `vars:` fills only names its callers did not set. A separate `tool: e2e-execute` run gets only its own `vars` argument.
+Define test inputs under `vars:`. Override defaults with `--var NAME=value` or `e2e-execute.vars`. Use `run:` to inherit the caller's vars. For a separate `tool: e2e-execute` run, pass any overrides explicitly.
 
 ```yaml
 vars:
@@ -295,10 +295,9 @@ steps:
   - type: { into: { id: password }, text: "{{var:PASSWORD}}" }
 ```
 
-- A var value is literal text or `{{secret:NAME}}` placeholders, nothing else. Write a credential as a placeholder, never as a literal `--var` value: the shell history and the printed `re-run:` command keep it.
-- A var holding a secret works in typed text and tool arguments and stays hidden. Selectors, compared text and output checks refuse it.
-- `{{var:...}}` goes in the same fields as `{{output:...}}`. A reference to an unset var with no fallback rejects the run before step 1 (a fragment's: its `run:` step).
-- While recording, pass `vars` to `e2e-start-recording` or call `e2e-set-vars`. `e2e-add-step` resolves var references against them, so a fragment that reads its caller's var needs a fallback while you record it.
+Use quoted var references in the same fields as output references. For an unset var, supply a value or add a fallback such as `"{{var:USER_NAME ?? guest}}"`.
+
+Use secret placeholders for credentials, including values passed with `--var`. Pass secret vars in typed text, tool arguments, or explicit script `env` entries. Use ordinary vars in selectors and checks. See [Vars in the YAML reference](https://docs.swmansion.com/argent/docs/reference/e2e-yaml#vars) for validation and precedence rules.
 
 ### Pass values between steps
 
