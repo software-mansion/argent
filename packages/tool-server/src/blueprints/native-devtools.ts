@@ -481,11 +481,8 @@ export const PROVIDER_CAPTURE_OFF =
   "the device provider has capture off for the app; argent does not turn it on, because that resets the provider's network settings: turn capture on in the provider";
 
 /** simctl's refusal to spawn into a simulator that is shut down or still booting. */
-function simulatorNotBooted(err: unknown): boolean {
-  return (
-    err instanceof Error &&
-    /device is not booted|current state:\s*(shutdown|booting)/i.test(err.message)
-  );
+function simulatorNotBooted(message: string): boolean {
+  return /device is not booted|current state:\s*(shutdown|booting)/i.test(message);
 }
 
 /** How the requester rejects a request on a connection that closed. */
@@ -876,8 +873,9 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       if (err instanceof XcodeFirstLaunchPendingError) return;
       const lastError = err instanceof Error ? err.message : String(err);
       // A tool call can target a simulator before it boots, and booting it ends this refusal.
-      const notBooted = simulatorNotBooted(err);
-      const attempts = notBooted ? 1 : (initFailure?.attempts ?? 0) + 1;
+      const counted =
+        initFailure && !simulatorNotBooted(initFailure.lastError) ? initFailure.attempts : 0;
+      const attempts = simulatorNotBooted(lastError) ? 1 : counted + 1;
       const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
 

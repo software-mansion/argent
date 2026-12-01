@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const execSimctlMock = vi.fn();
-const sim = vi.hoisted(() => ({ booted: false }));
+const sim = vi.hoisted(() => ({ booted: false, spawnError: null as string | null }));
 const spawnCalls: string[][] = [];
 
 vi.mock("node:child_process", async () => {
@@ -18,9 +18,9 @@ vi.mock("node:child_process", async () => {
       if (args.includes("list")) return callback(null, { stdout: '{"devices":{}}', stderr: "" });
       if (args.includes("spawn")) {
         spawnCalls.push([...args]);
-        if (!sim.booted) {
+        if (!sim.booted || sim.spawnError) {
           const e = new Error(
-            "Process spawn via launchd failed because device is not booted."
+            sim.spawnError ?? "Process spawn via launchd failed because device is not booted."
           ) as Error & {
             stdout: string;
             stderr: string;
@@ -84,6 +84,7 @@ beforeEach(() => {
   registry = new Registry();
   registry.registerBlueprint(nativeDevtoolsBlueprint);
   sim.booted = false;
+  sim.spawnError = null;
   execSimctlMock.mockResolvedValue('{"devices":{}}');
 });
 afterEach(async () => {
@@ -126,6 +127,24 @@ describe("a simulator targeted while shut down", () => {
     stop();
     expect(block).toBeNull();
     expect(service.isEnvSetup()).toBe(true);
+  });
+
+  it("gets every attempt after it boots", async () => {
+    const { ready, stop } = watcher.startSimulatorWatcher(registry);
+    await ready;
+    const service = await armWhileShutDown();
+
+    sim.booted = true;
+    sim.spawnError = "launchctl setenv failed";
+    execSimctlMock.mockResolvedValue(BOOTED);
+    for (let i = 1; i < MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS; i++) {
+      await watcher.armSimulator(SIMULATOR.id);
+    }
+    stop();
+    expect(service.getInitFailure()).toMatchObject({
+      attempts: MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS - 1,
+      givenUp: false,
+    });
   });
 });
 
