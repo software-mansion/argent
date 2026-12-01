@@ -1,4 +1,5 @@
 export {
+  assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
   clientCloudProfile,

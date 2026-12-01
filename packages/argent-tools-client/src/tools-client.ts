@@ -29,6 +29,7 @@ import {
   toolParamAliases,
 } from "@argent/registry";
 import {
+  assertPrivateArgentHome,
   ensureToolsServer,
   linkedCloudCredentialNotice,
   type ToolsServerHandle,
@@ -660,6 +661,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
+    assertPrivateArgentHome();
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
@@ -872,13 +874,15 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       throw new Error(
         remote
           ? `This call would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
-              `${encodedSecrets.length} bytes, which takes the request headers past the ` +
-              `${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. Define a ` +
-              `secret this large only on the machine running the tool-server instead.`
+              `${encodedSecrets.length} bytes, which takes the request headers to about ` +
+              `${headBytes()} bytes, past the ${maxHeaderSize} bytes a tool-server accepts, so ` +
+              `the call was not sent. Define a secret this large only on the machine running the ` +
+              `tool-server instead.`
           : `The values of ${names} take the ${CLIENT_SECRETS_HEADER} header to ` +
-              `${encodedSecrets.length} bytes, past the ${maxHeaderSize} bytes of request headers ` +
-              `the tool-server accepts, so the call was not sent. One call can send about 11 KiB ` +
-              `of secret values: split the text across several calls.`
+              `${encodedSecrets.length} bytes and the request headers to about ${headBytes()} ` +
+              `bytes, past the ${maxHeaderSize} bytes the tool-server accepts, so the call was ` +
+              `not sent. One call can send about 11 KiB of secret values: split the text across ` +
+              `several calls.`
       );
     }
     const res = await doFetch(

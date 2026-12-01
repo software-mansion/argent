@@ -21,6 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import pc from "picocolors";
+import { argentHomeDir } from "@argent/configuration-core";
 import {
   descriptorFiles,
   discoverProviders,
@@ -591,7 +592,7 @@ this build does not know pass through to the file untouched, so publishing
 through an older install than the one reading loses nothing.
 
 To spawn these commands without relying on PATH — which an editor extension
-host frequently cannot — read ~/.argent/cli.json, written by \`argent init\`
+host frequently cannot — read ${path.join(argentHomeDir(), "cli.json")}, written by \`argent init\`
 and \`argent update\` and healed best-effort on every \`argent mcp\` start:
 
   { "node": "/abs/path/to/node", "cli": "/abs/path/to/dist/cli.js",

@@ -93,6 +93,9 @@ const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 const BEARER_PREFIX = "Bearer ";
 const ARTIFACTS_LIST_ENDPOINT_FLAG = "artifacts-list-endpoint";
 
+const TOKEN_FILE_HINT =
+  "tool-server-*.json in the Argent home of the server's machine (~/.argent unless ARGENT_HOME_DIR is set)";
+
 // Constant-time comparison so a leaked token can't be recovered byte-by-byte
 // via response-timing measurements.
 function constantTimeEqual(a: string, b: string): boolean {
@@ -506,9 +509,8 @@ export function checkTokenExemptAccess(
     error:
       `This request came ${from}. Without a token, the tool-server serves /preview ` +
       `and its WebSocket only to clients on its own machine. Send ` +
-      "`Authorization: Bearer <token>` (the token is in ~/.argent/tool-server.json on " +
-      "the server's machine and is printed by `argent server start`), or reach the " +
-      "server through an SSH tunnel to 127.0.0.1.",
+      "`Authorization: Bearer <token>`, or reach the server through an SSH tunnel to " +
+      `127.0.0.1. \`argent server start\` prints the token and saves it to ${TOKEN_FILE_HINT}.`,
   };
 }
 
@@ -606,12 +608,6 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       ? new Set([...allowedHostnames, ...interfaceAddresses(), ...machineHostnames()])
       : allowedHostnames;
 
-  const homeId = argentHomeId();
-  app.use((req, res, next) => {
-    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
-    next();
-  });
-
   // Closes the DNS-rebinding bypass, where a public origin's hostname briefly
   // resolves to 127.0.0.1 and the browser forwards that origin's cookies/CSRF
   // state to us. Runs before the auth gate so a rebound public origin doesn't even
@@ -638,6 +634,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       });
       return;
     }
+    next();
+  });
+
+  // Sent on a 401 too, so the EADDRINUSE probe, which has no token, can tell
+  // whose peer holds the port.
+  const homeId = argentHomeId();
+  app.use((req, res, next) => {
+    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
     next();
   });
 
@@ -673,8 +677,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       res.status(401).json({
         error:
           "Missing or invalid Authorization header. Tool-server requires " +
-          "`Authorization: Bearer <token>` where <token> matches the value in " +
-          "~/.argent/tool-server.json.",
+          `\`Authorization: Bearer <token>\` where <token> matches the value in ${TOKEN_FILE_HINT}.`,
       });
       return;
     }

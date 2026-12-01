@@ -434,7 +434,8 @@ export function secretPlacementAdvice(name: string, options: SecretSourceOptions
 export function callerSecretPlacementAdvice(name: string): string {
   return (
     `To make it available, ask the user to add \`${name}=…\` to \`.argent/${SECRETS_FILE_NAME}\` in the ` +
-    `project the call came from, or to ~/.argent/${SECRETS_FILE_NAME}, or \`${SECRET_ENV_PREFIX}${name}=…\` to the ` +
+    `project the call came from, or to ${SECRETS_FILE_NAME} in the Argent home (\`~/.argent\` unless ` +
+    `ARGENT_HOME_DIR moves it), or \`${SECRET_ENV_PREFIX}${name}=…\` to the ` +
     `project's .env / .env.local; a file applies to the next call. An environment variable ` +
     `${SECRET_ENV_PREFIX}${name} must be set where the call starts: in the shell that runs \`argent\`, ` +
     `or in the environment of the editor or agent that starts the argent MCP server, which then needs a ` +
@@ -449,8 +450,9 @@ export function callerSecretPlacementAdvice(name: string): string {
  */
 export function clientSecretPlacementAdvice(name: string): string {
   return (
-    `To make it available, ask the user to add \`${name}=…\` to ~/.argent/${SECRETS_FILE_NAME} on the ` +
-    `client's machine (or to \`.argent/${SECRETS_FILE_NAME}\` in the project the client runs in), or ` +
+    `To make it available, ask the user to add \`${name}=…\` to ${SECRETS_FILE_NAME} in the Argent ` +
+    `home on the client's machine (\`~/.argent\` unless ARGENT_HOME_DIR moves it), to ` +
+    `\`.argent/${SECRETS_FILE_NAME}\` in the project the client runs in, or ` +
     `to export ${SECRET_ENV_PREFIX}${name} before the client starts; \`argent secrets\` there lists ` +
     `the sources the client reads. Without \`forward-secrets\` on, the client sends only the file ` +
     `\`argent e2e run --secrets-file\` names, so add \`${SECRET_ENV_PREFIX}${name}=…\` there. Never ` +

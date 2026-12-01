@@ -77,7 +77,7 @@ const RUNNER_ACTIVATION_ENV = "ARGENT_FLOW_SCRIPT_RUNNER";
  * An allowlist rather than a denylist because what it must keep out — the
  * bearer token, the port, every `ARGENT_SECRET_*` value — is exactly the set
  * that grows without this file being touched. Leak hygiene, not containment: a
- * script can read `~/.argent/tool-server.json` itself.
+ * script can read the tool-server state file in the Argent home itself.
  */
 const ALLOWED_ENV_NAMES: readonly string[] = [
   "PATH",
