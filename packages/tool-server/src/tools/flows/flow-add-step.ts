@@ -22,9 +22,9 @@ import {
 import {
   requireRecordingSession,
   appendStepToFlow,
-  stepOutputReferenceProblem,
-  holdsOutputReference,
-  resolveStepOutputs,
+  stepReferenceProblem,
+  holdsReference,
+  resolveStepReferences,
   appIdForPlatform,
   authoringPlatform,
   parseFlow,
@@ -84,7 +84,7 @@ import {
 } from "../describe/platforms/macos";
 import { settleWithin } from "../../utils/timing";
 import { stripDeviceKeys } from "./flow-device";
-import { OutputReferenceError } from "./flow-output";
+import { StepReferenceError } from "./flow-output";
 import { InvalidToolInputError } from "../../utils/capability";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { IOS_TEXT_INPUT_ROLE } from "./flow-ios-tree";
@@ -1002,8 +1002,8 @@ const NESTED_RECORDER_TOOLS: Record<string, string> = {
     "fails on every replay.",
   "e2e-add-script":
     "`e2e-add-script` records its own step. Call it directly, not through e2e-add-step.",
-  "e2e-set-env":
-    "`e2e-set-env` edits the e2e test's top-level env:, so it is not a step. Call it directly.",
+  "e2e-set-vars":
+    "`e2e-set-vars` edits the e2e test's top-level vars:, so it is not a step. Call it directly.",
   "e2e-add-step":
     "e2e-add-step cannot record itself. Pass the MCP tool you want to execute as `command`.",
   "e2e-start-recording":
@@ -1353,6 +1353,15 @@ async function captureRunTarget(
   if (name === undefined) {
     return { warning: "e2e-execute call had no e2e test name; kept the raw step" };
   }
+  // A `run:` step takes the recording's own vars, not a call's: recorded as
+  // one, these would run live and be lost at replay.
+  if (args.vars !== undefined) {
+    return {
+      warning:
+        "kept the raw e2e-execute step — a `run:` step gets the vars of the e2e test that runs " +
+        "it, so the call's own `vars` would be lost at replay",
+    };
+  }
   try {
     assertSafeFlowName(name);
     // The live invoke resolved `name` under the CALL's project_root; a recorded
@@ -1655,20 +1664,25 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         await rewriteSiblingFlowPath(session, args, project, linked);
       }
 
-      // The call runs with each output reference resolved against what this
-      // recording's scripts returned, and the step keeps the references. It is
-      // recorded as the raw tool step: a directive the call would convert to
-      // (a captured tap selector, a `launch`) is built from resolved values.
+      // The call runs with each var reference resolved against the test's
+      // `vars:` and each output reference against what this recording's
+      // scripts returned, and the step keeps the references. It is recorded as
+      // the raw tool step: a directive the call would convert to (a captured
+      // tap selector, a `launch`) is built from resolved values.
       const authored: FlowStep = { kind: "tool", name: command, args };
-      const referencedArgs = holdsOutputReference(authored) ? args : undefined;
+      const referencedArgs = holdsReference(authored) ? args : undefined;
       if (referencedArgs) {
-        const problem = stepOutputReferenceProblem(authored);
+        const problem = stepReferenceProblem(authored);
         if (problem)
           throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${problem}`);
         try {
-          args = resolveStepOutputs(authored, recordingOutput(session, block)).args;
+          args = resolveStepReferences(
+            authored,
+            recordingOutput(session, block),
+            session.flow.vars ?? {}
+          ).args;
         } catch (err) {
-          if (!(err instanceof OutputReferenceError)) throw err;
+          if (!(err instanceof StepReferenceError)) throw err;
           throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${err.message}`);
         }
       }
@@ -1759,7 +1773,13 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         prepared = await prepareToolStepInputs(registry, project, params.command, args);
         const nestedFromClient =
           command === RUN_TARGET_COMMAND && prepared.fileInputs !== undefined;
-        toolResult = await invokeSubTool(registry, ctx, params.command, prepared.args, {
+        // A call recorded as `run:` runs with the recording's vars, which the
+        // fragment gets from the e2e test that runs it at replay.
+        const invokeArgs =
+          runTarget?.flow && session.flow.vars
+            ? { ...prepared.args, vars: session.flow.vars }
+            : prepared.args;
+        toolResult = await invokeSubTool(registry, ctx, params.command, invokeArgs, {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // A nested run whose flow came from the client gets a run stack even
           // with no enclosing run, which marks it as nested: its refusals name
