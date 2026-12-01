@@ -462,7 +462,13 @@ export async function link(argv: string[]): Promise<void> {
     createdAt: new Date().toISOString(),
     ...(token ? { token } : {}),
   };
-  await writeLinkConfig(cfg);
+  try {
+    await writeLinkConfig(cfg);
+  } catch (err) {
+    const linkFile = path.join(argentHomeDir(), "link.json");
+    console.error(`argent: cannot write ${linkFile}: ${(err as Error).message}`);
+    process.exit(1);
+  }
 
   if (existing && existing.url !== url) {
     console.log(`${pc.green("✓")} Link updated: ${pc.dim(existing.url)} → ${pc.cyan(url)}`);
