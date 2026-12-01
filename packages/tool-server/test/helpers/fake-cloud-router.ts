@@ -51,7 +51,7 @@ export interface FakeCloudRouter {
      */
     acquire: Array<{ status: number; body: unknown; delayMs?: number; bodyDelayMs?: number }>;
     /** Every release's answer, instead of `204`. */
-    release: { status: number; body: unknown } | null;
+    release: { status: number; body: unknown; delayMs?: number } | null;
     /** Drop every `/android/adb` connection without an answer, as an outage does. */
     adbReset: boolean;
     /** Every acquire's answer once `acquire` is used up, instead of a grant. */
@@ -193,7 +193,12 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       }
       if (req.url === "/android/release" && req.method === "POST") {
         const answer = state.behavior.release;
-        return answer ? reply(answer.status, answer.body) : reply(204, null);
+        if (!answer) return reply(204, null);
+        if (answer.delayMs) {
+          setTimeout(() => reply(answer.status, answer.body), answer.delayMs);
+          return;
+        }
+        return reply(answer.status, answer.body);
       }
       return reply(404, { error: "not found", code: "not_found" });
     });

@@ -1094,6 +1094,22 @@ describe("Argent Cloud Android leases through router outages", () => {
     expect(requestsTo("/android/acquire")).toHaveLength(1);
   });
 
+  it("leases nothing new while the router has not yet answered an idle release", async () => {
+    __setCloudAndroidTimingForTesting({ heartbeatMs: 20, idleMs: 50, releaseRetryMs: 60_000 });
+    useKey("invited-android-only");
+    router.behavior.release = { status: 503, body: { error: "unavailable" }, delayMs: 300 };
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+    // The lease has ended here, but the router's answer is still on its way.
+    await until(
+      () => cloudAndroidLeases().length === 0 && requestsTo("/android/release").length === 1
+    );
+
+    const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 10_000 }));
+
+    expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_ACQUIRE_FAILED);
+    expect(requestsTo("/android/acquire")).toHaveLength(1);
+  });
+
   it("never replaces an unresponsive emulator under a running call", async () => {
     useKey("invited-android-only");
     const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;

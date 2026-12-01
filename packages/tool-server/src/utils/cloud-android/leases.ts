@@ -275,6 +275,11 @@ interface Unreleased {
   giveUpAt: number;
 }
 const unreleased = new Map<string, Unreleased>();
+/**
+ * Releases on their way to the router, by lease id. Until the router answers,
+ * the lease may still be billed, so a new lease of its credential waits.
+ */
+const sending = new Map<string, { config: CloudAndroidConfig; done: Promise<boolean> }>();
 let releaseRetryTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Why each recently ended serial ended, for a later call that names it. */
@@ -542,7 +547,15 @@ function rememberEndReason(serial: string, reason: string): void {
  * Tells the router a lease ended. True once it confirmed or no longer knows
  * the lease. Otherwise the release is retried (see {@linkcode unreleased}).
  */
-async function sendRelease(entry: Unreleased): Promise<boolean> {
+function sendRelease(entry: Unreleased): Promise<boolean> {
+  const inFlight = sending.get(entry.leaseId);
+  if (inFlight) return inFlight.done;
+  const done = postRelease(entry).finally(() => sending.delete(entry.leaseId));
+  sending.set(entry.leaseId, { config: entry.config, done });
+  return done;
+}
+
+async function postRelease(entry: Unreleased): Promise<boolean> {
   try {
     await router.release(entry.config, entry.token, entry.leaseId, {
       timeoutMs: RELEASE_TIMEOUT_MS,
@@ -569,6 +582,12 @@ function scheduleReleaseRetries(): void {
 
 /** One more try for every unconfirmed release, or those of one credential. */
 async function retryReleases(config?: CloudAndroidConfig): Promise<void> {
+  // A release still waiting for its answer may yet join the unconfirmed ones.
+  await Promise.all(
+    [...sending.values()]
+      .filter((entry) => !config || sameConfig(entry.config, config))
+      .map((entry) => entry.done)
+  );
   const now = Date.now();
   await Promise.all(
     [...unreleased.values()]
@@ -1194,7 +1213,12 @@ export function isCloudAndroidSerial(serial: string): boolean {
  * the install, so it waits for all of them.
  */
 export function hasHeldLease(): boolean {
-  return leases.size > 0 || unreleased.size > 0 || cloudAndroidLeaseHolders().size > 0;
+  return (
+    leases.size > 0 ||
+    unreleased.size > 0 ||
+    sending.size > 0 ||
+    cloudAndroidLeaseHolders().size > 0
+  );
 }
 
 /**
@@ -1311,6 +1335,7 @@ export function __reopenCloudAndroidForTesting(): void {
   shutdown = new AbortController();
   lastOrphanSweep = 0;
   unreleased.clear();
+  sending.clear();
   endReasons.clear();
   if (releaseRetryTimer) clearInterval(releaseRetryTimer);
   releaseRetryTimer = null;
