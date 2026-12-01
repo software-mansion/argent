@@ -3174,10 +3174,16 @@ const scripts = new Map<string, string>();
 // can give the same id to another object (a tab switch reconnects the same client, and
 // Runtime.enable binds the page's console arguments). So the function carries a random
 // token, and the call checks it before it runs anything: a stale id gets STALE back, and
-// the read compiles again.
+// the read compiles again. The check can throw on a page object (a revoked Proxy): that
+// is a stale id too.
 const STALE = "argent-describe-stale";
 const CALL_PAGE_FUNCTION = `function (token) {
-  return typeof this === "function" && this.argentDescribe === token ? this() : ${JSON.stringify(STALE)};
+  try {
+    if (typeof this !== "function" || this.argentDescribe !== token) return ${JSON.stringify(STALE)};
+  } catch (e) {
+    return ${JSON.stringify(STALE)};
+  }
+  return this();
 }`;
 
 function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } {

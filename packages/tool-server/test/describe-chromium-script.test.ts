@@ -7076,6 +7076,7 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
     const sent: { method: string; params: Record<string, unknown> }[] = [];
     const objects = new Map<string, unknown>();
     let made = 0;
+    let token = "";
     let fail: Error | null = null;
     const cdp = {
       send: async (method: string, params: Record<string, unknown>) => {
@@ -7083,6 +7084,7 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
         if (method === "Runtime.evaluate" && !params.returnByValue) {
           if (opts.noObject) return { result: { type: "undefined" } };
           const fn = (0, eval)(params.expression as string) as { argentDescribe: string };
+          token = fn.argentDescribe;
           const objectId = `fn-${++made}`;
           objects.set(
             objectId,
@@ -7102,7 +7104,12 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
             ...args: unknown[]
           ) => unknown;
           const args = (params.arguments as { value: unknown }[]).map((a) => a.value);
-          return { result: { value: declaration.apply(target, args) } };
+          // A throw in the call comes back as exceptionDetails, as from CDP.
+          try {
+            return { result: { value: declaration.apply(target, args) } };
+          } catch {
+            return { result: { type: "object" }, exceptionDetails: { text: "Uncaught" } };
+          }
         }
         return value;
       },
@@ -7116,6 +7123,7 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
         for (const id of objects.keys()) objects.set(id, other);
       },
       failNext: (err: Error) => (fail = err),
+      lastToken: () => token,
     };
   }
 
@@ -7188,6 +7196,41 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
     const data = await evaluateDescribeDom(p.cdp);
     expect(data.tree).toEqual(tree);
     expect(calls).toBe(0);
+  });
+
+  it("compiles again when the id names a page object whose check throws", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    // A revoked Proxy of a function: typeof "function", and any property read throws.
+    const revocable = Proxy.revocable(function () {}, {});
+    revocable.revoke();
+    p.reuseIds(revocable.proxy);
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods().slice(2)).toEqual([
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+  });
+
+  it("fails a read whose walk throws, with no second compile", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.reuseIds(
+      Object.assign(
+        () => {
+          throw new Error("walk threw");
+        },
+        { argentDescribe: p.lastToken() }
+      )
+    );
+    await expect(evaluateDescribeDom(p.cdp)).rejects.toThrow(/Chromium describe failed: Uncaught/);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
   });
 
   it("compiles again after a lost context too", async () => {
