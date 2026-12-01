@@ -46,7 +46,7 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => {
 
 const CUT = "The UI tree was cut at a size limit";
 const absence = (sel: string) =>
-  `${CUT}, and no element before the cut matched ${sel}. An element past the cut is not in ` +
+  `${CUT}, and no element shown before the cut matched ${sel}. An element past the cut is not in ` +
   "the tree, so this result does not prove that the element is absent.";
 const part = (sel: string, text: string) =>
   `${CUT}, and ${sel} matched only a part of the text "${text}". An exact match can be past ` +

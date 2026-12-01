@@ -378,7 +378,9 @@ function treeDivergenceFor(udid: unknown, condition: WaitCondition): string {
       "helper's 5000 default. Both give an unlabelled clickable the text of the views inside it " +
       "as its label, but the runner leaves out off-screen text and the text of a clickable " +
       "inside it, and gives none to a view that holds a text field or a list or covers most of " +
-      "the screen. So each holds elements the other drops." +
+      "the screen. So each holds elements the other drops. The runner also counts a view that " +
+      "Android reports as hidden from the user (transparent, or behind another window) as not " +
+      "visible; `describe` does not." +
       KEYBOARD_CLAUSE +
       SCREEN_MAY_HAVE_MOVED
     );

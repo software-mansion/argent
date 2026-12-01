@@ -2466,7 +2466,7 @@ describe("a recorded wait re-probed on a cut runner tree", () => {
     });
   };
   const absence = (sel: string) =>
-    `The UI tree was cut at a size limit, and no element before the cut matched ${sel}. An ` +
+    `The UI tree was cut at a size limit, and no element shown before the cut matched ${sel}. An ` +
     "element past the cut is not in the tree, so this result does not prove that the element " +
     "is absent.";
 

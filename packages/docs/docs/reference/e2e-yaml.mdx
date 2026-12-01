@@ -212,10 +212,10 @@ A bare string, for example `tap: Save`, is a loose selector. It tries `id` first
 
 When several elements match:
 
-| Directive type                                                                | Chosen element                                                                                                                                             |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then exact text or id, then the smallest frame, then reading order |
-| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                         |
+| Directive type                                                                | Chosen element                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then the smallest frame, then reading order |
+| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                  |
 
 ### Relational scopes
 
@@ -558,6 +558,14 @@ The step reports `fail` when the wait returns `success: false`. The failure reas
 | `visible` | A visible element matches the selector                           |
 | `hidden`  | No visible element matches the selector                          |
 | `text`    | The text of the element in `in` satisfies exactly one comparator |
+
+On Android, Argent treats an element that Android reports as hidden from the user as not visible. Examples are a fully transparent element and an element behind another window, such as the keyboard. Such an element:
+
+- still exists;
+- can still be the target of an action, after the matches that the user sees;
+- adds no text to the text of an element around it.
+
+On Chromium, Argent leaves a fully transparent element out of the tree, so `exists` fails there.
 
 An `assert` can also check a value that a script returned. See [Check an output](#check-an-output).
 
