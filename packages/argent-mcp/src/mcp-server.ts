@@ -123,7 +123,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
 
   let TOOLS_URL: string;
   let AUTH_TOKEN: string;
-  // Honor a configured remote target (ARGENT_TOOLS_URL env or ~/.argent/link.json)
+  // Honor a configured remote target (ARGENT_TOOLS_URL env or <argent-home>/link.json)
   // before auto-spawning; it carries its own token, while the local auto-spawn
   // path mints one.
   const resolved = await getResolvedToolsUrl();
