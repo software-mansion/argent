@@ -286,7 +286,7 @@ Each directory has its own tool-server:
 - `argent server stop`, `argent update`, and `argent uninstall` do not stop a tool-server of a different directory.
 - When a tool-server of a different directory uses the port, the start fails. Use `--port 0` to get a free port.
 
-Project-scope files in `<project-root>/.argent/` and screen recordings do not move. Neither does the library that Argent loads into a Mac app, in `~/Library/Caches/com.swmansion.argent/macos-lib/`, because the app may not read a home in a privacy-protected folder such as `~/Documents`. The app's socket goes to a private directory per home in `$TMPDIR`. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
+Project-scope files in `<project-root>/.argent/` and screen recordings do not move. Neither does the library that Argent loads into a Mac app, in `~/Library/Caches/com.swmansion.argent/macos-lib/`, because the app may not read a home in a privacy-protected folder such as `~/Documents`. The app's socket goes to a private directory per home in the macOS user cache directory (`getconf DARWIN_USER_CACHE_DIR`). A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
 
 ### Tool-server
 

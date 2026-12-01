@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -100,9 +100,22 @@ function macosLibraryRoot(): string {
   return path.join(os.homedir(), "Library", "Caches", "com.swmansion.argent", "macos-lib");
 }
 
-/** Per Argent home, so two homes never share a bundle id's socket. Short enough for sun_path. */
-function macosSocketDir(): string {
-  return path.join(os.tmpdir(), `argent-${argentHomeId()}`);
+/**
+ * One directory per Argent home in the user's cache directory of macOS,
+ * `/var/folders/<2>/<28>/C`: private to the user, 48 bytes whatever HOME and
+ * TMPDIR are, so every socket path fits sun_path, and outside what agent
+ * sandboxes may write. Null when macOS does not name one.
+ */
+function macosSocketDir(): string | null {
+  try {
+    const cache = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
+      encoding: "utf8",
+      timeout: 5_000,
+    }).trim();
+    return cache ? path.join(cache, `argent-${argentHomeId()}`) : null;
+  } catch {
+    return null;
+  }
 }
 
 const BOOTSTRAP_NAME = "libArgentInjectionBootstrap.dylib";
@@ -119,8 +132,10 @@ const LIBRARY_NAME = "libNativeDevtoolsMacos.dylib";
  *
  * The directory is named after the files' contents, so a new release gets a
  * new directory and a running app keeps the files it has mapped. The files of
- * a complete directory are never written again: it is built under a temporary
- * name and renamed into place, and an incomplete one is moved aside. Its
+ * a complete directory are never written again or moved: it is built under a
+ * temporary name and renamed into place. When an incomplete directory holds the
+ * name, the files go to `<name>.2`, then `<name>.3`, so a copy that another
+ * tool-server staged at the same time is used as it is. Its
  * {@link SOURCES_NAME} file lists the installs that staged it, and the
  * directory goes once none of them ships these files and no app maps them
  * ({@link removeUnusedLibraries}).
@@ -135,37 +150,37 @@ export function stageMacosLibraries(
   const hash = libraryHash(bootstrap, library);
   const name = teamId ? `${hash}-${teamId}` : hash;
   const libRoot = macosLibraryRoot();
-  const target = path.join(libRoot, name);
-  const staged = path.join(target, BOOTSTRAP_NAME);
-  const isComplete = () => fs.existsSync(staged) && fs.existsSync(path.join(target, LIBRARY_NAME));
+  const targets = STAGED_NAME_SUFFIXES.map((suffix) => path.join(libRoot, name + suffix));
+  const isComplete = (dir: string) =>
+    fs.existsSync(path.join(dir, BOOTSTRAP_NAME)) && fs.existsSync(path.join(dir, LIBRARY_NAME));
 
   fs.mkdirSync(libRoot, { recursive: true, mode: 0o700 });
   void removeUnusedLibraries(libRoot, hash);
+  void removeUnusedLibraries(path.join(argentHomeDir(), "macos", "lib"), undefined, hash);
   const source = JSON.stringify([path.resolve(bootstrapPath), path.resolve(libraryPath)]);
-  const reuseComplete = () => {
-    recordLibrarySource(target, source);
-    return staged;
+  const reuse = (dir: string) => {
+    recordLibrarySource(dir, source);
+    return path.join(dir, BOOTSTRAP_NAME);
   };
-  if (isComplete()) return reuseComplete();
+  const complete = targets.find(isComplete);
+  if (complete) return reuse(complete);
 
   const temp = fs.mkdtempSync(path.join(libRoot, `.tmp-${name}-`));
   try {
     fs.writeFileSync(path.join(temp, BOOTSTRAP_NAME), bootstrap, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, LIBRARY_NAME), library, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, SOURCES_NAME), `${source}\n`, { mode: 0o600 });
-    if (!tryRename(temp, target)) {
-      if (isComplete()) return reuseComplete();
-      tryRename(target, path.join(libRoot, `.damaged-${name}-${process.pid}-${Date.now()}`));
-      if (!tryRename(temp, target)) {
-        if (!isComplete()) throw new Error(`could not move ${temp} to ${target}`);
-        return reuseComplete();
-      }
+    for (const target of targets) {
+      if (tryRename(temp, target)) return path.join(target, BOOTSTRAP_NAME);
+      if (isComplete(target)) return reuse(target);
     }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  return staged;
+  throw new Error(`${targets.join(", ")} hold incomplete copies of the library`);
 }
+
+const STAGED_NAME_SUFFIXES = ["", ".2", ".3"];
 
 function tryRename(from: string, to: string): boolean {
   try {
@@ -244,9 +259,16 @@ async function librarySourceInstalled(dir: string, name: string): Promise<boolea
  * Removes the staged directories in `libRoot` of builds other than `keep`
  * (another release) that no process maps, as `lsof` reports, and that no
  * argent install still ships: another installed version keeps its directory,
- * which the user may have signed. Never fails.
+ * which the user may have signed. A directory of the `superseded` build, which
+ * now stages elsewhere, goes once no process maps it. A temporary directory
+ * goes once it is {@link STAGING_TEMP_MAX_AGE_MS} old: another tool-server may
+ * still write it. Never fails.
  */
-export async function removeUnusedLibraries(libRoot: string, keep: string): Promise<void> {
+export async function removeUnusedLibraries(
+  libRoot: string,
+  keep?: string,
+  superseded?: string
+): Promise<void> {
   try {
     const root = fs.realpathSync(libRoot);
     let open: string;
@@ -268,14 +290,23 @@ export async function removeUnusedLibraries(libRoot: string, keep: string): Prom
         .map((line) => line.slice(root.length + 2).split("/")[0])
     );
     for (const name of fs.readdirSync(root)) {
-      if (name.startsWith(keep) || used.has(name)) continue;
+      if ((keep && name.startsWith(keep)) || used.has(name)) continue;
       const dir = path.join(root, name);
-      if (!name.startsWith(".") && (await librarySourceInstalled(dir, name))) continue;
+      const temporary = name.startsWith(".");
+      if (temporary && isRecent(dir)) continue;
+      const restaged = superseded !== undefined && name.startsWith(superseded);
+      if (!temporary && !restaged && (await librarySourceInstalled(dir, name))) continue;
       fs.rmSync(dir, { recursive: true, force: true });
     }
   } catch {
     // The directory is gone, or a removal failed: the next start tries again.
   }
+}
+
+const STAGING_TEMP_MAX_AGE_MS = 10 * 60_000;
+
+function isRecent(dir: string): boolean {
+  return Date.now() - fs.lstatSync(dir).mtimeMs < STAGING_TEMP_MAX_AGE_MS;
 }
 
 /**
@@ -347,7 +378,7 @@ export async function stageLibraryFor(
 }
 
 /** The longest path `sun_path` holds on macOS (104 bytes with the NUL). */
-export const MAX_SOCKET_PATH_BYTES = 103;
+const MAX_SOCKET_PATH_BYTES = 103;
 
 /**
  * Where the library listens for a reconnect, as the value for
@@ -356,8 +387,8 @@ export const MAX_SOCKET_PATH_BYTES = 103;
  * A sandboxed app can only listen inside its container, so it gets the literal
  * `CONTAINER`, which the library expands to its container's `Data/tmp/argent-nd.sock`.
  * A plain app listens in {@link macosSocketDir}, named after the bundle id, or
- * after its hash when the path would not fit. Null when even that is too long:
- * the app then has only the inherited channel.
+ * after its hash when the path would not fit. Null when even that is too long,
+ * or macOS names no cache directory: the app then has only the inherited channel.
  */
 export function macosListenSocket(
   bundleId: string,
@@ -375,19 +406,20 @@ export function macosListenSocket(
     );
     return fitsSocketPath(containerPath) ? { env: "CONTAINER", path: containerPath } : null;
   }
-  const named = path.join(macosSocketDir(), `${bundleId}.sock`);
+  const dir = macosSocketDir();
+  if (!dir) return null;
+  const named = path.join(dir, `${bundleId}.sock`);
   if (fitsSocketPath(named)) return { env: named, path: named };
   const hash = createHash("sha256").update(bundleId).digest("hex").slice(0, 16);
-  const hashed = path.join(macosSocketDir(), `${hash}.sock`);
+  const hashed = path.join(dir, `${hash}.sock`);
   return fitsSocketPath(hashed) ? { env: hashed, path: hashed } : null;
 }
 
 /**
- * Creates the socket's directory and removes a stale socket. Refuses a directory
- * another user owns or can open, as in a shared temporary folder: the socket
- * gives full control of the app.
+ * Creates the socket's directory. Refuses a directory another user owns or can
+ * open: the socket gives full control of the app.
  */
-export function prepareListenSocket(socketPath: string): void {
+export function prepareSocketDir(socketPath: string): void {
   const dir = path.dirname(socketPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(dir);
@@ -399,7 +431,6 @@ export function prepareListenSocket(socketPath: string): void {
       "validation"
     );
   }
-  fs.rmSync(socketPath, { force: true });
 }
 
 function fitsSocketPath(p: string): boolean {
@@ -409,10 +440,10 @@ function fitsSocketPath(p: string): boolean {
 /** For an app with no listening socket: argent reaches it only through the connection of its start. */
 export function noListenSocketNote(bundleId: string): string {
   return (
-    `No path for a listening socket of ${bundleId} fits in ${MAX_SOCKET_PATH_BYTES} bytes, so argent reaches the app ` +
+    `The bundle id ${bundleId} is too long for a listening socket, so argent reaches the app ` +
     `only through the connection of this start. Once that closes (a tool-server restart, ` +
     `stop-simulator-server), quit the app or start it again with restart-app or boot-device ` +
-    `force: true.`
+    `force: true. A shorter bundle id avoids this.`
   );
 }
 

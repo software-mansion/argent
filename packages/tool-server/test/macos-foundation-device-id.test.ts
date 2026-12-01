@@ -13,7 +13,19 @@ import {
   transportNamespacesForPlatform,
 } from "../src/tools/simulator/device-services";
 import { MACOS_APP_NAMESPACE } from "../src/blueprints/macos-app";
-import { macosListenSocket, prepareListenSocket } from "../src/utils/macos-apps";
+import { macosListenSocket, prepareSocketDir } from "../src/utils/macos-apps";
+
+const USER_CACHE_DIR = "/var/folders/c5/jggt7dkj1b5gwtpfkvw0mqqw0000gn/C/";
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFileSync: (command: string, args: string[], options: object) =>
+      args[0] === "DARWIN_USER_CACHE_DIR"
+        ? `${USER_CACHE_DIR}\n`
+        : actual.execFileSync(command, args, options),
+  };
+});
 
 describe("Mac app device ids", () => {
   it("classify by the macos-app- prefix alone as a macos app, not as an Android serial", () => {
@@ -55,17 +67,14 @@ describe("Mac app device ids", () => {
 });
 
 describe("macosListenSocket", () => {
-  // The length of a macOS TMPDIR: which name fits sun_path depends on it.
-  const TMPDIR = "/var/folders/c5/jggt7dkj1b5gwtpfkvw0mqqw0000gn/T";
   beforeEach(() => {
     vi.stubEnv("HOME", "/Users/dev");
-    vi.stubEnv("TMPDIR", TMPDIR);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("gives a sandboxed app the CONTAINER marker and a plain app a socket in TMPDIR", () => {
+  it("gives a sandboxed app the CONTAINER marker and a plain app a socket in the user's cache directory", () => {
     const sandboxed = macosListenSocket("com.example.app", true);
     expect(sandboxed?.env).toBe("CONTAINER");
     expect(sandboxed?.path).toMatch(
@@ -73,14 +82,18 @@ describe("macosListenSocket", () => {
     );
     const plain = macosListenSocket("com.example.app", false);
     expect(plain?.env).toBe(plain?.path);
-    expect(plain?.path).toMatch(/\/argent-[0-9a-f]{12}\/com\.example\.app\.sock$/);
+    expect(plain?.path).toMatch(
+      /^\/var\/folders\/c5\/jggt7dkj1b5gwtpfkvw0mqqw0000gn\/C\/argent-[0-9a-f]{12}\/com\.example\.app\.sock$/
+    );
   });
 
-  it("fits sun_path under any Argent home, and gives each home its own socket", () => {
+  it("fits sun_path whatever HOME, TMPDIR and the Argent home are, and gives each home its own socket", () => {
     const long = `com.${"a".repeat(80)}`;
+    vi.stubEnv("HOME", `/Users/${"h".repeat(80)}`);
+    vi.stubEnv("TMPDIR", `/private/tmp/${"t".repeat(100)}`);
     vi.stubEnv("ARGENT_HOME_DIR", `/Users/dev/Developer/${"w".repeat(80)}/.argent`);
     const deep = macosListenSocket(long, false);
-    expect(deep?.path).toMatch(/\/argent-[0-9a-f]{12}\/[0-9a-f]{16}\.sock$/);
+    expect(deep?.path).toMatch(/\/C\/argent-[0-9a-f]{12}\/[0-9a-f]{16}\.sock$/);
     expect(Buffer.byteLength(deep!.path)).toBeLessThanOrEqual(103);
     vi.stubEnv("ARGENT_HOME_DIR", "/Users/dev/other-home");
     expect(macosListenSocket(long, false)?.path).not.toBe(deep!.path);
@@ -89,7 +102,7 @@ describe("macosListenSocket", () => {
   });
 });
 
-describe("prepareListenSocket", () => {
+describe("prepareSocketDir", () => {
   let dir = "";
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-socket-dir-"));
@@ -99,11 +112,11 @@ describe("prepareListenSocket", () => {
   });
 
   it("creates a private directory and refuses one that others can open", () => {
-    prepareListenSocket(path.join(dir, "own", "app.sock"));
+    prepareSocketDir(path.join(dir, "own", "app.sock"));
     expect(fs.statSync(path.join(dir, "own")).mode & 0o777).toBe(0o700);
     fs.mkdirSync(path.join(dir, "shared"), { mode: 0o777 });
     fs.chmodSync(path.join(dir, "shared"), 0o777);
-    expect(() => prepareListenSocket(path.join(dir, "shared", "app.sock"))).toThrow(
+    expect(() => prepareSocketDir(path.join(dir, "shared", "app.sock"))).toThrow(
       /belongs to another user or others can open it/
     );
   });

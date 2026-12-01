@@ -37,11 +37,10 @@ import {
   inspectMacosApp,
   macosAppLogPath,
   macosFailure,
-  MAX_SOCKET_PATH_BYTES,
   macosListenSocket,
   macosVersionRefusal,
   noListenSocketNote,
-  prepareListenSocket,
+  prepareSocketDir,
   processRunsExecutable,
   recordTrackedMacosApp,
   runningTrackedApp,
@@ -1232,8 +1231,8 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
     if (!app.listenSocket) {
       throw macosFailure(
         `${bundleId} is running (pid ${app.pid}), but argent reaches it only through the ` +
-          `connection of its start, which this tool-server does not hold: no path for its ` +
-          `listening socket fits in ${MAX_SOCKET_PATH_BYTES} bytes. Quit the app, or run restart-app (or boot-device with ` +
+          `connection of its start, which this tool-server does not hold: its bundle id is too ` +
+          `long for a listening socket. Quit the app, or run restart-app (or boot-device with ` +
           `force: true) to quit it and start it again.`,
         FAILURE_CODES.MACOS_APP_NOT_CONNECTED,
         "macos_app_reconnect",
@@ -1579,6 +1578,10 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       );
     }
     const bootstrapPath = await stageLibraryFor(info, artifacts);
+    const listen = macosListenSocket(bundleId, info.sandboxed);
+    const logPath = macosAppLogPath(bundleId);
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    if (listen && !info.sandboxed) prepareSocketDir(listen.path);
 
     // After every check that can refuse the start: argent's own copy and a copy
     // the user runs are quit only when argent can start the app again.
@@ -1604,10 +1607,7 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       }
     }
 
-    const listen = macosListenSocket(bundleId, info.sandboxed);
-    const logPath = macosAppLogPath(bundleId);
-    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
-    if (listen && !info.sandboxed) prepareListenSocket(listen.path);
+    if (listen && !info.sandboxed) fs.rmSync(listen.path, { force: true });
     fs.writeFileSync(logPath, "");
     const args = opts.args ?? (opts.noLastArgs ? undefined : tracked?.args) ?? [];
 
