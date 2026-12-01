@@ -28,6 +28,7 @@ import {
 import { trackedMacosAppsFile, type MacosAppKind } from "./macos-app-kind";
 import { PS_BIN } from "./vega-process";
 import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeId } from "./argent-home-id";
 
 const execFileAsync = promisify(execFile);
 
@@ -86,26 +87,34 @@ export function assertLaunchTargetsDevice(bundleId: string, device: DeviceInfo):
   );
 }
 
-/** `~/.argent/macos`: listening sockets, app logs and the staged library. Private to the user (0700). */
-function macosArgentDir(): string {
-  return path.join(argentHomeDir(), "macos");
+export function macosAppLogPath(bundleId: string): string {
+  return path.join(argentHomeDir(), "macos", "logs", `${bundleId}.log`);
 }
 
-export function macosAppLogPath(bundleId: string): string {
-  return path.join(macosArgentDir(), "logs", `${bundleId}.log`);
+/**
+ * The staged library and the listening sockets stay out of the Argent home: the
+ * app reads and binds them itself, and a home in a privacy-protected folder
+ * (`~/Desktop`, `~/Documents`, iCloud Drive) would block it on a privacy prompt.
+ */
+function macosLibraryRoot(): string {
+  return path.join(os.homedir(), "Library", "Caches", "com.swmansion.argent", "macos-lib");
+}
+
+/** Per Argent home, so two homes never share a bundle id's socket. Short enough for sun_path. */
+function macosSocketDir(): string {
+  return path.join(os.tmpdir(), `argent-${argentHomeId()}`);
 }
 
 const BOOTSTRAP_NAME = "libArgentInjectionBootstrap.dylib";
 const LIBRARY_NAME = "libNativeDevtoolsMacos.dylib";
 
 /**
- * Copies the bootstrap and the library to `~/.argent/macos/lib/<hash>/`, or to
+ * Copies the bootstrap and the library to `<library root>/<hash>/`, or to
  * `<hash>-<teamId>/` for a copy the user signs with that team, and returns the
  * copied bootstrap, the value for `--insert-library`.
  *
- * dyld reads the bootstrap as the app, and the app may not read a
- * privacy-protected folder (`~/Desktop`, `~/Documents`, iCloud Drive), where
- * argent can be installed or built; `~/.argent` is not protected. Both files
+ * dyld reads the bootstrap as the app, so it is copied out of a
+ * privacy-protected folder where argent can be installed or built. Both files
  * share a directory because the bootstrap loads the library from its own.
  *
  * The directory is named after the files' contents, so a new release gets a
@@ -125,13 +134,12 @@ export function stageMacosLibraries(
   const library = fs.readFileSync(libraryPath);
   const hash = libraryHash(bootstrap, library);
   const name = teamId ? `${hash}-${teamId}` : hash;
-  const libRoot = path.join(macosArgentDir(), "lib");
+  const libRoot = macosLibraryRoot();
   const target = path.join(libRoot, name);
   const staged = path.join(target, BOOTSTRAP_NAME);
   const isComplete = () => fs.existsSync(staged) && fs.existsSync(path.join(target, LIBRARY_NAME));
 
   fs.mkdirSync(libRoot, { recursive: true, mode: 0o700 });
-  fs.chmodSync(macosArgentDir(), 0o700);
   void removeUnusedLibraries(libRoot, hash);
   const source = JSON.stringify([path.resolve(bootstrapPath), path.resolve(libraryPath)]);
   if (isComplete()) {
@@ -296,7 +304,7 @@ export async function stageLibraryFor(
     bootstrap = stageMacosLibraries(shipped.bootstrap, shipped.library, teamId);
   } catch (err) {
     throw macosFailure(
-      `Could not copy the argent library to ~/.argent/macos/lib: ${errorMessage(err)}`,
+      `Could not copy the argent library to ${macosLibraryRoot()}: ${errorMessage(err)}`,
       FAILURE_CODES.MACOS_APP_LIBRARY_STAGE_FAILED,
       "macos_app_stage_library",
       "unknown",
@@ -334,7 +342,7 @@ const MAX_SOCKET_PATH_BYTES = 103;
  *
  * A sandboxed app can only listen inside its container, so it gets the literal
  * `CONTAINER`, which the library expands to its container's `Data/tmp/argent-nd.sock`.
- * A plain app listens in `~/.argent/macos/`, named after the bundle id, or
+ * A plain app listens in {@link macosSocketDir}, named after the bundle id, or
  * after its hash when the path would not fit. Null when even that is too long:
  * the app then has only the inherited channel.
  */
@@ -354,11 +362,31 @@ export function macosListenSocket(
     );
     return fitsSocketPath(containerPath) ? { env: "CONTAINER", path: containerPath } : null;
   }
-  const named = path.join(macosArgentDir(), `${bundleId}.sock`);
+  const named = path.join(macosSocketDir(), `${bundleId}.sock`);
   if (fitsSocketPath(named)) return { env: named, path: named };
   const hash = createHash("sha256").update(bundleId).digest("hex").slice(0, 16);
-  const hashed = path.join(macosArgentDir(), `${hash}.sock`);
+  const hashed = path.join(macosSocketDir(), `${hash}.sock`);
   return fitsSocketPath(hashed) ? { env: hashed, path: hashed } : null;
+}
+
+/**
+ * Creates the socket's directory and removes a stale socket. Refuses a directory
+ * another user owns or can open, as in a shared temporary folder: the socket
+ * gives full control of the app.
+ */
+export function prepareListenSocket(socketPath: string): void {
+  const dir = path.dirname(socketPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+    throw macosFailure(
+      `${dir} must be a directory that only you can open; remove it and start the app again.`,
+      FAILURE_CODES.MACOS_APP_SPAWN_FAILED,
+      "macos_app_listen_socket",
+      "validation"
+    );
+  }
+  fs.rmSync(socketPath, { force: true });
 }
 
 function fitsSocketPath(p: string): boolean {
@@ -368,10 +396,10 @@ function fitsSocketPath(p: string): boolean {
 /** For an app with no listening socket: argent reaches it only through the connection of its start. */
 export function noListenSocketNote(bundleId: string): string {
   return (
-    `The bundle id ${bundleId} is too long for a listening socket, so argent reaches the app ` +
+    `No path for a listening socket of ${bundleId} fits in 103 bytes, so argent reaches the app ` +
     `only through the connection of this start. Once that closes (a tool-server restart, ` +
     `stop-simulator-server), quit the app or start it again with restart-app or boot-device ` +
-    `force: true. A shorter bundle id avoids this.`
+    `force: true.`
   );
 }
 

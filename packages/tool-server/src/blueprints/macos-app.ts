@@ -40,6 +40,7 @@ import {
   macosListenSocket,
   macosVersionRefusal,
   noListenSocketNote,
+  prepareListenSocket,
   processRunsExecutable,
   recordTrackedMacosApp,
   runningTrackedApp,
@@ -1230,8 +1231,8 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
     if (!app.listenSocket) {
       throw macosFailure(
         `${bundleId} is running (pid ${app.pid}), but argent reaches it only through the ` +
-          `connection of its start, which this tool-server does not hold: its bundle id is too ` +
-          `long for a listening socket. Quit the app, or run restart-app (or boot-device with ` +
+          `connection of its start, which this tool-server does not hold: no path for its ` +
+          `listening socket fits in 103 bytes. Quit the app, or run restart-app (or boot-device with ` +
           `force: true) to quit it and start it again.`,
         FAILURE_CODES.MACOS_APP_NOT_CONNECTED,
         "macos_app_reconnect",
@@ -1604,9 +1605,8 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
 
     const listen = macosListenSocket(bundleId, info.sandboxed);
     const logPath = macosAppLogPath(bundleId);
-    // The listening socket gives full control of the app: keep its directory private.
     fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
-    if (listen && !info.sandboxed) fs.rmSync(listen.path, { force: true });
+    if (listen && !info.sandboxed) prepareListenSocket(listen.path);
     fs.writeFileSync(logPath, "");
     const args = opts.args ?? (opts.noLastArgs ? undefined : tracked?.args) ?? [];
 

@@ -99,7 +99,7 @@ function macosApp(): Promise<MacosAppApi> {
 
 describe.skipIf(process.platform !== "darwin")("a Mac app launch with extra environment", () => {
   beforeAll(() => {
-    // A short HOME: the listening socket lives under it, and sun_path holds 103 bytes.
+    // A short TMPDIR: the listening socket lives under it, and sun_path holds 103 bytes.
     root = fs.realpathSync(fs.mkdtempSync("/tmp/amenv-"));
     native.dir = path.join(root, "native");
     fs.mkdirSync(native.dir);
@@ -120,6 +120,7 @@ describe.skipIf(process.platform !== "darwin")("a Mac app launch with extra envi
 
   beforeEach(() => {
     vi.stubEnv("HOME", path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`));
+    vi.stubEnv("TMPDIR", root);
     fs.mkdirSync(process.env.HOME!);
     setFlag("macos-apps", true, "global");
     spawned.length = 0;
@@ -179,12 +180,7 @@ describe.skipIf(process.platform !== "darwin")("a Mac app launch with extra envi
       MallocStackLogging: "1",
       ARGENT_INJECT_BUNDLE_ID: BUNDLE_ID,
       NATIVE_DEVTOOLS_FD: "3",
-      NATIVE_DEVTOOLS_LISTEN_SOCKET: path.join(
-        process.env.HOME!,
-        ".argent",
-        "macos",
-        `${BUNDLE_ID}.sock`
-      ),
+      NATIVE_DEVTOOLS_LISTEN_SOCKET: getTrackedMacosApp(BUNDLE_ID)!.listenSocket,
     });
     // The library in the app answered as this bundle id, over argent's channel.
     expect(launched.bundleId).toBe(BUNDLE_ID);

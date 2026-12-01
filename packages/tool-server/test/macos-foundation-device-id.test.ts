@@ -13,7 +13,7 @@ import {
   transportNamespacesForPlatform,
 } from "../src/tools/simulator/device-services";
 import { MACOS_APP_NAMESPACE } from "../src/blueprints/macos-app";
-import { macosListenSocket } from "../src/utils/macos-apps";
+import { macosListenSocket, prepareListenSocket } from "../src/utils/macos-apps";
 
 describe("Mac app device ids", () => {
   it("classify by the macos-app- prefix alone as a macos app, not as an Android serial", () => {
@@ -55,15 +55,17 @@ describe("Mac app device ids", () => {
 });
 
 describe("macosListenSocket", () => {
-  // A fixed HOME: which name fits sun_path depends on its length.
+  // The length of a macOS TMPDIR: which name fits sun_path depends on it.
+  const TMPDIR = "/var/folders/c5/jggt7dkj1b5gwtpfkvw0mqqw0000gn/T";
   beforeEach(() => {
     vi.stubEnv("HOME", "/Users/dev");
+    vi.stubEnv("TMPDIR", TMPDIR);
   });
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("gives a sandboxed app the CONTAINER marker and a plain app a socket under ~/.argent/macos", () => {
+  it("gives a sandboxed app the CONTAINER marker and a plain app a socket in TMPDIR", () => {
     const sandboxed = macosListenSocket("com.example.app", true);
     expect(sandboxed?.env).toBe("CONTAINER");
     expect(sandboxed?.path).toMatch(
@@ -71,20 +73,39 @@ describe("macosListenSocket", () => {
     );
     const plain = macosListenSocket("com.example.app", false);
     expect(plain?.env).toBe(plain?.path);
-    expect(plain?.path).toMatch(/\/\.argent\/macos\/com\.example\.app\.sock$/);
+    expect(plain?.path).toMatch(/\/argent-[0-9a-f]{12}\/com\.example\.app\.sock$/);
   });
 
-  it("falls back to a hashed name, then to none, so the path fits sun_path", () => {
+  it("fits sun_path under any Argent home, and gives each home its own socket", () => {
     const long = `com.${"a".repeat(80)}`;
-    const hashed = macosListenSocket(long, false);
-    expect(hashed?.env).toBe(hashed?.path);
-    expect(hashed?.path).toMatch(/^\/Users\/dev\/\.argent\/macos\/[0-9a-f]{16}\.sock$/);
-    expect(Buffer.byteLength(hashed!.path)).toBeLessThanOrEqual(103);
+    vi.stubEnv("ARGENT_HOME_DIR", `/Users/dev/Developer/${"w".repeat(80)}/.argent`);
+    const deep = macosListenSocket(long, false);
+    expect(deep?.path).toMatch(/\/argent-[0-9a-f]{12}\/[0-9a-f]{16}\.sock$/);
+    expect(Buffer.byteLength(deep!.path)).toBeLessThanOrEqual(103);
+    vi.stubEnv("ARGENT_HOME_DIR", "/Users/dev/other-home");
+    expect(macosListenSocket(long, false)?.path).not.toBe(deep!.path);
     // A container path cannot be renamed, so a long one has no socket at all.
     expect(macosListenSocket(long, true)).toBeNull();
-    // Nor has any app under a home too long for the hashed name.
-    vi.stubEnv("HOME", `/Users/${"h".repeat(80)}`);
-    expect(macosListenSocket(long, false)).toBeNull();
+  });
+});
+
+describe("prepareListenSocket", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-socket-dir-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("creates a private directory and refuses one that others can open", () => {
+    prepareListenSocket(path.join(dir, "own", "app.sock"));
+    expect(fs.statSync(path.join(dir, "own")).mode & 0o777).toBe(0o700);
+    fs.mkdirSync(path.join(dir, "shared"), { mode: 0o777 });
+    fs.chmodSync(path.join(dir, "shared"), 0o777);
+    expect(() => prepareListenSocket(path.join(dir, "shared", "app.sock"))).toThrow(
+      /only you can open/
+    );
   });
 });
 
