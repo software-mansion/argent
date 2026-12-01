@@ -163,15 +163,18 @@ async function claimBooted<T extends BootDeviceResult>(
   return result;
 }
 
-/** Holds the AVD's running emulators for the whole boot, so a restart cannot free them midway. */
-async function claimRunningEmulators(
-  session: string | undefined,
-  avdName: string
-): Promise<() => void> {
-  if (!session) return () => {};
-  const devices = await listAndroidDevices().catch(() => []);
-  const serials = devices.filter((d) => d.isEmulator && d.avdName === avdName).map((d) => d.serial);
-  return claimPickedDevice(session, ...serials);
+/** Claims the running emulators a boot reuses or replaces for the caller's session, until `end`. */
+function runningEmulatorHold(session: string | undefined): {
+  hold: (serial: string) => Promise<void>;
+  end: () => void;
+} {
+  const ends: Array<() => void> = [];
+  return {
+    hold: async (serial) => {
+      ends.push(await claimPickedDevice(session, serial));
+    },
+    end: () => ends.forEach((end) => end()),
+  };
 }
 
 function bootTarget(params: BootDeviceParams): string {
@@ -1299,6 +1302,7 @@ type AndroidBootParams = {
   guestVulkan: boolean;
   readOnly: boolean;
   port?: number;
+  holdRunning?: (serial: string) => Promise<void>;
 };
 
 function inFlightBootKey(params: AndroidBootParams): string {
@@ -1721,6 +1725,7 @@ async function bootAndroidImpl(
   }
   let killedRunning = false;
   if (alreadyRunning) {
+    await params.holdRunning?.(alreadyRunning.serial);
     if (params.force) {
       // Shutting it down only helps when nothing else blocks the boot: another
       // instance would leave the call failing with this emulator gone, though
@@ -3091,7 +3096,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
             });
           }
         }
-        const endHold = await claimRunningEmulators(ctx?.session, params.avdName!);
+        const running = runningEmulatorHold(ctx?.session);
         try {
           return await claimBooted(
             ctx?.session,
@@ -3106,10 +3111,11 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
               guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
               readOnly: params.readOnly ?? false,
               port: params.port,
+              holdRunning: running.hold,
             })
           );
         } finally {
-          endHold();
+          running.end();
         }
       }
       if (hasVega) {

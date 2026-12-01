@@ -225,13 +225,13 @@ export function deviceInUseMessage(device: string): string {
   );
 }
 
-/** Claims devices a tool picked itself, after the HTTP gate saw no device in its arguments. */
+/** Claims a device a tool picked itself, after the HTTP gate saw no device in its arguments. */
 export async function claimPickedDevice(
   session: string | undefined,
-  ...deviceIds: string[]
+  deviceId: string
 ): Promise<() => void> {
   if (!session) return () => {};
-  const claim = await deviceClaims.claim(session, deviceIds.map(claimKey));
+  const claim = await deviceClaims.claim(session, [claimKey(deviceId)]);
   if (!claim.ok) {
     throw new InvalidToolInputError(deviceInUseMessage(claim.device), {
       error_code: FAILURE_CODES.DEVICE_IN_USE,

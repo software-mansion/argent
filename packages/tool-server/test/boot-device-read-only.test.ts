@@ -305,6 +305,44 @@ describe("boot-device Android — readOnly and port", () => {
     deviceClaims.release("b");
   });
 
+  it("refuses to restart an emulator another session holds, before shutting it down", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+
+    try {
+      expect(
+        await failureCode(
+          createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+            session: "a",
+          } as ToolContext)
+        )
+      ).toBe("DEVICE_IN_USE");
+      expect(world.map((e) => e.serial)).toEqual(["emulator-5554"]);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("boots a read-only instance next to one another session holds on its own port", async () => {
+    world = [emulator("emulator-5584", { readOnly: true, portArg: true })];
+    const held = await deviceClaims.claim("b", ["emulator-5584"]);
+    if (held.ok) held.done();
+
+    try {
+      const result = await createBootDeviceTool(registry).execute!(
+        {},
+        { avdName: AVD, readOnly: true, port: 5582 },
+        { session: "a" } as ToolContext
+      );
+      expect(result).toMatchObject({ serial: "emulator-5582" });
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
   it("passes -read-only and -port to the snapshot probe and the hot-boot spawn", async () => {
     const result = await boot({ readOnly: true, port: 5584 });
 
