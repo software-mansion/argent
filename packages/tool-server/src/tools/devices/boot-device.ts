@@ -818,7 +818,7 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
   const simulatorApp = join(developerDir, "Applications", "Simulator.app");
   if (existsSync(simulatorApp)) {
     const launched = await launchSimulatorApp(simulatorApp, () =>
-      execFileAsync("open", ["-a", simulatorApp], { timeout })
+      execFileAsync("open", ["-g", "-a", simulatorApp], { timeout })
     );
     return launched
       ? undefined
@@ -827,7 +827,7 @@ async function openSimulatorWindow(udid: string): Promise<string | undefined> {
   const deviceHubApp = join(developerDir, "..", "Applications", "DeviceHub.app");
   if (existsSync(deviceHubApp)) {
     const url = `devices://device/open?id=${encodeURIComponent(udid)}`;
-    await execFileAsync("open", ["-a", deviceHubApp, url], { timeout });
+    await execFileAsync("open", ["-g", "-a", deviceHubApp, url], { timeout });
   }
 }
 
