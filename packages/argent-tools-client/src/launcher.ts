@@ -85,6 +85,9 @@ export function buildToolsServerEnv(
     ARGENT_SIMULATOR_SERVER_DIR: paths.simulatorServerDir,
     ARGENT_NATIVE_DEVTOOLS_DIR: paths.nativeDevtoolsDir,
   };
+  // The shared process must not retain the credentials of the client that launched it.
+  delete env.ARGENT_CLOUD_API_KEY;
+  delete env.ARGENT_CLOUD_URL;
   if (options.host !== undefined) env.ARGENT_HOST = options.host;
   if (options.idleTimeoutMinutes !== undefined) {
     env.ARGENT_IDLE_TIMEOUT_MINUTES = String(options.idleTimeoutMinutes);
