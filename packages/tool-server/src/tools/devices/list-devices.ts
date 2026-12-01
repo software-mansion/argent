@@ -50,6 +50,7 @@ import {
   CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_IDLE_RELEASE_MS,
   cloudAndroidLeases,
+  endedCloudAndroidSerials,
 } from "../../utils/cloud-android/leases";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -262,14 +263,15 @@ function cloudAndroidHeldNote(serials: string[]): string {
 
 /**
  * The emulators this tool-server leased, and whether to offer leasing one.
- * The offer needs a confirmed Android grant (`cloud-android/access.ts`); any
- * doubt shows nothing.
+ * Both need a grant confirmed within the last minute (`cloud-android/access.ts`).
+ * When the lookup fails, a held emulator is listed as the plain network adb
+ * device it is, with no label, and nothing is offered.
  */
 async function listCloudAndroid(): Promise<{ offer: boolean; held: Map<string, string> }> {
-  const held = new Map(cloudAndroidLeases().map((lease) => [lease.serial, lease.instanceId]));
-  if (held.size > 0) return { offer: false, held };
   const access = await cloudAndroidAccess();
-  return { offer: access.granted, held };
+  if (!access.granted) return { offer: false, held: new Map() };
+  const held = new Map(cloudAndroidLeases().map((lease) => [lease.serial, lease.instanceId]));
+  return { offer: held.size === 0, held };
 }
 
 const ANDROID_SDK_MISSING_NOTE =
@@ -735,7 +737,9 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     // Drop a running VVD's adb shadow row so it appears only once (as vega),
     // and likewise any serial an external provider has claimed.
     const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
-    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows]);
+    // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
+    const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows, ...endedCloudSerials]);
     const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
     // A running AVD is listed once, as its emulator; the rest can be booted by name.
     const runningAvds = new Set(android.map((d) => d.avdName).filter((n) => n !== null));

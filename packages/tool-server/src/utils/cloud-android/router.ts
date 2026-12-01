@@ -10,6 +10,7 @@ import type { CloudAndroidConfig } from "./config";
  * | Route | |
  * |---|---|
  * | `POST /auth/login` `{api_key, allow_android_only}` | a bearer token, `android_only: true` when the key is valid for Android alone |
+ * | `GET  /android/access` | `{"enabled": true}` with the tenant's Android grant, `403` without it; read-only, newer than pilot.5 |
  * | `POST /android/acquire` `{adb_pubkey, wait_secs, queue_ticket}` | a wiped emulator authorized for that adb key |
  * | `POST /android/heartbeat` | keep the lease (header `x-android-lease-id`) |
  * | `POST /android/release` | end the lease |
@@ -99,6 +100,36 @@ export async function login(
     throw new CloudRouterError("the router answered the login without a token", status, "");
   }
   return { token: b.token, androidOnly: b.android_only === true };
+}
+
+/** What `GET /android/access` says about the token's tenant. */
+export type AccessAnswer = "enabled" | "denied" | "unknown";
+
+/**
+ * Reads the Android grant without leasing anything. Only a `200` whose body
+ * has `enabled` exactly `true` is a grant and only a `403` is a refusal.
+ * Anything else, a router that predates the route (`404`) included, says
+ * nothing either way.
+ */
+export async function androidAccess(
+  config: CloudAndroidConfig,
+  token: string,
+  options: { timeoutMs?: number } = {}
+): Promise<AccessAnswer> {
+  let res: Response;
+  try {
+    res = await fetch(`${config.baseUrl}/android/access`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return "unknown";
+  }
+  const body = (await readJson(res)) as { enabled?: unknown } | null;
+  if (res.status === 200) return body?.enabled === true ? "enabled" : "unknown";
+  return res.status === 403 ? "denied" : "unknown";
 }
 
 export type AcquireAnswer =

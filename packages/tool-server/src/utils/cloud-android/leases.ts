@@ -29,8 +29,16 @@ import * as router from "./router";
  * - when the tool-server stops, and
  * - when `boot-device` is asked with `force` for a fresh one.
  *
+ * - when the router refuses the API key's Android grant, which every
+ *   heartbeat re-checks through `access.ts`.
+ *
  * Should the tool-server die without stopping cleanly, the heartbeat stops
  * and the router ends the lease after its own idle timeout.
+ *
+ * adb keeps listing a network device it could not disconnect, offline, until
+ * its server restarts. Ended serials are remembered so `list-devices` can
+ * hide such a row and disconnect it again; see
+ * {@linkcode endedCloudAndroidSerials}.
  *
  * Leases live in this process only. One acquired elsewhere (`sim-remote
  * android acquire`, the hosted viewer, another tool-server) is not adopted.
@@ -130,6 +138,8 @@ interface Lease {
 
 /** By adb serial. */
 const leases = new Map<string, Lease>();
+/** Serials of ended leases that adb may still list. */
+const endedSerials = new Set<string>();
 const acquireLocks = new Map<string, Promise<unknown>>();
 
 export interface CloudAndroidEmulator {
@@ -222,7 +232,10 @@ async function endLease(lease: Lease, reason: string, releaseOnRouter: boolean):
   if (leases.get(lease.serial) === lease) leases.delete(lease.serial);
   for (const socket of lease.sockets) socket.destroy();
   lease.server.close();
-  if (lease.serial) await adb.disconnect(lease.serial).catch(() => {});
+  if (lease.serial) {
+    endedSerials.add(lease.serial);
+    await adb.disconnect(lease.serial).catch(() => {});
+  }
   if (releaseOnRouter) {
     await router
       .release(lease.config, lease.token, lease.leaseId, { timeoutMs: RELEASE_TIMEOUT_MS })
@@ -246,6 +259,15 @@ async function tick(lease: Lease): Promise<void> {
       await endLease(lease, "idle", true);
       return;
     }
+    // Answered from a minute-long cache. An unknown answer keeps the lease:
+    // an outage must not take an emulator away mid-task.
+    const access = await cloudAndroidAccess();
+    if (lease.ended) return;
+    if (!access.granted && access.denied) {
+      await endLease(lease, "the API key no longer has Android access", true);
+      return;
+    }
+    if (access.granted) lease.token = access.token;
     try {
       await router.heartbeat(lease.config, lease.token, lease.leaseId);
     } catch (err) {
@@ -255,12 +277,12 @@ async function tick(lease: Lease): Promise<void> {
       }
       if (err instanceof router.CloudRouterError && err.status === 401) {
         forgetCloudAndroidAccess();
-        const access = await cloudAndroidAccess({ fresh: true });
-        if (!access.granted) {
-          await endLease(lease, "the API key no longer has access", true);
+        const again = await cloudAndroidAccess({ fresh: true });
+        if (!again.granted && again.denied) {
+          await endLease(lease, "the API key no longer has Android access", true);
           return;
         }
-        lease.token = access.token;
+        if (again.granted) lease.token = again.token;
         return;
       }
       log(
@@ -432,6 +454,7 @@ export async function leaseCloudAndroidEmulator(options: {
     lease.server.on("connection", (socket) => bridge(lease, socket));
     try {
       lease.serial = `127.0.0.1:${await listen(lease)}`;
+      endedSerials.delete(lease.serial);
       leases.set(lease.serial, lease);
       lease.timer = setInterval(() => void tick(lease), timing.heartbeatMs);
       lease.timer.unref?.();
@@ -475,6 +498,25 @@ export function noteCloudAndroidCall(deviceId: string | null | undefined): () =>
     lease.inFlight--;
     lease.lastActivityAt = Date.now();
   };
+}
+
+/**
+ * Which of `listed` (serials `adb devices` reports) belong to leases that
+ * ended, so a listing can leave them out. Each is disconnected again, and one
+ * adb no longer lists is forgotten.
+ */
+export function endedCloudAndroidSerials(listed: readonly string[]): Set<string> {
+  const listedSet = new Set(listed);
+  const hidden = new Set<string>();
+  for (const serial of endedSerials) {
+    if (!listedSet.has(serial)) {
+      endedSerials.delete(serial);
+      continue;
+    }
+    hidden.add(serial);
+    void adb.disconnect(serial).catch(() => {});
+  }
+  return hidden;
 }
 
 /** Releases every lease, for the tool-server's shutdown. */

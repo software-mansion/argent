@@ -87,30 +87,55 @@ describe("Argent Cloud Android access", () => {
     process.env.ARGENT_CLOUD_URL = router.url;
     forgetCloudAndroidAccess();
 
-    expect(await cloudAndroidAccess()).toEqual({ granted: false });
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: false });
     expect(router.requests).toEqual([]);
   });
 
-  it("is granted only when the login says the key is valid for Android alone", async () => {
-    useKey("invited-android-only");
+  it("asks the router about a runner key's Android grant", async () => {
+    useKey("paid-invited");
     expect((await cloudAndroidAccess()).granted).toBe(true);
     expect(requestsTo("/auth/login")[0]!.body).toEqual({
-      api_key: "invited-android-only",
+      api_key: "paid-invited",
       allow_android_only: true,
     });
+    expect(requestsTo("/android/access")[0]!.headers.authorization).toBe(
+      "Bearer token-paid-invited"
+    );
 
-    // A key valid for iOS runners proves nothing about an Android invitation.
+    // A runner subscription without an invitation is a refusal, not a grant.
     useKey("paid");
-    expect((await cloudAndroidAccess()).granted).toBe(false);
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: true });
 
     useKey("uninvited");
-    expect((await cloudAndroidAccess()).granted).toBe(false);
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: true });
+  });
+
+  it("takes only a literal enabled: true as a grant", async () => {
+    for (const body of [{ enabled: "true" }, { enabled: 1 }, {}, null]) {
+      useKey("paid-invited");
+      router.behavior.access = { status: 200, body };
+      expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: false });
+    }
+  });
+
+  it("falls back to the Android-only login on a router without /android/access", async () => {
+    router.behavior.access = { status: 404, body: { error: "not found", code: "not_found" } };
+
+    useKey("paid-invited");
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: false });
+
+    useKey("invited-android-only");
+    expect((await cloudAndroidAccess()).granted).toBe(true);
   });
 
   it("fails closed when the router is down or unreachable", async () => {
+    useKey("paid-invited");
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: false });
+
     useKey("invited-android-only");
     router.behavior.loginStatus = 503;
-    expect((await cloudAndroidAccess()).granted).toBe(false);
+    expect(await cloudAndroidAccess()).toEqual({ granted: false, denied: false });
 
     const closed = net.createServer();
     await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
@@ -276,6 +301,26 @@ describe("Argent Cloud Android leases", () => {
     expect(releasesDuringCall).toBe(0);
     await until(() => requestsTo("/android/release").length === 1);
     handle.dispose();
+  });
+
+  it("releases the emulator once the router refuses the grant, but not during an outage", async () => {
+    __setCloudAndroidTimingForTesting({ heartbeatMs: 20, idleMs: 60_000 });
+    useKey("paid-invited");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    forgetCloudAndroidAccess();
+    await until(() => requestsTo("/android/heartbeat").length >= 3);
+    expect(cloudAndroidLeases()).toHaveLength(1);
+
+    router.behavior.access = {
+      status: 403,
+      body: { error: "Android access is not enabled", code: "android_access_not_enabled" },
+    };
+    forgetCloudAndroidAccess();
+    await until(() => cloudAndroidLeases().length === 0);
+    expect(requestsTo("/android/release")).toHaveLength(1);
+    expect(adbCalls).toContain(`disconnect ${serial}`);
   });
 
   it("drops a lease the router no longer holds without releasing it", async () => {

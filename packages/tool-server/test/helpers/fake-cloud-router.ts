@@ -8,14 +8,20 @@ import type { AddressInfo } from "node:net";
  * `adapters/http/auth_handlers.rs` in the cloud repository), served over plain
  * HTTP on loopback.
  *
+ * plus the read-only `GET /android/access` the router gains after it.
+ *
  * Each API key stands for one kind of account the router knows:
  *
  * - `invited-android-only`: an invited organization without a runner
  *   subscription. Its login answers `android_only: true`.
- * - `paid`: a key that is valid for iOS runners. Its login looks the same
- *   whether or not the organization is also invited for Android, which is
- *   why Argent cannot tell those two apart.
+ * - `paid-invited`: a key valid for iOS runners whose organization is also
+ *   invited. Its login looks like any runner key's; only `/android/access`
+ *   tells it apart.
+ * - `paid`: a runner key without an Android invitation.
  * - anything else: refused with 401.
+ *
+ * `behavior.access` replaces every `/android/access` answer, so a test can
+ * play an outage, a revocation or a router that predates the route (`404`).
  *
  * `/android/adb` upgrades to a TCP connection to `adbTarget`.
  */
@@ -32,6 +38,7 @@ export interface FakeCloudRouter {
     loginStatus: number | null;
     acquire: Array<{ status: number; body: unknown }>;
     heartbeat: { status: number; body: unknown };
+    access: { status: number; body: unknown } | null;
   };
   adbTarget: { port: number } | null;
   close(): Promise<void>;
@@ -47,6 +54,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       loginStatus: null,
       acquire: [],
       heartbeat: { status: 204, body: null },
+      access: null,
     },
     adbTarget: null,
     close: async () => {},
@@ -85,13 +93,27 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         const key = (body as { api_key?: string } | null)?.api_key;
         const allowAndroidOnly = (body as { allow_android_only?: boolean } | null)
           ?.allow_android_only;
-        if (key === "paid") return reply(200, { token: "token-paid", protocol_version: 9 });
+        if (key === "paid" || key === "paid-invited") {
+          return reply(200, { token: `token-${key}`, protocol_version: 9 });
+        }
         if (key === "invited-android-only" && allowAndroidOnly === true) {
           return reply(200, { android_only: true, token: "token-android", protocol_version: 9 });
         }
         return reply(401, { error: "invalid API key", code: "invalid_credentials" });
       }
       if (!token) return reply(401, { error: "missing token", code: "invalid_token" });
+      if (req.url === "/android/access" && req.method === "GET") {
+        if (state.behavior.access) {
+          return reply(state.behavior.access.status, state.behavior.access.body);
+        }
+        if (token === "token-paid") {
+          return reply(403, {
+            error: "Android access is not enabled",
+            code: "android_access_not_enabled",
+          });
+        }
+        return reply(200, { enabled: true });
+      }
       if (req.url === "/android/acquire" && req.method === "POST") {
         const next = state.behavior.acquire.shift() ?? { status: 200, body: LEASE };
         return reply(next.status, next.body);

@@ -127,7 +127,12 @@ import {
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
 import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
-import { CLOUD_ANDROID_DEVICE_ID } from "../src/utils/cloud-android/leases";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  __setCloudAndroidAdbForTesting,
+  leaseCloudAndroidEmulator,
+  releaseCloudAndroidLeases,
+} from "../src/utils/cloud-android/leases";
 import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
 
 function simctlJson(): string {
@@ -1287,11 +1292,15 @@ describe("list-devices — platform reach notes", () => {
   });
 });
 
-// Android on Argent Cloud is invitation-only. Only a login the router answers
-// with `android_only: true` confirms the grant; a key valid for iOS runners, a
-// refused key and an outage must leave the answer exactly as without it.
+// Android on Argent Cloud is invitation-only. Only `/android/access` answering
+// `enabled: true`, or a login answering `android_only: true`, confirms the grant.
+// An uninvited runner key, a refused key, an outage and a router without the
+// route must leave the answer exactly as without the integration.
 describe("list-devices and Argent Cloud Android", () => {
   let router: FakeCloudRouter;
+  let disconnected: string[];
+  /** The rows `adb devices` prints, below its header. */
+  let adbRows: string[];
 
   const useKey = (key: string) => {
     process.env.ARGENT_CLOUD_URL = router.url;
@@ -1301,10 +1310,25 @@ describe("list-devices and Argent Cloud Android", () => {
 
   beforeEach(async () => {
     router = await startFakeCloudRouter();
-    execFileMock.mockImplementation(() => ({ stdout: "", stderr: "" }));
+    disconnected = [];
+    adbRows = [];
+    __setCloudAndroidAdbForTesting({
+      readPublicKey: async () => "QUFBQQ== user@host",
+      connect: async () => {},
+      disconnect: async (serial) => void disconnected.push(serial),
+      state: async () => "device",
+      bootCompleted: async () => true,
+    });
+    execFileMock.mockImplementation((cmd: string, args: string[]) =>
+      cmd === "adb" && args[0] === "devices"
+        ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
+        : { stdout: "", stderr: "" }
+    );
   });
 
   afterEach(async () => {
+    await releaseCloudAndroidLeases();
+    __setCloudAndroidAdbForTesting(null);
     delete process.env.ARGENT_CLOUD_URL;
     delete process.env.ARGENT_CLOUD_API_KEY;
     forgetCloudAndroidAccess();
@@ -1318,24 +1342,73 @@ describe("list-devices and Argent Cloud Android", () => {
       useKey(key);
       expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
     }
+    useKey("paid-invited");
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    // A router that predates /android/access.
+    useKey("paid-invited");
+    router.behavior.access = { status: 404, body: { error: "not found", code: "not_found" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
     useKey("invited-android-only");
     router.behavior.loginStatus = 503;
     expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
   });
 
-  it("offers a lease to a key with a confirmed Android grant", async () => {
+  it.each(["paid-invited", "invited-android-only"])(
+    "offers a lease to a key with a confirmed Android grant (%s)",
+    async (key) => {
+      useKey(key);
+
+      const result = await listDevicesTool.execute!({}, {});
+
+      expect(result.devices).toContainEqual({
+        platform: "android",
+        kind: "emulator",
+        udid: CLOUD_ANDROID_DEVICE_ID,
+        name: "Argent Cloud Android emulator",
+        state: "stopped",
+        cloud: true,
+      });
+      expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(
+        true
+      );
+    }
+  );
+
+  it("labels a leased emulator only while the grant is confirmed", async () => {
+    useKey("paid-invited");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    adbRows = [`${serial}\tdevice`];
+    const row = (result: Awaited<ReturnType<NonNullable<typeof listDevicesTool.execute>>>) =>
+      result.devices.find((d) => "serial" in d && d.serial === serial) as
+        Record<string, unknown> | undefined;
+
+    const granted = await listDevicesTool.execute!({}, {});
+    expect(row(granted)).toMatchObject({ cloud: true, instanceId: "host1/emu-1" });
+    expect(granted.notes?.some((note) => note.includes(`'${serial}'`))).toBe(true);
+
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    forgetCloudAndroidAccess();
+    const unknown = await listDevicesTool.execute!({}, {});
+    expect(row(unknown)).toBeDefined();
+    expect(row(unknown)).not.toHaveProperty("cloud");
+    expect(row(unknown)).not.toHaveProperty("instanceId");
+    // The iOS note may name Argent Cloud on a host without Xcode; nothing may name its Android side.
+    expect(JSON.stringify(unknown)).not.toMatch(
+      /argent-cloud:android|Argent Cloud (Android|emulator)/
+    );
+  });
+
+  it("hides and disconnects an ended lease that adb still lists", async () => {
     useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await releaseCloudAndroidLeases();
+    disconnected = [];
+    adbRows = [`${serial}\toffline`];
 
     const result = await listDevicesTool.execute!({}, {});
 
-    expect(result.devices).toContainEqual({
-      platform: "android",
-      kind: "emulator",
-      udid: CLOUD_ANDROID_DEVICE_ID,
-      name: "Argent Cloud Android emulator",
-      state: "stopped",
-      cloud: true,
-    });
-    expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(true);
+    expect(result.devices.some((d) => "serial" in d && d.serial === serial)).toBe(false);
+    expect(disconnected).toEqual([serial]);
   });
 });
