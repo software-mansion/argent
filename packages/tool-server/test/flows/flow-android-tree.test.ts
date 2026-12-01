@@ -14,6 +14,7 @@ import {
   selectorToFrame,
   matchNode,
   selectorToNode,
+  underKeyboard,
   type Selector,
 } from "../../src/utils/ui-tree-match";
 import type { DescribeNode } from "../../src/tools/describe/contract";
@@ -1169,5 +1170,106 @@ describe("Android system UI windows in the runner tree and describe", () => {
       walk(runner);
       for (const label of describeLabels(xml)) expect(runnerLabelSet).toContain(label);
     }
+  });
+});
+
+// Parts of real helper dumps (1080x2400): issue #2216's "Join" button at alpha
+// 0, and an app under the docked Gboard keyboard, where the helper writes
+// `visible-to-user="false"` on each view the keys cover fully.
+describe("a view Android reports as hidden from the user", () => {
+  const join = (flag: string) =>
+    dump(
+      `<node class="android.widget.Button" content-desc="Join" clickable="true" bounds="[42,1626][1038,1727]"${flag} />`
+    );
+
+  it("stays in the tree with its frame, marked hidden: it exists and is not visible", () => {
+    const tree = runnerTree(join(' visible-to-user="false"'));
+    const matches = findAll(tree, { text: "Join" });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({ label: "Join", hidden: true });
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+    // An action still finds it.
+    expect(selectorToFrame(tree, { text: "Join" })).toEqual(matches[0]!.frame);
+    // The same bounds with the flag true, or with no flag, are shown.
+    for (const flag of [' visible-to-user="true"', ""]) {
+      const shown = findAll(runnerTree(join(flag)), { text: "Join" });
+      expect(shown[0]!.hidden).toBeUndefined();
+      expect(evaluateCondition("visible", undefined, shown)).toBe(true);
+      expect(evaluateCondition("hidden", undefined, shown)).toBe(false);
+    }
+  });
+
+  it("is never marked in the describe tree", () => {
+    const described = findAll(describeTree(join(' visible-to-user="false"')), { text: "Join" });
+    expect(described).toHaveLength(1);
+    expect(described[0]!.hidden).toBeUndefined();
+  });
+
+  it("marks each flagged view of a subtree, and an action takes the child's frame", () => {
+    const xml = dump(`
+<node class="android.widget.FrameLayout" resource-id="com.acme:id/scrim" content-desc="Promo" bounds="[0,800][1080,1600]" visible-to-user="false">
+  <node class="android.widget.Button" text="Claim" clickable="true" bounds="[100,1000][980,1200]" visible-to-user="false" />
+</node>`);
+    const tree = runnerTree(xml);
+    expect(leaves(tree).map((n) => [n.label, n.hidden])).toEqual([
+      ["Claim", true],
+      ["Promo", true],
+    ]);
+    const claim = findAll(tree, { text: "Claim" })[0]!;
+    expect(selectorToFrame(tree, { text: "Claim" })).toEqual(claim.frame);
+  });
+
+  it("gives no text to a borrowed label or to a container's text", () => {
+    const xml = dump(`
+<node class="android.widget.LinearLayout" resource-id="com.acme:id/card" bounds="[0,400][1080,1000]">
+  <node class="android.widget.LinearLayout" clickable="true" bounds="[0,400][1080,700]">
+    <node class="android.widget.TextView" text="Plan title" bounds="[40,420][1040,540]" />
+    <node class="android.widget.TextView" text="Secret caption" bounds="[40,560][1040,680]" visible-to-user="false" />
+  </node>
+</node>`);
+    const tree = runnerTree(xml);
+    const row = leaves(tree).find((n) => n.borrowedLabel === true);
+    expect(row?.label).toBe("Plan title");
+    const card = findAll(tree, { identifier: "card" })[0]!;
+    expect(card.subtreeText).toBe("Plan title");
+    expect(evaluateCondition("text", "Secret", [card])).toBe(false);
+    // Its own leaf stays, hidden.
+    expect(findAll(tree, { text: "Secret caption" })).toMatchObject([{ hidden: true }]);
+    // With no flag the caption labels the row and the card, as before.
+    const shown = runnerTree(xml.replace(' visible-to-user="false"', ""));
+    expect(findAll(shown, { identifier: "card" })[0]!.subtreeText).toBe(
+      "Plan title Secret caption"
+    );
+  });
+
+  it("keeps the focus of a focused field at alpha 0", () => {
+    const xml = dump(
+      `<node class="android.widget.EditText" resource-id="com.acme:id/otp" focused="true" bounds="[0,600][1080,750]" visible-to-user="false" />`
+    );
+    const [otp] = findAll(runnerTree(xml), { identifier: "otp" });
+    expect(otp).toMatchObject({ focused: true, hidden: true });
+  });
+
+  it("marks an app button fully under the keyboard, which an action still finds under the keys", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.google.android.inputmethod.latin" window-type="2" bounds="[0,1496][1080,2400]">
+    <node class="android.widget.FrameLayout" resource-id="com.google.android.inputmethod.latin:id/key_pos_0_0" content-desc="q" clickable="true" bounds="[5,1654][112,1808]" />
+    <node class="android.widget.FrameLayout" resource-id="com.google.android.inputmethod.latin:id/key_pos_3_3" content-desc="v" clickable="true" bounds="[437,1967][544,2121]" />
+    <node class="android.widget.FrameLayout" resource-id="com.google.android.inputmethod.latin:id/key_pos_4_4" content-desc="Space" clickable="true" bounds="[5,2121][1075,2275]" />
+  </node>
+  <node class="android.widget.FrameLayout" package="com.argent.w2lab" window-type="1" bounds="[0,0][1080,2400]">
+    <node class="android.widget.Button" text="BASE 1" content-desc="Base 1" clickable="true" bounds="[0,589][1080,809]" />
+    <node class="android.widget.Button" text="BASE 7" content-desc="Base 7" clickable="true" bounds="[0,1909][1080,2129]" visible-to-user="false" />
+  </node>
+</hierarchy>`;
+    const tree = runnerTree(xml);
+    const base7 = findAll(tree, { text: "Base 7" });
+    expect(base7).toMatchObject([{ hidden: true }]);
+    expect(underKeyboard(tree, base7[0]!)).toBe(true);
+    expect(selectorToNode(tree, { text: "Base 7" })).toBe(base7[0]);
+    expect(findAll(tree, { text: "Base 1" })[0]!.hidden).toBeUndefined();
   });
 });

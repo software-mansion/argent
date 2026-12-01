@@ -1984,3 +1984,70 @@ describe("a leaf with a borrowed label", () => {
     );
   });
 });
+
+describe("an element Android reports as hidden from the user", () => {
+  const big = { x: 0, y: 0.2, width: 1, height: 0.12 };
+  const small = { x: 0.1, y: 0.5, width: 0.4, height: 0.08 };
+  const screenOf = (...children: DescribeNode[]): DescribeNode =>
+    node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+
+  it("exists, but is not visible, and a hidden check passes on it", () => {
+    const matches = [node({ role: "Button", label: "Join", frame: big, hidden: true })];
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+    // The same element with no mark, as a view the user sees.
+    const shown = [node({ role: "Button", label: "Join", frame: big })];
+    expect(evaluateCondition("visible", undefined, shown)).toBe(true);
+    expect(evaluateCondition("hidden", undefined, shown)).toBe(false);
+  });
+
+  it("is visible when a shown element also matches", () => {
+    const matches = [
+      node({ role: "Button", label: "Join", frame: small, hidden: true }),
+      node({ role: "Button", label: "Join", frame: big }),
+    ];
+    expect(evaluateCondition("visible", undefined, matches)).toBe(true);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(false);
+  });
+
+  it("gives way to a shown match in a text check, and is read when every match is hidden", () => {
+    const hiddenFirst = node({ role: "TextView", label: "Total 1", frame: big, hidden: true });
+    const shown = node({ role: "TextView", label: "Total 2", frame: small });
+    expect(textCheckTarget([hiddenFirst, shown], false)).toBe(shown);
+    expect(evaluateCondition("text", "Total 2", [hiddenFirst, shown])).toBe(true);
+    expect(textCheckTarget([hiddenFirst], false)).toBe(hiddenFirst);
+  });
+
+  it("gives way in the node pick to a shown exact match, also a larger one", () => {
+    const ghost = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    const shown = node({ role: "Button", label: "Join", frame: big });
+    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(shown);
+    expect(selectorToNode(screenOf(shown, ghost), { text: "Join" })).toBe(shown);
+  });
+
+  it("is still the pick when it matches more exactly than the shown one", () => {
+    const ghost = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    const shown = node({ role: "Button", label: "Join the club", frame: big });
+    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(ghost);
+  });
+
+  it("is the pick, the smallest of them, when every match is hidden", () => {
+    const a = node({ role: "Button", label: "Join", frame: big, hidden: true });
+    const b = node({ role: "Button", label: "Join", frame: small, hidden: true });
+    expect(selectorToNode(screenOf(a, b), { text: "Join" })).toBe(b);
+  });
+
+  it("gives way to a shown match of a selector with no field", () => {
+    // The hidden element is first in reading order.
+    const ghost = node({ role: "Button", label: "Join", frame: { ...big, y: 0.1 }, hidden: true });
+    const shown = node({ role: "Button", label: "Leave", frame: small });
+    const form = node({
+      role: "ViewGroup",
+      identifier: "form",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+    });
+    const any: Selector = { within: { identifier: "form" } };
+    expect(selectorToNode(screenOf(form, ghost, shown), any)).toBe(shown);
+  });
+});

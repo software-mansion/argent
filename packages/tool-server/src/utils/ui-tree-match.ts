@@ -610,6 +610,16 @@ export function isVisible(node: DescribeNode): boolean {
   return node.frame.width > 0 && node.frame.height > 0;
 }
 
+/**
+ * Whether the user sees the element: it has an on-screen frame and the
+ * platform does not report it as hidden from the user (`hidden`, Android).
+ * What the `visible` and `hidden` conditions read. An action still takes a
+ * hidden element, so the node pick reads {@link isVisible}.
+ */
+export function isShown(node: DescribeNode): boolean {
+  return isVisible(node) && node.hidden !== true;
+}
+
 // The nodes of the frontmost `layer` among `nodes`: a match in a Mac app's open
 // menu or sheet is the one in front of a same-named control of the window.
 function frontmost(nodes: DescribeNode[]): DescribeNode[] {
@@ -654,8 +664,8 @@ export function macFieldText(node: DescribeNode, macos: boolean): string | undef
 
 const MAC_TEXT_ROLES: ReadonlySet<string> = new Set(["AXStaticText", "AXHeading", "AXLink"]);
 
-// The match a `text` check reads: the first visible one in reading order (the
-// first overall if none is visible), not a row with a borrowed label around
+// The match a `text` check reads: the first shown one in reading order (the
+// first overall if none is shown), not a row with a borrowed label around
 // another match (see `preferInner`). On a Mac app, not a text area around a
 // matching text: a web editor's value is the text of the paragraphs inside it,
 // so a selector for a paragraph's text reads that paragraph.
@@ -673,13 +683,13 @@ export function textCheckTarget(
           )
       )
     : matches;
-  return firstInReadingOrder(read.filter(isVisible)) ?? firstInReadingOrder(read);
+  return firstInReadingOrder(read.filter(isShown)) ?? firstInReadingOrder(read);
 }
 
 // Evaluated over ALL elements matching a selector. `visible` holds if ANY match
-// is on-screen; `hidden` only if NONE is; `text` reads the first VISIBLE match
-// in reading order (the first overall if none is visible), so a stale zero-area
-// node can't shadow the element the check meant to read, and the failure
+// is shown ({@link isShown}); `hidden` only if NONE is; `text` reads the first
+// shown match in reading order (the first overall if none is shown), so a stale
+// zero-area or hidden node can't shadow the element the check meant to read, and the failure
 // messages (flow assertReason, await-ui-element's timeout note) quote the same
 // node.
 export function evaluateCondition(
@@ -693,9 +703,9 @@ export function evaluateCondition(
     case "exists":
       return matches.length > 0;
     case "visible":
-      return matches.some(isVisible);
+      return matches.some(isShown);
     case "hidden":
-      return !matches.some(isVisible);
+      return !matches.some(isShown);
     case "text": {
       const first = textCheckTarget(matches, textFieldsShowText);
       if (first === undefined || expectedText === undefined) return false;
@@ -976,6 +986,11 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // The most fields matched exactly, not as a substring: the leaf carrying the
   // text beats the container whose aggregated label contains it.
   (a, b) => b.exact - a.exact,
+  // An element the user sees before one Android reports as hidden from the
+  // user (transparent, or behind another window), also when the hidden one is
+  // smaller: a tap goes to the "Join" button on screen, not to an invisible
+  // twin. Also for a field-less selector.
+  (a, b) => Number(a.node.hidden === true) - Number(b.node.hidden === true),
   // The smallest frame: a labelled container and the leaf inside it match the
   // same text, and the leaf is the one meant. Not for a field-less selector,
   // where it would degenerate to a hairline spacer.

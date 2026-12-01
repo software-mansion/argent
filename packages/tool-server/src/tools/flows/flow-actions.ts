@@ -15,6 +15,7 @@ import {
   textCheckTarget,
   frameContains,
   identifierMatches,
+  isShown,
   isVisible,
   assertText,
   macFieldText,
@@ -439,7 +440,8 @@ function withoutKeyboard(tree: DescribeNode): DescribeNode {
  * falls through on too, so `await`/`assert` and `tap`/`type` resolve a bare
  * string to the same app element. An all-zero-area pass is kept only as a last
  * resort, so `exists` still sees those nodes without blocking the text pass
- * from finding the visible element.
+ * from finding the visible element. A pass whose on-screen matches Android
+ * reports as hidden comes before that, and after a pass with a shown match.
  */
 function flowFindAll(
   tree: DescribeNode,
@@ -447,13 +449,15 @@ function flowFindAll(
   matchFieldValues = false
 ): DescribeNode[] {
   const app = withoutKeyboard(tree);
+  let hidden: DescribeNode[] | undefined;
   let fallback: DescribeNode[] = [];
   for (const s of selectorAlternatives(sel)) {
     const matches = findAll(app, s, matchFieldValues);
-    if (matches.some(isVisible)) return matches;
+    if (matches.some(isShown)) return matches;
+    if (!hidden && matches.some(isVisible)) hidden = matches;
     if (fallback.length === 0) fallback = matches;
   }
-  return fallback;
+  return hidden ?? fallback;
 }
 
 /**
@@ -461,8 +465,10 @@ function flowFindAll(
  * element an action targets ({@link selectorToNode}). A lookup whose pick is a
  * key of the on-screen keyboard does not end the search: a later one may find
  * an app element, which wins (a bare `tap: Delete` means the app's "Delete",
- * not the iOS delete key with the id "delete"). The first key picked is the
- * target only when no lookup picks an app element.
+ * not the iOS delete key with the id "delete"). Nor does a pick that Android
+ * reports as hidden: a later lookup's shown element wins, as in
+ * {@link flowFindAll}. The first key picked is the target only when no lookup
+ * picks an app element.
  * `matchFieldValues`: a `type` step's `into`, which may name a text field by
  * the text it holds (see `findAll`).
  */
@@ -481,13 +487,16 @@ function flowSelectorPick(
   matchFieldValues = false
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
+  let hidden: SelectorPick | undefined;
   for (const alt of selectorAlternatives(sel)) {
     const node = selectorToNode(tree, alt, matchFieldValues);
     const pick = node && { node, alt, tree, matchFieldValues };
-    if (pick !== undefined && pick.node.keyboard !== true) return pick;
-    key ??= pick;
+    if (pick === undefined) continue;
+    if (pick.node.keyboard === true) key ??= pick;
+    else if (pick.node.hidden === true) hidden ??= pick;
+    else return pick;
   }
-  return key;
+  return hidden ?? key;
 }
 
 /** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
@@ -501,13 +510,13 @@ interface SelectorPick {
 const TREE_CUT = "The UI tree was cut at a size limit";
 
 /**
- * A condition that found no element before a cut: a `hidden` that passes, a
+ * A condition that found no shown element before a cut: a `hidden` that passes, a
  * `when:` guard that is not met. The texts name the cause, not the limits:
  * the iOS ones live in the accessibility service and can change.
  */
 function cutAbsenceWarning(sel: FlowSelector): string {
   return (
-    `${TREE_CUT}, and no element before the cut matched ${describeSelector(sel)}. An element ` +
+    `${TREE_CUT}, and no element shown before the cut matched ${describeSelector(sel)}. An element ` +
     `past the cut is not in the tree, so this result does not prove that the element is absent.`
   );
 }
@@ -2357,7 +2366,7 @@ async function runType(
  * The warning a condition's result owes a cut tree ({@link DescribeTreeData.truncated})
  * when the part past the cut could change it; undefined on a tree with no cut.
  *
- * No element before the cut matched: the absence warning, for a `hidden` that
+ * No shown element before the cut matched: the absence warning, for a `hidden` that
  * passes and a `when:` guard that is not met (`absence`). A `text` check: the
  * container warning, unless it passes on the element's own text. The rest of
  * the text holds only the elements before the cut, and a `contains` can pass
@@ -2380,7 +2389,7 @@ function cutConditionWarning(
   macos: boolean
 ): string | undefined {
   if (!data.truncated) return undefined;
-  if (!matches.some(isVisible)) return absence ? cutAbsenceWarning(step.selector) : undefined;
+  if (!matches.some(isShown)) return absence ? cutAbsenceWarning(step.selector) : undefined;
   if (step.condition !== "text" || step.expectedText === undefined) return undefined;
   const node = textCheckTarget(matches, macos);
   if (node === undefined || macFieldText(node, macos) !== undefined) return undefined;
@@ -2589,7 +2598,7 @@ async function waitForCondition(
     explainMiss &&
     lastData?.truncated === true &&
     step.condition !== "hidden" &&
-    !lastMatches.some(isVisible);
+    !lastMatches.some(isShown);
   return {
     ok: false,
     reason: (cutMiss ? cutMissReason(reason) : reason) + blipNote,
@@ -3186,9 +3195,12 @@ function assertReason(
     case "exists":
       return `no element matched selector ${sel}`;
     case "visible":
-      return matches.length > 0
-        ? `element(s) matched ${sel} but none was visible (zero-area frame)`
-        : `no element matched selector ${sel}`;
+      if (matches.length === 0) return `no element matched selector ${sel}`;
+      // No match is shown, so each one with an on-screen frame is hidden.
+      return matches.some(isVisible)
+        ? `element(s) matched ${sel} but none was visible: Android reports it as hidden from the ` +
+            `user (transparent, or behind another window)`
+        : `element(s) matched ${sel} but none was visible (zero-area frame)`;
     case "hidden":
       // Reached only when the final read was trusted (waitForCondition returns
       // indeterminate when it was blind or threw), and a trusted read without a
