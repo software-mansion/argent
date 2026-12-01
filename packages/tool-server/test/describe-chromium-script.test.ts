@@ -7524,6 +7524,41 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     expect(out.truncated).toBe(false);
   });
 
+  // A block list of 1000 rows with row 500 moved out of its place in the flow (not one
+  // of the 16 sampled rows, and the binary search's first probe), the window at `top`.
+  const displacedRow = (top: number, moved: Rect) => {
+    const y0 = -top * 20 - 5;
+    const kids = rows("r", 1000, y0);
+    (kids[500] as unknown as Record<string, unknown>).__rect = moved;
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: y0, w: 200, h: 20_000 },
+      children: kids,
+    });
+    return withLimits(budget(100), () => run([list])) as Out;
+  };
+
+  it("finds the window in a long list where the first probe lands on a row placed far above", () => {
+    // The hide-offscreen pattern, 300 rows below the window.
+    const out = displacedRow(200, { x: 0, y: -1_000_000, w: 200, h: 20 });
+    for (let i = 200; i < 250; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("finds the window in a long list where the first probe lands on a row moved far below", () => {
+    // Row 500 is translated away from the top of the window, where it was.
+    const out = displacedRow(500, { x: 0, y: 1_000_000, w: 200, h: 20 });
+    for (let i = 501; i < 550; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("reads the rows in the window on both sides of a row in it placed far above", () => {
+    // The search finds rows 501 on and stops at row 500; rows 480 to 499 are past it.
+    const out = displacedRow(480, { x: 0, y: -1_000_000, w: 200, h: 20 });
+    for (let i = 480; i < 515; i++) if (i !== 500) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
   it("reads every row of a flex list, where order can move a row into the window", () => {
     const kids = rows("r", 100, 1100);
     (kids[70] as unknown as Record<string, unknown>).__rect = { x: 0, y: 500, w: 200, h: 20 };

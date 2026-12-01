@@ -2968,7 +2968,38 @@ export const buildDescribeDomScript = ({
       let a = firstAt(0);
       // Children that start before the window but reach into it.
       while (a > 0 && end(a - 1) > 0) a--;
-      const b = firstAt(size);
+      let b = firstAt(size);
+      // A child out of its place in the flow (absolutely placed, moved by a transform)
+      // that a probe lands on can stop the search beside it. Look on past each end, over
+      // up to 8 children with a box outside the window, for more in it. A search that
+      // found no child in the window of a parent in it reads every child.
+      const inWindow = (i) => {
+        const r = rectOf(kids[i]);
+        return r.bottom > 0 && r.top < h && r.right > 0 && r.left < w;
+      };
+      const boxed = (i) => {
+        const r = rectOf(kids[i]);
+        return r.width > 0 && r.height > 0;
+      };
+      for (let i = a - 1, miss = 0; i >= 0 && miss < 8; i--) {
+        if (!boxed(i)) continue;
+        if (inWindow(i)) {
+          a = i;
+          miss = 0;
+        } else miss++;
+      }
+      for (let i = b, miss = 0; i < n && miss < 8; i++) {
+        if (!boxed(i)) continue;
+        if (inWindow(i)) {
+          b = i + 1;
+          miss = 0;
+        } else miss++;
+      }
+      if (d === 0) {
+        let found = false;
+        for (let i = a; i < b && !found; i++) found = boxed(i) && inWindow(i);
+        if (!found) return false;
+      }
       const rec = { lo: a, hi: b, extra: [] };
       lazyParents.set(el, rec);
       const batch = [];
