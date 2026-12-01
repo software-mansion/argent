@@ -299,7 +299,7 @@ describe("forward-secrets", () => {
       await expect(
         client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
       ).rejects.toThrow(
-        "The tool-server answered 307 Temporary Redirect to keyboard. forward-secrets"
+        "The tool-server answered 307 Temporary Redirect to keyboard. argent does not follow"
       );
       expect(elsewhere).toEqual([]);
     } finally {
@@ -647,5 +647,111 @@ describe("a call to a tool-server on this machine", () => {
       await client(false).callTool(tool, { name: "t", project_root: project, command: "echo" });
       expect(lastSecrets(), tool).toEqual({ TOKEN: "t0k" });
     }
+  });
+});
+
+describe("a secrets file named for the client's calls", () => {
+  let runFile: string;
+  beforeEach(() => {
+    runFile = join(project, "run-42.env");
+    writeFileSync(
+      runFile,
+      "ARGENT_SECRET_APP_USER=run-user\nARGENT_SECRET_APP_PASSWORD=run-password\n" +
+        "ARGENT_SECRET_UNUSED=never-sent\n"
+    );
+  });
+
+  function clientWith(remote: boolean, secretsFile = runFile) {
+    return createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote }),
+      secretsFile,
+    });
+  }
+
+  it("wins over the environment and the project, which still supply the other names", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "APP_PASSWORD=hunter2\nAPI_KEY=k\n");
+    vi.stubEnv("ARGENT_SECRET_APP_USER", "from-the-shell");
+    await clientWith(false).callTool("keyboard", {
+      text: "{{secret:APP_USER}} {{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({
+      APP_USER: "run-user",
+      APP_PASSWORD: "run-password",
+      API_KEY: "k",
+    });
+  });
+
+  it("over a link with forward-secrets off, sends only the file's values", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password" });
+    expect(sent.at(-1)?.linked).toBe("1");
+
+    // Nothing in the file: the tool-server resolves the call itself, as without the file.
+    await clientWith(true).callTool("keyboard", { text: "{{secret:API_KEY}}" });
+    expect(lastSecrets()).toBeUndefined();
+  });
+
+  it("over a link with forward-secrets on, sends the file ahead of the other sources", async () => {
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password", API_KEY: "from-the-shell" });
+  });
+
+  it("refuses to send the file's values over plain http to another host", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    const fetchImpl = vi.fn(async (to: string) =>
+      Response.json(
+        to.endsWith("/tools")
+          ? { tools: [{ name: "keyboard", description: "", inputSchema: {} }] }
+          : { data: {} }
+      )
+    );
+    const linked = createToolsClient({
+      fetchImpl,
+      baseUrl: async () => ({ url: "http://192.0.2.10:3001", token: "t", remote: true }),
+      secretsFile: runFile,
+    });
+    await expect(linked.callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })).rejects.toThrow(
+      /only over https:\/\/.*APP_PASSWORD/
+    );
+    expect(fetchImpl.mock.calls.map(([to]) => to)).toEqual(["http://192.0.2.10:3001/tools"]);
+  });
+
+  it("does not name forward-secrets, which is off, when the file's values are refused", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    writeFileSync(runFile, `ARGENT_SECRET_BIG=${"s".repeat(20_000)}\n`);
+    const tooLarge = clientWith(true).callTool("keyboard", { text: "{{secret:BIG}}" });
+    await expect(tooLarge).rejects.toThrow(/^This call would send BIG/);
+    await expect(tooLarge).rejects.not.toThrow(/forward-secrets/);
+
+    writeFileSync(runFile, "ARGENT_SECRET_APP_USER=run-user\n");
+    server.removeAllListeners("request");
+    server.on("request", (req: IncomingMessage, res) => {
+      if (req.url === "/tools") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ tools: [{ name: "keyboard", description: "", inputSchema: {} }] })
+        );
+        return;
+      }
+      res.writeHead(307, { Location: `${url}/x` });
+      res.end();
+    });
+    const redirected = clientWith(true).callTool("keyboard", { text: "{{secret:APP_USER}}" });
+    await expect(redirected).rejects.toThrow("argent does not follow a redirect");
+    await expect(redirected).rejects.not.toThrow(/forward-secrets/);
+  });
+
+  it("fails a call that names a secret when the file is gone", async () => {
+    rmSync(runFile);
+    await expect(
+      clientWith(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
+    ).rejects.toThrow(`Cannot read the secrets file ${runFile}: no such file`);
   });
 });
