@@ -611,13 +611,62 @@ export function isVisible(node: DescribeNode): boolean {
 }
 
 /**
- * Whether the user sees the element: it has an on-screen frame and the
- * platform does not report it as hidden from the user (`hidden`, Android).
- * What the `visible` and `hidden` conditions read. An action still takes a
- * hidden element, so the node pick reads {@link isVisible}.
+ * Whether the user sees the element: it has an on-screen frame, the platform
+ * does not report it as hidden from the user (`hidden`, Android), and nothing
+ * covers its centre (`coveredBy`), where a tap would go to the cover. What the
+ * `visible` and `hidden` conditions read. An action still takes a hidden or
+ * covered element, so the node pick reads {@link isVisible}.
  */
 export function isShown(node: DescribeNode): boolean {
-  return isVisible(node) && node.hidden !== true;
+  return isVisible(node) && node.hidden !== true && node.coveredBy === undefined;
+}
+
+/** The longest label {@link coverName} quotes in full. */
+const COVER_LABEL_MAX = 40;
+
+/**
+ * The name of an element that covers another, for `coveredBy`: the role, the
+ * label in double quotes, then `id=` the identifier, each when there is one.
+ * A label longer than 40 characters keeps its first 40 and ends with `...`.
+ * For example `menuitem "Rename"` or `Button "Allow" id=allow_button`.
+ */
+export function coverName(cover: { role: string; label?: string; identifier?: string }): string {
+  const parts = [cover.role];
+  const label = cover.label;
+  if (label) {
+    const chars = Array.from(label);
+    parts.push(
+      `"${chars.length > COVER_LABEL_MAX ? `${chars.slice(0, COVER_LABEL_MAX).join("")}...` : label}"`
+    );
+  }
+  if (cover.identifier) parts.push(`id=${cover.identifier}`);
+  return parts.join(" ");
+}
+
+/** The `coveredBy` of an app element where the on-screen keyboard draws. */
+export const KEYBOARD_COVER = "the keyboard";
+
+/**
+ * Give `coveredBy: "the keyboard"` to each element of `root` with an
+ * on-screen frame that is not a part of the keyboard and whose centre is where
+ * the keyboard draws: the rule {@link underKeyboard} applies to a tap. It
+ * replaces a cover the platform found there, since the keyboard is above every
+ * app window. Changes the nodes of `root` in place.
+ */
+export function stampKeyboardCovers(root: DescribeNode): void {
+  const drawn = drawnKeyboard(root);
+  if (drawn.length === 0) return;
+  const walk = (node: DescribeNode): void => {
+    if (
+      node.keyboard !== true &&
+      isVisible(node) &&
+      drawsAt(drawn, getDescribeTapPoint(node.frame))
+    ) {
+      node.coveredBy = KEYBOARD_COVER;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const child of root.children) walk(child);
 }
 
 // The nodes of the frontmost `layer` among `nodes`: a match in a Mac app's open

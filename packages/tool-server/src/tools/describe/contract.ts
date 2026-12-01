@@ -95,6 +95,12 @@ export interface DescribeNode {
   // walk and carried by the flow flatten to the leaf whose `subtreeText` it
   // gives.
   cutInside?: boolean;
+  // A tap at the centre of this element goes to an unrelated element, which
+  // this names in the form of `coverName` (`ui-tree-match.ts`), or a fixed name
+  // such as "the keyboard". The `visible` and `hidden` conditions do not count
+  // the element as shown. Set by the e2e runner's tree sources only; the
+  // describe tool leaves it unset.
+  coveredBy?: string;
 }
 
 export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
@@ -130,6 +136,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       layer: z.number().int().nonnegative().optional(),
       keyboard: z.boolean().optional(),
       cutInside: z.boolean().optional(),
+      coveredBy: z.string().min(1).optional(),
     })
     .passthrough()
 );

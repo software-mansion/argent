@@ -16,6 +16,7 @@ import {
   frameContains,
   identifierMatches,
   isShown,
+  firstInReadingOrder,
   isVisible,
   assertText,
   macFieldText,
@@ -3194,13 +3195,22 @@ function assertReason(
   switch (condition) {
     case "exists":
       return `no element matched selector ${sel}`;
-    case "visible":
+    case "visible": {
       if (matches.length === 0) return `no element matched selector ${sel}`;
-      // No match is shown, so each one with an on-screen frame is hidden.
+      // No match is shown, so each one with an on-screen frame is covered or
+      // hidden. A cover names what the user sees there instead.
+      const covered = firstInReadingOrder(
+        matches.filter((n) => isVisible(n) && n.coveredBy !== undefined)
+      );
+      if (covered) {
+        const cover = quoted(covered, (node) => node.coveredBy ?? "");
+        return `element(s) matched ${sel} but none was visible: it is covered by ${cover}`;
+      }
       return matches.some(isVisible)
         ? `element(s) matched ${sel} but none was visible: Android reports it as hidden from the ` +
             `user (transparent, or behind another window)`
         : `element(s) matched ${sel} but none was visible (zero-area frame)`;
+    }
     case "hidden":
       // Reached only when the final read was trusted (waitForCondition returns
       // indeterminate when it was blind or threw), and a trusted read without a
