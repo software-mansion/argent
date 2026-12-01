@@ -10,7 +10,7 @@ import type {
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
-import { isAndroidTv } from "../../utils/adb";
+import { adbShell, isAndroidTv } from "../../utils/adb";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
@@ -47,10 +47,13 @@ const TV_NO_CURSOR_STABLE_MS = 1200;
 const DARK_TAIL_POLLS = 2;
 const DARK_TAIL_MAX_MS = 2000;
 const TV_NO_CURSOR_NOTE = "no element holds focus on this screen, so a remote press may be lost";
+const LAUNCHING_NOTE = "an app is still launching: its splash screen is on screen";
 
 interface IdleResult {
   /** Screen rendered content and held it for minStableMs (0: content alone) before the timeout. */
   settled: boolean;
+  /** Android: an app's splash screen was still on screen when the wait ended. */
+  launching?: boolean;
   waitedMs: number;
   polls: number;
   /**
@@ -111,6 +114,18 @@ function unsettledNote(
   }
   if (lastData.hint) parts.push(lastData.hint);
   return parts.join("; ");
+}
+
+// The window manager lists an app's starting window as "Splash Screen <package>"
+// from the tap until the app draws its first frame. It holds no accessibility
+// nodes, so the tree under it can look settled: the launcher, or nothing.
+async function splashScreenShowing(serial: string): Promise<boolean> {
+  try {
+    const windows = await adbShell(serial, "dumpsys window visible", { timeoutMs: 2000 });
+    return windows.includes("Splash Screen ");
+  } catch {
+    return false;
+  }
 }
 
 const zodSchema = z
@@ -193,7 +208,7 @@ export function createAwaitScreenIdleTool(registry: Registry): ToolDefinition<Pa
     id: AWAIT_SCREEN_IDLE_TOOL_ID,
     description: `Block until the screen has rendered content and held it for minStableMs, or the timeout elapses. It polls the same element tree as \`describe\`.
 Use when a launch or navigation must finish rendering before a screenshot or tap.
-Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
+Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing. On Android, launching=true (and settled=false) means an app's splash screen was still showing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
     zodSchema,
     searchHint:
       "wait until screen settles idle stable stops changing animation transition rendered ready before screenshot",
@@ -239,8 +254,20 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
       let stableSince = 0;
       let lastReadAt = 0;
 
+      // A showing splash reads as an empty tree, so the poll waits it out.
+      const readScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
+        if (device.platform !== "android") {
+          return fetchTree(device, services, tvApi, androidIsTv, budgetMs);
+        }
+        const [data, splash] = await Promise.all([
+          fetchTree(device, services, tvApi, androidIsTv, budgetMs),
+          splashScreenShowing(device.id),
+        ]);
+        return splash ? { ...data, tree: { ...data.tree, children: [] } } : data;
+      };
+
       const poll = await pollDescribeTree<true>({
-        fetchTree: (budgetMs) => fetchTree(device, services, tvApi, androidIsTv, budgetMs),
+        fetchTree: readScreen,
         timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         pollIntervalMs,
         signal: ctx?.signal,
@@ -283,19 +310,25 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
       const darkTailMs = Date.now() - lastReadAt;
       const hung =
         lastReadAt > 0 && darkTailMs > Math.min(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MAX_MS);
+      // The splash can appear after the last read that came back.
+      const launching =
+        !settled && device.platform === "android" && (await splashScreenShowing(device.id));
       // On settled, only a stale read needs a caveat. On unsettled, only an empty
       // or failed read has a diagnosis: a populated tree that kept changing has
       // none, and some hints (Android TV's) are standing advice, not a reason.
-      const note = settled
-        ? poll.lastData?.stale
-          ? poll.lastData.hint
-          : undefined
-        : unsettledNote(poll.lastData, poll.lastError, hung ? darkTailMs : undefined);
+      const note = launching
+        ? LAUNCHING_NOTE
+        : settled
+          ? poll.lastData?.stale
+            ? poll.lastData.hint
+            : undefined
+          : unsettledNote(poll.lastData, poll.lastError, hung ? darkTailMs : undefined);
       const populatedNoCursor =
         tvApi && poll.lastData?.tree.children.length && !hasTvCursor(poll.lastData);
       const cursorNote = populatedNoCursor ? TV_NO_CURSOR_NOTE : undefined;
       return {
         settled,
+        ...(launching ? { launching } : {}),
         waitedMs: poll.elapsedMs,
         polls: poll.polls,
         ...(note || cursorNote ? { note: note ?? cursorNote } : {}),

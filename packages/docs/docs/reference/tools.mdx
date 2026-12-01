@@ -232,6 +232,8 @@ On Android, offline mode removes Argent’s proxy and turns off Wi-Fi and mobile
 
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
 
+On Android, `await-screen-idle` does not settle while an app's splash screen is showing, and returns `launching: true`. The screenshot and element tree after an action then wait up to 3 more seconds for the app to draw.
+
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
 
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.

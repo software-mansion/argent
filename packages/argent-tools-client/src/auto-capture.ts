@@ -66,6 +66,9 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
 
 const DEFAULT_DELAY_MS = 1400;
 
+/** Extra settle wait while `await-screen-idle` reports an app still launching. */
+const LAUNCH_SETTLE_MS = 3000;
+
 /**
  * The most the screenshot and the element tree may take together once the
  * settle wait is over; the settle call gets this on top of its own cap. A
@@ -265,7 +268,8 @@ export interface ScreenSettledResult {
 /**
  * Lets the screen settle before capturing, bounded by the per-tool budget:
  * `await-screen-idle` polls the tree server-side and usually returns well
- * under the cap. If the call fails (e.g. a tool-server without that tool),
+ * under the cap, which grows by LAUNCH_SETTLE_MS while an app is still
+ * launching. If the call fails (e.g. a tool-server without that tool),
  * falls back to sleeping out the rest of the budget or until the call is
  * cancelled.
  */
@@ -279,14 +283,17 @@ export async function awaitScreenSettled(
   const maxWaitMs = getAutoScreenshotDelayMs(toolName);
   if (maxWaitMs === 0) return { settled: true };
   const started = Date.now();
+  // The tool bounds its poll to timeoutMs; the rest covers its setup.
+  const awaitIdle = async (timeoutMs: number) =>
+    (await withDeadline(signal, timeoutMs + captureTimeoutMs, (s) =>
+      call("await-screen-idle", { udid, timeoutMs }, s)
+    )) as Record<string, unknown> | null;
   try {
-    // The tool bounds its poll to maxWaitMs; the rest covers its setup.
-    const idle = await withDeadline(signal, maxWaitMs + captureTimeoutMs, (s) =>
-      call("await-screen-idle", { udid, timeoutMs: maxWaitMs }, s)
-    );
+    let idle = await awaitIdle(maxWaitMs);
+    if (idle?.launching === true) idle = await awaitIdle(LAUNCH_SETTLE_MS);
     return {
-      settled: (idle as { settled?: unknown } | null)?.settled === true,
-      readiness: { maxWaitMs, ...(idle as Record<string, unknown>) },
+      settled: idle?.settled === true,
+      readiness: { maxWaitMs, ...idle },
     };
   } catch {
     await sleep(Math.max(0, maxWaitMs - (Date.now() - started)), undefined, { signal }).catch(

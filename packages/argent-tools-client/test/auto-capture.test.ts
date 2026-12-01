@@ -16,6 +16,7 @@ import {
   shouldAutoScreenshot,
   getAutoScreenshotDelayMs,
   describedTree,
+  awaitScreenSettled,
 } from "../src/auto-capture.js";
 
 // ---------------------------------------------------------------------------
@@ -377,4 +378,29 @@ describe("describedTree", () => {
       expect(describedTree(result)).toBeUndefined();
     }
   );
+});
+
+describe("awaitScreenSettled", () => {
+  it("waits once more while an app is still launching", async () => {
+    const idleResults = [{ settled: false, launching: true }, { settled: true }];
+    const calls: unknown[] = [];
+    const call = async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return idleResults.shift();
+    };
+
+    const result = await awaitScreenSettled(
+      call,
+      "emulator-5554",
+      "gesture-tap",
+      new AbortController().signal,
+      1000
+    );
+
+    expect(calls).toEqual([
+      ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 1500 }],
+      ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 3000 }],
+    ]);
+    expect(result.settled).toBe(true);
+  });
 });
