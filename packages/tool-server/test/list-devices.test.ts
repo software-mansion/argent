@@ -126,6 +126,7 @@ import {
 } from "../src/utils/external-devices";
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
+import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -1250,6 +1251,32 @@ describe("list-devices — platform reach notes", () => {
         /^iOS: this machine cannot run iOS simulators locally; sim-remote is installed but not logged in/
       ),
     ]);
+  });
+
+  it("names the resolved CLI in the login note", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
+    try {
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
+      ]);
+    } finally {
+      vi.mocked(argentCloudCommand).mockReset();
+    }
+  });
+
+  it("suggests an update only when the CLI reports a version below the minimum", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it with `argent cloud install`.",
+    ]);
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
   });
 
   it("lists cloud simulators and adds no note once sim-remote is logged in", async () => {
