@@ -2780,10 +2780,12 @@ export const buildDescribeDomScript = ({
   // after the hit), and far more on a pathological one, so only a node whose centre lies
   // where an element that paints over the flow (paintsOver) paints, and that element is not
   // the node's ancestor (it paints below its own content), is hit tested, each point once,
-  // within HIT_POINTS and HIT_MS; the nodes past that get no cover. So a painted ::before
-  // or ::after over a positioned element's own content is a cover the runner misses. Content
-  // that overflows its box onto the next element in the flow, and grid items placed in one
-  // cell, are covers the runner does not see.
+  // within HIT_POINTS and HIT_MS; the nodes past that get no cover. So a cover inside a
+  // positioned element that is no source itself, over that element's other content, is one
+  // the runner misses: a painted ::before or ::after (a later sibling's fixed ::before
+  // included) inside an app root at position: absolute. Content that overflows its box onto
+  // the next element in the flow, and grid items placed in one cell, are covers the runner
+  // does not see either.
   // Each walked element that can be tested, and its node, in pairs.
   const hitCandidates = [];
   // The elements that paint over the flow and their nodes, in pairs, inner ones first.
@@ -2822,11 +2824,14 @@ export const buildDescribeDomScript = ({
   const HIT_POINTS = 300;
   // A safety net for a pathological page: a time cap makes marks differ between reads
   // under load, so the point cap is the limit a normal page meets.
-  const HIT_MS = 20;
+  const HIT_MS = 50;
   const perf = globalThis.performance;
   const now = perf && typeof perf.now === "function" ? () => perf.now() : () => Date.now();
-  // Hit tests run so far (one per point).
+  // Hit tests run so far: one per point, and one per look under a clear hit (paintsAt).
   let hitPoints = 0;
+  // Looks under a clear hit, capped apart: each reads every element at the point.
+  const STACK_WALKS = 100;
+  let stackWalks = 0;
   // After the walk: hit test each candidate whose centre lies in the bounding box of an
   // element that paints over the flow (its node's subtree), in tree order until the budget
   // runs out.
@@ -2925,18 +2930,20 @@ export const buildDescribeDomScript = ({
     if (!at || at === el) return;
     // The control the tap acts on: el, else its nearest interactive ancestor.
     let control = null;
+    let inert = false;
     const chain = nodeMap();
     for (let n = el, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
       if (n === at) return;
       if (isHtml(n, "label") && labelControl.call(n) === at) return;
       if (!control && isInteractive(n)) control = n;
+      if (hasAttr.call(n, "inert")) inert = true;
       chain.set(n, true);
     }
     for (let n = at, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
       if (n === el || n === control) return;
       if (isHtml(n, "label") && labelControl.call(n) === el) return;
     }
-    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, el, x, y, chain)) return;
+    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, el, x, y, chain, inert)) return;
     node.cover = coverOf(at);
   }
   // Whether el takes taps: an element with pointer-events: none (a toast) is no target a
@@ -2979,8 +2986,10 @@ export const buildDescribeDomScript = ({
   // one it shares with el (chain): from that ancestor down, an element at opacity 0 hides
   // itself and what is inside it, so only one before it paints (paintsHere), and the hit's
   // own text counts while the hit shows. Else what lies between the hit and el: a modal's
-  // backdrop is often a sibling under a clear full-window container, the hit.
-  function paintsAt(at, el, x, y, chain) {
+  // backdrop is often a sibling under a clear full-window container, the hit. Not for an
+  // inert el: the browser leaves it out of the elements at the point, so the look would go
+  // past it to what lies below it.
+  function paintsAt(at, el, x, y, chain, inert) {
     const above = [];
     for (let n = at, i = 0; n && !chain.has(n) && i < 4096; n = flatParent(n), i++) {
       if (getNodeType.call(n) !== 1) break;
@@ -2996,6 +3005,9 @@ export const buildDescribeDomScript = ({
       if (!invisible && paintsHere(n, style, x, y)) return true;
     }
     if (!invisible && ownTextAt(at, x, y)) return true;
+    if (inert || stackWalks >= STACK_WALKS) return false;
+    stackWalks++;
+    hitPoints++;
     let stack;
     try {
       stack = elementsAt(document, x, y);

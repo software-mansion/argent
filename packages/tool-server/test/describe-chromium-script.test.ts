@@ -8132,6 +8132,66 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(coverOf(tree, "under-header")).toEqual({ role: "div", identifier: "header" });
   });
 
+  it("counts each look under a clear hit against the budget, and caps the looks", () => {
+    // Rows of 20 x 20 in a band; a band covered by a clear container over a backdrop (a look
+    // under each hit), or by a painted sheet (none).
+    const rows = (prefix: string, n: number, top: number) =>
+      Array.from({ length: n }, (_, i) =>
+        button(`${prefix}-${i}`, {
+          x: (i % 50) * 20,
+          y: top + Math.floor(i / 50) * 20,
+          w: 20,
+          h: 20,
+        })
+      );
+    const modal = (band: Rect) =>
+      el({
+        rect: band,
+        style: { position: "fixed" },
+        children: [
+          el({ rect: band, painted: band, style: { position: "fixed", ...OPAQUE } }),
+          el({ rect: band, painted: band, style: { position: "fixed" } }),
+        ],
+      });
+    const sheet = (band: Rect) =>
+      el({ rect: band, painted: band, style: { position: "fixed", ...OPAQUE } });
+    const marked = (tree: unknown, prefix: string, n: number) =>
+      Array.from({ length: n }).filter((_, i) => coverOf(tree, `${prefix}-${i}`)).length;
+    // 90 looks take 180 points: 120 are left for the sheet's 200 rows.
+    const TOP = { x: 0, y: 0, w: W, h: 100 };
+    const BOTTOM = { x: 0, y: 500, w: W, h: 100 };
+    const both = runner([
+      ...rows("a", 90, 0),
+      ...rows("b", 200, 500),
+      modal(TOP),
+      sheet(BOTTOM),
+    ]).tree;
+    expect(marked(both, "a", 90)).toBe(90);
+    expect(marked(both, "b", 200)).toBe(120);
+    // At most 100 looks.
+    const many = runner([...rows("a", 150, 0), modal(TOP)]).tree;
+    expect(marked(many, "a", 150)).toBe(100);
+  });
+
+  it("does not look under a clear hit for an inert node", () => {
+    // The browser leaves an inert element out of the elements at a point: no `painted`.
+    const page = (attrs: Record<string, string>) =>
+      runner([
+        el({ rect: WINDOW, painted: WINDOW, style: { position: "absolute", ...OPAQUE } }),
+        el({
+          tag: "main",
+          attrs,
+          rect: LEFT,
+          style: { position: "relative" },
+          children: [button("page", LEFT, { painted: undefined })],
+        }),
+        el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed" } }),
+      ]).tree;
+    expect(coverOf(page({ inert: "" }), "page")).toBeUndefined();
+    // The look itself: what it finds below the node's absent box covers it.
+    expect(coverOf(page({}), "page")).toEqual({ role: "div" });
+  });
+
   it("marks no wrapped inline node whose centre lies between its lines", () => {
     // Two lines: the end of the first, the start of the second. The box centre is in neither.
     const lines = [
@@ -8216,9 +8276,9 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     const covered = (tree: unknown) => rows.filter((_, i) => coverOf(tree, `row-${i}`)).length;
     // 300 points.
     expect(covered(runner([...rows, sheet]).tree)).toBe(300);
-    // 20 ms: a clock 15 ms on at each read lets one through.
+    // 50 ms: a clock 30 ms on at each read lets one through.
     let t = 0;
-    const clock = { now: () => (t += 15) };
+    const clock = { now: () => (t += 30) };
     const slow = withLimits(RUNNER, () =>
       run([...rows, sheet], undefined, {}, "CSS1Compat", { performance: clock })
     );
