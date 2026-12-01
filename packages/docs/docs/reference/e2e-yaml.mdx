@@ -381,7 +381,9 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 `tap`, `type` and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
-An element that another element covers at its center counts as hidden for `assert`, `await`, and `when`. Argent finds such covers on these platforms:
+An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. When a `visible` check fails on a covered element, the reason names the cover, for example `it is covered by dialog id=dlg`.
+
+Argent finds such covers on:
 
 - Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the accessibility data. A view that lets taps through can count as a cover, and a view that takes taps without being clickable does not. Argent does not see a cover inside web content.
 

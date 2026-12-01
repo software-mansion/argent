@@ -613,7 +613,7 @@ export function isVisible(node: DescribeNode): boolean {
 /**
  * Whether the user sees the element: it has an on-screen frame, the platform
  * does not report it as hidden from the user (`hidden`, Android), and nothing
- * covers its centre (`coveredBy`), where a tap would go to the cover. What the
+ * covers its center (`coveredBy`), where a tap would go to the cover. What the
  * `visible` and `hidden` conditions read. An action still takes a hidden or
  * covered element, so the node pick reads {@link isVisible}.
  */
@@ -648,7 +648,7 @@ export const KEYBOARD_COVER = "the keyboard";
 
 /**
  * Give `coveredBy: "the keyboard"` to each element of `root` with an
- * on-screen frame that is not a part of the keyboard and whose centre is where
+ * on-screen frame that is not a part of the keyboard and whose center is where
  * the keyboard draws: the rule {@link underKeyboard} applies to a tap. It
  * replaces a cover the platform found there, since the keyboard is above every
  * app window. Changes the nodes of `root` in place.

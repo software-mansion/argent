@@ -2056,7 +2056,7 @@ describe("an element Android reports as hidden from the user", () => {
   });
 });
 
-describe("an element another element covers at its centre (coveredBy)", () => {
+describe("an element another element covers at its center (coveredBy)", () => {
   const big = { x: 0, y: 0.2, width: 1, height: 0.12 };
   const small = { x: 0.1, y: 0.5, width: 0.4, height: 0.08 };
   const screenOf = (...children: DescribeNode[]): DescribeNode =>
@@ -2134,7 +2134,7 @@ describe("stampKeyboardCovers", () => {
   const key = (label: string, frame: ReturnType<typeof f>) =>
     node({ label, keyboard: true, frame });
 
-  it("names the keyboard on an app element centred where the keys draw, also over another cover", () => {
+  it("names the keyboard on an app element centered where the keys draw, also over another cover", () => {
     const keyQ = key("q", f(0, 0.7, 0.5, 0.1));
     const keyW = key("w", f(0.5, 0.7, 0.5, 0.1));
     const space = key("space", f(0.2, 0.85, 0.6, 0.1));
