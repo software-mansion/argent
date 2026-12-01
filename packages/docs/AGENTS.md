@@ -37,15 +37,15 @@ Argent Cloud pages use the terms in `docs/cloud/reference/glossary.mdx`. When a 
 a term or changes its meaning, update the glossary in the same pull request. Do not use these
 words in Argent Cloud prose:
 
-| Avoid                                  | Use instead                                                                                                                                                          |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| machine                                | Simulator host for the hosted macOS computer, session for one of its four parts. Keep "machine" only in CLI literals: `list-machines`, `<MACHINE_ID>` and CLI output |
-| Mac, dedicated Mac, host, host machine | Dedicated simulator host where a page introduces it, simulator host after that                                                                                       |
-| runner, for the simulator host         | Simulator host. "Runner" means a test runner or a GitHub Actions runner                                                                                              |
-| slot                                   | session                                                                                                                                                              |
-| lease                                  | hold, reserve or release a session                                                                                                                                   |
-| session, for the CLI login             | login                                                                                                                                                                |
-| local machine                          | your computer                                                                                                                                                        |
+| Avoid                                  | Use instead                                                                                                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| machine                                | Simulator host for the hosted macOS computer, session for one of its four parts. Keep "machine" only in CLI literals: `list-machines`, `<MACHINE_ID>`, and CLI output |
+| Mac, dedicated Mac, host, host machine | Dedicated simulator host where a page introduces it, simulator host after that                                                                                        |
+| runner, for the simulator host         | Simulator host. "Runner" means a test runner or a GitHub Actions runner                                                                                               |
+| slot                                   | session                                                                                                                                                               |
+| lease                                  | hold, reserve, or release a session                                                                                                                                   |
+| session, for the CLI login             | login                                                                                                                                                                 |
+| local machine                          | your computer                                                                                                                                                         |
 
 To add a product:
 
