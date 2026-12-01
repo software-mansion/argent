@@ -67,10 +67,11 @@ If that executable no longer exists, or the CLI runs under Bun, Deno, or Electro
 
 With `--host` set to an address other than loopback, every route needs the token when the request comes from another machine. This includes the Lens routes under `/preview` and the Chromium WebSocket. A browser cannot send the token, so a browser on another machine cannot open the Lens window. Use an SSH tunnel to `127.0.0.1` on the machine of the tool-server instead. A request through the tunnel counts as local. A browser on the same machine opens the Lens window without the token. A request with a `Forwarded`, `X-Forwarded-For`, or `X-Real-IP` header counts as remote.
 
-`argent server start --json` prints one JSON line on stdout when the tool-server listens: `url`, `port`, `pid`, and `token`. With `--no-auth`, the line has no `token`. For a wildcard host such as `0.0.0.0`, the `url` uses the loopback address. In the foreground, the output of the tool-server goes to stderr. The command exits with a non-zero code when the tool-server stops before it listens. To start a tool-server for a script, run this command:
+`argent server start --json` prints one JSON line on stdout when the tool-server listens: `url`, `port`, `pid`, and `token`. With `--no-auth`, the line has no `token`. For a wildcard host such as `0.0.0.0`, the `url` uses the loopback address. In the foreground, the output of the tool-server goes to stderr. The command exits with a non-zero code when the tool-server stops before it listens. To start a tool-server for a script, run these commands:
 
 ```bash
-ARGENT_HOME_DIR=/tmp/argent-ci argent server start --port 0 --detach --json
+export ARGENT_HOME_DIR="$(mktemp -d)"
+argent server start --port 0 --detach --json
 ```
 
 See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the state of that tool-server apart from the global install.

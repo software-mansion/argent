@@ -1,10 +1,11 @@
 import * as net from "node:net";
+import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir, unlink, rename, chmod } from "node:fs/promises";
+import { readFile, readdir, unlink } from "node:fs/promises";
 import { argentHomeDir } from "@argent/configuration-core";
 
 const STATE_DIR = argentHomeDir();
@@ -442,39 +443,92 @@ export async function readToolsServerState(bundlePath?: string): Promise<ToolsSe
   return legacy && legacy.bundlePath === bundlePath ? legacy : null;
 }
 
-export async function writeToolsServerState(state: ToolsServerState): Promise<void> {
-  const target = stateFileForBundle(state.bundlePath);
-  await mkdir(STATE_DIR, { recursive: true });
-  // Atomic publish via per-process temp + rename(2), so a concurrent reader
-  // never observes a missing / half-written / looser-perm file holding the auth
-  // token. chmod as well as `mode`, which only applies when writeFile creates.
-  const tmp = `${target}.${process.pid}.tmp`;
+/**
+ * The passwd primary group, which `sg` and `newgrp` do not change. A uid with no
+ * passwd entry, as in `docker run --user`, falls back to the process group.
+ */
+function primaryGid(): number | undefined {
   try {
-    await writeFile(tmp, JSON.stringify(state, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await chmod(tmp, 0o600);
-    await rename(tmp, target);
-  } catch (err) {
-    await unlink(tmp).catch(() => {});
-    throw err;
+    return os.userInfo().gid;
+  } catch {
+    return process.getgid?.();
+  }
+}
+
+class UnsafeArgentHomeError extends Error {
+  override name = "UnsafeArgentHomeError";
+}
+
+/** Creates a missing home as 0700. Null when it cannot be created: nothing can be planted in it then. */
+function statHome(): fs.Stats | null {
+  try {
+    fs.mkdirSync(path.dirname(STATE_DIR), { recursive: true });
+    fs.mkdirSync(STATE_DIR, { mode: 0o700 });
+  } catch {
+    // Already there, or reported by whatever later needs the directory.
+  }
+  try {
+    return fs.statSync(STATE_DIR);
+  } catch {
+    return null;
+  }
+}
+
+function isWritable(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
 /**
- * Sync counterpart of {@link writeToolsServerState}, for the CLI's foreground
- * `server start`: a fast child exit must not race the write and leave a stale
- * file pointing at a dead pid. 0600 — the state may hold an auth token.
+ * Refuses a home that another user owns or can write: it holds the auth token,
+ * the server records and the link that clients trust. Root may own a home that
+ * the user can write.
+ */
+export function assertPrivateArgentHome(): void {
+  const uid = process.getuid?.();
+  if (uid === undefined) return;
+  const stat = statHome();
+  if (!stat) return;
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
+    throw new UnsafeArgentHomeError(
+      `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`
+    );
+  }
+  // A home made under umask 002 is group-writable on Linux systems that give
+  // each user a private primary group. On macOS every user shares `staff`.
+  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
+  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
+    throw new UnsafeArgentHomeError(
+      `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`
+    );
+  }
+}
+
+export async function writeToolsServerState(state: ToolsServerState): Promise<void> {
+  writeToolsServerStateSync(state);
+}
+
+/**
+ * Publishes the record (0600, it may hold an auth token) through a fresh temp
+ * file and rename(2), so a reader never sees a half-written file and an
+ * existing file or link at either path is never written into.
  */
 export function writeToolsServerStateSync(state: ToolsServerState): void {
   const target = stateFileForBundle(state.bundlePath);
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(state, null, 2) + "\n", {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  fs.chmodSync(target, 0o600);
+  const tmp = `${target}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -907,6 +961,7 @@ async function reusableHandle(
 }
 
 export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsServerHandle> {
+  assertPrivateArgentHome();
   // Fast path: a healthy server running OUR bundle is already tracked — reuse
   // it without paying for the spawn lock. Records are per bundle, so another
   // install's server is neither considered nor disturbed.

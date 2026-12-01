@@ -6,6 +6,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   canonicalToolId,
+  assertPrivateArgentHome,
   ensureToolsServer,
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
@@ -98,6 +99,7 @@ async function withDeadline<T>(
 }
 
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
+  assertPrivateArgentHome();
   // Once per installation. `argent update` runs the OLD binary, so the editor
   // relaunching `argent mcp` is often the first run of the new code. stdout is
   // the JSON-RPC channel — the notice MUST go to stderr.

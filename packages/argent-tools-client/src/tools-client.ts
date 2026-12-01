@@ -28,7 +28,12 @@ import {
   flowYamlSource,
   toolParamAliases,
 } from "@argent/registry";
-import { ensureToolsServer, type ToolsServerHandle, type ToolsServerPaths } from "./launcher.js";
+import {
+  assertPrivateArgentHome,
+  ensureToolsServer,
+  type ToolsServerHandle,
+  type ToolsServerPaths,
+} from "./launcher.js";
 import { getResolvedToolsUrl } from "./link-config.js";
 import {
   callerPath,
@@ -654,6 +659,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
+    assertPrivateArgentHome();
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
