@@ -434,7 +434,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       bundleId: BUNDLE_ID,
       pid: booted.pid,
       platform: "macos",
-      protocol: 1,
+      protocol: 2,
       libraryVersion: "fake",
     });
     await expect(app.call("Echo", { a: 1 })).resolves.toMatchObject({
@@ -2654,7 +2654,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       /crashing on purpose/,
     ],
     ["never answers", "--mode=silent", "HANDSHAKE_TIMEOUT", /main thread/],
-    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 2/],
+    ["speaks another protocol", "--mode=bad-protocol", "HANDSHAKE_INVALID", /protocol 3/],
     ["is refused by the helper", "--helper-fails", "SPAWN_FAILED", /refused on purpose/],
   ] as const)(
     "a launch whose app %s fails with its reason and leaves no copy",
