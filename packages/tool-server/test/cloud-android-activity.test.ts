@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { rememberDeviceAlias, forgetDeviceAlias } from "../src/utils/debugger/device-alias";
 import { cloudCallTargets, startCloudCall } from "../src/utils/cloud-android/activity";
 import { noteCloudAndroidCall } from "../src/utils/cloud-android/leases";
 vi.mock("../src/utils/cloud-android/leases", () => ({
@@ -17,6 +18,14 @@ describe("cloud lease activity", () => {
       expect(release).toHaveBeenCalledOnce();
     }
   );
+  it("resolves the debugger connection’s device id back to the leased serial", () => {
+    rememberDeviceAlias("metro-id", "leased");
+    try {
+      expect(cloudCallTargets("debugger-status", { device_id: "metro-id" })).toEqual(["leased"]);
+    } finally {
+      forgetDeviceAlias("metro-id");
+    }
+  });
   it("keeps the explicit targets of recorded steps, including all devices", () => {
     expect(
       cloudCallTargets("e2e-add-step", { args: JSON.stringify({ devices: ["other", "leased"] }) })
