@@ -43,8 +43,13 @@ export {
   describeSecretSources,
   secretPlacementAdvice,
   clientSecretPlacementAdvice,
+  callerSecretPlacementAdvice,
+  summarizeSecretSources,
+  encodeSecretSourceSummaries,
+  decodeSecretSourceSummaries,
   SECRET_ENV_PREFIX,
   type SecretSource,
+  type SecretSourceSummary,
   type SecretSourceOptions,
 } from "./secrets.js";
 

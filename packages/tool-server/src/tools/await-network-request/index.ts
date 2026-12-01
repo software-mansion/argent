@@ -9,7 +9,6 @@ import {
 import { resolveDevice, parseMacosAppBundleId } from "../../utils/device-info";
 import { assertSupported } from "../../utils/capability";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
-import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { settleWithin, sleepOrAbort } from "../../utils/timing";
 import {
   AWAIT_NETWORK_REQUEST_TOOL_ID,
@@ -21,11 +20,29 @@ import { networkRedactorOf, networkSecrets } from "../network/network-secrets";
 import { assertMacosAppBundle } from "../native-devtools/macos-view-hierarchy";
 import { markedLayers, type LayerRead, type MarkedLayer } from "./layers";
 import {
+  checkHeader,
+  checkValue,
+  fillSecrets,
+  headerCheckOf,
+  headerCheckSchema,
+  regexProblem,
+  valueCheckOf,
+  valueCheckSchema,
+  type ValueVerdict,
+} from "./value-check";
+import { isSensitiveHeader, type BodyKind, type BodyText } from "../network/network-request";
+import {
+  BODY_CRITERIA,
   STATUS_CLASSES,
   describeCriteria,
   describeRecord,
   firstMatch,
   nearMisses,
+  mismatches,
+  withoutStart,
+  type BodyCriterion,
+  type BodyJudgement,
+  type LayerRecord,
   type NearMiss,
   type RequestCriteria,
   type WaitLayer,
@@ -36,6 +53,12 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_MS = 400;
 /** A read of the JS layer waits on the app's JS thread; it gets at least this long per poll. */
 const MIN_JS_READ_MS = 1_000;
+/** A body read gets at least this long, also at the deadline, and at most the longest an agent takes. */
+/** Body reads may run this long past the deadline, so a body of a request near it is judged. */
+const BODY_READ_GRACE_MS = 1_000;
+const MAX_BODY_READ_MS = 10_000;
+/** A value the result shows is cut to this many chars. */
+const SHOWN_VALUE_CHARS = 200;
 const zodSchema = z
   .object({
     udid: z.string().min(1).describe("Device ID used in `network-capture-start`."),
@@ -45,7 +68,10 @@ const zodSchema = z
       .describe(
         "`bundleId` used in `network-capture-start` (Chromium: placeholder like `argent.capture`)."
       ),
-    url: z.string().min(1).describe("URL text/regex to match (no `{{secret:...}}` placeholders)."),
+    url: z
+      .string()
+      .min(1)
+      .describe("URL text or pattern. `{{secret:NAME}}` expands to the secret value."),
     urlMatch: z
       .enum(["contains", "equals", "matches"])
       .optional()
@@ -66,6 +92,19 @@ const zodSchema = z
       .describe(
         "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
       ),
+    header: headerCheckSchema
+      .optional()
+      .describe(
+        "Check one request header using exactly one of `equals`, `contains`, `matches`, or `exists`."
+      ),
+    requestBody: valueCheckSchema
+      .optional()
+      .describe(
+        "Check a request body using exactly one of `equals`, `contains`, `matches`, or `exists`."
+      ),
+    responseBody: valueCheckSchema
+      .optional()
+      .describe("Use the same check as `requestBody` on a finished response."),
     absent: z
       .boolean()
       .optional()
@@ -87,23 +126,10 @@ const zodSchema = z
   })
   .strict()
   .superRefine((params, ctx) => {
-    if (params.url.includes(SECRET_PLACEHOLDER_MARKER)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["url"],
-        message:
-          "url takes no {{secret:...}} placeholder: a matcher never resolves secrets. Match on another part of the URL.",
-      });
-    }
     if (params.urlMatch === "matches") {
-      try {
-        new RegExp(params.url);
-      } catch (err) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["url"],
-          message: `url is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`,
-        });
+      const problem = regexProblem(params.url);
+      if (problem) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["url"], message: `url is ${problem}` });
       }
     }
   });
@@ -129,6 +155,8 @@ interface WaitResult {
    * `absent`, the request that broke the absence.
    */
   match?: WaitRecord;
+  /** The values the body checks of `match` compared, cut to a preview. */
+  values?: Partial<Record<BodyCriterion, string>>;
   note?: string;
   /** Why a wait that did not hold came back success: false; only `unmet` is a verdict. */
   cause?: UnmetWaitCause;
@@ -140,13 +168,22 @@ interface WaitResult {
 
 const CANCELLED_NOTE = "the wait was cancelled before a request matched";
 
-function criteriaOf(params: Params): RequestCriteria {
+/** The call's criteria, with the secrets of `url` and of each value check filled in. */
+function criteriaOf(params: Params, ctx?: ToolContext): RequestCriteria {
+  const secrets = { clientSecrets: ctx?.clientSecrets };
+  const url = fillSecrets(params.url, params.urlMatch === "matches", secrets);
   return {
-    url: params.url,
+    url,
+    ...(url !== params.url ? { urlShown: params.url } : {}),
     urlMatch: params.urlMatch ?? "contains",
     ...(params.method !== undefined ? { method: params.method } : {}),
     ...(params.status !== undefined ? { status: params.status as RequestCriteria["status"] } : {}),
     outcome: params.outcome ?? (params.absent ? "sent" : "complete"),
+    ...(params.header
+      ? { header: headerCheckOf(params.header, secrets, (name) => isSensitiveHeader(name)) }
+      : {}),
+    ...(params.requestBody ? { requestBody: valueCheckOf(params.requestBody, secrets) } : {}),
+    ...(params.responseBody ? { responseBody: valueCheckOf(params.responseBody, secrets) } : {}),
   };
 }
 
@@ -179,7 +216,7 @@ export function createAwaitNetworkRequestTool(
     // A literal, so scripts/extract-tools.mjs finds the description it scores.
     id: "await-network-request",
     description: `Wait for an HTTP request or check for no match with \`absent: true\`. Requires a \`network-capture-start\` window for the target. Unavailable on physical iPhones and Vega. On Chromium, match the final URL and method after redirects.
-Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
+Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews of matched values and redacts sensitive headers. A header claim check can show the claim. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",
@@ -218,10 +255,12 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
       if (device.platform === "macos") {
         assertMacosAppBundle(parseMacosAppBundleId(device.id) ?? device.id, params.bundleId);
       }
-      const layers = await markedLayers(registry, device, params.bundleId);
+      const layers = await markedLayers(registry, device, params.bundleId, {
+        headers: params.header !== undefined,
+      });
       if (layers.length === 0) throw notStartedError(params);
 
-      const criteria = criteriaOf(params);
+      const criteria = criteriaOf(params, ctx);
       /**
        * The records are matched as read, and what the result shows of them is
        * redacted: the app text of a record (method, URL, error) and the layer
@@ -302,7 +341,149 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
         return read;
       };
 
-      const success = (match: WaitRecord): WaitResult => {
+      const bodyChecks = BODY_CRITERIA.filter((name) => criteria[name] !== undefined);
+      // A JS runtime that reloads counts its request ids from 1 again: the install tells them apart.
+      const keyOf = (record: LayerRecord) => `${record.layer} ${record.install ?? ""} ${record.id}`;
+      /** Body reads that a later read cannot change: of an ended record, or final. */
+      const bodies = new Map<string, BodyText>();
+      /** The latest body judgement of each record that met every other criterion. */
+      const judged = new Map<
+        string,
+        BodyJudgement & { values: Record<string, string>; unknown: boolean }
+      >();
+      const ended = (record: WaitRecord) => !isOpen(record) && record.state !== "pending";
+
+      const readBody = async (
+        layer: MarkedLayer,
+        record: LayerRecord,
+        kind: BodyKind
+      ): Promise<BodyText> => {
+        const key = `${keyOf(record)} ${kind}`;
+        const kept = bodies.get(key);
+        if (kept) return kept;
+        if (kind === "response" && record.state === "failed") {
+          // A request error before any response leaves no body; one after it leaves part of one.
+          const failed: BodyText =
+            record.status === undefined
+              ? { kind: "none" }
+              : {
+                  kind: "unknown",
+                  reason: "the request failed after its response began, so its body is not whole",
+                  final: true,
+                };
+          bodies.set(key, failed);
+          return failed;
+        }
+        if (kind === "response" && record.state === "lost") {
+          const lost: BodyText = {
+            kind: "unknown",
+            reason: "argent lost sight of the request before it ended",
+            final: true,
+          };
+          bodies.set(key, lost);
+          return lost;
+        }
+        const budget = Math.min(MAX_BODY_READ_MS, deadline + BODY_READ_GRACE_MS - Date.now());
+        if (budget <= 0) {
+          return {
+            kind: "unknown",
+            reason: "the wait ended before the body was read",
+            final: false,
+          };
+        }
+        const settled = await settleWithin(layer.body(record, kind, budget), budget, signal);
+        const body: BodyText =
+          settled.type === "value"
+            ? settled.value
+            : {
+                kind: "unknown",
+                reason:
+                  settled.type === "timeout"
+                    ? `the body was not read within ${budget} ms`
+                    : settled.type === "aborted"
+                      ? CANCELLED_NOTE
+                      : settled.error,
+                final: false,
+              };
+        if (body.kind === "unknown" ? body.final : ended(record)) bodies.set(key, body);
+        return body;
+      };
+
+      /** Judges the body checks of a record that meets every other criterion. */
+      const judge = async (layer: MarkedLayer, record: LayerRecord) => {
+        const verdicts: Array<{ name: BodyCriterion; verdict: ValueVerdict }> = [];
+        for (const name of bodyChecks) {
+          if (name === "header") {
+            verdicts.push({
+              name,
+              verdict: record.headersPending
+                ? {
+                    verdict: "unknown",
+                    reason: `header ${criteria.header!.name}: the headers sent on the wire are not known yet`,
+                  }
+                : checkHeader(criteria.header!, record.requestHeaders),
+            });
+          } else {
+            const kind: BodyKind = name === "requestBody" ? "request" : "response";
+            const body = await readBody(layer, record, kind);
+            verdicts.push({ name, verdict: checkValue(criteria[name]!, body, `${kind} body`) });
+          }
+          // A failed check settles it: the other body need not be read.
+          if (verdicts.at(-1)!.verdict.verdict === "fail") break;
+        }
+        const failed = verdicts.filter(({ verdict }) => verdict.verdict === "fail");
+        const open = verdicts.filter(({ verdict }) => verdict.verdict === "unknown");
+        const missed = failed.length > 0 ? failed : open;
+        const judgement = {
+          mismatch: missed.map(({ name }) => name),
+          ...(missed.length > 0
+            ? { reason: missed.map(({ verdict }) => verdict.reason).join("; ") }
+            : {}),
+          values: Object.fromEntries(
+            verdicts.flatMap(({ name, verdict }) =>
+              verdict.verdict === "pass" ? [[name, verdict.value]] : []
+            )
+          ),
+          /** Not judged: a body argent could not read whole. */
+          unknown: failed.length === 0 && open.length > 0,
+        };
+        judged.set(keyOf(record), judgement);
+        return judgement;
+      };
+
+      /** The first record of a read, oldest first, that meets every criterion, with its checked values. */
+      const matchIn = async (
+        layer: MarkedLayer,
+        records: readonly LayerRecord[]
+      ): Promise<{ record: WaitRecord; values?: Record<string, string> } | undefined> => {
+        if (bodyChecks.length === 0) {
+          const record = firstMatch(criteria, records);
+          return record && { record };
+        }
+        for (const record of records) {
+          if (mismatches(criteria, record).length > 0) continue;
+          const { mismatch, values } = await judge(layer, record);
+          if (mismatch.length === 0) return { record: withoutStart(record), values };
+          if (signal?.aborted) return undefined;
+        }
+        return undefined;
+      };
+
+      /** A checked value, or a reason that holds one, as the result shows it: redacted, then cut. */
+      const cut = (text: string) => {
+        const redacted = redact(text);
+        return redacted.length > SHOWN_VALUE_CHARS
+          ? `${redacted.slice(0, SHOWN_VALUE_CHARS)}...`
+          : redacted;
+      };
+      const shownValues = (values: Record<string, string> | undefined) => {
+        if (!values || Object.keys(values).length === 0) return {};
+        return {
+          values: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, cut(v)])),
+        };
+      };
+
+      const success = (match: WaitRecord, values?: Record<string, string>): WaitResult => {
         readSecretsAgain();
         // What the reads in this call said of each layer, as a reload that left
         // requests out, so that the match may not be the first request.
@@ -313,13 +494,19 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
           success: true,
           elapsed: elapsed(),
           match: shown(match),
+          ...shownValues(values),
           ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
         };
       };
 
       /** A matching request: what the wait waits for, or what an absence forbids. */
-      const found = (match: WaitRecord): WaitResult =>
-        params.absent ? sentWhileAbsent(match) : success(match);
+      const found = ({
+        record,
+        values,
+      }: {
+        record: WaitRecord;
+        values?: Record<string, string>;
+      }): WaitResult => (params.absent ? sentWhileAbsent(record, values) : success(record, values));
 
       for (;;) {
         const atDeadline = Date.now() >= deadline;
@@ -333,7 +520,7 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
           const read = { ...(await layer.read(0)), from, at: Date.now() };
           keep(read);
           reads.push(read);
-          const match = firstMatch(criteria, read.records);
+          const match = await matchIn(layer, read.records);
           if (match) return found(match);
         }
         const remaining = deadline - Date.now();
@@ -354,7 +541,7 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
             }
             if (pending.type === "value") {
               keep(pending.value);
-              const match = firstMatch(criteria, pending.value.records);
+              const match = await matchIn(js, pending.value.records);
               if (match) return found(match);
             }
           }
@@ -366,7 +553,7 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
           if (settled.type === "value") {
             keep(settled.value);
             reads.push(settled.value);
-            const match = firstMatch(criteria, settled.value.records);
+            const match = await matchIn(js, settled.value.records);
             if (match) return found(match);
           } else if (settled.type === "timeout" && bound < jsBound && latest.has("js")) {
             // The deadline cut the read short, which says nothing of the runtime: the layer keeps its last read.
@@ -443,7 +630,7 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
       }
 
       /** With `absent`: the request that broke it, which ends the wait at once. */
-      function sentWhileAbsent(match: WaitRecord): WaitResult {
+      function sentWhileAbsent(match: WaitRecord, values?: Record<string, string>): WaitResult {
         readSecretsAgain();
         const shownMatch = shown(match);
         return {
@@ -451,6 +638,7 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
           elapsed: elapsed(),
           cause: "unmet",
           match: shownMatch,
+          ...shownValues(values),
           note: `A request that must not be sent was captured since network-capture-start (forbidden: ${describeCriteria(criteria)}): ${describeRecord(shownMatch)}.`,
           layers: layerSummaries(),
         };
@@ -481,6 +669,18 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
             );
           }
         }
+        // A record that meets the other criteria and whose body argent could not read whole may be one.
+        const candidates = [...latestReadable.values()].flatMap((read) =>
+          read.records.filter((record) => mismatches(criteria, record).length === 0)
+        );
+        for (const record of candidates) {
+          const judgement = judged.get(keyOf(record));
+          if (judgement?.unknown) {
+            unproven.push(
+              `${record.layer} ${record.id}: ${redact(judgement.reason ?? "its body was not read")}`
+            );
+          }
+        }
         const summaries = layerSummaries();
         const window = allStopped
           ? "between network-capture-start and network-capture-stop"
@@ -507,7 +707,12 @@ Pass \`match.id\` to \`view-network-request-details\`. Check \`cause\` and \`not
         const summaries = layerSummaries();
         const seen = [...latestReadable.values()].flatMap((read) => read.records);
         // Redacted before describeRecord cuts a URL, so a cut value leaves no start of it.
-        const misses = nearMisses(criteria, seen).map(shown);
+        const misses = nearMisses(criteria, seen, (record) => judged.get(keyOf(record))).map(
+          (miss) => ({
+            ...shown(miss),
+            ...(miss.reason !== undefined ? { reason: cut(miss.reason) } : {}),
+          })
+        );
         const counts = requestCounts(summaries);
         const head = allStopped
           ? `No request matched (wanted: ${describeCriteria(criteria)}): capture is stopped on every marked layer, so only the requests captured between network-capture-start and network-capture-stop were searched.`
