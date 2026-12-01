@@ -6,14 +6,14 @@ sidebar_custom_props:
   icon: bug
 ---
 
-The logs of a hosted simulator are files on the dedicated simulator host. `sim-remote logs` collects them on the simulator host and downloads them to your computer in one bundle.
+A hosted simulator stores its logs on the dedicated simulator host. `sim-remote logs` downloads them to your computer in one bundle.
 
 ## What the bundle contains
 
 | Kind      | Content                                                                                                    | Needs a booted simulator |
 | --------- | ---------------------------------------------------------------------------------------------------------- | ------------------------ |
 | `crash`   | The crash reports (`.ips` files) of the processes of the simulator. The reports of your app are among them | No                       |
-| `system`  | The log directory of the simulator: `system.log`, the install logs and the asset logs                      | No                       |
+| `system`  | The log directory of the simulator: `system.log`, the install logs, and the asset logs                     | No                       |
 | `unified` | The most recent part of the unified log of the simulator, as text                                          | Yes                      |
 
 The bundle contains only the logs of the simulator that you name.
@@ -26,7 +26,7 @@ Run the command with the UDID of the simulator. Without the `--archive` option, 
 sim-remote logs <UDID>
 ```
 
-The first line of the output is the path of the directory. Each of the next lines is one file, or one kind of logs that `sim-remote` skipped. A crash report shows the name of its process.
+The first line shows the directory path. Each subsequent line lists a file or identifies a log type that `sim-remote` skipped. A crash report shows the name of its process.
 
 ```
 /var/folders/.../sim-remote-logs-Ab12Cd
@@ -67,7 +67,7 @@ sim-remote logs <UDID> --archive ./simulator-logs.tar.gz
 
 ## When a kind has no logs
 
-A kind without logs does not fail the command. `sim-remote` downloads the other kinds and prints one line for the kind that it skipped.
+If one log type is unavailable, the command can still succeed. `sim-remote` downloads the other kinds and prints one line for the kind that it skipped.
 
 ```
 /var/folders/.../sim-remote-logs-Xy34Zw

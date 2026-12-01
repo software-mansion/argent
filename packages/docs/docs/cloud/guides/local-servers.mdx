@@ -16,11 +16,11 @@ A reverse tunnel lets the simulator reach a server on your computer. The app in 
 sim-remote reverse start <UDID> 8081
 ```
 
-Argent opens a reverse tunnel for Metro and for the debugger on its own. See [Argent](/docs/cloud/integrations/argent).
+Argent opens a reverse tunnel for Metro and for the debugger automatically. See [Argent](/docs/cloud/integrations/argent).
 
 ## Forward tunnels
 
-A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so most apps need a reverse tunnel only. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
+A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so they need only a reverse tunnel. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
 
 ```bash
 sim-remote forward start <UDID> 9000:8000
