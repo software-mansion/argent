@@ -25,7 +25,7 @@ import {
   TYPE_INPUT_METHOD,
 } from "../ui-tree/android";
 import { type ClipRect, flattenHoisting, type FlatNode } from "./flow-tree-flatten";
-import { aboveKeyboard, buildStacking, stampCovers } from "./flow-android-hit";
+import { buildStacking, stampCovers } from "./flow-android-hit";
 import { stampKeyboardCovers } from "../../utils/ui-tree-match";
 import {
   type DescribeFrame,
@@ -332,12 +332,10 @@ function adaptParsedHierarchy(
     children,
   };
   // The keyboard is above the app's windows, and this is the rule the tap
-  // refusal reads, so a condition agrees with it. Not above a popup Android
-  // puts over the keyboard.
-  stampKeyboardCovers({
-    ...screen,
-    children: children.filter((leaf) => !aboveKeyboard(stack, emitted.get(leaf)!)),
-  });
+  // refusal reads, so a condition agrees with it. A popup Android puts over
+  // the keyboard is refused by that rule too; the refusal moves to `coveredBy`
+  // in its own change, which can then leave such a popup unmarked.
+  stampKeyboardCovers(screen);
   return parseDescribeResult(screen);
 }
 

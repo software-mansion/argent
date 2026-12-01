@@ -226,18 +226,6 @@ function commonAncestor(
 }
 
 /**
- * Whether a view of the window above the keyboard's holds `node`: a popup
- * Android puts over the keyboard. Its leaves keep the answer of
- * {@link stampCovers}, not "the keyboard".
- */
-export function aboveKeyboard(stack: Stacking, node: ParsedXmlNode): boolean {
-  const place = stack.places.get(node);
-  if (!place) return false;
-  const ime = stack.wins.find((w) => Number(w.root.attrs["window-type"]) === TYPE_INPUT_METHOD);
-  return ime !== undefined && place.win.z < ime.z;
-}
-
-/**
  * What a tap at the pixel `(x, y)` reaches: the topmost window whose touch
  * area holds it, and in it the tappable view drawn last that holds it (none
  * when there is no such view: the window takes the tap).

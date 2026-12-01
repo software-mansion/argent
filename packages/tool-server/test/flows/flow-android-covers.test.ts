@@ -259,36 +259,6 @@ describe("Android covers in the runner tree", () => {
     expect(covers(xml)).toMatchObject({ Close: undefined, card: undefined });
   });
 
-  it("leaves a popup above the keyboard with no keyboard mark", () => {
-    const popup = node(
-      {
-        "class": "android.widget.FrameLayout",
-        "bounds": "[100,1800][980,2000]",
-        "window-type": "1",
-        "window-bounds": "[100,1800][980,2000]",
-        "window-region": "[100,1800][980,2000]",
-      },
-      button("Paste", "[100,1800][980,2000]")
-    );
-    const keys = node(
-      {
-        "class": "android.widget.FrameLayout",
-        "package": "com.google.android.inputmethod.latin",
-        "bounds": "[0,1700][1080,2400]",
-        "window-type": "2",
-        "window-bounds": "[0,1700][1080,2400]",
-        "window-region": "[0,1700][1080,2400]",
-      },
-      button("q", "[0,1700][540,2050]", { package: "com.google.android.inputmethod.latin" }),
-      button("w", "[540,1700][1080,2050]", { package: "com.google.android.inputmethod.latin" })
-    );
-    const app = appWindow(button("Under", "[0,1750][1080,1850]"));
-    expect(covers(dump(popup, keys, app))).toMatchObject({
-      Paste: undefined,
-      Under: "the keyboard",
-    });
-  });
-
   it("finds the receiver drawn last also among many views (grid index)", () => {
     const rows = Array.from({ length: 300 }, (_, i) =>
       button(`Row ${i}`, `[0,${i * 8}][1080,${i * 8 + 8}]`)
