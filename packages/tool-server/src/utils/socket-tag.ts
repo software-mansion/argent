@@ -19,11 +19,3 @@ export function socketTag(deviceId: string): string {
 export function axServiceSocketPath(deviceId: string): string {
   return `/tmp/ax-${socketTag(deviceId)}.sock`;
 }
-
-/**
- * The Unix socket the native-devtools library of a device connects to. At most
- * 32 characters, well under the 104-byte macOS limit.
- */
-export function nativeDevtoolsSocketPath(deviceId: string): string {
-  return `/tmp/argent-nd-${socketTag(deviceId)}.sock`;
-}
