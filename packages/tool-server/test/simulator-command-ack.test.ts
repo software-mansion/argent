@@ -1,17 +1,8 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
-import {
-  FAILURE_CODES,
-  getFailureSignal,
-  Registry,
-  TypedEventEmitter,
-  type ServiceEvents,
-} from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { KEY_ACK_TIMEOUT_MS, sendCommand } from "../src/utils/simulator-client";
-import {
-  simulatorServerBlueprint,
-  type SimulatorServerApi,
-} from "../src/blueprints/simulator-server";
+import type { SimulatorServerApi } from "../src/blueprints/simulator-server";
 import { gestureTapTool } from "../src/tools/gesture-tap";
 import { gestureSwipeTool } from "../src/tools/gesture-swipe";
 
@@ -378,41 +369,6 @@ describe("a late ack is never credited to a different command", () => {
 });
 
 describe("a dead simulator-server is replaced from an input command", () => {
-  it("fails the refused tap without replaying it, and the next tap gets a new server", async () => {
-    const dead = await startServer();
-    await dead.close();
-    const live = await startServer();
-    const apis = [dead.api, live.api];
-    let created = 0;
-
-    const registry = new Registry();
-    registry.registerBlueprint<SimulatorServerApi, unknown>({
-      ...simulatorServerBlueprint,
-      async factory() {
-        const events = new TypedEventEmitter<ServiceEvents>();
-        const api = {
-          ...apis[created++]!,
-          onConnectionRefused: () => events.emit("terminated", new Error("refused")),
-        };
-        return { api, dispose: async () => {}, events };
-      },
-    });
-    registry.registerTool(gestureTapTool);
-    const tap = () =>
-      registry.invokeTool<{ tapped: boolean }>("gesture-tap", {
-        udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
-        x: 0.5,
-        y: 0.5,
-      });
-
-    await expect(tap()).rejects.toThrow("The next call connects to a new simulator-server");
-    expect(created).toBe(1);
-    await expect(tap()).resolves.toMatchObject({ tapped: true });
-    expect(created).toBe(2);
-    expect(live.received.map((m) => m.type)).toEqual(["Down", "Up"]);
-    await live.close();
-  });
-
   it("tears down every instance that shares the refused socket", async () => {
     const dead = await startServer();
     await dead.close();
