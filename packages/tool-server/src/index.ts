@@ -480,9 +480,6 @@ export function start(): void {
           /* swallow */
         }
       });
-      // EADDRINUSE with a healthy Argent peer on HOST:PORT exits 0 instead of crashing,
-      // so a supervisor does not respawn into a bind-crash loop. A foreign or wedged
-      // holder still crashes, so a stuck port stays visible.
       const bindSignal: FailureSignal = {
         error_code: FAILURE_CODES.ARGENT_UNCLASSIFIED_FAILURE,
         failure_stage: "toolserver_bind",
@@ -509,6 +506,9 @@ export function start(): void {
           crashShutdown(`Failed to bind ${HOST}:${PORT}`, `${code}${err.message}`, bindSignal, err);
         };
 
+        // A healthy tool-server of this Argent home on HOST:PORT means this one is
+        // redundant: exit 0 so a supervisor does not respawn into a bind-crash loop.
+        // Any other holder still crashes, so a stuck port stays visible.
         if (err.code === "EADDRINUSE") {
           void probeArgentToolServer(HOST, PORT).then((isArgentPeer) => {
             if (!isArgentPeer) {
