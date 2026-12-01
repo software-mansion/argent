@@ -350,8 +350,9 @@ describe("Argent Cloud Android leases", () => {
       body: { error: "Android access is not enabled", code: "android_access_not_enabled" },
     };
     forgetCloudAndroidAccess();
-    await until(() => cloudAndroidLeases().length === 0);
-    expect(requestsTo("/android/release")).toHaveLength(1);
+    // The lease leaves the list at once; its release goes out right after.
+    await until(() => requestsTo("/android/release").length === 1);
+    expect(cloudAndroidLeases()).toEqual([]);
     expect(adbCalls).toContain(`disconnect ${serial}`);
   });
 
