@@ -264,6 +264,8 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
 
 On Android and on Chromium, an id absent from `describe` can still resolve in an e2e test. Verify the id in a scratch fragment.
 
+On Android, the runner tree and `describe` contain the system UI that the user opened, for example the notification shade, quick settings or the lock screen. They do not contain the status bar, the volume panel or a heads-up notification.
+
 On Android, a view that the user can tap is an element of the runner tree. When the view has no label of its own, it takes the text of its children as its label, as in `describe`. For example, a Settings row has the label `Network & internet / Mobile, Wi‑Fi, hotspot`. The runner leaves this text out of such a label:
 
 - The text that a user typed in a text field. A view that holds a text field or a list takes no text.

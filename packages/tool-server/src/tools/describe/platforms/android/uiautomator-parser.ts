@@ -153,8 +153,10 @@ export function isNoisyUiAutomatorClass(className: string): boolean {
 }
 
 const SYSTEM_PACKAGES = new Set([
-  // Status bar / nav bar / quick settings. Only systemui is listed on purpose:
-  // a foreground system app (settings, permission dialog) must still surface.
+  // Status bar, navigation bar, volume panel, heads-up notifications. Only
+  // systemui is listed on purpose: a foreground system app (settings,
+  // permission dialog) must still surface. A systemui window the user opened
+  // stays (see `isOpenedSystemWindow`).
   "com.android.systemui",
 ]);
 
@@ -313,10 +315,24 @@ export function isVisibleRect(b: PixelRect | null, sw: number, sh: number): bool
   return true;
 }
 
-function isSystemChrome(attrs: Record<string, string>): boolean {
+/** Whether a node is system UI chrome, dropped with its subtree unless `includeSystem`. */
+export function isSystemChrome(attrs: Record<string, string>): boolean {
   if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
   const rid = attrs["resource-id"] ?? "";
   return SYSTEM_RID_PREFIXES.some((p) => rid.startsWith(p));
+}
+
+/**
+ * Whether a window root of the helper's dump is a system UI window the user
+ * opened: the notification shade, quick settings and their dialogs, the power
+ * menu, the lock screen. It is the systemui window with input focus; the
+ * status bar, the navigation bar, the volume panel and a heads-up notification
+ * never take focus. Such a window keeps all its nodes. A root with no
+ * `window-focused` (an older helper, the `uiautomator dump` fallback, the
+ * `active-window` capture) is never one, so its system UI is dropped as before.
+ */
+export function isOpenedSystemWindow(attrs: Record<string, string>): boolean {
+  return SYSTEM_PACKAGES.has(attrs.package ?? "") && attrs["window-focused"] === "true";
 }
 
 function rectsEqual(a: PixelRect, b: PixelRect): boolean {
@@ -730,10 +746,11 @@ export function parseUiAutomatorDump(
   }
   const includeSystem = options.includeSystem === true;
   const opts: PruneOptions = { screenW, screenH, includeSystem };
+  const openedOpts: PruneOptions = { ...opts, includeSystem: true };
   const topChildren: DescribeNode[] = [];
   for (const c of root.children) {
     if (c.tag !== "node") continue;
-    const ui = pruneSubtree(c, opts);
+    const ui = pruneSubtree(c, isOpenedSystemWindow(c.attrs) ? openedOpts : opts);
     for (const n of ui) {
       const dn = describeFromUiTree(n, screenW, screenH);
       if (dn) topChildren.push(dn);

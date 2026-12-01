@@ -5,6 +5,8 @@ import {
   clipBoundsToScreen,
   deriveUiAutomatorRole,
   isNoisyUiAutomatorClass,
+  isOpenedSystemWindow,
+  isSystemChrome,
   isUiAutomatorLayoutContainer,
   isUiAutomatorScrollable,
   isUiAutomatorTextInputClass,
@@ -53,19 +55,6 @@ interface PixelRect {
   y: number;
   w: number;
   h: number;
-}
-
-const SYSTEM_PACKAGES = new Set(["com.android.systemui"]);
-const SYSTEM_RID_PREFIXES = [
-  "android:id/navigationBarBackground",
-  "android:id/statusBarBackground",
-  "com.android.systemui:id/",
-];
-
-function isSystemChrome(attrs: Record<string, string>): boolean {
-  if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
-  const rid = attrs["resource-id"] ?? "";
-  return SYSTEM_RID_PREFIXES.some((p) => rid.startsWith(p));
 }
 
 // Mirrors the trim's `labelOf` so both trees read the same field.
@@ -126,7 +115,8 @@ function borrowedLabel(
   node: ParsedXmlNode,
   screenW: number,
   screenH: number,
-  scrollClip: ClipRect | null
+  scrollClip: ClipRect | null,
+  keepSystem: boolean
 ): string {
   const texts: string[] = [];
   // False when the walk met a text field or a scroller.
@@ -137,7 +127,7 @@ function borrowedLabel(
       if (
         isTappable(a) ||
         attrIsTrue(a, "password") ||
-        isSystemChrome(a) ||
+        (!keepSystem && isSystemChrome(a)) ||
         isNoisyUiAutomatorClass(a.class ?? "")
       ) {
         continue;
@@ -166,13 +156,15 @@ function projectAndroidNode(
   node: ParsedXmlNode,
   screenW: number,
   screenH: number,
-  scrollClip: ClipRect | null
+  scrollClip: ClipRect | null,
+  keepSystem: boolean
 ): FlatNode<ParsedXmlNode> {
   const attrs = node.attrs;
   // System chrome yields false matches (a system "Back"); SVG implementation
   // nodes add dozens of meaningless leaves per icon. Both go with their
-  // subtrees, as the shared parser does.
-  const skip = isSystemChrome(attrs) || isNoisyUiAutomatorClass(attrs.class ?? "");
+  // subtrees, as the shared parser does. A system UI window the user opened
+  // (`keepSystem`) keeps its system nodes.
+  const skip = (!keepSystem && isSystemChrome(attrs)) || isNoisyUiAutomatorClass(attrs.class ?? "");
 
   const identifier = (attrs["resource-id"] ?? "").trim();
   const isPassword = attrs.password === "true";
@@ -211,7 +203,7 @@ function projectAndroidNode(
     childNodes(node).length > 0 &&
     !isUiAutomatorScrollable(attrs) &&
     !WEBVIEW_CLASSES.has(className)
-      ? borrowedLabel(node, screenW, screenH, scrollClip)
+      ? borrowedLabel(node, screenW, screenH, scrollClip, keepSystem)
       : "";
   const label = ownLabel || borrowed;
   // A leaf only for its tap: no id, label, role or focus of its own.
@@ -292,7 +284,12 @@ function adaptParsedHierarchy(
   const children: DescribeNode[] = [];
   for (const c of root ? childNodes(root) : []) {
     const first = children.length;
-    flattenHoisting(c, (n, clip) => projectAndroidNode(n, screenW, screenH, clip), children);
+    const keepSystem = isOpenedSystemWindow(c.attrs);
+    flattenHoisting(
+      c,
+      (n, clip) => projectAndroidNode(n, screenW, screenH, clip, keepSystem),
+      children
+    );
     if (Number(c.attrs["window-type"]) === TYPE_INPUT_METHOD) {
       for (let i = first; i < children.length; i++) children[i]!.keyboard = true;
     }
