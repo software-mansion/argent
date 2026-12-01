@@ -7,7 +7,7 @@ import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
 import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
-import { flowSetEnvTool } from "../../../src/tools/flows/flow-set-env";
+import { flowSetVarsTool } from "../../../src/tools/flows/flow-set-vars";
 import { __resetRecordingsForTesting, parseFlow } from "../../../src/tools/flows/flow-utils";
 
 /**
@@ -180,16 +180,16 @@ describe("a script's output in later steps", () => {
     expect(result.steps[1]!.reason).toContain(reason);
   });
 
-  it("keeps a nested run's env values text, and a whole map a map", async () => {
-    const seed = await script("seed", 'output.port = 8080; output.env = { MODE: "fast" };');
+  it("keeps a nested run's var values text, and a whole map a map", async () => {
+    const seed = await script("seed", 'output.port = 8080; output.vars = { MODE: "fast" };');
     await run("nested", [
       seed,
-      `tool: e2e-execute\n    args: { name: a, env: { PORT: "{{output:port}}" } }`,
+      `tool: e2e-execute\n    args: { name: a, vars: { PORT: "{{output:port}}" } }`,
     ]);
-    await run("whole", [seed, `tool: e2e-execute\n    args: { name: a, env: "{{output:env}}" }`]);
+    await run("whole", [seed, `tool: e2e-execute\n    args: { name: a, vars: "{{output:vars}}" }`]);
 
-    const envs = toolCalls("e2e-execute").map((args) => (args as { env: unknown }).env);
-    expect(envs).toEqual([{ PORT: "8080" }, { MODE: "fast" }]);
+    const vars = toolCalls("e2e-execute").map((args) => (args as { vars: unknown }).vars);
+    expect(vars).toEqual([{ PORT: "8080" }, { MODE: "fast" }]);
   });
 
   it("writes a fallback number in text as the file spells it", async () => {
@@ -240,54 +240,54 @@ shutdown:
   });
 });
 
-describe("env layers other than a script step's", () => {
-  // Their values reach every script, the first one included, which runs
+describe("vars", () => {
+  // A var reaches every step and script, the first one included, which runs
   // before any script returned a value: a reference there would error it.
-  const refused = "has an {{output:...}} reference in the value of USER_ID";
+  const refused = "USER_ID takes only literal text and {{secret:NAME}} placeholders";
 
-  it("refuses a reference in the test file's env", async () => {
+  it("refuses a reference in the test file's vars", async () => {
     await write(
       ".argent/e2e/t.yaml",
-      'env:\n  USER_ID: "{{output:user.id}}"\nsteps:\n  - echo: hi\n'
+      'vars:\n  USER_ID: "{{output:user.id}}"\nsteps:\n  - echo: hi\n'
     );
     await expect(
       createRunFlowTool(registry).execute({}, { project_root: root, name: "t" } as never)
     ).rejects.toThrow(refused);
   });
 
-  it("refuses a reference in a fragment's env", async () => {
+  it("refuses a reference in a fragment's vars", async () => {
     await write(
       ".argent/e2e/frag.yaml",
-      'env:\n  USER_ID: "{{output:user.id ?? 0}}"\nsteps:\n  - echo: hi\n'
+      'vars:\n  USER_ID: "{{output:user.id ?? 0}}"\nsteps:\n  - echo: hi\n'
     );
     const result = await run("t", ["run: frag.yaml"]);
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result.steps)).toContain(refused);
   });
 
-  it("refuses a reference in the run's env", async () => {
+  it("refuses a reference in the run's vars", async () => {
     await write(".argent/e2e/t.yaml", "steps:\n  - echo: hi\n");
     const parsed = createRunFlowTool(registry).zodSchema!.safeParse({
       project_root: root,
       name: "t",
-      env: { USER_ID: "{{output:user.id}}" },
+      vars: { USER_ID: "{{output:user.id}}" },
     });
     expect(parsed.success).toBe(false);
     expect(JSON.stringify(parsed.error?.issues)).toContain(refused);
   });
 
-  it("refuses a reference in a recording's env", async () => {
+  it("refuses a reference in a recording's vars", async () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "rec", project_root: root, env: { USER_ID: "{{output:user.id}}" } }
+        { name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
       )
     ).rejects.toThrow(refused);
     await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
     await expect(
-      flowSetEnvTool.execute(
+      flowSetVarsTool.execute(
         {},
-        { name: "rec", project_root: root, env: { USER_ID: "{{output:user.id}}" } }
+        { name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
       )
     ).rejects.toThrow(refused);
   });
@@ -333,6 +333,30 @@ describe("secrets and output", () => {
 
     expect(result.steps[1]).toMatchObject({ status: "error" });
     expect(JSON.stringify(result)).not.toContain("hunter2-secret-value");
+  });
+});
+
+describe("vars and output", () => {
+  it("does not read a var reference out of a script's output", async () => {
+    const seed = await script("seed", 'output.v = "{{var:USER}}";');
+    await write(
+      ".argent/e2e/single.yaml",
+      `vars: { USER: alice }\nsteps:\n  - ${seed}\n  - ${probe("{{output:v}} {{var:USER}}")}\n`
+    );
+    const result = await createRunFlowTool(registry).execute({}, {
+      project_root: root,
+      name: "single",
+    } as never);
+
+    expect("steps" in result && result.ok).toBe(true);
+    expect(probed()).toEqual(["{{var:USER}} alice"]);
+  });
+
+  it("refuses half a secret placeholder in a var, which an output could complete", async () => {
+    await write(".argent/e2e/formed.yaml", 'vars: { HEAD: "{{secret:" }\nsteps:\n  - echo: hi\n');
+    await expect(
+      createRunFlowTool(registry).execute({}, { project_root: root, name: "formed" } as never)
+    ).rejects.toThrow("HEAD takes only literal text and {{secret:NAME}} placeholders");
   });
 });
 

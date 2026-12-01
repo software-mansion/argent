@@ -31,6 +31,7 @@ import {
   androidNetworkInspectorRef,
   type AndroidCaptureStart,
   type AndroidNetworkInspectorApi,
+  type AndroidNetworkInspectorState,
 } from "../src/blueprints/android-network-inspector";
 import type { IosNetworkRecords } from "../src/blueprints/ios-network-records";
 import type { NativeNetworkRecord } from "../src/utils/native-network-record";
@@ -425,6 +426,7 @@ class FakeAndroid implements Pick<
   | "isStopped"
   | "captureMark"
   | "records"
+  | "state"
 > {
   /** What the tools asked of the inspector, in order. */
   readonly calls: string[] = [];
@@ -472,6 +474,9 @@ class FakeAndroid implements Pick<
   }
   captureMark(): CaptureMark | undefined {
     return this.mark;
+  }
+  state(): AndroidNetworkInspectorState {
+    return { armed: this.started };
   }
   records(): NativeNetworkRecord[] {
     return Array.from({ length: this.held }, () => ({}) as NativeNetworkRecord);
@@ -973,8 +978,8 @@ describe("network-capture-start", () => {
       connect();
 
       await start(udid, APP);
-      // The context had no interceptor, so every record it gets came after this start.
-      expect(findJsCapture(udid, APP)?.mark).toEqual({ install: null });
+      // The context had no interceptor, so every record of the one the start installed came after it.
+      expect(findJsCapture(udid, APP)?.mark).toEqual({ install: expect.any(String), lastId: 0 });
       const first = lastRecord;
       expect(nativeMark()).toEqual({ lastRecord: first, metroPort: PORT });
 
@@ -1012,9 +1017,11 @@ describe("network-capture-start", () => {
 
       expect(layer(result, "js")).toEqual({ layer: "js", armed: true });
       expect(rt.evaluated.slice(0, 3)).toEqual(["mark", "resume", "install"]);
+      expect(rt.evaluated.slice(3)).toContain("mark");
+      // The mark names the install the start made, from its first record on.
       expect(findJsCapture(IOS_UDID, APP)).toMatchObject({
         intent: "started",
-        mark: { install: null },
+        mark: { install: expect.any(String), lastId: 0 },
         installed: true,
       });
     });

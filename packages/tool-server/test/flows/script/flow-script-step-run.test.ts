@@ -1396,7 +1396,7 @@ describe("the device values a script step gets", () => {
     }
   });
 
-  it("keeps them beside the test's env values, and lets each env layer replace one", async () => {
+  it("keeps them beside the test's vars, and lets the vars and the step's env replace one", async () => {
     await write(
       "scripts/env.mjs",
       `const names = ["API_URL", ...${JSON.stringify(DEVICE_ENV_NAMES)}];\n` +
@@ -1404,7 +1404,7 @@ describe("the device values a script step gets", () => {
     );
     await flow(
       "layered",
-      "env:\n  API_URL: https://staging.example.com\n" +
+      "vars:\n  API_URL: https://staging.example.com\n" +
         "steps:\n" +
         "  - script: { path: ../../scripts/env.mjs }\n" +
         "  - script: { path: ../../scripts/env.mjs, env: { ARGENT_DEVICE_ID: from-the-step } }\n"
@@ -1413,7 +1413,7 @@ describe("the device values a script step gets", () => {
     const result = await run(mockRegistry().registry, {
       name: "layered",
       device: "emulator-5554",
-      env: { ARGENT_DEVICE_KIND: "from-the-run" },
+      vars: { ARGENT_DEVICE_KIND: "from-the-run" },
     });
 
     expect(result.steps.map((s) => printedEnv(s.scriptLog))).toEqual([

@@ -217,13 +217,17 @@ describe("NetworkManager (recording)", () => {
 
   it("drops an evicted record's number, so requestsAfter never lists it", () => {
     // The store keeps 1000 records.
-    for (let i = 1; i <= 1001; i++) {
+    for (let i = 1; i <= 1000; i++) {
       emitRequest(f.events, { id: `r${i}`, url: `https://x.test/${i}` });
     }
+    expect(net.evictedThrough()).toBe(0);
+    emitRequest(f.events, { id: "r1001", url: "https://x.test/1001" });
 
     const kept = net.requestsAfter(0);
     expect(kept).toHaveLength(1000);
     expect(kept[0]).toMatchObject({ seq: 2, record: { requestId: "r2" } });
+    // A capture that began before r1 lost it; one that began after it lost nothing.
+    expect(net.evictedThrough()).toBe(1);
   });
 });
 
