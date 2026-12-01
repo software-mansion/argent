@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 vi.unmock("../src/utils/argent-cloud-bin");
 
 import {
-  __resetArgentCloudBinForTests,
   argentCloudCommand,
   argentCloudVersion,
   findArgentCloudBin,
+  forgetArgentCloudBin,
   isArgentCloudOutdated,
   parseArgentCloudVersion,
 } from "../src/utils/argent-cloud-bin";
@@ -41,7 +41,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     process.env.PATH = pathDir;
     process.env.HOME = join(root, "home");
     delete process.env.ARGENT_CLOUD_BIN;
-    __resetArgentCloudBinForTests();
+    forgetArgentCloudBin();
   });
 
   afterEach(async () => {
@@ -49,7 +49,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
-    __resetArgentCloudBinForTests();
+    forgetArgentCloudBin();
     await rm(root, { recursive: true, force: true });
   });
 

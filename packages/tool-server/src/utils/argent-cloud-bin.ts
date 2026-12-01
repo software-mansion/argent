@@ -111,6 +111,3 @@ export async function argentCloudVersion(): Promise<string | null> {
   versionCache.set(bin, { version, readAt: Date.now() });
   return version;
 }
-
-/** Test-only: forget the resolved binary and the versions read. */
-export const __resetArgentCloudBinForTests = forgetArgentCloudBin;
