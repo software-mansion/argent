@@ -97,6 +97,26 @@ describe("Chromium page scripts", () => {
     for (const walker of walkers) expect(newerThanEs2019(walker)).toBeNull();
   });
 
+  it("parse as ES2019: the compiled walker function and the call that runs it", async () => {
+    const sent: string[] = [];
+    const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
+    await describeChromium({
+      refreshViewport: async () => ({ width: 1000, height: 1000 }),
+      cdp: {
+        send: async (method: string, params: Record<string, unknown>) => {
+          if (method === "Runtime.evaluate") {
+            sent.push(params.expression as string);
+            return { result: { type: "function", objectId: "fn" } };
+          }
+          sent.push(params.functionDeclaration as string);
+          return { result: { value: JSON.stringify({ tree }) } };
+        },
+      },
+    } as unknown as ChromiumCdpApi);
+    expect(sent).toHaveLength(2);
+    for (const code of sent) expect(newerThanEs2019(`(${code});`)).toBeNull();
+  });
+
   it("parse as ES2019: the fill script", () => {
     expect(newerThanEs2019(buildChromiumFillScript("abc"))).toBeNull();
   });

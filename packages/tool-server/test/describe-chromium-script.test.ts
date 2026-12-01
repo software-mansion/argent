@@ -7061,10 +7061,14 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
       error_kind: "unknown",
     });
 
-  // A page that keeps each compiled function; `fail` answers the next call with an error.
+  // A page that keeps each compiled function. The compile step evaluates the real
+  // expression (it only defines functions) and keeps a stand-in that answers the walk
+  // with `value`, under the same token; a call applies the real call declaration.
+  // `reuseIds` gives each live id to another object, as a new CDP session does; `fail`
+  // answers the next call with an error.
   function page(opts: { noObject?: boolean } = {}) {
     const sent: { method: string; params: Record<string, unknown> }[] = [];
-    const live = new Set<string>();
+    const objects = new Map<string, unknown>();
     let made = 0;
     let fail: Error | null = null;
     const cdp = {
@@ -7072,8 +7076,12 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
         sent.push({ method, params });
         if (method === "Runtime.evaluate" && !params.returnByValue) {
           if (opts.noObject) return { result: { type: "undefined" } };
+          const fn = (0, eval)(params.expression as string) as { argentDescribe: string };
           const objectId = `fn-${++made}`;
-          live.add(objectId);
+          objects.set(
+            objectId,
+            Object.assign(() => value.result.value, { argentDescribe: fn.argentDescribe })
+          );
           return { result: { type: "function", objectId } };
         }
         if (method === "Runtime.callFunctionOn") {
@@ -7093,7 +7101,10 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
       cdp,
       sent,
       methods: () => sent.map((s) => s.method),
-      navigate: () => live.clear(),
+      navigate: () => objects.clear(),
+      reuseIds: (other: unknown) => {
+        for (const id of objects.keys()) objects.set(id, other);
+      },
       failNext: (err: Error) => (fail = err),
     };
   }
@@ -7107,7 +7118,6 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
       "Runtime.callFunctionOn",
       "Runtime.callFunctionOn",
     ]);
-    expect(p.sent[0]!.params.objectGroup).toBe("argent-describe");
     expect(p.sent[1]!.params.objectId).toBe("fn-1");
     expect(p.sent[2]!.params.objectId).toBe("fn-1");
   });
@@ -7137,6 +7147,37 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
       "Runtime.callFunctionOn",
     ]);
     expect(p.sent[4]!.params.objectId).toBe("fn-2");
+  });
+
+  it("compiles again when a new session gives the id to another object", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.reuseIds({ n: 1 });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+    // The next read calls the new function only.
+    await evaluateDescribeDom(p.cdp);
+    expect(p.sent.at(-1)!.params.objectId).toBe("fn-2");
+  });
+
+  it("never calls a page function that took the id", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    let calls = 0;
+    p.reuseIds(() => {
+      calls++;
+      return "page";
+    });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(calls).toBe(0);
   });
 
   it("compiles again after a lost context too", async () => {

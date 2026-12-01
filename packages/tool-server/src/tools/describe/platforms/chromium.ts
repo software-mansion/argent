@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { ChromiumCdpApi } from "../../../blueprints/chromium-cdp";
 import type { CDPClient } from "../../../utils/debugger/cdp-client";
@@ -3166,9 +3167,17 @@ export async function describeChromium(
 // text on each read, V8 compiles and optimizes it again, and that code goes to old space
 // with each read, which brings garbage collections nearer on pages read in a loop
 // (await-ui-element). Per CDP client, by limits: describe and the runner differ.
-const pageFunctions = new WeakMap<object, Map<string, string>>();
+const pageFunctions = new WeakMap<object, Map<string, { objectId: string; token: string }>>();
 const scripts = new Map<string, string>();
-const CALL_PAGE_FUNCTION = "function () { return this(); }";
+// An object id names an object only in the CDP session that made it, and a new session
+// can give the same id to another object (a tab switch reconnects the same client, and
+// Runtime.enable binds the page's console arguments). So the function carries a random
+// token, and the call checks it before it runs anything: a stale id gets STALE back, and
+// the read compiles again.
+const STALE = "argent-describe-stale";
+const CALL_PAGE_FUNCTION = `function (token) {
+  return typeof this === "function" && this.argentDescribe === token ? this() : ${JSON.stringify(STALE)};
+}`;
 
 function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } {
   const key = `${limits.maxDepth}/${limits.maxNodes}/${limits.fillNodes ?? limits.maxNodes}`;
@@ -3177,13 +3186,20 @@ function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } 
   return { key, script };
 }
 
-function callPageFunction(cdp: Pick<CDPClient, "send">, objectId: string): Promise<unknown> {
+function callPageFunction(
+  cdp: Pick<CDPClient, "send">,
+  fn: { objectId: string; token: string }
+): Promise<unknown> {
   return cdp.send("Runtime.callFunctionOn", {
     functionDeclaration: CALL_PAGE_FUNCTION,
-    objectId,
+    objectId: fn.objectId,
+    arguments: [{ value: fn.token }],
     returnByValue: true,
   });
 }
+
+const isStale = (raw: unknown) =>
+  (raw as { result?: { value?: unknown } } | undefined)?.result?.value === STALE;
 
 async function runDescribeScript(
   cdp: Pick<CDPClient, "send">,
@@ -3195,25 +3211,36 @@ async function runDescribeScript(
   const known = fns.get(key);
   if (known) {
     try {
-      return await callPageFunction(cdp, known);
+      const raw = await callPageFunction(cdp, known);
+      if (!isStale(raw)) return raw;
     } catch (err) {
       // The browser answered with an error: the function or its page is gone (a
-      // navigation, a reload, another tab or session). Compile again once. A timeout or
-      // a closed socket fails the read, so a slow page never runs the walk twice.
+      // navigation, a reload). Compile again once. A timeout or a closed socket fails
+      // the read, so a slow page never runs the walk twice.
       if (getFailureSignal(err)?.error_code !== FAILURE_CODES.DEBUGGER_CDP_PROTOCOL_ERROR) {
         throw err;
       }
-      fns.delete(key);
     }
+    fns.delete(key);
   }
+  const token = randomUUID();
   const made = (await cdp.send("Runtime.evaluate", {
-    expression: `(function () { return ${script}; })`,
-    objectGroup: "argent-describe",
+    expression: `(function () {
+  var fn = function () { return ${script}; };
+  fn.argentDescribe = ${JSON.stringify(token)};
+  return fn;
+})()`,
   })) as { result?: { objectId?: string; type?: string } } | undefined;
   const objectId = made?.result?.type === "function" ? made.result.objectId : undefined;
-  if (!objectId) return cdp.send("Runtime.evaluate", { expression: script, returnByValue: true });
-  fns.set(key, objectId);
-  return callPageFunction(cdp, objectId);
+  const byValue = () => cdp.send("Runtime.evaluate", { expression: script, returnByValue: true });
+  if (!objectId) return byValue();
+  const fn = { objectId, token };
+  const raw = await callPageFunction(cdp, fn);
+  // A function just made fails its own check only if the page broke the property read:
+  // read by value, as before compile once.
+  if (isStale(raw)) return byValue();
+  fns.set(key, fn);
+  return raw;
 }
 
 /** Walks the DOM of the page `cdp` is attached to; Android's Chrome-tab fallback shares it. */
