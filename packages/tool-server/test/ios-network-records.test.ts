@@ -28,6 +28,7 @@ import {
   PROCESS_GONE,
   RECORD_CHARS_BUDGET,
   isMetroTraffic,
+  recordNumber,
   recordSize,
   type NativeNetworkBody,
 } from "../src/utils/native-network-record";
@@ -597,8 +598,11 @@ describe("iOS native network records: eviction", () => {
     const first = idOf(store, "r0");
     const second = idOf(store, "r1");
     expect(store.records(8081)).toHaveLength(MAX_RECORDS);
+    expect(store.evictedThrough()).toBe(0);
 
     agent.requestWillBeSent("newest", "https://e.com/newest");
+    // A wait over a window that began before r0 must know it lost r0.
+    expect(store.evictedThrough()).toBe(recordNumber(first));
 
     const records = store.records(8081);
     expect(records).toHaveLength(MAX_RECORDS);

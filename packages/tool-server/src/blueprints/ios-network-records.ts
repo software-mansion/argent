@@ -19,6 +19,7 @@ import {
   headerMap,
   isMetroTraffic,
   isOpen,
+  recordNumber,
   recordSize,
   toBody,
   unavailable,
@@ -103,6 +104,8 @@ export interface IosNetworkRecords {
    * `includeHidden`, also the records a `clear` hid.
    */
   records(metroPort: number, options?: { includeHidden?: boolean }): NativeNetworkRecord[];
+  /** The number of the newest record evicted, 0 before the first: every record up to it is gone. */
+  evictedThrough(): number;
   record(id: string): NativeNetworkRecord | undefined;
   /** Hides every record from the listing; ids still resolve. */
   clear(): void;
@@ -182,6 +185,8 @@ export function createIosNetworkRecords(
   const idPrefix = layer === "macos-native" ? "macos" : "ios";
   const records: NativeNetworkRecord[] = [];
   let recordChars = 0;
+  /** The number of the newest record evicted. */
+  let evictedThrough = 0;
   const recordSizes = new WeakMap<NativeNetworkRecord, number>();
   const byId = new Map<string, NativeNetworkRecord>();
   /** Keyed on the connection and the request id the agent sent. */
@@ -306,6 +311,7 @@ export function createIosNetworkRecords(
   function evict(record: NativeNetworkRecord): void {
     const key = keyOf(record.connection, record.layerId);
     if (byLayerId.get(key) === record) byLayerId.delete(key);
+    evictedThrough = Math.max(evictedThrough, recordNumber(record.id));
     byId.delete(record.id);
     recordChars -= recordSizes.get(record) ?? 0;
     recordSizes.delete(record);
@@ -625,6 +631,7 @@ export function createIosNetworkRecords(
           !isMetroTraffic(r.request.url, port)
       ),
 
+    evictedThrough: () => evictedThrough,
     record: (id) => byId.get(id),
 
     clear() {
