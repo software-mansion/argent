@@ -61,6 +61,7 @@ const requestPostData = vi.fn<(id: string) => Promise<NativeNetworkBody>>();
 const store: IosNetworkRecords = {
   state: () => ({ armed: true }),
   records: () => [],
+  evictedThrough: () => 0,
   record: () => undefined,
   clear: () => {},
   responseBody,

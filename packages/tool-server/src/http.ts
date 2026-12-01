@@ -4,12 +4,18 @@ import { createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeClientSecrets, isFlagEnabled } from "@argent/configuration-core";
+import {
+  decodeClientSecrets,
+  decodeSecretSourceSummaries,
+  isFlagEnabled,
+} from "@argent/configuration-core";
 import { randomUUID, createHash } from "node:crypto";
 import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
+  type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
   ToolParamAliasError,
@@ -76,6 +82,7 @@ import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
+import { noteReceivedSecrets } from "./utils/received-secrets";
 
 const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -929,17 +936,30 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         return;
       }
 
-      let clientSecrets: Map<string, string> | undefined;
+      let clientSecrets: ClientSecrets | undefined;
       const clientSecretsHeader = firstHeader(req.headers[CLIENT_SECRETS_HEADER]);
       if (clientSecretsHeader !== undefined) {
+        const sourcesHeader = firstHeader(req.headers[CLIENT_SECRET_SOURCES_HEADER]);
+        let header = CLIENT_SECRETS_HEADER;
         try {
-          clientSecrets = decodeClientSecrets(clientSecretsHeader);
+          const values = decodeClientSecrets(clientSecretsHeader);
+          header = CLIENT_SECRET_SOURCES_HEADER;
+          const sources =
+            sourcesHeader === undefined ? undefined : decodeSecretSourceSummaries(sourcesHeader);
+          // Every client since this header existed marks a call it sends over
+          // a link, so an unmarked call with secrets came from a client on
+          // this machine, which looked them up where the call started.
+          clientSecrets = Object.assign(values, {
+            exclusive: firstHeader(req.headers[LINKED_CALL_HEADER]) !== "1",
+            ...(sources ? { sources } : {}),
+          });
         } catch (err) {
           res.status(400).json({
-            error: `The ${CLIENT_SECRETS_HEADER} header ${err instanceof Error ? err.message : String(err)}.`,
+            error: `The ${header} header ${err instanceof Error ? err.message : String(err)}.`,
           });
           return;
         }
+        noteReceivedSecrets(clientSecrets);
       }
 
       // File boundary: turn client file-input wrappers back into plain
