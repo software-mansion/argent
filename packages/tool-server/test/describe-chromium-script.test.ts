@@ -7043,6 +7043,12 @@ describe("describeChromium cut flags", () => {
     expect(data.hint).toMatch(/all elements in the window, but not all elements outside/);
   });
 
+  it("gives no window hint when a depth cut can leave out elements in the window too", async () => {
+    const data = await describeChromium(api({ tree, depthCut: true, cutOutsideWindow: true }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toBeUndefined();
+  });
+
   it("keeps the node budget hint when elements in the window are cut too", async () => {
     const data = await describeChromium(api({ tree, truncated: true, cutOutsideWindow: true }));
     expect(data.truncated).toBe(true);
@@ -7090,9 +7096,13 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
             fail = null;
             throw err;
           }
-          if (!live.has(params.objectId as string)) {
-            throw protocolError("Could not find object with given id");
-          }
+          const target = objects.get(params.objectId as string);
+          if (target === undefined) throw protocolError("Could not find object with given id");
+          const declaration = (0, eval)(`(${params.functionDeclaration as string})`) as (
+            ...args: unknown[]
+          ) => unknown;
+          const args = (params.arguments as { value: unknown }[]).map((a) => a.value);
+          return { result: { value: declaration.apply(target, args) } };
         }
         return value;
       },
@@ -7377,6 +7387,98 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     // The flex list reads every row, the block list the ones it needs.
     expect(flex.reads).toBeGreaterThanOrEqual(1000);
     expect(block.reads).toBeLessThan(200);
+  });
+
+  // A fixed element under a hit-test point, in a parent 5000px above the window, and 40
+  // rows below the window that take the budget first by distance.
+  const farFixed = (rect: Rect, painted = true) => [
+    el({
+      attrs: { id: "far" },
+      rect: { x: 0, y: -5000, w: 200, h: 20 },
+      children: [
+        el({
+          attrs: { id: "pinned", onclick: "" },
+          text: "pinned",
+          rect,
+          painted: painted ? rect : undefined,
+          style: { position: "fixed" },
+        }),
+      ],
+    }),
+    ...rows("b", 40, 1020),
+  ];
+
+  it("hits through a fixed overlay to a fixed element under it", () => {
+    // A fixed header over the first grid point (100, 100), after the button in page order,
+    // so on top. (Only an overlay whose first hit through found something is hit through
+    // again.)
+    const header = el({
+      attrs: { id: "header" },
+      rect: { x: 0, y: 0, w: W, h: 200 },
+      painted: { x: 0, y: 0, w: W, h: 200 },
+      style: { position: "fixed" },
+    });
+    const out = withLimits(budget(20), () =>
+      run([...farFixed({ x: 50, y: 50, w: 100, h: 100 }), header])
+    ) as Out;
+    expect(ids(out)).toContain("pinned");
+    expect(ids(out)).toContain("header");
+  });
+
+  it("finds a fixed bar along the window's edge and a button in its corner", () => {
+    // No point of the inner grid lands on either.
+    const bar = withLimits(budget(20), () => run(farFixed({ x: 0, y: 0, w: W, h: 10 }))) as Out;
+    expect(ids(bar)).toContain("pinned");
+    const corner = withLimits(budget(20), () => run(farFixed({ x: 0, y: 0, w: 20, h: 20 }))) as Out;
+    expect(ids(corner)).toContain("pinned");
+  });
+
+  // A block list of 100 rows above the window, with row 60 moved into it.
+  const movedRow = (opts: { firstEmpty?: boolean; painted?: boolean }) => {
+    const kids = rows("r", 100, -2005);
+    const moved = { x: 0, y: 500, w: 200, h: 20 };
+    const k60 = kids[60] as unknown as Record<string, unknown>;
+    k60.__rect = moved;
+    if (opts.painted) k60.__painted = moved;
+    if (opts.firstEmpty) (kids[0] as unknown as Record<string, unknown>).__rect = ZERO;
+    return withLimits(budget(20), () =>
+      run([
+        el({ attrs: { id: "list" }, rect: { x: 0, y: -2005, w: 200, h: 2000 }, children: kids }),
+      ])
+    ) as Out;
+  };
+
+  it("reads each row's box in a long list where a sampled row has none", () => {
+    // A row with no box can hold content anywhere, so the rows are checked one by one.
+    expect(ids(movedRow({ firstEmpty: true }))).toContain("r60");
+  });
+
+  it("keeps a row of a long list that a hit test finds out of block order", () => {
+    expect(ids(movedRow({ painted: true }))).toContain("r60");
+  });
+
+  it("finds the window in a long list where a binary search probe falls in a long hidden run", () => {
+    // 1000 rows; rows 467 to 532 are display: none and take no space. That run lies
+    // between two sampled rows (466 and 533), and the binary search's first probe (500)
+    // finds no box in the 32 rows after it. Row 800 is at the top of the window (5px off,
+    // so no two rows are as far from it).
+    const hiddenRow = (i: number) => i >= 467 && i < 533;
+    const above = Array.from({ length: 800 }, (_, i) => i).filter((i) => !hiddenRow(i)).length;
+    const y0 = -above * 20 - 5;
+    let shown = 0;
+    const kids = Array.from({ length: 1000 }, (_, i) => {
+      if (hiddenRow(i))
+        return el({ attrs: { id: `r${i}` }, rect: ZERO, style: { display: "none" } });
+      return row(`r${i}`, { x: 0, y: y0 + 20 * shown++, w: 200, h: 20 });
+    });
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: y0, w: 200, h: 20 * shown },
+      children: kids,
+    });
+    const out = withLimits(budget(100), () => run([list])) as Out;
+    for (let i = 800; i < 850; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
   });
 
   it("reads every row of a flex list, where order can move a row into the window", () => {

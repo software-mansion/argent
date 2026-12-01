@@ -327,15 +327,16 @@ function treeDivergenceFor(udid: unknown, condition: WaitCondition): string {
         "Both read the same DOM but project it differently, and here it is the RECORDER that " +
         "never saw the element: the live wait passed on absence, and this verdict says the " +
         "runner's tree holds it — so nothing the runner tree DROPS can be the cause. What is " +
-        "left is the recorder's own limit: its walk stops at 5000 nodes where the runner tree's " +
-        "goes to 12000, so on a dense page the element is past the end of what it read." +
+        "left is the recorder's own limit: it reads up to 5000 visible elements in the window " +
+        "where the runner tree reads up to 12000, so on a page with more than 5000 in the " +
+        "window the element is past the end of what it read." +
         SCREEN_MAY_HAVE_MOVED
       );
     }
     return (
       "Both read the same DOM but project it differently, and here it is the RUNNER's side to " +
       "check: the live wait passed, so the recorder's tree did hold a matching element and its " +
-      "5000-node walk limit is not what went wrong. The runner tree keeps only addressable nodes " +
+      "5000-element limit is not what went wrong. The runner tree keeps only addressable nodes " +
       "(id, label, value, clickable or focused) whose frame the walker did not clip to zero " +
       "area (off-viewport, or cut off by an `overflow` ancestor), and it redacts a password " +
       "field's name to `[password]`." +

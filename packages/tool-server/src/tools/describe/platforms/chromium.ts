@@ -1214,7 +1214,7 @@ export const buildDescribeDomScript = ({
   // kind of data: a map of 5000 elements holds about 115 KB to the end of a read, and all a
   // read holds that long goes to old space, where it brings the next full GC nearer. Plain
   // arrays, not typed ones: V8 counts a typed array's memory outside the heap toward the
-  // next full GC too (round 5). Set up with the selection; no slots without it.
+  // next full GC too. Set up with the selection; no slots without it.
   const slotOf = SELECT ? nodeMap() : null;
   const slotRect = [];
   const slotSel = [];
@@ -2940,10 +2940,11 @@ export const buildDescribeDomScript = ({
       if (!vertical && !horizontal) return false;
       // The start and end of child i along the axis; the window spans [0, size). A child
       // with no box (display: none, empty) has no place: the next one with a box stands
-      // for it.
+      // for it, however far (a collapsed group of rows), or none after it. Each rect is
+      // read once, so the probes read no more than the rows they skip.
       const size = vertical ? h : w;
       const start = (i) => {
-        for (let k = i; k < n && k < i + 32; k++) {
+        for (let k = i; k < n; k++) {
           const r = rectOf(kids[k]);
           if (r.width > 0 && r.height > 0) return vertical ? r.top : r.left;
         }
@@ -3304,8 +3305,9 @@ export async function evaluateDescribeDom(
     );
     data.hint =
       "describe hit the node budget (MAX_NODES) and returned a PARTIAL tree — some on-screen content is missing. Scope the inspection to a smaller region (scroll to or focus the relevant view) and describe again.";
-  } else if (parsed.cutOutsideWindow) {
-    // Each element in the window is in the tree: no `truncated`.
+  } else if (parsed.cutOutsideWindow && !parsed.depthCut) {
+    // Each element in the window is in the tree: no `truncated`. A depth cut can leave
+    // out elements in the window too, so it gets no hint, as alone.
     data.hint =
       "The page has more elements than describe reads at one time. This tree has all elements in the window, but not all elements outside the window. Scroll to bring more of the page into the window, then call describe again.";
   }

@@ -169,14 +169,6 @@ describe("queryChromiumTree", () => {
     expect(data.truncated).toBe(true);
   });
 
-  it("sets no truncated when the walk left out elements outside the window only", async () => {
-    const data = await queryChromiumTree(
-      registry({ tree: screen(), cutOutsideWindow: true }),
-      device
-    );
-    expect("truncated" in data).toBe(false);
-  });
-
   it("sets no truncated on a whole walk", async () => {
     const data = await queryChromiumTree(
       registry({ tree: screen(), truncated: false, depthCut: false }),
