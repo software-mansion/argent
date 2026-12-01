@@ -1,6 +1,7 @@
-import { FAILURE_CODES } from "@argent/registry";
+import { FAILURE_CODES, type ClientSecrets } from "@argent/registry";
 import { InvalidToolInputError } from "./capability";
 import {
+  callerSecretPlacementAdvice,
   clientSecretPlacementAdvice,
   clientSecretSource,
   describeSecretSources,
@@ -50,24 +51,30 @@ interface ResolvedSecretText {
  *
  * The source chain is built lazily and once per call: text with no placeholder
  * never touches the filesystem, and several placeholders resolve against one
- * snapshot. `clientSecrets` (a tool's `ctx.clientSecrets`) lead the chain.
+ * snapshot. `clientSecrets` (a tool's `ctx.clientSecrets`) lead the chain, and
+ * are the whole chain when `exclusive`: a call from a client on this machine
+ * resolves only what that client looked up, never this process's own working
+ * directory or environment, which belong to whichever client started it.
  */
 export function resolveSecretPlaceholders(
   text: string,
-  options: SecretSourceOptions & { clientSecrets?: ReadonlyMap<string, string> } = {}
+  options: SecretSourceOptions & { clientSecrets?: ClientSecrets } = {}
 ): ResolvedSecretText {
   const secrets: Array<{ name: string; value: string }> = [];
+  const client = options.clientSecrets;
+  const exclusive = client?.exclusive === true;
   let sources: SecretSource[] | undefined;
   const resolved = text.replace(SECRET_PLACEHOLDER_RE, (_placeholder, rawName: string) => {
     sources ??= [
-      ...(options.clientSecrets ? [clientSecretSource(options.clientSecrets)] : []),
-      ...secretSources(options),
+      ...(client ? [clientSecretSource(client)] : []),
+      ...(exclusive ? [] : secretSources(options)),
     ];
     const { name, value } = lookupPlaceholderSecret(rawName, sources);
     if (value === undefined) {
+      if (exclusive) throw unknownCallerSecret(rawName, name, client);
       const names = secretNames(sources);
       // Only a client that forwards sends `clientSecrets`, an empty map included.
-      const where = options.clientSecrets
+      const where = client
         ? `the required secret ${name} was not provided: the argent client forwards its ` +
           `secrets to this tool-server and has no value for it, and no source on the machine ` +
           `running the tool-server defines it either`
@@ -76,9 +83,7 @@ export function resolveSecretPlaceholders(
         `Unknown secret "${rawName}" — ${where}. ` +
           `Available secrets: ${names.length ? names.join(", ") : "(none)"}.\n` +
           `Sources consulted, first match wins:\n${describeSecretSources(sources)}\n` +
-          (options.clientSecrets
-            ? clientSecretPlacementAdvice(name)
-            : secretPlacementAdvice(name, options)),
+          (client ? clientSecretPlacementAdvice(name) : secretPlacementAdvice(name, options)),
         {
           error_code: FAILURE_CODES.SECRET_PLACEHOLDER_UNKNOWN,
           failure_stage: "secret_placeholder_resolution",
@@ -90,6 +95,37 @@ export function resolveSecretPlaceholders(
     return value;
   });
   return { text: resolved, secrets };
+}
+
+/**
+ * The error for a name the client on this machine did not define. It lists the
+ * client's own sources, as `argent secrets` run where the call started would,
+ * since those are the only ones this call reads.
+ */
+function unknownCallerSecret(
+  rawName: string,
+  name: string,
+  client: ClientSecrets
+): InvalidToolInputError {
+  const sources = client.sources ?? [];
+  const names = [...new Set([...secretNames(sources), ...client.keys()])].sort();
+  const listed =
+    sources.length > 0
+      ? `Sources the client consulted, first match wins:\n${describeSecretSources(sources)}\n`
+      : "";
+  return new InvalidToolInputError(
+    `Unknown secret "${rawName}" — the argent client that sent this call (the \`argent\` command, ` +
+      `or the MCP server of the agent's session) found no ${name} in its environment, its ` +
+      `project or ~/.argent/secrets.env. The tool-server does not read its own. ` +
+      `Available secrets: ${names.length ? names.join(", ") : "(none)"}.\n` +
+      listed +
+      callerSecretPlacementAdvice(name),
+    {
+      error_code: FAILURE_CODES.SECRET_PLACEHOLDER_UNKNOWN,
+      failure_stage: "secret_placeholder_resolution",
+      error_kind: "validation",
+    }
+  );
 }
 
 /**
