@@ -174,6 +174,15 @@ describe("ARGENT_UDID in argent run", () => {
       expect(stderr()).toContain(`Error: unknown flag ${flag} (did you mean --device_id?)`);
     }
   );
+
+  it("refuses a mistyped device key inside --args", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(gestureTap);
+    await expect(
+      invoke(["gesture-tap", "--args", '{"deviceId":"X","x":0.5,"y":0.5}'])
+    ).rejects.toThrow("process.exit:2");
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+    expect(stderr()).toContain("Error: unknown flag --deviceId (did you mean --udid?)");
+  });
 });
 
 describe("applyDeviceFromEnv", () => {
