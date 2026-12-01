@@ -95,7 +95,7 @@ export interface DescribeNode {
   // walk and carried by the flow flatten to the leaf whose `subtreeText` it
   // gives.
   cutInside?: boolean;
-  // A tap at the centre of this element goes to an unrelated element, which
+  // A tap at the center of this element goes to an unrelated element, which
   // this names in the form of `coverName` (`ui-tree-match.ts`), or a fixed name
   // such as "the keyboard". The `visible` and `hidden` conditions do not count
   // the element as shown. Set by the e2e runner's tree sources only; the
