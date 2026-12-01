@@ -40,6 +40,7 @@ import {
   withCaptureSweep,
 } from "../src/tools/network/network-capture";
 import { createNetworkCaptureStartTool } from "../src/tools/network/network-capture-start";
+import { createNetworkCaptureStopTool } from "../src/tools/network/network-capture-stop";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 import type { CDPClient } from "../src/utils/debugger/cdp-client";
 import {
@@ -50,6 +51,7 @@ import {
 import type { NativeNetworkRecord, NativeRecordState } from "../src/utils/native-network-record";
 import { resolveDevice } from "../src/utils/device-info";
 import { AWAIT_NETWORK_REQUEST_TOOL_ID } from "../src/utils/wait-result";
+import { toolResultVerdict } from "../src/utils/tool-result-verdict";
 
 // The sim-remote tunnel that the JS layer of a remote simulator opens to Metro before it connects.
 const tunnel = vi.hoisted(() => ({
@@ -96,6 +98,8 @@ class FakeIos {
   mark: { lastRecord: number; metroPort: number } | undefined;
   stopped = false;
   armed = true;
+  /** The number of the newest record the store evicted. */
+  evicted = 0;
   readonly records: NativeNetworkRecord[] = [];
   /** What each read of the records asked for. */
   readonly asked: Array<{ port: number; includeHidden?: boolean }> = [];
@@ -122,9 +126,19 @@ class FakeIos {
   isNetworkCaptureStopped(): boolean {
     return this.stopped;
   }
+  isNetworkCaptureStarted(): boolean {
+    return this.mark !== undefined && !this.stopped;
+  }
+  /** network-capture-stop: the app records nothing more, and is armed no more. */
+  async stopNetworkCapture() {
+    this.stopped = true;
+    this.armed = false;
+    return { confirmed: true };
+  }
   networkRecords() {
     return {
       state: () => ({ armed: this.armed, ...(this.armed ? {} : { note: "not connected yet" }) }),
+      evictedThrough: () => this.evicted,
       records: (port: number, options?: { includeHidden?: boolean }) => {
         this.asked.push({ port, ...options });
         return this.records;
@@ -638,6 +652,32 @@ describe("await-network-request", () => {
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.NETWORK_CAPTURE_NOT_STARTED);
   });
 
+  it("tells a reload from the interceptor that the start installed itself", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a3";
+    registry.registerTool(createNetworkCaptureStartTool(registry));
+    const runtime = new FakeRuntime();
+    // The app's JavaScript loaded, but no interceptor runs in it yet.
+    reload(runtime);
+    metro.set(jsCapturePayload(PORT, udid), runtime);
+    registry.registerBlueprint(
+      fakeBlueprint("NetworkInspector", (payload) => ({
+        cdp: { evaluate: (expr: string) => metro.get(payload)!.evaluate(expr) },
+      }))
+    );
+    await registry.invokeTool("network-capture-start", { udid, bundleId: APP, layer: "js" });
+    expect(hasInterceptor(runtime)).toBe(true);
+    // The app reloads, and a wait installs the interceptor again.
+    reload(runtime);
+    await wait({ url: "/v1/config", timeoutMs: 300 }, udid);
+    expect(hasInterceptor(runtime)).toBe(true);
+
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    // The requests between the reload and the reinstall are missing.
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("reloaded after the start");
+  });
+
   it("keeps the window of the last start when a later start fails", async () => {
     const udid = "33333333-4444-5555-6666-000000000004";
     registry.registerTool(createNetworkCaptureStartTool(registry));
@@ -725,6 +765,344 @@ describe("await-network-request", () => {
     expect(result.note).toBe(
       "js: the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing"
     );
+  });
+});
+
+describe("absent: no matching request may be sent", () => {
+  it("passes after the whole timeout when an armed layer captured no matching request", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/config", status: 200 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(true);
+    expect(result.elapsed).toBeGreaterThanOrEqual(150);
+    expect(result.match).toBeUndefined();
+    expect(result.note).toBe(
+      'No forbidden request was captured since network-capture-start, watched for 150 ms (forbidden: URL containing "/analytics", sent (in any state)). Requests since the start: ios-native 1.'
+    );
+    expect(result.layers).toEqual([
+      { layer: "ios-native", armed: true, readable: true, requests: 1 },
+    ]);
+  });
+
+  it("fails at the first matching request, also one sent while it waits", async () => {
+    await startIos();
+    setTimeout(() => ios.add(11, { url: "/analytics/collect", status: 204 }), 100);
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 });
+
+    expect(result.success).toBe(false);
+    expect(result.cause).toBe("unmet");
+    expect(result.elapsed).toBeLessThan(1000);
+    expect(result.match).toMatchObject({ id: "ios-t7-11", url: `${API}/analytics/collect` });
+    expect(result.note).toBe(
+      `A request that must not be sent was captured since network-capture-start (forbidden: URL containing "/analytics", sent (in any state)): GET ${API}/analytics/collect 204 complete [ios-native ios-t7-11].`
+    );
+  });
+
+  it("counts a request that is still open, failed or lost, unless the outcome narrows it", async () => {
+    await startIos();
+    ios.add(11, { url: "/a/open", state: "pending" });
+    ios.add(12, { url: "/a/failed", state: "failed", errorText: "offline" });
+    ios.add(13, { url: "/a/lost", state: "failed", errorText: STOPPED_BEFORE_FINISH });
+
+    for (const url of ["/a/open", "/a/failed", "/a/lost"]) {
+      expect((await wait({ url, absent: true })).cause).toBe("unmet");
+    }
+    expect((await wait({ url: "/a/open", absent: true, outcome: "complete" })).success).toBe(true);
+    expect((await wait({ url: "/a/failed", absent: true, outcome: "complete" })).success).toBe(
+      true
+    );
+  });
+
+  it("keeps the other criteria: a request of another method or status breaks nothing", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/track", status: 500 });
+
+    expect((await wait({ url: "/v1/track", status: "2xx", absent: true })).success).toBe(true);
+    expect((await wait({ url: "/v1/track", method: "POST", absent: true })).success).toBe(true);
+    expect((await wait({ url: "/v1/track", status: 500, absent: true })).cause).toBe("unmet");
+  });
+
+  it("is unreadable, never a pass, when a marked layer did not record", async () => {
+    await startIos();
+    ios.armed = false;
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(false);
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("so the absence is not proven: ios-native: not connected yet.");
+  });
+
+  it("is unreadable when a layer armed only during the wait, as it missed the requests before", async () => {
+    await startIos();
+    ios.armed = false;
+    setTimeout(() => (ios.armed = true), 60);
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 300 });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.layers?.[0]).toMatchObject({ layer: "ios-native", armed: true });
+  });
+
+  it("is unreadable when the JS layer missed requests, though the native layer saw none", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    // The mark is of a context before a reload: the requests up to the reinstall are missing.
+    await startJs(runtime, { install: "a-context-before-the-reload", lastId: 50 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "js: the app's JS runtime reloaded after the start, so its requests between the reload and the interceptor's reinstall are missing"
+    );
+  });
+
+  it("passes when the JS layer and the native layer both recorded the whole window", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.push(1, "/v1/config");
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.success).toBe(true);
+    expect(result.note).toContain("Requests since the start: ios-native 0, js 1.");
+  });
+
+  it("finds a request the JS layer recorded, and only it", async () => {
+    await startIos();
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.push(1, "/analytics/collect", 204);
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unmet");
+    expect(result.match).toMatchObject({ id: "rn-net-1", layer: "js" });
+  });
+
+  it("answers at once over the window of a stopped capture", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a0";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    ios.stopped = true;
+    ios.add(11, { url: "/v1/config", status: 200 });
+
+    const held = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+    expect(held.success).toBe(true);
+    expect(held.elapsed).toBeLessThan(1000);
+    expect(held.note).toContain("between network-capture-start and network-capture-stop");
+
+    ios.add(12, { url: "/analytics/collect", status: 204 });
+    const broken = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+    expect(broken.cause).toBe("unmet");
+    expect(broken.match?.id).toBe("ios-t7-12");
+  });
+
+  it("reads the JS layer at the end of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    // After the last poll before the deadline.
+    setTimeout(() => runtime.push(1, "/analytics/collect", 204), 900);
+
+    const result = await wait({
+      url: "/analytics",
+      absent: true,
+      timeoutMs: 1000,
+      pollIntervalMs: 400,
+    });
+
+    expect(result.cause).toBe("unmet");
+    expect(result.match?.id).toBe("rn-net-1");
+  });
+
+  it("cannot vouch for a JS layer that does not answer at the end of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    setTimeout(() => {
+      runtime.latencyMs = 5_000;
+    }, 700);
+
+    const result = await wait({
+      url: "/analytics",
+      absent: true,
+      timeoutMs: 1000,
+      pollIntervalMs: 400,
+    });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("js: ");
+  });
+
+  it("cannot vouch for a stopped native layer that argent never saw armed", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a1";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: false }], 10);
+    ios.armed = false;
+    ios.stopped = true;
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("not armed when network-capture-stop stopped it");
+  });
+
+  it("cannot vouch for a stopped native layer that disarmed before the stop", async () => {
+    registry.registerTool(createNetworkCaptureStopTool(registry));
+    const udid = "33333333-4444-5555-6666-0000000000a4";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    // The app's connection drops: its requests go unrecorded until the stop.
+    ios.armed = false;
+    await registry.invokeTool("network-capture-stop", { udid, bundleId: APP, layer: "native" });
+
+    const result = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("not armed when network-capture-stop stopped it");
+  });
+
+  it("keeps the requests a wait's install missed out of every later absence", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a5";
+    registry.registerTool(createNetworkCaptureStartTool(registry));
+    const runtime = new FakeRuntime();
+    // The app's JavaScript has not loaded at the start.
+    runtime.context = createContext({});
+    metro.set(jsCapturePayload(PORT, udid), runtime);
+    registry.registerBlueprint(
+      fakeBlueprint("NetworkInspector", (payload) => ({
+        cdp: { evaluate: (expr: string) => metro.get(payload)!.evaluate(expr) },
+      }))
+    );
+    await registry.invokeTool("network-capture-start", { udid, bundleId: APP, layer: "js" });
+    // The JavaScript loads, and a first wait installs the interceptor.
+    runInContext(XHR_BUNDLE, runtime.context);
+    await wait({ url: "/v1/config", timeoutMs: 300 }, udid);
+    expect(hasInterceptor(runtime)).toBe(true);
+
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain("so the wait installed it");
+  });
+
+  it("cannot vouch for a native layer that the start found not armed, also once it armed and stopped", async () => {
+    registry.registerTool(createNetworkCaptureStopTool(registry));
+    const udid = "33333333-4444-5555-6666-0000000000a2";
+    await startIos(udid);
+    noteCaptureStart(
+      udid,
+      APP,
+      [{ layer: "ios-native", armed: false, reason: "the app has not connected yet" }],
+      10
+    );
+    // The app connects after the start: its requests before that went unrecorded.
+    ios.armed = true;
+    const running = await wait({ url: "/analytics", absent: true }, udid);
+    expect(running.cause).toBe("unreadable");
+    expect(running.note).toContain(
+      "ios-native: it was not armed at network-capture-start (the app has not connected yet), so it may have missed requests until it armed"
+    );
+    expect(running.layers?.[0]).toMatchObject({ layer: "ios-native", armed: true });
+
+    // The stop finds it armed, which the gap outlives.
+    await registry.invokeTool("network-capture-stop", { udid, bundleId: APP, layer: "native" });
+    const stopped = await wait({ url: "/analytics", absent: true, timeoutMs: 5000 }, udid);
+    expect(ios.stopped).toBe(true);
+    expect(stopped.cause).toBe("unreadable");
+    expect(stopped.elapsed).toBeLessThan(1000);
+
+    // A start that finds it armed opens a window without the gap.
+    ios.stopped = false;
+    ios.armed = true;
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    expect((await wait({ url: "/analytics", absent: true }, udid)).success).toBe(true);
+  });
+
+  it("keeps a native layer that an earlier wait found not armed out of every later absence", async () => {
+    const udid = "33333333-4444-5555-6666-0000000000a6";
+    await startIos(udid);
+    noteCaptureStart(udid, APP, [{ layer: "ios-native", armed: true }], 10);
+    ios.armed = false;
+    expect((await wait({ url: "/analytics", absent: true }, udid)).cause).toBe("unreadable");
+
+    ios.armed = true;
+    const result = await wait({ url: "/analytics", absent: true }, udid);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-native: a read since network-capture-start found it not armed"
+    );
+  });
+
+  it("cannot vouch for a native layer whose history evicted a request of the window", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/config", status: 200 });
+    // Every record up to the start's floor is gone, which takes nothing from the window.
+    ios.evicted = 10;
+    expect((await wait({ url: "/analytics", absent: true })).success).toBe(true);
+
+    ios.evicted = 11;
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "ios-native: its history is full, so it dropped requests sent since the start"
+    );
+  });
+
+  it("cannot vouch for a Chromium window whose requests the tab's history evicted", async () => {
+    for (let i = 0; i < 1000; i++) tab.request(`before-${i}`, "/v1/config");
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    tab.request("forbidden", "/analytics/collect");
+    // Evicts requests from before the start only: the forbidden one stays.
+    for (let i = 0; i < 999; i++) tab.request(`after-${i}`, "/v1/config");
+    expect((await wait({ url: "/analytics", absent: true }, CHROMIUM)).match?.id).toBe("forbidden");
+    expect((await wait({ url: "/v1/other", absent: true }, CHROMIUM)).success).toBe(true);
+
+    tab.request("after-999", "/v1/config");
+    const result = await wait({ url: "/analytics", absent: true }, CHROMIUM);
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "chromium: its history is full, so it dropped requests sent since the start"
+    );
+  });
+
+  it("cannot vouch for a JS layer whose log dropped a request of the window", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 2 });
+    runtime.push(3, "/v1/config");
+    // The log evicted the records up to id 2, which came before the start.
+    runInContext("__argent_network_lost_through = 2", runtime.context);
+    expect((await wait({ url: "/analytics", absent: true })).success).toBe(true);
+
+    runInContext("__argent_network_lost_through = 3", runtime.context);
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(result.cause).toBe("unreadable");
+    expect(result.note).toContain(
+      "js: the app's JS log is full, so it dropped requests sent since the start"
+    );
+  });
+
+  it("is a failed e2e step and run-sequence step on a request it forbids", async () => {
+    await startIos();
+    ios.add(11, { url: "/analytics/collect", status: 204 });
+
+    const result = await wait({ url: "/analytics", absent: true });
+
+    expect(toolResultVerdict(AWAIT_NETWORK_REQUEST_TOOL_ID, result)).toEqual({
+      status: "fail",
+      reason: expect.stringContaining(
+        "await-network-request condition not met: A request that must not be sent was captured"
+      ),
+    });
   });
 });
 
