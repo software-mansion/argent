@@ -8,7 +8,14 @@ import type { LaunchAppParams, LaunchAppResult } from "../types";
 // `Status: ok` beats scanning for keywords like "Error": those false-fail on
 // benign class names (`com.example.ErrorReportingActivity` in the `Activity:`
 // line) and false-succeed on `Status: null` when the activity dies in onCreate.
-export function assertAmStartOk(out: string): void {
+// `Status: timeout` is a start too: Android prints a status only for an
+// activity it started, and `timeout` when that activity did not report idle
+// within the system's idle timeout (10 s), which a slow cold start on a phone
+// can take. That case returns a note: the app may not be on screen yet.
+export function assertAmStartOk(out: string): string | undefined {
+  if (/Status:\s*timeout/i.test(out)) {
+    return "Android started the app, but its launch wait ended first (Status: timeout). Wait for the app's screen before the next action.";
+  }
   if (!/Status:\s*ok/i.test(out)) {
     throw new FailureError(`am start failed: ${out.trim()}`, {
       error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
@@ -19,6 +26,7 @@ export function assertAmStartOk(out: string): void {
   }
   // "Warning: Activity not started, its current task has been brought to the
   // front" also comes with Status: ok, and foregrounding is what callers want.
+  return undefined;
 }
 
 // Normalize a user-supplied `activity` into a `pkg/Activity` component for
@@ -159,8 +167,8 @@ export const androidImpl: PlatformImpl<
     const out = await adbShell(params.udid, start, {
       timeoutMs: 30_000,
     });
-    assertAmStartOk(out);
+    const note = assertAmStartOk(out);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-    return { launched: true, bundleId: params.bundleId, ...capture };
+    return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
   },
 };
