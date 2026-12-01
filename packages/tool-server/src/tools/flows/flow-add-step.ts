@@ -236,8 +236,8 @@ function runnerSideReadClause(udid: unknown, condition: WaitCondition): string {
         "This verdict says that tree still HAS the element, so the usual chromium tips are the " +
         "wrong direction here: a `scroll-to` before the check, or a switch to an `id`/`role` " +
         "selector, only makes the directive match more surely. Absence from `describe` is not " +
-        "the element having left, either — on a dense page the recorder's walk stops at 5000 " +
-        "nodes where the runner's goes to 12000. Narrow the selector until it matches only what " +
+        "the element having left, either — on a dense page the recorder reads up to 5000 visible " +
+        "elements in the window where the runner tree reads up to 12000. Narrow the selector until it matches only what " +
         "you expect to leave, or gate on something that does leave; or keep the step raw"
       );
     }
