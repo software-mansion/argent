@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import * as fs from "node:fs";
 import { TypedEventEmitter } from "@argent/registry";
 import {
@@ -27,6 +27,7 @@ function makeFakeChromiumCdpApi(): {
   events: TypedEventEmitter<CDPClientEvents>;
   sendSpy: ReturnType<typeof vi.fn>;
   addBindingSpy: ReturnType<typeof vi.fn>;
+  tab: { targetId: string };
 } {
   const events = new TypedEventEmitter<CDPClientEvents>();
   const sendSpy = vi.fn().mockResolvedValue({});
@@ -40,13 +41,15 @@ function makeFakeChromiumCdpApi(): {
     getLoadedScripts: () => new Map(),
     getEnabledDomains: () => new Set<string>(),
   };
-  // Cast through unknown — the blueprint only touches `cdp`, `port`, and
-  // the events the test exercises, so a partial fake is fine.
+  // Cast through unknown: the blueprint only touches `cdp`, `port`, the
+  // active tab id and the events the test exercises, so a partial fake is fine.
+  const tab = { targetId: "tab-a" };
   const api = {
     port: 19222,
     cdp,
+    server: { tabs: { activeTargetId: () => tab.targetId } },
   } as unknown as ChromiumCdpApi;
-  return { api, events, sendSpy, addBindingSpy };
+  return { api, events, sendSpy, addBindingSpy, tab };
 }
 
 describe("ChromiumJsRuntimeDebugger blueprint", () => {
@@ -406,14 +409,14 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
     return { fake, instance, received };
   }
 
-  it("records a browser Log.entryAdded message with the resource URL", async () => {
+  it("records a failed load from Log.entryAdded with its URL first", async () => {
     const { fake, instance, received } = await captureLogs();
     try {
       fake.events.emit("event", "Log.entryAdded", {
         entry: {
           source: "network",
           level: "error",
-          text: "Failed to load resource: the server responded with a status of 404 (Not Found)",
+          text: "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
           url: "http://127.0.0.1/missing.png",
           timestamp: 1710000000000.5,
         },
@@ -422,12 +425,61 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
         {
           level: "error",
           message:
-            "Failed to load resource: the server responded with a status of 404 (Not Found) http://127.0.0.1/missing.png",
+            "http://127.0.0.1/missing.png Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
         },
       ]);
     } finally {
       await instance.dispose();
     }
+  });
+
+  describe("with a secret exposed to argent", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("puts the secret placeholder in place of its value in a browser message", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("event", "Log.entryAdded", {
+          entry: {
+            source: "network",
+            level: "error",
+            text: "Failed to load resource: the server responded with a status of 404 (Not Found)",
+            url: "http://127.0.0.1/api?api_key=zq7SECRETval991",
+            timestamp: 1710000000000.5,
+          },
+        });
+        expect(received[0].message).toContain("api_key={{secret:APIKEY}}");
+        expect(instance.api.logWriter.readAll()[0].message).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("drops the replay of a browser message after the secrets change", async () => {
+      const { fake, instance, received } = await captureLogs();
+      try {
+        const failedLoad = () =>
+          fake.events.emit("event", "Log.entryAdded", {
+            entry: {
+              source: "network",
+              level: "error",
+              text: "Failed to load resource",
+              url: "http://127.0.0.1/api?api_key=zq7SECRETval991",
+              timestamp: 1710000000000.5,
+            },
+          });
+        failedLoad();
+        vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+        fake.events.emit("connected");
+        failedLoad();
+        expect(received).toHaveLength(1);
+      } finally {
+        await instance.dispose();
+      }
+    });
   });
 
   it("records uncaught errors and unhandled rejections from Runtime.exceptionThrown", async () => {
@@ -456,39 +508,45 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
     }
   });
 
-  it("drops a message the tab replays on reselect, but keeps a repeat with its own timestamp", async () => {
+  it("drops only as many copies of a message as the tab logged before it was selected again", async () => {
     const { fake, instance, received } = await captureLogs();
     try {
-      const log = (timestamp: number) =>
+      const log = () =>
         fake.events.emit("consoleAPICalled", {
           type: "log",
           args: [{ type: "string", value: "same" }],
-          timestamp,
+          timestamp: 1710000000000.125,
         });
-      log(1710000000000.125);
-      log(1710000000000.25);
-      log(1710000000000.125);
+      log();
+      log();
+      fake.events.emit("connected");
+      log();
+      log();
       expect(received.map((r) => r.message)).toEqual(["same", "same"]);
+      log();
+      expect(received).toHaveLength(3);
     } finally {
       await instance.dispose();
     }
   });
 
-  it("keys replays on a short prefix, so long messages sharing it stay apart", async () => {
+  it("keeps a message another tab logged with the same timestamp", async () => {
     const { fake, instance, received } = await captureLogs();
     try {
-      const prefix = "x".repeat(20_000);
-      const log = (message: string, timestamp: number) =>
+      const log = () =>
         fake.events.emit("consoleAPICalled", {
           type: "log",
-          args: [{ type: "string", value: message }],
-          timestamp,
+          args: [{ type: "string", value: "same" }],
+          timestamp: 1710000000000.125,
         });
-      log(`${prefix}a`, 1710000000000.125);
-      log(`${prefix}b`, 1710000000000.25);
-      log(`${prefix}bc`, 1710000000000.25);
-      log(`${prefix}a`, 1710000000000.125);
-      expect(received.map((r) => r.message.slice(prefix.length))).toEqual(["a", "b", "bc"]);
+      log();
+      fake.tab.targetId = "tab-b";
+      fake.events.emit("connected");
+      log();
+      fake.tab.targetId = "tab-a";
+      fake.events.emit("connected");
+      log();
+      expect(received).toHaveLength(2);
     } finally {
       await instance.dispose();
     }
@@ -507,6 +565,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
         });
       };
       replayBoth();
+      fake.events.emit("connected");
       replayBoth();
       expect(received.map((r) => r.message)).toEqual([
         "Failed to load resource",

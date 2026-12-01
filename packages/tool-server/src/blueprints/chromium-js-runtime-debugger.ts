@@ -13,6 +13,7 @@ import type { SourceResolver } from "../utils/debugger/source-resolver";
 import { LogFileWriter, detachedCopy } from "../utils/debugger/log-file-writer";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
 import { recordReapedSession } from "../utils/reaped-sessions";
+import { networkSecretRedactor } from "../tools/network/network-secrets";
 import {
   type ConsoleLogEntry,
   type ConsoleLogEvents,
@@ -62,14 +63,47 @@ const REPLAY_KEY_PREFIX_CHARS = 64;
 
 type RecordedFields = Omit<ConsoleLogEntry, "id">;
 
-function replayKey({ timestamp, level, message }: RecordedFields): string {
+function replayKey(targetId: string, { timestamp, level, message }: RecordedFields): string {
   const prefix = detachedCopy(message.slice(0, REPLAY_KEY_PREFIX_CHARS));
-  return `${timestamp}|${level}|${message.length}|${prefix}`;
+  return `${targetId}|${timestamp}|${level}|${message.length}|${prefix}`;
+}
+
+/**
+ * Selecting a tab again replays its earlier messages with their original
+ * timestamps, which Chrome gives to the microsecond. After each attach, a key
+ * is a replay until it has come as many times as it was recorded.
+ */
+function createReplayFilter() {
+  const recorded = new Map<string, number>();
+  const seenSinceAttach = new Map<string, number>();
+  return {
+    attached: () => seenSinceAttach.clear(),
+    isReplay(key: string): boolean {
+      const seen = seenSinceAttach.get(key) ?? 0;
+      const count = recorded.get(key) ?? 0;
+      if (seen < count) {
+        seenSinceAttach.set(key, seen + 1);
+        return true;
+      }
+      if (count > 0 || recorded.size < MAX_REPLAY_KEYS) {
+        recorded.set(key, count + 1);
+        seenSinceAttach.set(key, seen + 1);
+      }
+      return false;
+    },
+  };
+}
+
+/** A failed load leads with its URL, so the log clusters failures per resource. */
+function withEntryUrl(text: string, { source, url }: { source?: string; url?: string }): string {
+  if (!url || text.includes(url)) return text;
+  return source === "network" ? `${url} ${text}` : `${text} ${url}`;
 }
 
 /** A `Log.entryAdded` message the browser wrote itself, such as a failed resource load. */
 function browserLogMessage(params: Record<string, unknown>): RecordedFields {
   const entry = (params.entry ?? {}) as {
+    source?: string;
     level?: string;
     text?: string;
     url?: string;
@@ -80,7 +114,7 @@ function browserLogMessage(params: Record<string, unknown>): RecordedFields {
   return {
     args: [],
     level: entry.level === "verbose" ? "debug" : (entry.level ?? "info"),
-    message: entry.url && !text.includes(entry.url) ? `${text} ${entry.url}` : text,
+    message: withEntryUrl(text, entry),
     timestamp: entry.timestamp ?? NaN,
     stackTrace: entry.stackTrace,
   };
@@ -215,24 +249,20 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
     const consoleEvents = new TypedEventEmitter<ConsoleLogEvents>();
     let nextLogId = 0;
 
-    // Selecting a tab again replays its earlier messages with their original
-    // timestamps, which Chrome gives to the microsecond.
-    const recorded = new Set<string>();
-    const isReplay = (fields: RecordedFields): boolean => {
-      if (!Number.isFinite(fields.timestamp)) return false;
-      const key = replayKey(fields);
-      if (recorded.has(key)) return true;
-      if (recorded.size < MAX_REPLAY_KEYS) recorded.add(key);
-      return false;
-    };
+    const replays = createReplayFilter();
+    cdp.events.on("connected", replays.attached);
+    const isReplay = (fields: RecordedFields): boolean =>
+      Number.isFinite(fields.timestamp) &&
+      replays.isReplay(replayKey(chromium.server.tabs.activeTargetId(), fields));
 
-    const record = (fields: RecordedFields) => {
+    const record = (fields: RecordedFields, { redactSecrets = false } = {}) => {
       if (isReplay(fields)) return;
+      const message = redactSecrets ? networkSecretRedactor()(fields.message) : fields.message;
       // Timestamps are ms-since-epoch on Chrome as on Hermes (see
       // consoleTimestampToIso); keep them finite so streamed entries carry a
       // usable number.
       const ts = Number.isFinite(fields.timestamp) ? fields.timestamp : Date.now();
-      const entry: ConsoleLogEntry = { ...fields, id: nextLogId++, timestamp: ts };
+      const entry: ConsoleLogEntry = { ...fields, id: nextLogId++, message, timestamp: ts };
       logWriter.write({
         id: entry.id,
         timestamp: consoleTimestampToIso(ts),
@@ -260,7 +290,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
 
     const onBrowserEvent = (method: string, params: Record<string, unknown>) => {
       if (method === "Log.entryAdded") {
-        record(browserLogMessage(params));
+        record(browserLogMessage(params), { redactSecrets: true });
       } else if (method === "Runtime.exceptionThrown") {
         record(uncaughtExceptionMessage(params));
       }
@@ -305,6 +335,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
       dispose: async () => {
         cdp.events.off("consoleAPICalled", onConsoleAPI);
         cdp.events.off("event", onBrowserEvent);
+        cdp.events.off("connected", replays.attached);
         cdp.events.off("disconnected", onDisconnected);
         await consoleServer.close();
         // `logWriter.close()` below unlinks the log file unless the socket
