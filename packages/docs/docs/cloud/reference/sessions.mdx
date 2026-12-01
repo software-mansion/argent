@@ -6,19 +6,19 @@ sidebar_custom_props:
   icon: timer
 ---
 
-A session is one of the four isolated parts of a simulator host. See [How it works](/docs/cloud/fundamentals/how-it-works#simulator-hosts-and-sessions).
+A session is one of the four isolated parts of a dedicated simulator host. See [How it works](/docs/cloud/fundamentals/how-it-works#simulator-hosts-and-sessions).
 
 ## Lifecycle
 
-| Event        | Trigger                                      | Effect                                                                                                             |
-| ------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Login        | `sim-remote login`                           | The server checks the API key and returns a login token. The daemon holds the token in memory                      |
-| Acquire      | `login` without `--no-acquire`, or `acquire` | The server reserves a free session of your team for you                                                            |
-| Attach       | `attach <MACHINE_ID>`                        | The daemon switches to another session that you already hold and releases its previous session. Open tunnels close |
-| Release      | `release`                                    | The session returns to your team. You stay logged in                                                               |
-| Logout       | `logout` or `daemon stop`                    | The session returns to your team and the daemon forgets the token                                                  |
-| Idle release | No command for the idle timeout              | The daemon releases the session on its own. You stay logged in                                                     |
-| Lifetime cap | The session is held for the maximum lifetime | The server releases the session                                                                                    |
+| Event        | Trigger                                       | Effect                                                                                                             |
+| ------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Login        | `sim-remote login`                            | The server checks the API key and returns a login token. The daemon holds the token in memory                      |
+| Acquire      | `login` without `--no-acquire`, or `acquire`  | The server reserves a free session of your team for you                                                            |
+| Attach       | `attach <MACHINE_ID>`                         | The daemon switches to another session that you already hold and releases its previous session. Open tunnels close |
+| Release      | `release`                                     | The session returns to your team. You stay logged in                                                               |
+| Logout       | `logout` or `daemon stop`                     | The session returns to your team and the daemon forgets the token                                                  |
+| Idle release | No command for the idle timeout               | The daemon releases the session on its own. You stay logged in                                                     |
+| Lifetime cap | You hold the session for the maximum lifetime | The server releases the session                                                                                    |
 
 A session returns to your team when the last daemon that holds it releases it. Argent Cloud then resets the session in about a minute. See [What survives a session](/docs/cloud/reference/security-and-data#what-survives-a-session).
 
@@ -27,7 +27,7 @@ A session returns to your team when the last daemon that holds it releases it. A
 | Limit                       | Value                                         | Notes                                                                                                   |
 | --------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Idle release                | 900 seconds (15 minutes)                      | Set `SIM_REMOTE_IDLE_TIMEOUT_SECS` to change it. The server has its own idle limit of 16 minutes        |
-| Maximum time on one session | 24 hours                                      | Enforced by the server                                                                                  |
+| Maximum time on one session | 24 hours                                      | The server enforces it                                                                                  |
 | Login token                 | 24 hours                                      | Run `sim-remote login` again after it expires                                                           |
 | Wait for a free session     | 1800 seconds by default, 3600 seconds maximum | `--timeout` sets the client value. The server caps it                                                   |
 | Upload size                 | 1 GiB                                         | Applies to every file that `sim-remote` uploads                                                         |
@@ -69,11 +69,11 @@ sim-remote login
 
 Commands that run with the same value share one daemon. Commands that run without the variable use the default daemon.
 
-| Rule       | Value                                                       |
-| ---------- | ----------------------------------------------------------- |
-| Characters | Lowercase letters, digits, `.`, `_` and `-`. No leading `.` |
-| Length     | 1 to 32 characters                                          |
-| Scope      | `daemon stop` and `logout` act only on the named daemon     |
+| Rule       | Value                                                        |
+| ---------- | ------------------------------------------------------------ |
+| Characters | Lowercase letters, digits, `.`, `_`, and `-`. No leading `.` |
+| Length     | 1 to 32 characters                                           |
+| Scope      | `daemon stop` and `logout` act only on the named daemon      |
 
 Every process reads the variable from its own environment. Set `SIM_REMOTE_SESSION` in the shell or agent that runs the commands. Every shim and tool that it starts inherits the same value.
 

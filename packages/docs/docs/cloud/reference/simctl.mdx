@@ -10,7 +10,7 @@ sidebar_custom_props:
 sim-remote simctl <SUBCOMMAND> [ARGS...]
 ```
 
-`sim-remote simctl` runs `xcrun simctl` on the simulator host with the same arguments, output and exit codes. The subcommands in the first table below are the exception. `sim-remote simctl help [SUBCOMMAND]` shows the usage of `simctl`.
+`sim-remote simctl` runs `xcrun simctl` on the dedicated simulator host with the same arguments, output, and exit codes. The subcommands in the first table below are the exception. `sim-remote simctl help [SUBCOMMAND]` shows the usage of `simctl`.
 
 ## Subcommands with local files
 
@@ -38,7 +38,7 @@ sim-remote runs `simctl install` itself rather than forwarding it, and so far on
 
 ## Subcommands without changes
 
-All other subcommands go to the simulator host as they are. This includes `list`, `launch`, `terminate`, `listapps`, `uninstall`, `create`, `delete`, `erase`, `clone`, `rename`, `upgrade`, `bootstatus`, `openurl`, `getenv`, `status_bar`, `ui`, `privacy`, `logverbose`, `icloud_sync`, `pbpaste` and `io enumerate`.
+All other subcommands go to the simulator host as they are. This includes `list`, `launch`, `terminate`, `listapps`, `uninstall`, `create`, `delete`, `erase`, `clone`, `rename`, `upgrade`, `bootstatus`, `openurl`, `getenv`, `status_bar`, `ui`, `privacy`, `logverbose`, `icloud_sync`, `pbpaste`, and `io enumerate`.
 
 `launch --console` streams the output of the app to your terminal for as long as the app runs.
 

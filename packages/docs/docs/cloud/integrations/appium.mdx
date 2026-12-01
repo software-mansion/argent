@@ -47,16 +47,16 @@ An Appium session needs these capabilities:
 
 The stand-ins handle these other capabilities:
 
-| Capability                  | Value               | Notes                                                                                                    |
-| --------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
-| `appium:app`                | A local `.app` path | Optional. The stand-in uploads and installs the bundle                                                   |
-| `appium:wdaLocalPort`       | Default `8100`      | The local port that the stand-in tunnels to WebDriverAgent                                               |
-| `appium:mjpegServerPort`    | Default `9100`      | The local port that the stand-in tunnels to the MJPEG stream                                             |
-| `appium:wdaLaunchTimeout`   | Default 60 seconds  | The runner startup must fit in it. Increase it on a slow network                                         |
-| `appium:showXcodeLog`       | `false`             | Set `true` to see the steps of the stand-in in the server log                                            |
-| `appium:useNewWDA`          | `false`             | `true` replaces the running runner                                                                       |
-| `appium:updatedWDABundleId` | Ignored             | The simulator host ships one WebDriverAgent build with the bundle id `com.facebook.WebDriverAgentRunner` |
-| `appium:wdaBindingIP`       | Ignored             | WebDriverAgent binds to `127.0.0.1` on the simulator host                                                |
+| Capability                  | Value               | Notes                                                                                                              |
+| --------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `appium:app`                | A local `.app` path | Optional. The stand-in uploads and installs the bundle                                                             |
+| `appium:wdaLocalPort`       | Default `8100`      | The local port that the stand-in tunnels to WebDriverAgent                                                         |
+| `appium:mjpegServerPort`    | Default `9100`      | The local port that the stand-in tunnels to the MJPEG stream                                                       |
+| `appium:wdaLaunchTimeout`   | Default 60 seconds  | The runner startup must fit in it. Increase it on a slow network                                                   |
+| `appium:showXcodeLog`       | `false`             | Set `true` to see the steps of the stand-in in the server log                                                      |
+| `appium:useNewWDA`          | `false`             | `true` replaces the running runner                                                                                 |
+| `appium:updatedWDABundleId` | Ignored             | The dedicated simulator host ships one WebDriverAgent build with the bundle id `com.facebook.WebDriverAgentRunner` |
+| `appium:wdaBindingIP`       | Ignored             | WebDriverAgent binds to `127.0.0.1` on the simulator host                                                          |
 
 Capabilities that need another WebDriverAgent build, for example `appium:xcodeOrgId`, are ignored.
 
@@ -70,7 +70,7 @@ On Linux, the driver refuses a simulator session unless Node.js reports macOS. T
 
 ## Limits
 
-- Appium sees the Xcode version from `SIM_REMOTE_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviours by the major version.
+- Appium sees the Xcode version from `SIM_REMOTE_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
 - Permission changes go through `simctl privacy`. Notifications, health and Face ID permissions are not available.
 - The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
 

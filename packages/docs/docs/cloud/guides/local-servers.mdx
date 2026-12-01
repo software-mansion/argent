@@ -6,11 +6,11 @@ sidebar_custom_props:
   icon: arrow-left-right
 ---
 
-The hosted simulator cannot reach the `localhost` of your computer, and your computer cannot reach the `localhost` of the simulator host. `sim-remote` provides one tunnel command for each direction.
+The hosted simulator cannot reach the `localhost` of your computer, and your computer cannot reach the `localhost` of the dedicated simulator host. `sim-remote` provides one tunnel command for each direction.
 
 ## Reverse tunnels
 
-A reverse tunnel lets the simulator reach a server on your computer. The app in the simulator connects to `localhost:8081`, and the traffic arrives at port 8081 on your computer. Use a reverse tunnel for a local Metro bundler, a mock API or a staging proxy.
+A reverse tunnel lets the simulator reach a server on your computer. The app in the simulator connects to `localhost:8081`, and the traffic arrives at port 8081 on your computer. Use a reverse tunnel for a local Metro bundler, a mock API, or a staging proxy.
 
 ```bash
 sim-remote reverse start <UDID> 8081
@@ -20,7 +20,7 @@ Argent opens a reverse tunnel for Metro and for the debugger on its own. See [Ar
 
 ## Forward tunnels
 
-A forward tunnel lets your computer reach a server on the simulator host, for example a test runner next to the simulator. Most apps do not listen on a port, so most apps need a reverse tunnel only. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
+A forward tunnel lets your computer reach a server on the simulator host (for example, a test runner next to the simulator). Most apps do not listen on a port, so most apps need a reverse tunnel only. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
 
 ```bash
 sim-remote forward start <UDID> 9000:8000

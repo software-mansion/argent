@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: brand-github
 ---
 
-Argent Cloud provides [GitHub Actions](https://docs.github.com/actions) that install `sim-remote`, reserve a session for the job, and put the Maestro stand-ins on `PATH`. A job on `ubuntu-latest` can install an app, drive a hosted simulator and run Maestro flows. The job needs no macOS runner and no Xcode. The build of the `.app` still needs macOS and Xcode.
+Argent Cloud provides [GitHub Actions](https://docs.github.com/actions) that install `sim-remote`, reserve a session for the job, and put the Maestro stand-ins on `PATH`. A job on `ubuntu-latest` can install an app, drive a hosted simulator, and run Maestro flows. The job needs no macOS runner and no Xcode. The build of the `.app` still needs macOS and Xcode.
 
 The actions live in the [argent-cloud-actions](https://github.com/software-mansion-labs/argent-cloud-actions) repository. The examples on this page reference the `v1` tag, which moves to the latest `v1.N.N` release. To pin a release, see [Pin the actions](#pin-the-actions).
 
@@ -82,7 +82,7 @@ The action needs no credential and reserves no session.
 
 ## `acquire`
 
-The action expects `sim-remote` on `PATH`, so it goes after `install`. A post step logs out and releases the session. The post step runs also when the job fails or is cancelled.
+The action expects `sim-remote` on `PATH`, so it goes after `install`. A post step logs out and releases the session. The post step also runs when the job fails or is canceled.
 
 | Input             | Default | Description                                                                                                    |
 | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -94,7 +94,7 @@ The action expects `sim-remote` on `PATH`, so it goes after `install`. A post st
 | `release`         | `true`  | Release the session in the post step. With `false`, the session stays reserved after the job. See below        |
 | `sim-remote-path` | Empty   | The path of the CLI. The default is `sim-remote` from `PATH`                                                   |
 
-A later job cannot reuse the login of this job, because each job gets a fresh runner with its own daemon. A later job that needs the same session logs in with `acquire: false` and runs `sim-remote attach <MACHINE_ID>`. `sim-remote list-machines` prints the sessions that the API key holds. Log out or release the session in the last job, because a reserved session blocks the other jobs of your team until the server releases it.
+A later job cannot reuse the login of this job, because each job gets a fresh runner with its own daemon. A later job that needs the same session logs in with `acquire: false` and runs `sim-remote attach <MACHINE_ID>`. `sim-remote list-machines` prints the sessions that the API key holds. Log out or release the session in the last job. A reserved session blocks the other jobs of your team until the server releases it.
 
 Your team has a fixed number of sessions, so a matrix of jobs waits in a queue. A bad API key fails at once. With the defaults, the action waits about 40 minutes for a session. To wait longer, increase `retries`. The server caps one attempt, so a larger `timeout` does not help.
 

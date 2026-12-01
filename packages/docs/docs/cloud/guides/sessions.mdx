@@ -6,11 +6,11 @@ sidebar_custom_props:
   icon: key-round
 ---
 
-A session is one of the four isolated parts of a simulator host. See [How it works](/docs/cloud/fundamentals/how-it-works#simulator-hosts-and-sessions).
+A session is one of the four isolated parts of a dedicated simulator host. See [How it works](/docs/cloud/fundamentals/how-it-works#simulator-hosts-and-sessions).
 
 ## Log in and reserve a session
 
-`sim-remote login` authenticates you with your API key and reserves a session. If all sessions of your team are busy, the command waits for a free one. The command prints the ID of the session in the form `<MAC_ID>/simN`:
+`sim-remote login` authenticates you with your API key and reserves a session. If all sessions of your team are busy, the command waits for a free one. The command prints the ID of the session in the form `<HOST_ID>/simN`:
 
 ```
 Logged in. Acquired machine A1B2C3D4E5/sim2.
@@ -24,7 +24,7 @@ Keep at most two booted simulators in each session, including the pre-booted sim
 
 The simulator host also has a cap of six booted simulators, shared by its four sessions. Four sessions with two simulators each make eight, which is more than the cap. Three sessions can run two simulators each only if the fourth session has no booted simulator. If a teammate runs the pre-booted simulator in the fourth session, the other three sessions can run five more simulators between them.
 
-One daemon holds one session. To hold several sessions from one computer, run one daemon per session: set `SIM_REMOTE_SESSION` to a different name in each shell or agent before you run `sim-remote login`. See [Several sessions on one computer](/docs/cloud/reference/sessions#several-sessions-on-one-computer).
+One daemon holds one session. To hold several sessions from one computer, run one daemon per session: Set `SIM_REMOTE_SESSION` to a different name in each shell or agent before you run `sim-remote login`. See [Several sessions on one computer](/docs/cloud/reference/sessions#several-sessions-on-one-computer).
 
 `sim-remote list-machines` shows all the sessions that you hold and marks the session of the current daemon. `sim-remote attach <MACHINE_ID>` switches the current daemon to another session that you hold and releases the session that the daemon held before. Two daemons can share one session in this way. The session stays reserved until both daemons release it.
 

@@ -45,7 +45,7 @@ The printed code:
 
 | Shim            | Behaviour                                                                                                                                                                                    |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `xcrun`         | Sends `simctl ...` to `sim-remote simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the simulator host               |
+| `xcrun`         | Sends `simctl ...` to `sim-remote simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the dedicated simulator host     |
 | `xcodebuild`    | Installs the XCTest runner on the simulator, launches it, finds its port, and opens a forward tunnel to the local port that the driver polls. Build and inspect calls succeed and do nothing |
 | `plutil`        | Uses `plistutil` from libplist. Falls back to `/usr/bin/plutil` on macOS                                                                                                                     |
 | `applesimutils` | Maps `--setPermissions` to `simctl privacy`                                                                                                                                                  |
