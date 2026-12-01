@@ -71,7 +71,7 @@ const zodSchema = z
     url: z
       .string()
       .min(1)
-      .describe("URL text/regex to match; `{{secret:NAME}}` matches the secret's value."),
+      .describe("URL text or pattern. `{{secret:NAME}}` expands to the secret value."),
     urlMatch: z
       .enum(["contains", "equals", "matches"])
       .optional()
@@ -90,27 +90,25 @@ const zodSchema = z
       .enum(["complete", "failed", "any", "sent"])
       .optional()
       .describe(
-        "`complete` (default, incl. HTTP errors), `failed` (network error), `any` (either), or `sent` (any state, open too; default with `absent`)."
+        "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
       ),
     header: headerCheckSchema
       .optional()
       .describe(
-        "Check of one request header by `name`: one of `equals`/`contains`/`matches`/`exists`, optionally on a JWT `claim` (a `Bearer ` prefix is removed)."
+        "Check one request header using exactly one of `equals`, `contains`, `matches`, or `exists`."
       ),
     requestBody: valueCheckSchema
       .optional()
       .describe(
-        "Check of the request body: one of `equals`/`contains`/`matches`/`exists`, optionally on a JSON `path` and a JWT `claim`."
+        "Check a request body using exactly one of `equals`, `contains`, `matches`, or `exists`."
       ),
     responseBody: valueCheckSchema
       .optional()
-      .describe("Check of the response body, as `requestBody`; needs a finished response."),
+      .describe("Use the same check as `requestBody` on a finished response."),
     absent: z
       .boolean()
       .optional()
-      .describe(
-        "true: pass only if no matching request is captured since the capture start, watched for `timeoutMs`; fails at the first one, and is `unreadable` when a capture layer may have missed requests."
-      ),
+      .describe("Set to true to fail on the first match and require complete capture to pass."),
     timeoutMs: z
       .number()
       .int()
@@ -217,9 +215,8 @@ export function createAwaitNetworkRequestTool(
   return {
     // A literal, so scripts/extract-tools.mjs finds the description it scores.
     id: "await-network-request",
-    description: `Check for a matching HTTP request in the latest \`network-capture-start\` window (unsupported on physical iPhones and Vega; Chromium matches post-redirect URL/method).
-Use when asserting or synchronizing on an API call after triggering a UI action, or, with \`absent: true\`, when asserting that no such call is sent.
-Returns \`{ success, elapsed, match?, values?, cause?, nearMisses?, layers? }\` (pass \`match.id\` to \`view-network-request-details\`; \`values\` holds what the body and header checks compared). Fails with \`NETWORK_CAPTURE_NOT_STARTED\` if capture was not started; \`success: false\` fails e2e steps and stops \`run-sequence\`.`,
+    description: `Wait for an HTTP request or check for no match with \`absent: true\`. Requires a \`network-capture-start\` window for the target. Unavailable on physical iPhones and Vega. On Chromium, match the final URL and method after redirects.
+Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews of matched values and redacts sensitive headers. A header claim check can show the claim. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",

@@ -157,7 +157,7 @@ An e2e step or a `keyboard` call can type a credential without the credential in
 - type: { into: { id: password }, text: "{{secret:APP_PASSWORD}}" }
 ```
 
-`await-network-request` can also check a request against a secret. See [Secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria).
+To use a secret in a network check, see [Secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria).
 
 The tool-server replaces the placeholder when the step runs. The tool-server resolves the name on the machine that runs the tool-server. It takes the first source that defines the name:
 
