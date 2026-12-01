@@ -364,8 +364,9 @@ export interface HttpAppHandle {
   app: express.Application;
   /** Clears the idle timer. Call on server shutdown. */
   dispose: () => void;
-  /** Timestamp of the last tool invocation (ms since epoch). Exposed for testing. */
-  getLastActivityAt: () => number;
+  /** When a tool call last started or finished (ms since epoch). Unlike the
+   * idle timeout, listing tools (the MCP health check) does not count. */
+  getLastToolCallAt: () => number;
   /** Tool calls that have started and not yet finished. */
   getToolCallsInFlight: () => number;
   /** Attach the per-Chromium-device WebSocket upgrade handler to the live
@@ -584,6 +585,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
   const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
   let toolCallsInFlight = 0;
+  // A connected MCP session lists tools every 30 s as a health check, which
+  // keeps the idle timer warm. The automatic update waits for tool calls alone.
+  let lastToolCallAt = Date.now();
 
   // A non-loopback bind host is added so its legitimate clients pass the guard;
   // a wildcard bind disables the guard.
@@ -878,6 +882,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     "/tools/:name",
     (req, _res, next) => {
       idleTimer.touch();
+      lastToolCallAt = Date.now();
       next();
     },
     async (req: Request, res: Response) => {
@@ -1391,6 +1396,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       } finally {
         toolCallsInFlight--;
         endCloudCall();
+        lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
@@ -1414,7 +1420,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       for (const entry of uploads.values()) rm(entry.tarPath, { force: true }).catch(() => {});
       uploads.clear();
     },
-    getLastActivityAt: () => idleTimer.getLastActivityAt(),
+    getLastToolCallAt: () => lastToolCallAt,
     getToolCallsInFlight: () => toolCallsInFlight,
     attachChromiumWebsockets: (httpServer: HttpServer) => {
       attachChromiumServerWebsocket(

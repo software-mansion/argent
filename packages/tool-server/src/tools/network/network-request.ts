@@ -236,7 +236,7 @@ interface NetworkRequestDetails {
     headersNote?: string;
     postData?: string;
   };
-  /** Android native layer: the hops before the final response, oldest first. */
+  /** Native layers: the hops before the final response, oldest first. */
   redirects?: Array<{
     url: string;
     method: string;
