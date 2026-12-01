@@ -12,8 +12,8 @@ import * as fs from "node:fs/promises";
 import {
   appendStepToFlow,
   countStepsOnDisk,
-  envRecordSchema,
-  flowEnvProblem,
+  nameRecordSchema,
+  scriptEnvProblem,
   parseFlow,
   isLinkedRecorderCall,
   parseScriptPath,
@@ -26,7 +26,6 @@ import {
   recordingSessionState,
   PROJECT_ROOT_INPUT,
   requireRecordingSession,
-  type FlowEnv,
   type FlowSavedTo,
   type FlowStep,
   type RecordedBlock,
@@ -34,8 +33,10 @@ import {
 } from "./flow-utils";
 import { runFlowScriptStep, type ScriptRan } from "./flow-script-step";
 import { InvalidToolInputError } from "../../utils/capability";
-import { mergeScriptEnv, utf8SafeCut } from "./script/flow-script-executor";
+import { utf8SafeCut } from "./script/flow-script-executor";
+import type { FlowVars } from "./flow-vars";
 import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
+import { resolveDevice } from "../../utils/device-info";
 
 const OUTPUT_RENDER_LIMIT_BYTES = 64 * 1024;
 
@@ -93,9 +94,9 @@ async function recordedStepCount(
  * the call stops before the script runs; an edit made while the script runs is
  * still reported by the append, with the framing its failure path gives.
  */
-async function recordedFileEnv(session: RecordingSession): Promise<FlowEnv | undefined> {
+async function recordedFileVars(session: RecordingSession): Promise<FlowVars | undefined> {
   try {
-    return parseFlow(await fs.readFile(session.filePath, "utf8")).env;
+    return parseFlow(await fs.readFile(session.filePath, "utf8")).vars;
   } catch (err) {
     throw wrapFailure(
       err,
@@ -152,14 +153,23 @@ const zodSchema = z.object({
   project_root: z.string().describe("Project root from `e2e-start-recording`."),
   path: z.string().describe("Script path (.mjs/.mts/.js/.ts) relative to the test YAML."),
   timeout: z.number().optional().describe("Timeout in ms (default 30000, min 100)."),
-  env: envRecordSchema(z.string())
+  env: nameRecordSchema(z.string(), "env")
     .optional()
-    .describe("Env overrides (supports `{{secret:NAME}}` and `{{output:PATH}}`)."),
+    .describe(
+      "Environment values for this script. Override same-name vars. Supports `{{secret:NAME}}`, `{{var:NAME}}`, and `{{output:PATH}}`."
+    ),
   shutdown: z
     .boolean()
     .optional()
     .describe(
       "Save the script in the shutdown list. Pending fragment cleanup runs before the script. The script's output reaches only later shutdown steps. stepCount counts shutdown entries."
+    ),
+  udid: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "Recording device from `list-devices`, read by the script as ARGENT_DEVICE_ID/_PLATFORM/_KIND as on a replay. Omit for a test with no device."
     ),
 });
 
@@ -224,8 +234,7 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
         ...(params.env !== undefined ? { env: params.env } : {}),
       },
     };
-    const envProblem =
-      params.env === undefined ? undefined : flowEnvProblem(params.env, { references: true });
+    const envProblem = params.env === undefined ? undefined : scriptEnvProblem(params.env);
     if (envProblem) throw new InvalidToolInputError(`env ${envProblem}`);
     const step: Extract<FlowStep, { kind: "script" }> = {
       kind: "script",
@@ -245,15 +254,19 @@ Returns \`{ status, reason?, outputJson?, stepCount, recorded? }\`. A failed scr
     // No `logBudget`: the run-scoped allowance would silently truncate a late
     // script's logs during authoring. The per-step limit still applies.
     //
-    // The test's env: as it stands, under the step's own: what a replay
-    // without run values gives the step.
-    const env: FlowEnv = mergeScriptEnv(await recordedFileEnv(session), step.env);
+    // The test's vars: as they stand, under the step's own env: what a
+    // replay without run values gives the step.
+    //
+    // `udid` stays out of the recorded step: a replay hands the script the
+    // device of that run instead.
+    const vars = await recordedFileVars(session);
     const ranAgainst = recordingOutput(session, block);
     const { outcome, result, ran } = await runFlowScriptStep({
       flowDir,
       step,
       projectRoot: params.project_root,
-      env,
+      ...(params.udid !== undefined ? { device: resolveDevice(params.udid) } : {}),
+      ...(vars ? { vars } : {}),
       output: ranAgainst,
       ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
       ...(ctx?.signal ? { signal: ctx.signal } : {}),

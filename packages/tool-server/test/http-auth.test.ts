@@ -119,6 +119,37 @@ describe("Authorization gate", () => {
     expect(res.status).not.toBe(401);
   });
 
+  it("refuses tokenless /preview through a proxy (forwarded = remote)", async () => {
+    // ngrok/cloudflared connect from loopback; the forwarding header marks the
+    // request as remote, so the local-client exemption must not apply.
+    const res = await request(handle.app).get("/preview/").set("X-Forwarded-For", "203.0.113.9");
+    expect(res.status).toBe(401);
+    expect(res.body.error).toMatch(/through a proxy/);
+    const ok = await request(handle.app)
+      .get("/preview/")
+      .set("X-Forwarded-For", "203.0.113.9")
+      .set("Authorization", `Bearer ${TOKEN}`);
+    expect(ok.status).not.toBe(401);
+  });
+
+  it("refuses a cross-site POST to /preview (CSRF), in any path casing", async () => {
+    for (const path of ["/preview/shutdown/emulator-5554", "/PREVIEW/shutdown/emulator-5554"]) {
+      const res = await request(handle.app)
+        .post(path)
+        .set("Origin", "https://evil.example")
+        .set("Authorization", `Bearer ${TOKEN}`);
+      expect(res.status).toBe(403);
+    }
+  });
+
+  it("refuses a page from another local port", async () => {
+    const res = await request(handle.app)
+      .post("/preview/shutdown/emulator-5554")
+      .set("Host", "127.0.0.1:3001")
+      .set("Origin", "http://127.0.0.1:8765");
+    expect(res.status).toBe(403);
+  });
+
   it("does NOT exempt a non-/preview/ path that merely starts with 'preview' (footgun closed)", async () => {
     // Guards the tightened exemption: a bare startsWith('/preview') used to
     // leave a route like /preview-status silently unauthenticated.
@@ -148,6 +179,13 @@ describe("Authorization gate (token unset / dev mode)", () => {
   it("permits unauthenticated requests when ARGENT_AUTH_TOKEN is unset (dev mode)", async () => {
     const res = await request(handle.app).get("/tools");
     expect(res.status).toBe(200);
+  });
+
+  it("still refuses a cross-site POST to /PREVIEW in --no-auth mode", async () => {
+    const res = await request(handle.app)
+      .post("/PREVIEW/shutdown/emulator-5554")
+      .set("Origin", "https://evil.example");
+    expect(res.status).toBe(403);
   });
 
   it("permits unauthenticated requests when ARGENT_AUTH_TOKEN is empty (--no-auth)", async () => {
