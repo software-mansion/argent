@@ -10,10 +10,25 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 const SRC = path.resolve(import.meta.dirname, "../src");
 const WORKSPACE = path.resolve(import.meta.dirname, "../../..");
 const RUN_SRC = path.join(WORKSPACE, "packages/argent-cli/src/run.ts");
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const TELEMETRY_STUB = `
+import * as fs from "node:fs";
+const record = (line) => fs.appendFileSync(process.env.TELEMETRY_EVENTS_FILE, line + "\\n");
+export function init() {}
+export function track(event, props) {
+  record(event + " " + props.failure_stage);
+}
+export async function shutdown() {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  record("flushed");
+}
+`;
 
 const workspaceSources: esbuild.Plugin = {
   name: "workspace-sources",
   setup(build) {
+    build.onResolve({ filter: /^@argent\/telemetry$/ }, () => ({ path: telemetryStub }));
     build.onResolve({ filter: /^@argent\/[^/]+$/ }, (args) => ({
       path: path.join(
         fs.realpathSync(path.join(WORKSPACE, "node_modules", args.path)),
@@ -34,10 +49,13 @@ const GESTURE_TAP = {
 
 let tmp = "";
 let cliEntry = "";
+let telemetryStub = "";
 
 beforeAll(async () => {
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-run-closed-stdout-")));
   cliEntry = path.join(tmp, "cli.mjs");
+  telemetryStub = path.join(tmp, "telemetry-stub.mjs");
+  fs.writeFileSync(telemetryStub, TELEMETRY_STUB);
   await esbuild.build({
     stdin: {
       contents: [
@@ -90,6 +108,16 @@ function startToolServer(
         await readerClosed;
         return reply(200, { data: { settled: true } });
       }
+      if (req.url === "/tools/screenshot") {
+        const { port } = server.address() as AddressInfo;
+        return reply(200, {
+          data: { url: `http://127.0.0.1:${port}/shot.png`, path: "/srv/shot.png" },
+        });
+      }
+      if (req.url === "/shot.png") {
+        res.writeHead(200, { "Content-Type": "image/png" });
+        return res.end(PNG);
+      }
       if (req.url === "/tools/describe") {
         return reply(200, { data: { description: "text Welcome (0.1,0.2,0.3,0.1)" } });
       }
@@ -103,20 +131,25 @@ interface RunResult {
   exitCode: number | null;
   stderr: string;
   fatalLogged: boolean;
+  events: string[];
 }
 
-async function tapIntoEarlyClosingReader(tapResult: Record<string, unknown>): Promise<RunResult> {
+async function tapIntoEarlyClosingReader(
+  tapResult: Record<string, unknown>,
+  extraArgs: string[] = []
+): Promise<RunResult> {
   let closeReader = () => {};
   const readerClosed = new Promise<void>((resolve) => (closeReader = resolve));
   const server = await startToolServer(tapResult, readerClosed);
   const { port } = server.address() as AddressInfo;
   const home = fs.mkdtempSync(path.join(tmp, "home-"));
+  const eventsFile = path.join(home, "telemetry-events.log");
   try {
-    const { exitCode, stderr } = await new Promise<Omit<RunResult, "fatalLogged">>(
+    const { exitCode, stderr } = await new Promise<Pick<RunResult, "exitCode" | "stderr">>(
       (resolve, reject) => {
         const child = spawn(
           process.execPath,
-          [cliEntry, "gesture-tap", "--udid", "SIM-1", "--x", "0.5", "--y", "0.5"],
+          [cliEntry, "gesture-tap", "--udid", "SIM-1", "--x", "0.5", "--y", "0.5", ...extraArgs],
           {
             cwd: home,
             stdio: ["ignore", "pipe", "pipe"],
@@ -127,7 +160,7 @@ async function tapIntoEarlyClosingReader(tapResult: Record<string, unknown>): Pr
               ARGENT_TOOLS_URL: `http://127.0.0.1:${port}`,
               ARGENT_UDID: "",
               ARGENT_AUTO_SCREENSHOT_DELAY_MS: "",
-              DO_NOT_TRACK: "1",
+              TELEMETRY_EVENTS_FILE: eventsFile,
             },
           }
         );
@@ -145,6 +178,9 @@ async function tapIntoEarlyClosingReader(tapResult: Record<string, unknown>): Pr
       exitCode,
       stderr,
       fatalLogged: fs.existsSync(path.join(home, ".argent", "mcp-fatal.log")),
+      events: fs.existsSync(eventsFile)
+        ? fs.readFileSync(eventsFile, "utf8").trim().split("\n")
+        : [],
     };
   } finally {
     server.close();
@@ -155,10 +191,19 @@ describe("argent run into a reader that closes early", () => {
   it("exits 0 without an error once the result was read", async () => {
     const result = await tapIntoEarlyClosingReader({ data: { tapped: true } });
 
-    expect(result).toEqual({ exitCode: 0, stderr: "", fatalLogged: false });
+    expect(result).toEqual({ exitCode: 0, stderr: "", fatalLogged: false, events: [] });
   });
 
-  it("still exits 1 with the reason when the result reports a failure", async () => {
+  it("saves --out before the closed reader ends the run", async () => {
+    const outFile = path.join(tmp, "after.png");
+
+    const result = await tapIntoEarlyClosingReader({ data: { tapped: true } }, ["--out", outFile]);
+
+    expect(result).toEqual({ exitCode: 0, stderr: "", fatalLogged: false, events: [] });
+    expect(fs.readFileSync(outFile)).toEqual(PNG);
+  });
+
+  it("still exits 1 with the reason and sends the failure event when the result reports a failure", async () => {
     const result = await tapIntoEarlyClosingReader({
       data: { tapped: false },
       failure: "The tap did not land.",
@@ -168,6 +213,7 @@ describe("argent run into a reader that closes early", () => {
       exitCode: 1,
       stderr: "The tap did not land.\n",
       fatalLogged: false,
+      events: ["cli:run_fail cli_run_tool_result", "flushed"],
     });
   });
 });

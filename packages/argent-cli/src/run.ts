@@ -126,11 +126,14 @@ function drainStdout(): Promise<void> {
   return new Promise((resolve) => process.stdout.write("", () => resolve()));
 }
 
-function onReaderClosed(exit: () => void): void {
+function onReaderClosed(exit: () => Promise<void>): void {
   for (const stream of [process.stdout, process.stderr]) {
-    // The fatal handler exits 1 and logs the error, so this listener must come first.
-    stream.prependListener("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "EPIPE") exit();
+    // The fatal handler exits 1 and logs the error, so it must not see EPIPE.
+    const otherHandlers = stream.listeners("error") as ((err: Error) => void)[];
+    stream.removeAllListeners("error");
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EPIPE") void exit();
+      else for (const handler of otherHandlers) handler.call(stream, err);
     });
   }
 }
@@ -429,11 +432,35 @@ settled=false or debugger-status's not_connected.
   const screenOut = json || meta.outputHint === "image" ? undefined : outPath;
   const wantsScreenOut = !!screenOut && shouldAutoScreenshot(toolName, payload);
   let screenOutWritten = false;
-  onReaderClosed(() => {
+  let failureTracked: Promise<void> | undefined;
+  const trackFailureOnce = (signal: Parameters<typeof trackRunFailure>[2]): Promise<void> =>
+    (failureTracked ??= trackRunFailure(toolName, startedAt, signal));
+  const resultFailed = () =>
+    trackFailureOnce({
+      error_code: FAILURE_CODES.CLI_RUN_TOOL_RESULT_FAILED,
+      failure_stage: "cli_run_tool_result",
+      failure_area: "cli",
+      error_kind: "unknown",
+    });
+  const screenOutFailed = () =>
+    trackFailureOnce({
+      error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
+      failure_stage: "cli_run_save_image",
+      failure_area: "cli",
+      error_kind: "unknown",
+    });
+
+  let readerClosed = false;
+  onReaderClosed(async () => {
+    if (readerClosed) return;
+    readerClosed = true;
     const outMissing = wantsScreenOut && !screenOutWritten;
     if (failure) console.error(failure);
     if (outMissing) console.error(`The output closed before ${screenOut} was written.`);
-    process.exit(failure || outMissing ? 1 : 0);
+    process.exitCode = failure || outMissing ? 1 : 0;
+    if (failure) await resultFailed();
+    else if (outMissing) await screenOutFailed();
+    process.exit();
   });
 
   const saveImage = async (write: () => Promise<void>): Promise<void> => {
@@ -492,25 +519,17 @@ settled=false or debugger-status's not_connected.
   if (failure) {
     // Drain stdout first, or a merged log splices the reason into a large report.
     await drainStdout();
+    if (readerClosed) return;
     console.error(failure);
-    await trackRunFailure(toolName, startedAt, {
-      error_code: FAILURE_CODES.CLI_RUN_TOOL_RESULT_FAILED,
-      failure_stage: "cli_run_tool_result",
-      failure_area: "cli",
-      error_kind: "unknown",
-    });
+    await resultFailed();
     // Not stdout: a write after EPIPE throws.
     await exitAfterFlush(1, [process.stderr]);
   }
 
   if (wantsScreenOut && !screenOutWritten) {
     await drainStdout();
-    await trackRunFailure(toolName, startedAt, {
-      error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
-      failure_stage: "cli_run_save_image",
-      failure_area: "cli",
-      error_kind: "unknown",
-    });
+    if (readerClosed) return;
+    await screenOutFailed();
     await exitAfterFlush(1, [process.stderr]);
   }
 }
