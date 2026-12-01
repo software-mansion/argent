@@ -238,6 +238,8 @@ On Chromium, `describe` reports a zero-area frame when a rotated container fully
 
 On Chromium, `describe` shows the current value of a text field or a select element. It does not show the value of a password field, a one-time code field or a payment card field.
 
+On Android, `describe` shows the system UI that the user opened, for example the notification shade, quick settings or the lock screen. It does not show the status bar, the volume panel or a heads-up notification.
+
 On Android, Chrome 158 and later does not give the page of a regular tab to the accessibility tree. In this case, `describe` reads the DOM of the visible tab through the DevTools socket of the browser:
 
 - This applies to Chrome, Chrome Beta, Dev and Canary, and Chromium. Custom Tabs and WebViews keep their accessibility tree.
