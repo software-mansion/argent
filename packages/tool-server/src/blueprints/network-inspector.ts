@@ -52,6 +52,11 @@ export interface JsCapture {
   /** A stop paused that interceptor; a start clears it. */
   paused?: true;
   /**
+   * Why the interceptor missed requests since the start: a wait installed or resumed it. Every
+   * later read of the window says so, and a start, which stores a new entry, clears it.
+   */
+  missed?: string;
+  /**
    * The udid that the start or stop gave, which a read gives the debugger it opens again after a
    * disconnect: a provider's grant and socket go by this id, not by a Metro logicalDeviceId.
    */

@@ -33,6 +33,7 @@ import {
   type LivePanel,
 } from "../../utils/foldable";
 import { androidImpl, type AndroidFoldResult } from "./platforms/android";
+import { iosRemoteImpl, type RemoteFoldResult } from "./platforms/ios-remote";
 
 const POSTURES = ["closed", "half-open", "open"] as const;
 type Posture = (typeof POSTURES)[number];
@@ -68,13 +69,14 @@ interface IosResult {
   warning?: string;
 }
 
-type Result = IosResult | AndroidFoldResult;
+type Result = IosResult | RemoteFoldResult | AndroidFoldResult;
 
 const capability: ToolCapability = {
-  // Local simulators only. A remote (MoQ) simulator is driven on its main
-  // screen and carries no hinge message; the server itself rejects a device
-  // that is not foldable, with its own reason.
+  // The server itself rejects a device that is not foldable, with its own
+  // reason.
   apple: { simulator: true },
+  // Folded by the runner, through `sim-remote fold`.
+  appleRemote: { simulator: true },
   // Emulators only: the hinge is moved through the emulator console. `unknown`
   // is let through and the handler rejects a serial with no console; it also
   // rejects a profile with no hinge, which the capability cannot see.
@@ -297,20 +299,18 @@ const zodSchema = z
     udid: z
       .string()
       .describe(
-        "Target device id from `list-devices` (a foldable iOS simulator UDID or Android emulator serial)."
+        "Foldable device id from `list-devices` (iOS simulator UDID or Android emulator serial)."
       ),
     posture: z
       .enum(POSTURES)
       .optional()
-      .describe(
-        "Where to move the hinge: `closed` shows the cover panel, `half-open` and `open` show the inner panel."
-      ),
+      .describe("Target posture: `closed` (cover panel), `half-open`, or `open` (inner panel)."),
     angle: z
       .number()
       .min(0)
       .max(180)
       .optional()
-      .describe("The hinge angle in degrees: 0 = closed, 180 = open."),
+      .describe("Hinge angle in degrees (0 = closed, 180 = open)."),
   })
   .refine((p) => (p.posture === undefined) !== (p.angle === undefined), {
     message: "Pass exactly one of `posture` and `angle`.",
@@ -320,14 +320,10 @@ type Params = z.infer<typeof zodSchema>;
 
 export const foldTool: ToolDefinition<Params, Result> = {
   id: "fold",
-  description: `Move the hinge of a foldable iOS simulator (the iPhone Duo) or Android emulator (a Pixel Fold or generic foldable AVD) to a \`posture\` or to an \`angle\`; pass exactly one of the two. The tool returns when the device accepts input again, so the next tap lands.
-Use when you must see or test an app in a different posture. \`list-devices\` marks foldable devices with \`foldable: true\`. To turn a device without a fold, use \`rotate\`.
-All tools use the active panel (the panel that shows the UI), also after a fold made outside argent. The coordinates and the screenshot size change with the panel. Before you tap, read the element tree in this result or run \`describe\` again.
-iOS: unfolded, the UI is landscape, as on a rotated iPhone. A fold between two angles that are not closed or open can keep the current panel. To change panels, fold to closed or open.
-To move a full-screen app onto either half of the open iPhone Duo, use \`gesture-custom\` with \`edge: "bottom"\`. Drag up, pause at center, then drag sideways and release in one contact.
-iOS returns { activeScreen, screen: { id, panel, width, height }, posture?, hingeAngle, warning? }. screen names the active panel and gives its size in pixels. posture is set only at 0°, 120° and 180°. warning is set when argent cannot find the active panel, or when the device did not change to the expected panel.
-Android returns { posture?, deviceState, hingeAngle?, warning? }. deviceState is the state Android committed (CLOSED, HALF_OPENED, OPENED), and posture is the matching preset. A lock screen the fold raises is dismissed; warning is set when it cannot be, or when a lock screen is showing or the screen is off after the fold. On a generic foldable AVD, closed shows only the left part of the display and describe frames do not match tap coordinates; use a Pixel Fold AVD to test the cover panel.
-Fails if the device is not foldable, is a remote simulator or a physical Android device.`,
+  description: `Move a foldable iOS simulator or Android emulator hinge to a \`posture\` or \`angle\` (pass exactly one) and wait until input is ready.
+Use when testing an app across folded/unfolded postures (\`list-devices\` marks \`foldable: true\`; use \`rotate\` for orientation). Coordinates change with the active panel, so read the returned tree or call \`describe\` before tapping.
+iOS: fold to \`closed\`/\`open\` to guarantee a panel switch; returns \`{ activeScreen, screen, posture?, hingeAngle, warning? }\`. A remote iOS simulator returns it without the panel size. Android: returns \`{ posture?, deviceState, hingeAngle?, warning? }\` (use Pixel Fold AVD for accurate cover-panel coords).
+Fails if the device is not foldable or is a physical Android device.`,
   zodSchema,
   searchHint:
     "fold unfold hinge foldable duo posture open closed half-open panel screen split view",
@@ -340,17 +336,23 @@ Fails if the device is not foldable, is a remote simulator or a physical Android
     failedMsg: ({ params, failureSignal }) =>
       `Failed to fold device to ${targetLabel(params)}: ${failureSignal.error_code}`,
   },
+  // A fold can outlast the MCP adapter's per-attempt timeout, which would
+  // send it again while the first is still moving the hinge. Every wait in
+  // it has a bound of its own.
+  longRunning: true,
   capability,
-  // The Android hinge is moved through `adb`, so no simulator-server is
-  // spawned for it; the server follows the new panel on its own.
+  // The Android hinge is moved through `adb` and a remote one by its runner,
+  // so no simulator-server is spawned for either; the server follows the new
+  // panel on its own.
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
-    return device.platform === "android" ? {} : { simulatorServer: simulatorServerRef(device) };
+    return device.platform === "ios" ? { simulatorServer: simulatorServerRef(device) } : {};
   },
   execute: dispatchByPlatform<{ simulatorServer: SimulatorServerApi }, unknown, Params, Result>({
     toolId: "fold",
     capability,
     ios: iosImpl,
+    iosRemote: iosRemoteImpl,
     android: androidImpl,
   }),
 };
