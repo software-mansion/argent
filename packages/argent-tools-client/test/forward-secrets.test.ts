@@ -299,7 +299,7 @@ describe("forward-secrets", () => {
       await expect(
         client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
       ).rejects.toThrow(
-        "The tool-server answered 307 Temporary Redirect to keyboard. forward-secrets"
+        "The tool-server answered 307 Temporary Redirect to keyboard. argent does not follow"
       );
       expect(elsewhere).toEqual([]);
     } finally {
@@ -721,6 +721,31 @@ describe("a secrets file named for the client's calls", () => {
       /only over https:\/\/.*APP_PASSWORD/
     );
     expect(fetchImpl.mock.calls.map(([to]) => to)).toEqual(["http://192.0.2.10:3001/tools"]);
+  });
+
+  it("does not name forward-secrets, which is off, when the file's values are refused", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    writeFileSync(runFile, `ARGENT_SECRET_BIG=${"s".repeat(20_000)}\n`);
+    const tooLarge = clientWith(true).callTool("keyboard", { text: "{{secret:BIG}}" });
+    await expect(tooLarge).rejects.toThrow(/^This call would send BIG/);
+    await expect(tooLarge).rejects.not.toThrow(/forward-secrets/);
+
+    writeFileSync(runFile, "ARGENT_SECRET_APP_USER=run-user\n");
+    server.removeAllListeners("request");
+    server.on("request", (req: IncomingMessage, res) => {
+      if (req.url === "/tools") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ tools: [{ name: "keyboard", description: "", inputSchema: {} }] })
+        );
+        return;
+      }
+      res.writeHead(307, { Location: `${url}/x` });
+      res.end();
+    });
+    const redirected = clientWith(true).callTool("keyboard", { text: "{{secret:APP_USER}}" });
+    await expect(redirected).rejects.toThrow("argent does not follow a redirect");
+    await expect(redirected).rejects.not.toThrow(/forward-secrets/);
   });
 
   it("fails a call that names a secret when the file is gone", async () => {

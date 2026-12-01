@@ -860,10 +860,10 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       const names = [...clientSecrets.keys()].join(", ");
       throw new Error(
         remote
-          ? `forward-secrets would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
+          ? `This call would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
               `${encodedSecrets.length} bytes, which takes the request headers past the ` +
               `${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. Define a ` +
-              `secret this large on the machine running the tool-server instead.`
+              `secret this large only on the machine running the tool-server instead.`
           : `The values of ${names} take the ${CLIENT_SECRETS_HEADER} header to ` +
               `${encodedSecrets.length} bytes, past the ${maxHeaderSize} bytes of request headers ` +
               `the tool-server accepts, so the call was not sent. One call can send about 11 KiB ` +
@@ -941,8 +941,9 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     }
     if (clientSecrets && res.status >= 300 && res.status < 400) {
       throw new ToolInvocationError(
-        `The tool-server answered ${res.status} ${res.statusText} to ${name}. forward-secrets does not ` +
-          `follow a redirect, so the call was not sent on; link the URL it points to instead.`
+        `The tool-server answered ${res.status} ${res.statusText} to ${name}. argent does not follow ` +
+          `a redirect with secret values, so the call was not sent on; link the URL it points to ` +
+          `instead.`
       );
     }
     // nginx answers an oversized header with a 400 page, which carries no error body.
