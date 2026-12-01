@@ -67,8 +67,11 @@ describe("boot-device — Vega VVD path", () => {
       session: "a",
     } as ToolContext);
 
-    expect(await deviceClaims.ownerOf(SERIAL, "b")).toBe("another session");
-    deviceClaims.release("a");
+    try {
+      expect(await deviceClaims.ownerOf(SERIAL, "b")).toBe("another session");
+    } finally {
+      deviceClaims.release("a");
+    }
   });
 
   it("returns the serial without restarting when the requested image is already running", async () => {

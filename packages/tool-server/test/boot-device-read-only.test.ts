@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { EventEmitter } from "node:events";
-import { getFailureSignal, type Registry } from "@argent/registry";
+import { getFailureSignal, type Registry, type ToolContext } from "@argent/registry";
 
 // `readOnly` and `port` on an Android boot: the emulator args they add, which
 // running emulator a boot may reuse, and the conflicts it refuses before a
@@ -81,6 +81,7 @@ import {
   createBootDeviceTool,
 } from "../src/tools/devices/boot-device";
 import { __restartReadOnlyBootsForTesting } from "../src/utils/android-read-only-boots";
+import { deviceClaims, type ClaimResult } from "../src/utils/device-claims";
 
 const registry: Registry = { resolveService: async () => ({}) } as unknown as Registry;
 const AVD = "Pixel_7_API_34";
@@ -286,6 +287,24 @@ beforeEach(() => {
 afterAll(() => __resetInFlightBootsForTesting());
 
 describe("boot-device Android — readOnly and port", () => {
+  it("keeps a force-restarted emulator claimed for its session during the boot", async () => {
+    world = [emulator("emulator-5554")];
+    const spawnEmulator = spawnMock.getMockImplementation()!;
+    let midBoot: Promise<ClaimResult> | undefined;
+    spawnMock.mockImplementation((...args: unknown[]) => {
+      midBoot = deviceClaims.claim("b", ["emulator-5554"]);
+      return spawnEmulator(...args);
+    });
+
+    await createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+      session: "a",
+    } as ToolContext);
+
+    expect((await midBoot)?.ok).toBe(false);
+    deviceClaims.release("a");
+    deviceClaims.release("b");
+  });
+
   it("passes -read-only and -port to the snapshot probe and the hot-boot spawn", async () => {
     const result = await boot({ readOnly: true, port: 5584 });
 

@@ -163,6 +163,17 @@ async function claimBooted<T extends BootDeviceResult>(
   return result;
 }
 
+/** Holds the AVD's running emulators for the whole boot, so a restart cannot free them midway. */
+async function claimRunningEmulators(
+  session: string | undefined,
+  avdName: string
+): Promise<() => void> {
+  if (!session) return () => {};
+  const devices = await listAndroidDevices().catch(() => []);
+  const serials = devices.filter((d) => d.isEmulator && d.avdName === avdName).map((d) => d.serial);
+  return claimPickedDevice(session, ...serials);
+}
+
 function bootTarget(params: BootDeviceParams): string {
   return (
     params.udid ??
@@ -3044,11 +3055,14 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         }
         // The capability gate admits only HarmonyOS emulator instances here.
         if (platform === "harmony") {
-          return bootHarmony({
-            instanceName: harmonyInstanceName(params.udid!),
-            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-            force: params.force,
-          });
+          return claimBooted(
+            ctx?.session,
+            await bootHarmony({
+              instanceName: harmonyInstanceName(params.udid!),
+              bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+              force: params.force,
+            })
+          );
         }
         // A Mac app id never gets here: bootMacosApp took it above.
         const hint =
@@ -3077,21 +3091,26 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
             });
           }
         }
-        return claimBooted(
-          ctx?.session,
-          await bootAndroid({
-            avdName: params.avdName!,
-            bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
-            force: params.force,
-            // An explicit argument always wins; the `boot-sound` flag only moves
-            // the default when the caller left `sound` unset. Read live per call
-            // so `argent enable/disable boot-sound` applies without a restart.
-            sound: params.sound ?? isFlagEnabled("boot-sound"),
-            guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
-            readOnly: params.readOnly ?? false,
-            port: params.port,
-          })
-        );
+        const endHold = await claimRunningEmulators(ctx?.session, params.avdName!);
+        try {
+          return await claimBooted(
+            ctx?.session,
+            await bootAndroid({
+              avdName: params.avdName!,
+              bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
+              force: params.force,
+              // An explicit argument always wins; the `boot-sound` flag only moves
+              // the default when the caller left `sound` unset. Read live per call
+              // so `argent enable/disable boot-sound` applies without a restart.
+              sound: params.sound ?? isFlagEnabled("boot-sound"),
+              guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
+              readOnly: params.readOnly ?? false,
+              port: params.port,
+            })
+          );
+        } finally {
+          endHold();
+        }
       }
       if (hasVega) {
         return claimBooted(
