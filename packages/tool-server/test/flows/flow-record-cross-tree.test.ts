@@ -2236,6 +2236,40 @@ describe("a recorded network wait", () => {
   });
 });
 
+describe("a recorded absent network wait", () => {
+  it("says the forbidden request was sent, not that the matcher missed", async () => {
+    const args = { bundleId: "com.acme.app", url: "/analytics", absent: true };
+    const registry = {
+      invokeTool: vi.fn(async () => ({
+        success: false,
+        elapsed: 120,
+        cause: "unmet",
+        match: { id: "ios-t1-3", layer: "ios-native", method: "GET", url: "/analytics" },
+        note: "A request that must not be sent was captured.",
+      })),
+      getTool: vi.fn(() => undefined),
+    } as unknown as Registry;
+    await startRecording("netabsent");
+
+    const result = await createFlowAddStepTool(registry).execute(
+      {},
+      {
+        name: "netabsent",
+        project_root: tmpDir,
+        command: "await-network-request",
+        args: JSON.stringify({ udid: IOS, ...args }),
+      }
+    );
+
+    const warning = warningOf(result, "netabsent");
+    expect(warning).toContain("a request that this `absent` wait forbids was sent");
+    expect(warning).not.toContain("record the action that sends the request");
+    expect(await recordedSteps("netabsent")).toEqual([
+      { kind: "tool", name: "await-network-request", args, delayMs: undefined },
+    ]);
+  });
+});
+
 describe("a flow-directive name points at the tool that records it", () => {
   beforeEach(async () => {
     await flowStartRecordingTool.execute(

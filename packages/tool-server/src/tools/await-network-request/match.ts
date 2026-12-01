@@ -40,7 +40,7 @@ function withoutStart({ startedAt: _, ...record }: LayerRecord): WaitRecord {
 
 type UrlMatch = "contains" | "equals" | "matches";
 export type StatusClass = "1xx" | "2xx" | "3xx" | "4xx" | "5xx";
-type Outcome = "complete" | "failed" | "any";
+type Outcome = "complete" | "failed" | "any" | "sent";
 
 export interface RequestCriteria {
   url: string;
@@ -79,6 +79,8 @@ function statusMatches(wanted: number | StatusClass, status: number | undefined)
 }
 
 function outcomeMatches(outcome: Outcome, state: WaitRecord["state"]): boolean {
+  // Any request that started, whether it ended, is still open, or argent lost its end.
+  if (outcome === "sent") return true;
   if (outcome === "complete") return state === "complete";
   if (outcome === "failed") return state === "failed";
   return state === "complete" || state === "failed";
@@ -176,7 +178,11 @@ export function describeCriteria(criteria: RequestCriteria): string {
     criteria.method ? criteria.method.toUpperCase() : undefined,
     url,
     criteria.status !== undefined ? `status ${criteria.status}` : undefined,
-    criteria.outcome === "any" ? "complete or failed" : criteria.outcome,
+    criteria.outcome === "any"
+      ? "complete or failed"
+      : criteria.outcome === "sent"
+        ? "sent (in any state)"
+        : criteria.outcome,
   ]
     .filter(Boolean)
     .join(", ");
