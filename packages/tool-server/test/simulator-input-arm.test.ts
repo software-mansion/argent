@@ -223,7 +223,7 @@ describe("simulator input waits until its simulator is armed", () => {
 
     proc.emit("exit", null, "SIGKILL");
     arm();
-    await expect(started).rejects.toThrow(/exited with code null/);
+    await expect(started).rejects.toThrow("simulator-server was killed by SIGKILL");
   });
 
   it("tv-control does not start for an Apple TV simulator until it armed that simulator", async () => {

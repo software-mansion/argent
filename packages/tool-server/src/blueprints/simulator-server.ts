@@ -103,17 +103,17 @@ const STDERR_MAX_LINE_CHARS = 500;
 // about why the binary stopped; its errors are printed without that prefix.
 const ROUTINE_LOG_LINE = /^\[\S+\s+(?:INFO|DEBUG|TRACE)\s/;
 
+function describeExit(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === "number") return `exited with code ${code}`;
+  return signal ? `was killed by ${signal}` : "exited";
+}
+
 function exitedBeforeReadyMessage(
   code: number | null,
   signal: NodeJS.Signals | null,
   stderrTail: readonly string[]
 ): string {
-  const how =
-    typeof code === "number"
-      ? `exited with code ${code}`
-      : signal
-        ? `was killed by ${signal}`
-        : "exited";
+  const how = describeExit(code, signal);
   const reason = stderrTail.join("\n");
   return `simulator-server ${how} before becoming ready${reason ? `:\n${reason}` : ""}`;
 }
@@ -714,9 +714,9 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       events.emit("terminated", error);
     };
 
-    proc.on("exit", (code) => {
+    proc.on("exit", (code, signal) => {
       terminate(
-        new FailureError(`Process exited with code ${code}`, {
+        new FailureError(`simulator-server ${describeExit(code, signal)}`, {
           error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
           failure_stage: "simulator_server_process_exit",
           failure_area: "tool_server",
