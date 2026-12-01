@@ -71,8 +71,8 @@ export const buildDescribeDomScript = ({
   // rest read outward by index as the selection needs them.
   const LAZY_MIN = 64;
   const LAZY_SAMPLE = 16;
-  // Children out of their place the search looks past at each end before it reads every
-  // child of the list.
+  // The children with a box outside the window that the search looks past at each end
+  // of a long list in the window.
   const LAZY_OUT = 64;
   const BLOCK_DISPLAYS = /^(block|flow-root|list-item|inline-block|table|inline-table|table-row-group|table-header-group|table-footer-group)$/;
   // The selection left out elements outside the window only.
@@ -2980,14 +2980,14 @@ export const buildDescribeDomScript = ({
       // Children that start before the window but reach into it.
       while (a > 0 && end(a - 1) > 0) a--;
       let b = firstAt(size);
-      // A child out of its place in the flow (absolutely placed, moved by a transform)
-      // that a probe lands on can stop the search beside it, with children in the window
-      // past it. Look on past each end to the first child with a box in its place next to
-      // the window: one that ends before the window, less than a window from the child
-      // after it, or starts after the window, less than a window from the child before it.
-      // Children with a box in the window join the range; others are out of their place.
-      // After LAZY_OUT of those, or when the search finds no child in the window of a
-      // parent in it, read every child.
+      // Children with a box in the window can sit past either end of the search: a sticky
+      // header stuck in the window, a child out of its place in the flow (absolutely
+      // placed, moved by a transform) that a probe landed on. Look past each end over up to
+      // LAZY_OUT children with a box outside the window, and take the ones in the window.
+      // A child in its place next to the window ends before it, less than a window from
+      // the child after it, or starts after it, less than a window from the child before
+      // it. With none of those in LAZY_OUT children, read every child. Outside the window
+      // (d > 0), stop at the first child in its place.
       const inWindow = (i) => {
         const r = rectOf(kids[i]);
         return r.bottom > 0 && r.top < h && r.right > 0 && r.left < w;
@@ -2996,8 +2996,8 @@ export const buildDescribeDomScript = ({
         const r = rectOf(kids[i]);
         return r.width > 0 && r.height > 0;
       };
-      let after = a < n ? start(a) : size;
-      for (let i = a - 1, out = 0; i >= 0; i--) {
+      let after = a < n ? start(a) : null;
+      for (let i = a - 1, out = 0, placed = false; i >= 0; i--) {
         if (!boxed(i)) continue;
         if (inWindow(i)) {
           a = i;
@@ -3005,20 +3005,32 @@ export const buildDescribeDomScript = ({
           continue;
         }
         const e = end(i);
-        if (e <= 0 && e > after - size) break;
-        if (++out > LAZY_OUT) return false;
+        if (e <= 0 && (after === null || e > after - size)) {
+          if (d > 0) break;
+          placed = true;
+        }
+        if (++out >= LAZY_OUT) {
+          if (!placed) return false;
+          break;
+        }
       }
-      let before = b > 0 ? Math.max(size, end(b - 1)) : size;
-      for (let i = b, out = 0; i < n; i++) {
+      let before = b > 0 ? Math.max(size, end(b - 1)) : null;
+      for (let i = b, out = 0, placed = false; i < n; i++) {
         if (!boxed(i)) continue;
         if (inWindow(i)) {
           b = i + 1;
-          before = Math.max(before, end(i));
+          before = Math.max(before === null ? size : before, end(i));
           continue;
         }
         const s = start(i);
-        if (s >= size && s < before + size) break;
-        if (++out > LAZY_OUT) return false;
+        if (s >= size && (before === null || s < before + size)) {
+          if (d > 0) break;
+          placed = true;
+        }
+        if (++out >= LAZY_OUT) {
+          if (!placed) return false;
+          break;
+        }
       }
       if (d === 0) {
         let found = false;

@@ -7449,6 +7449,52 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
     expect(block.reads).toBeLessThan(200);
   });
 
+  it("keeps a sticky header stuck in the window rows before the first row in it", () => {
+    // Rows 500 to 549 fill the window; the header row 490 is stuck at its top, where no
+    // hit test finds it, and the fill outside the window gets no units.
+    const kids = rows("r", 1000, -10_000);
+    (kids[490] as unknown as Record<string, unknown>).__rect = { x: 0, y: 0, w: 200, h: 20 };
+    (kids[490] as unknown as Record<string, unknown>).__painted = undefined;
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: -10_000, w: 200, h: 20_000 },
+      children: kids,
+    });
+    const out = withLimits({ maxDepth: 60, maxNodes: 5000, fillNodes: 53 }, () =>
+      run([list])
+    ) as Out;
+    expect(ids(out)).toContain("r490");
+    for (let i = 500; i < 550; i++) expect(ids(out)).toContain(`r${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("reads a long list far above or far below the window by index", () => {
+    const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;
+    const read = (y: number) => {
+      const kids = rows("r", 1000, y);
+      const isRow = new Set<unknown>(kids);
+      let reads = 0;
+      elementProto.getBoundingClientRect = function (this: unknown) {
+        if (isRow.has(this)) reads++;
+        return bcr.call(this);
+      };
+      try {
+        const list = el({
+          attrs: { id: "list" },
+          rect: { x: 0, y, w: 200, h: 20_000 },
+          children: kids,
+        });
+        const out = withLimits(budget(100), () => run([...rows("in", 5, 0), list])) as Out;
+        expect(ids(out)).toContain("in4");
+        return reads;
+      } finally {
+        elementProto.getBoundingClientRect = bcr;
+      }
+    };
+    expect(read(-30_000)).toBeLessThan(200);
+    expect(read(30_000)).toBeLessThan(200);
+  });
+
   // A fixed element under a hit-test point, in a parent 5000px above the window, and 40
   // rows below the window that take the budget first by distance.
   const farFixed = (rect: Rect, painted = true) => [
