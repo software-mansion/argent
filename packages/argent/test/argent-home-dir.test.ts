@@ -40,6 +40,8 @@ afterAll(() => {
 describe("the argentHomeDir copies", () => {
   it.each([
     ["unset", undefined],
+    ["empty", ""],
+    ["blank", "  "],
     ["absolute", path.join(tmpDir, "absolute-home")],
     ["relative", path.relative(process.cwd(), path.join(tmpDir, "relative-home"))],
   ])("resolve the same home as configuration-core (%s)", async (_label, value) => {
