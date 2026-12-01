@@ -280,6 +280,8 @@ Set `ARGENT_HOME_DIR` to run a second Argent install next to the global install,
 - Device provider files, the `argent link` file, and the telemetry ID.
 - Logs, tool-server records, and caches, for example the built runner for physical iOS devices.
 
+Argent replaces the `argent link` file and `flags.json` with a new file on each write. A symlink at one of these paths becomes a regular file.
+
 Each directory has its own tool-server:
 
 - The CLI and the MCP server use only the tool-server that is recorded in their directory.
