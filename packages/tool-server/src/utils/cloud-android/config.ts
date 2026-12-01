@@ -69,6 +69,11 @@ export function withCloudAndroidCaller<T>(header: string | undefined, run: () =>
   return caller.run(config, run);
 }
 
+/** Runs `run` as the caller `config` names, for work that outlives the request that started it. */
+export function withCloudAndroidConfig<T>(config: CloudAndroidConfig | null, run: () => T): T {
+  return caller.run(config, run);
+}
+
 export function registerCloudAndroidSerial(serial: string, config: CloudAndroidConfig): void {
   owners.set(serial, config);
 }

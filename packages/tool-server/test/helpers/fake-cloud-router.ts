@@ -36,7 +36,14 @@ export interface FakeCloudRouter {
   /** Answers per route, for a test to change. */
   behavior: {
     loginStatus: number | null;
-    acquire: Array<{ status: number; body: unknown }>;
+    /** How long the login takes to answer. */
+    loginDelayMs: number;
+    /** Answers to the next acquires, in order, each after `delayMs`; then a grant. */
+    acquire: Array<{ status: number; body: unknown; delayMs?: number }>;
+    /** Every acquire's answer once `acquire` is used up, instead of a grant. */
+    acquireDefault: { status: number; body: unknown } | null;
+    /** A JSON refusal of `/android/adb` instead of the upgrade. */
+    adbRefusal: { status: number; body: unknown } | null;
     heartbeat: { status: number; body: unknown };
     access: { status: number; body: unknown } | null;
   };
@@ -52,9 +59,12 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
     requests: [],
     behavior: {
       loginStatus: null,
+      loginDelayMs: 0,
       acquire: [],
       heartbeat: { status: 204, body: null },
       access: null,
+      acquireDefault: null,
+      adbRefusal: null,
     },
     adbTarget: null,
     close: async () => {},
@@ -86,7 +96,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       };
       const token = req.headers.authorization?.replace(/^Bearer /, "");
 
-      if (req.url === "/auth/login" && req.method === "POST") {
+      const answerLogin = (): void => {
         if (state.behavior.loginStatus !== null) {
           return reply(state.behavior.loginStatus, { error: "unavailable", code: "unavailable" });
         }
@@ -100,6 +110,13 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
           return reply(200, { android_only: true, token: "token-android", protocol_version: 9 });
         }
         return reply(401, { error: "invalid API key", code: "invalid_credentials" });
+      };
+      if (req.url === "/auth/login" && req.method === "POST") {
+        if (state.behavior.loginDelayMs > 0) {
+          setTimeout(answerLogin, state.behavior.loginDelayMs);
+          return;
+        }
+        return answerLogin();
       }
       if (!token) return reply(401, { error: "missing token", code: "invalid_token" });
       if (req.url === "/android/access" && req.method === "GET") {
@@ -115,7 +132,13 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         return reply(200, { enabled: true });
       }
       if (req.url === "/android/acquire" && req.method === "POST") {
-        const next = state.behavior.acquire.shift() ?? { status: 200, body: LEASE };
+        const next = state.behavior.acquire.shift() ??
+          state.behavior.acquireDefault ?? { status: 200, body: LEASE };
+        const delayMs = (next as { delayMs?: number }).delayMs ?? 0;
+        if (delayMs > 0) {
+          setTimeout(() => reply(next.status, next.body), delayMs);
+          return;
+        }
         return reply(next.status, next.body);
       }
       if (req.url === "/android/heartbeat" && req.method === "POST") {
@@ -135,6 +158,14 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
     });
     sockets.add(socket as net.Socket);
     socket.on("close", () => sockets.delete(socket as net.Socket));
+    const refusal = state.behavior.adbRefusal;
+    if (refusal) {
+      const payload = JSON.stringify(refusal.body);
+      socket.end(
+        `HTTP/1.1 ${refusal.status} Refused\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`
+      );
+      return;
+    }
     if (req.url !== "/android/adb" || req.headers.upgrade !== "radon-adb" || !state.adbTarget) {
       socket.end("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
       return;

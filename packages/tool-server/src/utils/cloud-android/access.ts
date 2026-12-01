@@ -34,63 +34,98 @@ export type CloudAndroidAccess =
 
 /** How long one answer is reused, granted or not. */
 const ACCESS_TTL_MS = 60_000;
-const LOGIN_TIMEOUT_MS = 5_000;
+/** The default bound on one check, login and `/android/access` together. */
+const ACCESS_BUDGET_MS = 8_000;
+/** Answers kept, one per caller configuration. */
+const MAX_CACHED = 32;
 
 interface CachedAccess {
-  key: string;
   at: number;
   access: CloudAndroidAccess;
 }
 
-let cached: CachedAccess | null = null;
-let inFlight: { key: string; promise: Promise<CloudAndroidAccess> } | null = null;
+const cache = new Map<string, CachedAccess>();
+const inFlight = new Map<string, Promise<CloudAndroidAccess>>();
 
-function cacheKey(config: CloudAndroidConfig): string {
+/** Identifies one caller configuration: the router and a digest of the key. */
+export function cloudAndroidConfigKey(config: CloudAndroidConfig): string {
   return `${config.baseUrl}\u0000${createHash("sha256").update(config.apiKey).digest("hex")}`;
 }
 
-async function check(config: CloudAndroidConfig): Promise<CloudAndroidAccess> {
+async function check(config: CloudAndroidConfig, budgetMs: number): Promise<CloudAndroidAccess> {
+  const deadline = Date.now() + budgetMs;
   let token: string;
   let androidOnly: boolean;
   try {
-    ({ token, androidOnly } = await login(config, { timeoutMs: LOGIN_TIMEOUT_MS }));
+    ({ token, androidOnly } = await login(config, { timeoutMs: budgetMs }));
   } catch (err) {
+    // 401 is the router's answer for a key it does not know or that was
+    // revoked; 403 for one it refuses. Anything else says nothing about the key.
     const refused = err instanceof CloudRouterError && (err.status === 401 || err.status === 403);
     return { granted: false, denied: refused };
   }
   if (androidOnly) return { granted: true, config, token };
-  const answer = await androidAccess(config, token, { timeoutMs: LOGIN_TIMEOUT_MS });
+  const left = deadline - Date.now();
+  if (left <= 0) return { granted: false, denied: false };
+  const answer = await androidAccess(config, token, { timeoutMs: left });
   if (answer === "enabled") return { granted: true, config, token };
   return { granted: false, denied: answer === "denied" };
 }
 
 /**
- * The current answer, from the cache when it is under a minute old. With no
- * configuration it answers at once and makes no request.
+ * The answer for `options.config`, else for the caller's configuration, from
+ * the cache when it is under a minute old. With no configuration it answers
+ * at once and makes no request. `budgetMs` bounds the whole check; one that
+ * runs out is unknown.
  */
 export async function cloudAndroidAccess(
-  options: { fresh?: boolean; env?: NodeJS.ProcessEnv } = {}
+  options: {
+    fresh?: boolean;
+    env?: NodeJS.ProcessEnv;
+    config?: CloudAndroidConfig;
+    budgetMs?: number;
+  } = {}
 ): Promise<CloudAndroidAccess> {
-  const config = cloudAndroidConfig(options.env);
+  const config = options.config ?? cloudAndroidConfig(options.env);
   if (!config) return { granted: false, denied: false };
-  const key = cacheKey(config);
-  if (!options.fresh && cached?.key === key && Date.now() - cached.at < ACCESS_TTL_MS) {
-    return cached.access;
-  }
-  if (inFlight?.key === key) return inFlight.promise;
-  const promise = check(config).then((access) => {
-    cached = { key, at: Date.now(), access };
+  const key = cloudAndroidConfigKey(config);
+  const hit = cache.get(key);
+  if (!options.fresh && hit && Date.now() - hit.at < ACCESS_TTL_MS) return hit.access;
+  const running = inFlight.get(key);
+  if (running) return options.budgetMs === undefined ? running : within(running, options.budgetMs);
+  const promise = check(config, options.budgetMs ?? ACCESS_BUDGET_MS).then((access) => {
+    cache.delete(key);
+    cache.set(key, { at: Date.now(), access });
+    while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
     return access;
   });
-  inFlight = { key, promise };
+  inFlight.set(key, promise);
   try {
     return await promise;
   } finally {
-    if (inFlight?.promise === promise) inFlight = null;
+    if (inFlight.get(key) === promise) inFlight.delete(key);
   }
 }
 
-/** Drops the cached answer, after the router refused its token. */
-export function forgetCloudAndroidAccess(): void {
-  cached = null;
+/** `check`'s answer, or unknown once `budgetMs` passed; the check runs on and still caches. */
+async function within(
+  check: Promise<CloudAndroidAccess>,
+  budgetMs: number
+): Promise<CloudAndroidAccess> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unknown = new Promise<CloudAndroidAccess>((resolve) => {
+    timer = setTimeout(() => resolve({ granted: false, denied: false }), Math.max(0, budgetMs));
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([check, unknown]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Drops the cached answer for `config`, or every answer without one. */
+export function forgetCloudAndroidAccess(config?: CloudAndroidConfig): void {
+  if (config) cache.delete(cloudAndroidConfigKey(config));
+  else cache.clear();
 }
