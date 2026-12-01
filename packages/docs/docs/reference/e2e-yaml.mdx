@@ -385,7 +385,7 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- An iOS simulator in portrait, from the app's own hit test. Argent does not see a cover inside web content or SwiftUI content. In landscape and on a physical iPhone, Argent sees only the keyboard.
+- An iOS simulator in portrait, from the app's own hit test. Argent does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars. In landscape and on a physical iPhone, Argent sees only the keyboard.
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 
