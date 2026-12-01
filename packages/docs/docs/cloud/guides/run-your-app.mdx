@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: smartphone
 ---
 
-You control a hosted simulator with `sim-remote simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. This guide runs an app from a local build.
+You control a hosted simulator with `sim-remote simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. Use a local build of your app.
 
 ## Boot a simulator
 
@@ -19,7 +19,7 @@ sim-remote simctl bootstatus <UDID> -b
 
 ## Install and launch the app
 
-The path of the `.app` bundle is a path on your computer. `sim-remote` uploads the bundle for you. The `--console` option streams the output of the app to your terminal.
+Pass the local path to your `.app` bundle. `sim-remote` uploads it for you. The `--console` option streams the output of the app to your terminal.
 
 ```bash
 sim-remote simctl install <UDID> ./build/MyApp.app
@@ -55,6 +55,6 @@ sim-remote simctl openurl <UDID> myapp://profile
 ## Limits
 
 - Argent Cloud hosts iOS simulators only. See [Supported platforms](/docs/cloud/fundamentals/supported-platforms).
-- One upload is at most 1 GiB.
+- Each upload is limited to 1 GiB.
 
 The [simctl reference](/docs/cloud/reference/simctl) lists every subcommand that `sim-remote` handles on its own. The [CLI reference](/docs/cloud/reference/cli) lists all commands.
