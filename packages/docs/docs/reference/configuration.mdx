@@ -161,7 +161,12 @@ An e2e step or a `keyboard` call can type a credential without the credential in
 
 To use a secret in a network check, see [Secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria).
 
-The tool-server replaces the placeholder when the step runs. The tool-server resolves the name on the machine that runs the tool-server. It takes the first source that defines the name:
+For a local tool-server, Argent looks up the secret where the call starts. This also applies when that tool-server controls a remote simulator (`ios-remote`).
+
+- The CLI uses the working directory and environment of the `argent` command.
+- An agent uses the working directory and environment from the start of its MCP server. Changing directories in the agent’s shell leaves the MCP server’s directory unchanged.
+
+The first source that defines the name wins.
 
 | Order | Source                                                  | Accepted keys                              |
 | ----- | ------------------------------------------------------- | ------------------------------------------ |
@@ -170,9 +175,17 @@ The tool-server replaces the placeholder when the step runs. The tool-server res
 | 3     | `<project-root>/.env.local`, then `<project-root>/.env` | Keys with the `ARGENT_SECRET_` prefix only |
 | 4     | `~/.argent/secrets.env`                                 | Every key, for every project               |
 
+Argent looks for `.argent`, `.git`, or `package.json` in the working directory and then in its parents. The first directory with a match is the project root. With no project root, Argent uses sources 1 and 4.
+
 A bare `NAME=value` line in `.env` or `.env.local` stays unresolved. Write `ARGENT_SECRET_NAME=value` in these files.
 
-A change in a secrets file applies to the next tool call. An environment variable reaches only a tool-server that started after you exported the variable.
+File changes apply to the next call. Export an environment variable before you run `argent` or restart the agent’s MCP server with the updated environment.
+
+If you see `Unknown secret`, check the sources listed in the error. Run `argent secrets` from the directory where you start the command or the MCP server. It lists names and sources without printing values.
+
+Argent sends values only for placeholders in the call, including e2e vars, fragments, and nested tests. A call can carry about 11 KiB of secret values. If a local call exceeds the limit, split the values across calls where possible.
+
+Older clients and direct API calls without [the secrets header](/docs/reference/tool-server-api#the-x-argent-client-secrets-header) use the tool-server’s sources. E2E scripts and vars use the call’s `project_root` to find project secrets in this case. Other placeholders use the tool-server’s working directory.
 
 A name that no source defines fails the step at run time. Argent redacts each resolved value in the reports and logs. Thus do not use a placeholder for content that a report must show.
 
@@ -182,8 +195,8 @@ A text field that is not secure shows the typed value on the screen. A tool that
 
 `view-network-logs`, `view-network-request-details`, `native-network-logs`, and `await-network-request` show each secret value as its placeholder, on every capture layer. The values come from these places:
 
-- Every source in the table, also a value that an earlier source overrides.
-- The secrets that the client forwards with the call, for example in an e2e run with the `forward-secrets` flag.
+- All secret sources on the tool-server, including values that a higher-priority source overrides.
+- Values sent with the current call and up to 256 recent values from earlier calls. Argent keeps the recent values in memory for redaction only.
 - The values that `keyboard`, `fill`, and `paste` typed since the tool-server started, up to 256 per device.
 
 Argent finds a value in these forms:
@@ -199,21 +212,13 @@ Argent does not find a value that the app or a URL parser changed, for example a
 
 ### Secrets over a link
 
-With `argent link` or `ARGENT_TOOLS_URL`, the tool-server can run on a different computer, for example a hosted Mac. By default, that computer must define each secret. Enable the `forward-secrets` flag to use the secrets of the client instead:
+With `argent link` or `ARGENT_TOOLS_URL`, Argent uses the linked tool-server’s sources by default. Enable `forward-secrets` on the client to try the client’s sources first.
 
 ```bash
 argent enable forward-secrets
 ```
 
-With the flag on, the client does these steps for each call to a linked tool-server:
-
-1. The client finds each `{{secret:NAME}}` placeholder in the call. This includes the e2e test file, its `run:` fragments, and its nested e2e tests.
-2. The client resolves each name with the sources in the table above, on the client computer. The client finds the project root from its own working directory.
-3. The client sends each value that it finds with the call, in the `x-argent-client-secrets` request header.
-
-The tool-server uses these values before its own sources. The tool-server resolves a name that the client does not define with its own sources. When neither the client nor the tool-server defines a name, the error says that the client did not provide the secret. Define the secret on the client computer. The tool-server does not store the values. A value that `paste` pastes stays on the clipboard of the device, as for a secret of the tool-server.
-
-The client sends a value only for a name that the call contains. The client reads the flag on the client computer. A tool-server that is older than this feature ignores the values and uses only its own sources.
+The linked tool-server looks up any names that the client did not provide. If both lookups fail, define the secret on the client or the linked tool-server. A tool-server that predates secret forwarding uses only its own sources. A secret that `paste` inserts stays on the device clipboard.
 
 The flag gives the linked tool-server each secret that a call names. A call of any tool can name any secret of the client, so enable the flag only for a tool-server that you trust with all of these secrets.
 
@@ -221,7 +226,7 @@ The header contains the values as plain text. Thus the client sends the values o
 
 A tunnel or a proxy can store the request headers. For example, the local web inspector of ngrok records each request with its headers. Turn off this recording for a link that forwards secrets.
 
-The tool-server accepts 16 KiB of request headers in total. Thus one call can send approximately 11 KiB of secret values. The client does not send a call whose request headers would be more than 16 KiB, and the call fails. A proxy can have a lower limit. For example, nginx accepts 8 KiB for one header by default. When a proxy or the tool-server refuses the header as too large, the call fails. Define a secret of this size on the computer of the tool-server.
+A proxy can allow fewer than the tool-server’s 16 KiB of request headers. If the headers exceed either limit, use a secret name defined only on the linked tool-server.
 
 The client does not follow a redirect for a call that sends secret values, and the call fails.
 
