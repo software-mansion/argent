@@ -480,6 +480,9 @@ export function start(): void {
           /* swallow */
         }
       });
+      // EADDRINUSE with a healthy Argent peer on HOST:PORT exits 0 instead of crashing,
+      // so a supervisor does not respawn into a bind-crash loop. A foreign or wedged
+      // holder still crashes, so a stuck port stays visible.
       const bindSignal: FailureSignal = {
         error_code: FAILURE_CODES.ARGENT_UNCLASSIFIED_FAILURE,
         failure_stage: "toolserver_bind",
