@@ -25,7 +25,7 @@ import {
   TYPE_INPUT_METHOD,
 } from "../ui-tree/android";
 import { type ClipRect, flattenHoisting, type FlatNode } from "./flow-tree-flatten";
-import { buildStacking, stampCovers } from "./flow-android-hit";
+import { aboveKeyboard, buildStacking, stampCovers } from "./flow-android-hit";
 import { stampKeyboardCovers } from "../../utils/ui-tree-match";
 import {
   type DescribeFrame,
@@ -324,15 +324,20 @@ function adaptParsedHierarchy(
   // leave out stay in the stacking: the status bar covers an app leaf under it.
   const emitted = new Map<DescribeNode, ParsedXmlNode>();
   for (const leaf of children) emitted.set(leaf, leaves.get(leaf)!);
-  stampCovers(buildStacking(windows), emitted, screenW, screenH);
+  const stack = buildStacking(windows);
+  stampCovers(stack, emitted, screenW, screenH);
   const screen: DescribeNode = {
     role: "Screen",
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children,
   };
-  // The keyboard is above every app window, and this is the rule the tap
-  // refusal reads, so a condition agrees with it.
-  stampKeyboardCovers(screen);
+  // The keyboard is above the app's windows, and this is the rule the tap
+  // refusal reads, so a condition agrees with it. Not above a popup Android
+  // puts over the keyboard.
+  stampKeyboardCovers({
+    ...screen,
+    children: children.filter((leaf) => !aboveKeyboard(stack, emitted.get(leaf)!)),
+  });
   return parseDescribeResult(screen);
 }
 

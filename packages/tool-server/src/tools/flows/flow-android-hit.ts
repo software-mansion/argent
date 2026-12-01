@@ -49,6 +49,8 @@ interface Win {
   area: PixelRect[];
   /** Tappable views in draw order. */
   taps: Tap[];
+  /** `taps` by grid cell of the screen, each cell in draw order. */
+  cells?: Map<number, Tap[]>;
 }
 
 /** Where a view sits: its window, its walk interval, and the web view it is in. */
@@ -57,6 +59,9 @@ interface Place {
   start: number;
   end: number;
   web?: { start: number; end: number };
+  parent?: ParsedXmlNode;
+  /** Whether the draw order of its children is known (see {@link childOrderKnown}). */
+  orderKnown: boolean;
 }
 
 export interface Stacking {
@@ -107,6 +112,19 @@ function touchArea(root: ParsedXmlNode): PixelRect[] {
   return rect && rect.w > 0 && rect.h > 0 ? [rect] : [];
 }
 
+/**
+ * Whether the dump tells in which order a view's children are drawn: each one
+ * has a `drawing-order` above 0, or each one has 0 (Compose and WebView nodes,
+ * which the dump lists in draw order). With none (API 23) or a mix, the dump
+ * lists the children by position, not by draw order, so neither covers the
+ * other here.
+ */
+function childOrderKnown(kids: readonly ParsedXmlNode[]): boolean {
+  if (kids.length < 2) return true;
+  const orders = kids.map((k) => k.attrs["drawing-order"]);
+  return orders.every((o) => o !== undefined && Number(o) > 0) || orders.every((o) => o === "0");
+}
+
 function drawingOrder(node: ParsedXmlNode): number {
   return Number(node.attrs["drawing-order"] ?? 0);
 }
@@ -138,9 +156,16 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
   let counter = 0;
   windowRoots.forEach((root, z) => {
     const win: Win = { root, z, area: touchArea(root), taps: [] };
-    const visit = (node: ParsedXmlNode, web: Place["web"]): void => {
+    const visit = (node: ParsedXmlNode, web: Place["web"], parent?: ParsedXmlNode): void => {
       const start = counter++;
-      const place: Place = { win, start, end: start, ...(web ? { web } : {}) };
+      const place: Place = {
+        win,
+        start,
+        end: start,
+        ...(web ? { web } : {}),
+        ...(parent ? { parent } : {}),
+        orderKnown: childOrderKnown(childNodes(node)),
+      };
       stack.places.set(node, place);
       // The outermost web view: its nodes share this object, whose `end` is
       // set once its subtree is walked.
@@ -149,7 +174,7 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
       // Pushed before the children, so `taps` stays in draw order.
       const tap = isTappable(node.attrs) ? tapOf(node, start) : undefined;
       if (tap) win.taps.push(tap);
-      for (const k of drawnChildren(node)) visit(k, ownWeb);
+      for (const k of drawnChildren(node)) visit(k, ownWeb, node);
       place.end = counter;
       if (tap) tap.end = counter;
       if (ownWeb && !web) ownWeb.end = counter;
@@ -160,17 +185,81 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
   return stack;
 }
 
+/** Cells per side of the grid that indexes each window's tappable views. */
+const GRID = 16;
+
+function cellsOf(win: Win, screenW: number, screenH: number): Map<number, Tap[]> {
+  if (win.cells) return win.cells;
+  const cells = new Map<number, Tap[]>();
+  const cw = screenW / GRID;
+  const ch = screenH / GRID;
+  for (const t of win.taps) {
+    const c0 = Math.max(0, Math.floor(t.rect.x / cw));
+    const c1 = Math.min(GRID - 1, Math.floor((t.rect.x + t.rect.w) / cw));
+    const r0 = Math.max(0, Math.floor(t.rect.y / ch));
+    const r1 = Math.min(GRID - 1, Math.floor((t.rect.y + t.rect.h) / ch));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const key = r * GRID + c;
+        const list = cells.get(key);
+        if (list) list.push(t);
+        else cells.set(key, [t]);
+      }
+    }
+  }
+  win.cells = cells;
+  return cells;
+}
+
+/** The nearest view around both `a` and `b` (either one itself), or undefined. */
+function commonAncestor(
+  stack: Stacking,
+  a: ParsedXmlNode,
+  b: ParsedXmlNode
+): ParsedXmlNode | undefined {
+  const around = new Set<ParsedXmlNode>();
+  for (let n: ParsedXmlNode | undefined = a; n; n = stack.places.get(n)?.parent) around.add(n);
+  for (let n: ParsedXmlNode | undefined = b; n; n = stack.places.get(n)?.parent) {
+    if (around.has(n)) return n;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a view of the window above the keyboard's holds `node`: a popup
+ * Android puts over the keyboard. Its leaves keep the answer of
+ * {@link stampCovers}, not "the keyboard".
+ */
+export function aboveKeyboard(stack: Stacking, node: ParsedXmlNode): boolean {
+  const place = stack.places.get(node);
+  if (!place) return false;
+  const ime = stack.wins.find((w) => Number(w.root.attrs["window-type"]) === TYPE_INPUT_METHOD);
+  return ime !== undefined && place.win.z < ime.z;
+}
+
 /**
  * What a tap at the pixel `(x, y)` reaches: the topmost window whose touch
  * area holds it, and in it the tappable view drawn last that holds it (none
  * when there is no such view: the window takes the tap).
  */
-function receiverAt(stack: Stacking, x: number, y: number): { win: Win; tap?: Tap } | undefined {
+function receiverAt(
+  stack: Stacking,
+  x: number,
+  y: number,
+  screenW: number,
+  screenH: number
+): { win: Win; tap?: Tap } | undefined {
   const win = stack.wins.find((w) => w.area.some((r) => inRect(r, x, y)));
   if (!win) return undefined;
+  const col = Math.floor(x / (screenW / GRID));
+  const row = Math.floor(y / (screenH / GRID));
+  const inGrid = col >= 0 && col < GRID && row >= 0 && row < GRID;
+  const candidates = inGrid
+    ? (cellsOf(win, screenW, screenH).get(row * GRID + col) ?? [])
+    : win.taps;
   let tap: Tap | undefined;
   // In draw order, so the last hit is the one drawn last.
-  for (const t of win.taps) if (inRect(t.rect, x, y)) tap = t;
+  for (const t of candidates) if (inRect(t.rect, x, y)) tap = t;
   return tap ? { win, tap } : { win };
 }
 
@@ -220,7 +309,9 @@ export function stampCovers(
     const at = receiverAt(
       stack,
       (leaf.frame.x + leaf.frame.width / 2) * screenW,
-      (leaf.frame.y + leaf.frame.height / 2) * screenH
+      (leaf.frame.y + leaf.frame.height / 2) * screenH,
+      screenW,
+      screenH
     );
     if (!at || Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) continue;
     if (at.win !== place.win) {
@@ -238,6 +329,9 @@ export function stampCovers(
       const around = place.start >= t && place.start < at.tap!.end;
       const sameWeb = place.web !== undefined && t >= place.web.start && t < place.web.end;
       if (inside || around || sameWeb || t < place.start) continue;
+      // Siblings the dump does not list in draw order do not cover each other.
+      const common = commonAncestor(stack, node, at.tap!.node);
+      if (common && stack.places.get(common)?.orderKnown === false) continue;
     }
     const cover = at.tap!.node;
     let name = names.get(cover);

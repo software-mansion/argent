@@ -13,11 +13,30 @@ const H = 2400;
 
 type Attrs = Record<string, string>;
 
+// Helper 0.5.0 on API 24 and up writes each view's `drawing-order` on a
+// hit-data read; `node` gives each child its position, unless a test set one.
+// API 23 writes none (`withoutOrder`).
+let drawingOrders = true;
+
 function node(attrs: Attrs, ...children: string[]): string {
   const a = Object.entries({ package: "com.acme.app", ...attrs })
     .map(([k, v]) => `${k}="${v}"`)
     .join(" ");
-  return children.length === 0 ? `<node ${a} />` : `<node ${a}>${children.join("")}</node>`;
+  const kids = children.map((c, i) =>
+    drawingOrders && !/^<node [^>]*drawing-order=/.test(c)
+      ? c.replace(/^<node /, `<node drawing-order="${i + 1}" `)
+      : c
+  );
+  return kids.length === 0 ? `<node ${a} />` : `<node ${a}>${kids.join("")}</node>`;
+}
+
+function withoutOrder<T>(build: () => T): T {
+  drawingOrders = false;
+  try {
+    return build();
+  } finally {
+    drawingOrders = true;
+  }
 }
 
 function dump(...roots: string[]): string {
@@ -210,8 +229,84 @@ describe("Android covers in the runner tree", () => {
       );
     // Drawn 2 then 1: "Front" is drawn last although it is first in the dump.
     expect(covers(pair("2", "1"))).toMatchObject({ Front: undefined, Back: 'Button "Front"' });
-    // With a 0 (Compose, WebView) the dump's order stands.
-    expect(covers(pair("0", "1"))).toMatchObject({ Front: 'Button "Back"', Back: undefined });
+    // Each 0 (Compose, WebView, which the dump lists in draw order): the dump's order stands.
+    expect(covers(pair("0", "0"))).toMatchObject({ Front: 'Button "Back"', Back: undefined });
+    // A mix: the order is not known, so neither covers the other.
+    expect(covers(pair("0", "1"))).toMatchObject({ Front: undefined, Back: undefined });
+  });
+
+  it("marks no sibling by another when the dump has no drawing-order (API 23)", () => {
+    // The dump lists such children by position: the close button drawn over
+    // the card's corner comes first, as if the card were drawn over it.
+    const xml = withoutOrder(() =>
+      dump(
+        appWindow(
+          node({
+            "class": "android.widget.ImageButton",
+            "content-desc": "Close",
+            "clickable": "true",
+            "bounds": "[0,560][120,680]",
+          }),
+          node({
+            "class": "android.widget.FrameLayout",
+            "resource-id": "card",
+            "clickable": "true",
+            "bounds": "[0,600][1080,1400]",
+          })
+        )
+      )
+    );
+    expect(covers(xml)).toMatchObject({ Close: undefined, card: undefined });
+  });
+
+  it("leaves a popup above the keyboard with no keyboard mark", () => {
+    const popup = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "bounds": "[100,1800][980,2000]",
+        "window-type": "1",
+        "window-bounds": "[100,1800][980,2000]",
+        "window-region": "[100,1800][980,2000]",
+      },
+      button("Paste", "[100,1800][980,2000]")
+    );
+    const keys = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "package": "com.google.android.inputmethod.latin",
+        "bounds": "[0,1700][1080,2400]",
+        "window-type": "2",
+        "window-bounds": "[0,1700][1080,2400]",
+        "window-region": "[0,1700][1080,2400]",
+      },
+      button("q", "[0,1700][540,2050]", { package: "com.google.android.inputmethod.latin" }),
+      button("w", "[540,1700][1080,2050]", { package: "com.google.android.inputmethod.latin" })
+    );
+    const app = appWindow(button("Under", "[0,1750][1080,1850]"));
+    expect(covers(dump(popup, keys, app))).toMatchObject({
+      Paste: undefined,
+      Under: "the keyboard",
+    });
+  });
+
+  it("finds the receiver drawn last also among many views (grid index)", () => {
+    const rows = Array.from({ length: 300 }, (_, i) =>
+      button(`Row ${i}`, `[0,${i * 8}][1080,${i * 8 + 8}]`)
+    );
+    const xml = dump(
+      appWindow(
+        node({ class: "android.widget.LinearLayout", bounds: "[0,0][1080,2400]" }, ...rows),
+        node({
+          "class": "android.widget.FrameLayout",
+          "resource-id": "bar",
+          "clickable": "true",
+          "bounds": "[0,2000][1080,2400]",
+        })
+      )
+    );
+    const c = covers(xml);
+    expect(c["Row 10"]).toBeUndefined();
+    expect(c["Row 260"]).toBe("FrameLayout id=bar");
   });
 
   it("uses an application window's root bounds when it has no region (API 28 and 29)", () => {
