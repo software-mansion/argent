@@ -14,7 +14,6 @@ import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CLIENT_SECRETS_HEADER,
-  CLOUD_ANDROID_CALLER_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
@@ -58,7 +57,7 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
-import { withCloudAndroidCaller, isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
+import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
 import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
 import {
   enforceExternalDeviceGrant,
@@ -879,14 +878,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     "/tools/:name",
     (req, _res, next) => {
       idleTimer.touch();
-      const local =
-        isLocalConnection(req.socket) &&
-        !req.headers[LINKED_CALL_HEADER] &&
-        !FORWARDING_HEADERS.some((h) => req.headers[h] !== undefined);
-      withCloudAndroidCaller(
-        local ? firstHeader(req.headers[CLOUD_ANDROID_CALLER_HEADER]) : undefined,
-        next
-      );
+      next();
     },
     async (req: Request, res: Response) => {
       const name = req.params.name as string;
@@ -1060,6 +1052,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const deviceArg = extractDeviceArg(parsedData);
       const toolId = def.id ?? name;
       const cloudTargets = cloudCallTargets(toolId, parsedData);
+      // Another tool-server's leased emulator (another credential's, or the
+      // shared server asked about one) is not a device here.
       if (cloudTargets.some(isForeignCloudAndroidSerial)) {
         res.status(404).json({ error: "Device not found." });
         return;
@@ -1226,7 +1220,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
-      const endCloudCall = startCloudCall(toolId, cloudTargets);
+      const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,

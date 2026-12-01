@@ -63,7 +63,13 @@ function routerError(status: number, body: unknown): CloudRouterError {
 async function post(
   config: CloudAndroidConfig,
   path: string,
-  options: { token?: string; leaseId?: string; body?: unknown; timeoutMs?: number }
+  options: {
+    token?: string;
+    leaseId?: string;
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }
 ): Promise<{ status: number; body: unknown }> {
   const headers: Record<string, string> = {};
   if (options.token) headers.authorization = `Bearer ${options.token}`;
@@ -74,7 +80,10 @@ async function post(
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     redirect: "error",
-    signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.any([
+      AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+      ...(options.signal ? [options.signal] : []),
+    ]),
   });
   return { status: res.status, body: res.status === 204 ? null : await readJson(res) };
 }
@@ -136,10 +145,15 @@ export type AcquireAnswer =
   | { kind: "acquired"; leaseId: string; instanceId: string }
   | { kind: "waiting"; ticket: string | null; instanceLimit: number | null };
 
+/**
+ * One ask of the router's queue. `signal` ends the request itself, which is
+ * what makes the router drop the ask: a client that is gone gets no lease.
+ */
 export async function acquire(
   config: CloudAndroidConfig,
   token: string,
-  request: { adbPubkey: string; waitSecs: number; ticket: string | null }
+  request: { adbPubkey: string; waitSecs: number; ticket: string | null },
+  signal?: AbortSignal
 ): Promise<AcquireAnswer> {
   const waitSecs = Math.max(0, Math.min(MAX_ACQUIRE_WAIT_SECS, Math.floor(request.waitSecs)));
   const { status, body } = await post(config, "/android/acquire", {
@@ -151,6 +165,7 @@ export async function acquire(
     },
     // The router may also spend time wiping and assigning the emulator.
     timeoutMs: (waitSecs + 150) * 1000,
+    signal,
   });
   if (status === 200) {
     const b = (body ?? {}) as { lease_id?: unknown; instance_id?: unknown };
@@ -215,6 +230,9 @@ export function openAdbTunnel(
   return new Promise((resolve, reject) => {
     const req = client.request(url, {
       method: "GET",
+      // One connection per tunnel: a pooled one the router already closed
+      // after refusing an earlier upgrade would hang this request.
+      agent: false,
       headers: {
         authorization: `Bearer ${token}`,
         [LEASE_HEADER]: leaseId,

@@ -35,6 +35,7 @@ import {
 } from "./utils/variant-proposals";
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
 import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
+import { captureCloudAndroidConfig } from "./utils/cloud-android/config";
 import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
@@ -102,6 +103,8 @@ function initializeStdioTimestampWrapper(): void {
 
 export function start(): void {
   initializeStdioTimestampWrapper();
+  // Before anything spawns: no child process may inherit an Argent Cloud key.
+  captureCloudAndroidConfig();
 
   const adbServerPort = configuredAdbServerPort(process.env, getAndroidAdbServerPort());
   if (adbServerPort !== null) {

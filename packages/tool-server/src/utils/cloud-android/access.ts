@@ -84,6 +84,12 @@ export async function cloudAndroidAccess(
     env?: NodeJS.ProcessEnv;
     config?: CloudAndroidConfig;
     budgetMs?: number;
+    /**
+     * How long to wait for the answer. The check itself still runs to its
+     * budget and caches what it learns; a caller that stops waiting gets
+     * "unknown", which is not cached.
+     */
+    waitMs?: number;
   } = {}
 ): Promise<CloudAndroidAccess> {
   const config = options.config ?? cloudAndroidConfig(options.env);
@@ -92,7 +98,8 @@ export async function cloudAndroidAccess(
   const hit = cache.get(key);
   if (!options.fresh && hit && Date.now() - hit.at < ACCESS_TTL_MS) return hit.access;
   const running = inFlight.get(key);
-  if (running) return options.budgetMs === undefined ? running : within(running, options.budgetMs);
+  const wait = options.waitMs ?? options.budgetMs;
+  if (running) return wait === undefined ? running : within(running, wait);
   const promise = check(config, options.budgetMs ?? ACCESS_BUDGET_MS).then((access) => {
     cache.delete(key);
     cache.set(key, { at: Date.now(), access });
@@ -100,11 +107,10 @@ export async function cloudAndroidAccess(
     return access;
   });
   inFlight.set(key, promise);
-  try {
-    return await promise;
-  } finally {
+  void promise.finally(() => {
     if (inFlight.get(key) === promise) inFlight.delete(key);
-  }
+  });
+  return options.waitMs === undefined ? promise : within(promise, options.waitMs);
 }
 
 /** `check`'s answer, or unknown once `budgetMs` passed; the check runs on and still caches. */

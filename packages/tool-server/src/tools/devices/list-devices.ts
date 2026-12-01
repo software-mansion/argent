@@ -48,6 +48,7 @@ import { listExternalDevices, type ExternalDevice } from "../../utils/external-d
 import {
   CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_IDLE_RELEASE_MS,
+  CLOUD_ANDROID_SHELL_HINT,
   cloudAndroidListing,
   endedCloudAndroidSerials,
 } from "../../utils/cloud-android/leases";
@@ -249,14 +250,16 @@ const CLOUD_ANDROID_IDLE_MINUTES = CLOUD_ANDROID_IDLE_RELEASE_MS / 60_000;
 
 const CLOUD_ANDROID_OFFER_NOTE =
   `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' to boot-device to lease a freshly wiped one; it returns the adb serial to drive. ` +
-  `The lease is billed per started minute until Argent releases it, ${CLOUD_ANDROID_IDLE_MINUTES} minutes after the last tool call on it or when the tool server stops.`;
+  `The lease is billed per started minute until Argent releases it, ${CLOUD_ANDROID_IDLE_MINUTES} minutes after the last tool call on it or when the tool server stops. ` +
+  CLOUD_ANDROID_SHELL_HINT;
 
 function cloudAndroidHeldNote(serials: string[]): string {
   const one = serials.length === 1;
   return (
     `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
     `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
-    `Argent releases ${one ? "it" : "each"} ${CLOUD_ANDROID_IDLE_MINUTES} minutes after the last tool call on it, or when the tool server stops.`
+    `Argent releases ${one ? "it" : "each"} ${CLOUD_ANDROID_IDLE_MINUTES} minutes after the last tool call on it, or when the tool server stops. ` +
+    CLOUD_ANDROID_SHELL_HINT
   );
 }
 

@@ -34,9 +34,6 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
  */
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
 
-/** Private router credentials supplied by the local caller, never by a linked client. */
-export const CLOUD_ANDROID_CALLER_HEADER = "x-argent-cloud-android-caller";
-
 /**
  * The request header in which an argent client on this machine describes the
  * secret sources it looked names up in: base64 of a JSON array of

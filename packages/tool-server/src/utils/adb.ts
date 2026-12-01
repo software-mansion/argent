@@ -251,6 +251,21 @@ async function runAdbBinary(args: string[], options: { timeoutMs?: number } = {}
 }
 
 /**
+ * `adb disconnect` for an Argent Cloud emulator whose tool-server is gone. The
+ * ownership guard in {@linkcode adbArgv} hides that serial from every
+ * tool-server, so only this cleanup may name it.
+ */
+export async function disconnectOrphanedCloudSerial(serial: string): Promise<void> {
+  const adbPath = await resolveAdbOrThrow();
+  await execFileAsync(adbPath, ["disconnect", serial], {
+    timeout: 5_000,
+    killSignal: ADB_KILL_SIGNAL,
+    encoding: "utf-8",
+    env: envWithoutAdbTrace(),
+  });
+}
+
+/**
  * POSIX single-quote escape for a value interpolated into an `adb shell`
  * command string: the device re-parses that string through its own /bin/sh, so
  * an unquoted bundleId/activity like `x; rm -rf /` would execute on the device.

@@ -26,6 +26,18 @@ import {
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { createHttpApp } from "../src/http";
 import { LEASE, startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
+import { scopeTempHome } from "./helpers/temp-home";
+
+// Leases write ownership markers under the Argent home.
+scopeTempHome("argent-cloud-android-");
+
+/** A developer's own adb server settings would make every lease refuse. */
+const ADB_SERVER_ENV = [
+  "ADB_SERVER_SOCKET",
+  "ANDROID_ADB_SERVER_ADDRESS",
+  "ANDROID_ADB_SERVER_PORT",
+];
+let savedAdbEnv: Record<string, string | undefined> = {};
 
 let router: FakeCloudRouter;
 let adbCalls: string[];
@@ -68,6 +80,8 @@ async function until(condition: () => boolean, timeoutMs = 3_000): Promise<void>
 }
 
 beforeEach(async () => {
+  savedAdbEnv = Object.fromEntries(ADB_SERVER_ENV.map((name) => [name, process.env[name]]));
+  for (const name of ADB_SERVER_ENV) delete process.env[name];
   router = await startFakeCloudRouter();
   adbCalls = [];
   adbState = "device";
@@ -84,6 +98,10 @@ afterEach(async () => {
   delete process.env.ARGENT_CLOUD_API_KEY;
   forgetCloudAndroidAccess();
   await router.close();
+  for (const name of ADB_SERVER_ENV) {
+    if (savedAdbEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = savedAdbEnv[name];
+  }
 });
 
 describe("Argent Cloud Android access", () => {
@@ -219,7 +237,8 @@ describe("Argent Cloud Android leases", () => {
     const upgrade = requestsTo("/android/adb")[0]!;
     expect(upgrade.headers.authorization).toBe("Bearer token-android");
     expect(upgrade.headers["x-android-lease-id"]).toBe("lease-1");
-    await new Promise<void>((resolve) => echo.close(() => resolve()));
+    // Open tunnels end with the lease, in afterEach.
+    echo.close();
   });
 
   it("reuses the held emulator unless asked for a fresh one", async () => {
@@ -367,7 +386,7 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
       (e: unknown) => e
     );
 
-  it("answers a cancelled call at once and releases the grant that comes back later", async () => {
+  it("answers a cancelled call at once and abandons its ask so the router grants nothing", async () => {
     useKey("invited-android-only");
     router.behavior.acquire.push({ status: 200, body: LEASE, delayMs: 600 });
     const controller = new AbortController();
@@ -380,8 +399,8 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
 
     expect(await pending).toBeInstanceOf(Error);
     expect(Date.now() - started).toBeLessThan(500);
-    await until(() => requestsTo("/android/release").length === 1);
-    expect(requestsTo("/android/release")[0]!.headers["x-android-lease-id"]).toBe("lease-1");
+    await until(() => router.abandonedAsks === 1);
+    expect(requestsTo("/android/release")).toEqual([]);
     expect(cloudAndroidLeases()).toEqual([]);
     expect(adbCalls).toEqual([]);
   });
@@ -412,15 +431,19 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
       body: { error: "at limit", code: "instance_limit_reached", instance_limit: 1 },
     };
 
-    const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 4_000 }));
+    const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 8_000 }));
 
     expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_NO_EMULATOR);
     expect((failure as Error).message).toMatch(/holds the 1 Android emulator its plan allows/);
-    // 1 s, 2 s, then the deadline: a handful of asks, not one per round trip.
-    expect(requestsTo("/android/acquire").length).toBeLessThanOrEqual(4);
-  });
+    // 1 s, 2 s, 4 s, then the deadline: a handful of asks, not one per round trip.
+    const asks = requestsTo("/android/acquire").map((r) => r.at);
+    expect(asks.length).toBeLessThanOrEqual(5);
+    expect(asks.length).toBeGreaterThanOrEqual(3);
+    // Each pause is about twice the one before.
+    expect(asks[2]! - asks[1]!).toBeGreaterThan(1.6 * (asks[1]! - asks[0]!));
+  }, 12_000);
 
-  it("keeps the whole boot within its timeout and releases a grant past it", async () => {
+  it("keeps the whole boot within its timeout and abandons the ask at the deadline", async () => {
     useKey("invited-android-only");
     router.behavior.acquire.push({ status: 200, body: LEASE, delayMs: 2_500 });
     const started = Date.now();
@@ -429,7 +452,8 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
 
     expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_NO_EMULATOR);
     expect(Date.now() - started).toBeLessThan(2_000);
-    await until(() => requestsTo("/android/release").length === 1);
+    await until(() => router.abandonedAsks === 1);
+    expect(cloudAndroidLeases()).toEqual([]);
   });
 
   it("gives the attach only what is left of the boot timeout", async () => {
@@ -471,26 +495,234 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
     await until(() => requestsTo("/android/release").length === 1);
   }, 15_000);
 
-  it("stops at once when the router refuses the lease's tunnel", async () => {
+  /** adb dialing the loopback port: each dial opens one tunnel. */
+  const dialingAdb = (state: () => string | null) => ({
+    ...fakeAdb(),
+    connect: async (serial: string) => {
+      adbCalls.push(`connect ${serial}`);
+      const socket = net.connect(Number(serial.split(":")[1]), "127.0.0.1");
+      socket.on("error", () => {});
+      socket.on("close", () => socket.destroy());
+    },
+    state: async () => state(),
+  });
+
+  /** Waits for the tunnel the attach opened, so a refusal set next hits a later one. */
+  const tunnelOpened = async () => {
+    await until(() => requestsTo("/android/adb").length >= 1);
+    await new Promise((r) => setTimeout(r, 100));
+  };
+
+  it("fails the attach with the reason once the router confirms the lease is gone", async () => {
     useKey("invited-android-only");
-    __setCloudAndroidAdbForTesting({
-      ...fakeAdb(),
-      connect: async (serial) => {
-        const socket = net.connect(Number(serial.split(":")[1]), "127.0.0.1");
-        socket.on("error", () => {});
-      },
-      state: async () => "offline",
-    });
+    __setCloudAndroidAdbForTesting(dialingAdb(() => "offline"));
     router.behavior.adbRefusal = {
       status: 404,
       body: { error: "lease not found", code: "lease_not_found" },
     };
+    router.behavior.heartbeat = {
+      status: 404,
+      body: { error: "lease not found", code: "lease_not_found" },
+    };
+    const started = Date.now();
 
     const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 60_000 }));
 
-    expect((failure as Error).message).toMatch(/HTTP 404: lease not found/);
+    expect((failure as Error).message).toMatch(
+      /released while Argent connected to it: the router no longer holds the lease/
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
     expect(requestsTo("/android/adb")).toHaveLength(1);
   });
+
+  it("recovers from one refused tunnel once adb dials again", async () => {
+    // The reported failure: a 401 on one tunnel, then a dropped adb connection.
+    __setCloudAndroidTimingForTesting({ heartbeatMs: 50, idleMs: 60_000 });
+    const echo = net.createServer((socket) => socket.pipe(socket));
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    router.adbTarget = { port: (echo.address() as AddressInfo).port };
+    let online = true;
+    __setCloudAndroidAdbForTesting(dialingAdb(() => (online ? "device" : "offline")));
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await tunnelOpened();
+    const tunnels = () => requestsTo("/android/adb").length;
+
+    router.behavior.adbRefusal = {
+      status: 401,
+      body: { error: "invalid or expired token", code: "invalid_token" },
+      times: 1,
+    };
+    online = false;
+    const before = tunnels();
+    await until(() => tunnels() >= before + 2);
+    online = true;
+
+    // The router is asked again, and boot-device hands back a working emulator.
+    expect(requestsTo("/auth/login").length).toBeGreaterThanOrEqual(2);
+    expect(await leaseCloudAndroidEmulator({ timeoutMs: 10_000 })).toMatchObject({
+      serial,
+      reused: true,
+    });
+    expect(requestsTo("/android/release")).toEqual([]);
+    // Open tunnels end with the lease, in afterEach.
+    echo.close();
+  });
+
+  it("keeps a lease whose tunnel the router briefly did not know", async () => {
+    __setCloudAndroidTimingForTesting({ heartbeatMs: 60_000, idleMs: 60_000 });
+    let online = true;
+    __setCloudAndroidAdbForTesting(dialingAdb(() => (online ? "device" : "offline")));
+    useKey("invited-android-only");
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+    router.behavior.adbRefusal = {
+      status: 404,
+      body: { error: "lease not found", code: "lease_not_found" },
+      times: 1,
+    };
+    online = false;
+    const { serial } = cloudAndroidLeases()[0]!;
+    const socket = net.connect(Number(serial.split(":")[1]), "127.0.0.1");
+    socket.on("error", () => {});
+
+    // The refusal has the lease checked: the heartbeat says it is held.
+    await until(() => requestsTo("/android/heartbeat").length === 1);
+    online = true;
+    expect(cloudAndroidLeases()).toHaveLength(1);
+    expect(requestsTo("/android/release")).toEqual([]);
+  });
+
+  it("pauses tunnels after a run of refusals, then tries again", async () => {
+    __setCloudAndroidTimingForTesting({ cooldownMs: 400, unusableMs: 60_000 });
+    const echo = net.createServer((socket) => socket.pipe(socket));
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    router.adbTarget = { port: (echo.address() as AddressInfo).port };
+    __setCloudAndroidAdbForTesting(dialingAdb(() => "device"));
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await tunnelOpened();
+    router.behavior.adbRefusal = { status: 502, body: { error: "busy", code: "tunnel_timeout" } };
+    const dial = () => {
+      const socket = net.connect(Number(serial.split(":")[1]), "127.0.0.1");
+      socket.on("error", () => {});
+      return new Promise<void>((resolve) => socket.on("close", () => resolve()));
+    };
+    for (let i = 0; i < 3; i++) await dial();
+    const refused = requestsTo("/android/adb").length;
+
+    await dial();
+    expect(requestsTo("/android/adb")).toHaveLength(refused);
+    await new Promise((r) => setTimeout(r, 450));
+    await dial();
+    expect(requestsTo("/android/adb")).toHaveLength(refused + 1);
+    // Open tunnels end with the lease, in afterEach.
+    echo.close();
+  });
+
+  it("releases an emulator the router stopped opening tunnels for", async () => {
+    __setCloudAndroidTimingForTesting({ cooldownMs: 0, unusableMs: 200 });
+    const echo = net.createServer((socket) => socket.pipe(socket));
+    await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+    router.adbTarget = { port: (echo.address() as AddressInfo).port };
+    __setCloudAndroidAdbForTesting(dialingAdb(() => "device"));
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await tunnelOpened();
+    router.behavior.adbRefusal = { status: 502, body: { error: "busy", code: "tunnel_timeout" } };
+    const dial = () => {
+      const socket = net.connect(Number(serial.split(":")[1]), "127.0.0.1");
+      socket.on("error", () => {});
+      return new Promise<void>((resolve) => socket.on("close", () => resolve()));
+    };
+
+    await dial();
+    await new Promise((r) => setTimeout(r, 250));
+    await dial();
+    await dial();
+
+    await until(() => requestsTo("/android/release").length === 1);
+    expect(cloudAndroidLeases()).toEqual([]);
+    // Open tunnels end with the lease, in afterEach.
+    echo.close();
+  });
+
+  it("replaces a held emulator that no longer answers over adb", async () => {
+    useKey("invited-android-only");
+    const first = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    adbState = "offline";
+    router.behavior.acquire.push({ status: 200, body: { ...LEASE, lease_id: "lease-2" } });
+    const second = leaseCloudAndroidEmulator({ timeoutMs: 30_000 });
+    await until(() => requestsTo("/android/release").length === 1, 15_000);
+    adbState = "device";
+
+    expect(await second).toMatchObject({ reused: false });
+    expect((await second)!.serial).not.toBe(first.serial);
+    expect(requestsTo("/android/release")[0]!.headers["x-android-lease-id"]).toBe("lease-1");
+  }, 20_000);
+
+  it("leaves the current emulator alone when force is cancelled while it prepares", async () => {
+    useKey("invited-android-only");
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+    const controller = new AbortController();
+    __setCloudAndroidAdbForTesting({
+      ...fakeAdb(),
+      readPublicKey: async () => {
+        controller.abort(new Error("cancelled"));
+        return "QUFBQQ== user@host";
+      },
+    });
+
+    await failureOf(
+      leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true, signal: controller.signal })
+    );
+
+    expect(requestsTo("/android/release")).toEqual([]);
+    expect(cloudAndroidLeases()).toHaveLength(1);
+  });
+
+  it("refuses force when a call starts on the current emulator while it prepares", async () => {
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    let endCall = () => {};
+    __setCloudAndroidAdbForTesting({
+      ...fakeAdb(),
+      readPublicKey: async () => {
+        endCall = noteCloudAndroidCall(serial);
+        return "QUFBQQ== user@host";
+      },
+    });
+
+    const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true }));
+
+    expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_LEASE_IN_USE);
+    expect(requestsTo("/android/release")).toEqual([]);
+    endCall();
+  });
+
+  it("refuses to force a fresh emulator while another call drives the current one", async () => {
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    const endCall = noteCloudAndroidCall(serial);
+
+    const failure = await failureOf(leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true }));
+
+    expect(getFailureSignal(failure)?.error_code).toBe(FAILURE_CODES.CLOUD_ANDROID_LEASE_IN_USE);
+    expect(requestsTo("/android/release")).toEqual([]);
+    endCall();
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true });
+    expect(requestsTo("/android/release")).toHaveLength(1);
+  });
+
+  it("shows the offer once a slow access check finishes, without waiting for it", async () => {
+    useKey("paid-invited");
+    router.behavior.loginDelayMs = 3_000;
+    const started = Date.now();
+
+    expect((await cloudAndroidListing()).offer).toBe(false);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    await new Promise((r) => setTimeout(r, 3_200));
+    expect((await cloudAndroidListing()).offer).toBe(true);
+  }, 10_000);
 
   it("reports an outage during a re-login as unreachable, not as a refused key", async () => {
     useKey("invited-android-only");
@@ -581,7 +813,7 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
     expect(requestsTo("/android/release")).toHaveLength(1);
   });
 
-  it("releases a lease the router grants while the tool server stops", async () => {
+  it("abandons an ask still queued when the tool server stops", async () => {
     useKey("invited-android-only");
     router.behavior.acquire.push({ status: 200, body: LEASE, delayMs: 300 });
     const pending = failureOf(leaseCloudAndroidEmulator({ timeoutMs: 10_000 }));
@@ -590,8 +822,10 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
     await releaseCloudAndroidLeases();
 
     expect(await pending).toBeInstanceOf(Error);
-    expect(requestsTo("/android/release")).toHaveLength(1);
+    await until(() => router.abandonedAsks === 1);
     expect(hasHeldLease()).toBe(false);
+    // Nothing new is leased after a stop.
+    expect(await leaseCloudAndroidEmulator({ timeoutMs: 1_000 })).toBeNull();
   });
 
   it("keeps each caller's emulators to that caller", async () => {
@@ -606,7 +840,6 @@ describe("Argent Cloud Android leases under cancellation, deadlines and failures
     expect(theirs.serial).not.toBe(mine.serial);
     // Neither the reuse nor the force touched the other caller's lease.
     expect(requestsTo("/android/release")).toEqual([]);
-    noteCloudAndroidCall(mine.serial)();
 
     useKey("invited-android-only");
     expect(cloudAndroidLeases()).toEqual([{ serial: mine.serial, instanceId: "host1/emu-1" }]);

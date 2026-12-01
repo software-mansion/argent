@@ -121,6 +121,7 @@ import { UITEST_TIMEOUT_MS, harmonyDisplay, harmonyDumpLayout } from "../../util
 import {
   CLOUD_ANDROID_DEVICE_ID,
   CLOUD_ANDROID_IDLE_RELEASE_MS,
+  CLOUD_ANDROID_SHELL_HINT,
   leaseCloudAndroidEmulator,
 } from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
@@ -2800,7 +2801,8 @@ async function bootCloudAndroid(
         ? `Reused the Argent Cloud emulator this tool server already leased. Pass \`force: true\` for a freshly wiped one. `
         : "") +
       `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
-      `The lease is billed per started minute. Argent releases it ${CLOUD_ANDROID_IDLE_RELEASE_MS / 60_000} minutes after the last tool call on it, or when the tool server stops.`,
+      `The lease is billed per started minute. Argent releases it ${CLOUD_ANDROID_IDLE_RELEASE_MS / 60_000} minutes after the last tool call on it, or when the tool server stops. ` +
+      CLOUD_ANDROID_SHELL_HINT,
   };
 }
 

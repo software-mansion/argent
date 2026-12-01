@@ -1,7 +1,6 @@
 export { TypedEventEmitter } from "./event-emitter";
 export {
   CLIENT_SECRETS_HEADER,
-  CLOUD_ANDROID_CALLER_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,

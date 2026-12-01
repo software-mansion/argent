@@ -32,6 +32,7 @@ export interface FakeCloudRouter {
     path: string;
     headers: http.IncomingHttpHeaders;
     body: unknown;
+    at: number;
   }>;
   /** Answers per route, for a test to change. */
   behavior: {
@@ -42,12 +43,14 @@ export interface FakeCloudRouter {
     acquire: Array<{ status: number; body: unknown; delayMs?: number }>;
     /** Every acquire's answer once `acquire` is used up, instead of a grant. */
     acquireDefault: { status: number; body: unknown } | null;
-    /** A JSON refusal of `/android/adb` instead of the upgrade. */
-    adbRefusal: { status: number; body: unknown } | null;
+    /** A JSON refusal of `/android/adb` instead of the upgrade; `times` limits how often. */
+    adbRefusal: { status: number; body: unknown; times?: number } | null;
     heartbeat: { status: number; body: unknown };
     access: { status: number; body: unknown } | null;
   };
   adbTarget: { port: number } | null;
+  /** Acquires whose client went away before they were answered: the router drops them. */
+  abandonedAsks: number;
   close(): Promise<void>;
 }
 
@@ -67,6 +70,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       adbRefusal: null,
     },
     adbTarget: null,
+    abandonedAsks: 0,
     close: async () => {},
   };
   const sockets = new Set<net.Socket>();
@@ -85,6 +89,7 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
         method: req.method ?? "",
         path: req.url ?? "",
         headers: req.headers,
+        at: Date.now(),
         body,
       });
       const reply = (status: number, payload: unknown) => {
@@ -136,7 +141,17 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
           state.behavior.acquireDefault ?? { status: 200, body: LEASE };
         const delayMs = (next as { delayMs?: number }).delayMs ?? 0;
         if (delayMs > 0) {
-          setTimeout(() => reply(next.status, next.body), delayMs);
+          // As the router does: an ask whose client is gone is dropped, not granted.
+          let gone = false;
+          res.on("close", () => {
+            if (!res.writableEnded) {
+              gone = true;
+              state.abandonedAsks++;
+            }
+          });
+          setTimeout(() => {
+            if (!gone) reply(next.status, next.body);
+          }, delayMs);
           return;
         }
         return reply(next.status, next.body);
@@ -154,11 +169,15 @@ export async function startFakeCloudRouter(): Promise<FakeCloudRouter> {
       method: req.method ?? "",
       path: req.url ?? "",
       headers: req.headers,
+      at: Date.now(),
       body: null,
     });
     sockets.add(socket as net.Socket);
     socket.on("close", () => sockets.delete(socket as net.Socket));
     const refusal = state.behavior.adbRefusal;
+    if (refusal && refusal.times !== undefined && --refusal.times <= 0) {
+      state.behavior.adbRefusal = null;
+    }
     if (refusal) {
       const payload = JSON.stringify(refusal.body);
       socket.end(

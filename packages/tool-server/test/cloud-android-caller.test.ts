@@ -1,74 +1,143 @@
+/**
+ * Only a credential's own tool-server leases Argent Cloud Android emulators.
+ * Every other tool-server of the same Argent home (the shared one, or another
+ * credential's) must treat a leased serial as absent, under every spelling adb
+ * accepts, and no child process may inherit the key.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import supertest from "supertest";
-import { CLOUD_ANDROID_CALLER_HEADER, LINKED_CALL_HEADER, type Registry } from "@argent/registry";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Registry } from "@argent/registry";
 import { createHttpApp } from "../src/http";
-import { expect, it, vi } from "vitest";
 import { adbArgv, parseAdbDevices } from "../src/utils/adb";
 import {
+  captureCloudAndroidConfig,
   cloudAndroidConfig,
-  withCloudAndroidCaller,
+  forgetOrphanedCloudAndroidSerial,
+  isForeignCloudAndroidSerial,
+  orphanedCloudAndroidSerials,
   registerCloudAndroidSerial,
   unregisterCloudAndroidSerial,
 } from "../src/utils/cloud-android/config";
+import { argentHomeDir } from "@argent/configuration-core";
+import { scopeTempHome } from "./helpers/temp-home";
 
-it("filters a leased adb device by caller even if the server inherited its owner's key", async () => {
-  const baseUrl = "https://example.test",
-    apiKey = "invited",
-    serial = "127.0.0.1:10001";
-  vi.stubEnv("ARGENT_CLOUD_API_KEY", apiKey);
-  vi.stubEnv("ARGENT_CLOUD_URL", baseUrl);
-  const header = (key: string) => Buffer.from(JSON.stringify([baseUrl, key])).toString("base64url");
-  registerCloudAndroidSerial(serial, { baseUrl, apiKey });
-  try {
-    await Promise.all(
-      [header(apiKey), undefined, header("another"), "malformed"].map(async (caller, i) =>
-        withCloudAndroidCaller(caller, async () => {
-          await Promise.resolve();
-          const rows = parseAdbDevices("List of devices attached\n" + serial + "\tdevice\n");
-          if (i === 0) {
-            expect(rows).toHaveLength(1);
-            expect(adbArgv(["-s", serial, "shell"])).toContain(serial);
-          } else {
-            expect(rows).toHaveLength(0);
-            expect(() => adbArgv(["-s", serial, "shell"])).toThrow("Device not found");
-          }
-        })
-      )
-    );
-  } finally {
-    unregisterCloudAndroidSerial(serial);
-    vi.unstubAllEnvs();
+scopeTempHome("argent-cloud-owner-");
+
+const SERIAL = "127.0.0.1:10001";
+
+/** A marker as another tool-server process writes it. */
+function markAsOtherProcess(serial: string, pid: number): void {
+  const dir = path.join(argentHomeDir(), "cloud-android", "serials");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, `${serial.replace(/[^A-Za-z0-9.-]/g, "_")}.json`),
+    JSON.stringify({ serial, pid, lease: "their-lease" })
+  );
+}
+
+/** A pid that no process has. */
+function deadPid(): number {
+  for (let pid = 4_000_000; ; pid++) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") return pid;
+    }
   }
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
-it("never inherits another client's invitation over HTTP, including a loopback link", async () => {
-  const baseUrl = "https://example.test";
-  vi.stubEnv("ARGENT_CLOUD_API_KEY", "inherited");
-  vi.stubEnv("ARGENT_CLOUD_URL", baseUrl);
-  const registry = {
-    getTool: () => ({ id: "who", inputSchema: { type: "object", properties: {} } }),
-    getSnapshot: () => ({ services: new Map(), namespaces: [], tools: ["who"] }),
-    invokeTool: async () => ({ configured: cloudAndroidConfig() !== null }),
-  } as unknown as Registry;
-  const app = createHttpApp(registry);
-  const http = supertest(app.app);
-  const caller = Buffer.from(JSON.stringify([baseUrl, "local"])).toString("base64url");
-  try {
-    const local = http.post("/tools/who").set(CLOUD_ANDROID_CALLER_HEADER, caller);
-    const anonymous = http.post("/tools/who");
-    const linked = http
-      .post("/tools/who")
-      .set(CLOUD_ANDROID_CALLER_HEADER, caller)
-      .set(LINKED_CALL_HEADER, "1");
-    const responses = await Promise.all(
-      [local, anonymous, linked].map((request) => request.send({}).expect(200))
-    );
-    expect(responses.map((r) => r.body.data)).toEqual([
-      { configured: true },
-      { configured: false },
-      { configured: false },
-    ]);
-  } finally {
-    app.dispose();
-    vi.unstubAllEnvs();
-  }
+describe("a serial another tool-server leased", () => {
+  it("is absent from adb's list and refused as a target, under every alias", () => {
+    markAsOtherProcess(SERIAL, process.ppid);
+    const listing = `List of devices attached\n${SERIAL}\tdevice\nemulator-5554\tdevice\n`;
+
+    expect(parseAdbDevices(listing).map((d) => d.serial)).toEqual(["emulator-5554"]);
+    for (const alias of [SERIAL, `tcp:${SERIAL}`, "localhost:10001", "127.0.0.1", "localhost"]) {
+      expect(isForeignCloudAndroidSerial(alias), alias).toBe(true);
+      expect(() => adbArgv(["-s", alias, "shell"]), alias).toThrow("Device not found");
+    }
+    expect(isForeignCloudAndroidSerial("127.0.0.1:10002")).toBe(false);
+    expect(isForeignCloudAndroidSerial("emulator-5554")).toBe(false);
+  });
+
+  it("is this process's own while it holds it", () => {
+    registerCloudAndroidSerial(SERIAL, "my-lease");
+
+    expect(isForeignCloudAndroidSerial(SERIAL)).toBe(false);
+    expect(parseAdbDevices(`List of devices attached\n${SERIAL}\tdevice\n`)).toHaveLength(1);
+  });
+
+  it("keeps the marker of a newer lease on the same port", () => {
+    registerCloudAndroidSerial(SERIAL, "old-lease");
+    registerCloudAndroidSerial(SERIAL, "new-lease");
+
+    const marker = path.join(argentHomeDir(), "cloud-android", "serials", "127.0.0.1_10001.json");
+
+    unregisterCloudAndroidSerial(SERIAL, "old-lease");
+    // The old lease's cleanup did not take the new one's marker.
+    expect(fs.existsSync(marker)).toBe(true);
+    unregisterCloudAndroidSerial(SERIAL, "new-lease");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("stays hidden after its tool-server died, until the orphan is cleaned up", () => {
+    markAsOtherProcess(SERIAL, deadPid());
+
+    expect(isForeignCloudAndroidSerial(SERIAL)).toBe(true);
+    expect(orphanedCloudAndroidSerials()).toEqual([SERIAL]);
+    forgetOrphanedCloudAndroidSerial(SERIAL);
+    expect(isForeignCloudAndroidSerial(SERIAL)).toBe(false);
+  });
+
+  it("gets 404 from a tool call that targets it", async () => {
+    markAsOtherProcess(SERIAL, process.ppid);
+    const invokeTool = vi.fn(async () => ({ ok: true }));
+    const registry = {
+      getTool: (id: string) => ({ id, inputSchema: { type: "object", properties: {} } }),
+      getSnapshot: () => ({
+        services: new Map(),
+        namespaces: [],
+        tools: ["describe", "e2e-add-step"],
+      }),
+      invokeTool,
+    } as unknown as Registry;
+    const app = createHttpApp(registry);
+    try {
+      const http = supertest(app.app);
+      await http
+        .post("/tools/describe")
+        .send({ udid: `tcp:${SERIAL}` })
+        .expect(404);
+      await http
+        .post("/tools/e2e-add-step")
+        .send({ args: JSON.stringify({ udid: SERIAL }) })
+        .expect(404);
+      expect(invokeTool).not.toHaveBeenCalled();
+      await http.post("/tools/describe").send({ udid: "emulator-5554" }).expect(200);
+    } finally {
+      app.dispose();
+    }
+  });
+});
+
+describe("the tool-server's credential", () => {
+  it("is read once at start and kept from every child process", () => {
+    vi.stubEnv("ARGENT_CLOUD_URL", "https://cloud.example.test");
+    vi.stubEnv("ARGENT_CLOUD_API_KEY", "invited");
+
+    captureCloudAndroidConfig();
+
+    expect(process.env.ARGENT_CLOUD_API_KEY).toBeUndefined();
+    expect(process.env.ARGENT_CLOUD_URL).toBeUndefined();
+    expect(cloudAndroidConfig()).toEqual({
+      baseUrl: "https://cloud.example.test",
+      apiKey: "invited",
+    });
+  });
 });

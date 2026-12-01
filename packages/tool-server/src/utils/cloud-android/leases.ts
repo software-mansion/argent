@@ -5,15 +5,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { FAILURE_CODES, FailureError, type FailureCode } from "@argent/registry";
-import { runAdb } from "../adb";
+import { disconnectOrphanedCloudSerial, runAdb } from "../adb";
 import { adbServerAddress } from "../adb-server";
 import { withKeyedLock } from "../keyed-lock";
 import { cloudAndroidAccess, cloudAndroidConfigKey, forgetCloudAndroidAccess } from "./access";
 import {
   cloudAndroidConfig,
+  forgetOrphanedCloudAndroidSerial,
+  orphanedCloudAndroidSerials,
   registerCloudAndroidSerial,
   unregisterCloudAndroidSerial,
-  withCloudAndroidConfig,
   type CloudAndroidConfig,
 } from "./config";
 import * as router from "./router";
@@ -27,34 +28,59 @@ import * as router from "./router";
  * connection to the router, which splices it to the emulator's adbd. Every
  * Android tool then drives that serial like a phone on Wi-Fi.
  *
- * Each lease belongs to the caller configuration (router and API key) that
- * acquired it. Reuse, `force`, listing and activity only ever see the
- * caller's own leases, so two sessions with different keys can neither
- * return nor end each other's emulators.
+ * Only a credential's own tool-server leases (see `config.ts`), so every lease
+ * here belongs to that one credential. Other tool-servers see a marker for
+ * each serial and treat it as absent.
  *
  * A lease bills per started minute until it ends, so it never outlives its
- * use for long. It is kept alive by a heartbeat while tool calls name its
- * serial, and released:
+ * use for long. It is kept alive by a heartbeat every
+ * {@linkcode HEARTBEAT_INTERVAL_MS} while it is in use: a tool call naming its
+ * serial is running, or ended less than {@linkcode CLOUD_ANDROID_IDLE_RELEASE_MS}
+ * ago (`activity.ts` says which calls count). It is released:
  *
- * - {@linkcode CLOUD_ANDROID_IDLE_RELEASE_MS} after the last call that named it
- *   ended (the same idle release an Argent Cloud iOS machine has),
+ * - once it has been idle that long (the same idle release an Argent Cloud
+ *   iOS machine has),
  * - when the tool-server stops,
- * - when `boot-device` is asked with `force` for a fresh one, and
- * - when the router refuses the key's Android grant, which every heartbeat
- *   re-checks through `access.ts`.
+ * - when `boot-device` is asked with `force` for a fresh one, or finds the
+ *   held one no longer answers over adb,
+ * - when the access check a heartbeat runs (from a minute-long cache) is
+ *   refused, and
+ * - when the router has refused every adb tunnel for
+ *   {@linkcode UNUSABLE_AFTER_MS}, so an emulator nobody can reach stops
+ *   billing.
+ *
+ * A refused tunnel is never final on its own: a `401` renews the token, and a
+ * `403` or `lease_not_found` asks the router about the lease at once.
  *
  * The release is sent to the router first and never waits for adb. Should
  * the tool-server die without stopping cleanly, the heartbeat stops and the
  * router ends the lease after its own idle timeout.
  *
+ * Cancelling an acquire, by an abort, the boot timeout or a shutdown, aborts
+ * the request itself: the router then drops the ask from its queue, or
+ * unreserves the emulator it was assigning, and bills nothing. A grant whose
+ * answer already arrived is released. One race remains: the router can commit
+ * the lease just before it notices the request is gone, or a proxy in between
+ * may not pass the disconnect on. That lease is unknown here, so it bills
+ * until the router's idle timeout ends it (two minutes by default).
+ *
  * Leases live in this process only. One acquired elsewhere (`sim-remote
- * android acquire`, the hosted viewer, another tool-server) is not adopted.
+ * android acquire`, the hosted viewer, another tool-server) is not adopted,
+ * nor guessed from the tenant's lease list.
  */
 
 /** The `udid` that `boot-device` takes to lease an emulator. */
 export const CLOUD_ANDROID_DEVICE_ID = "argent-cloud:android";
 
 export const CLOUD_ANDROID_IDLE_RELEASE_MS = 15 * 60_000;
+
+/**
+ * For notes shown only with a confirmed grant: a credential's tool-server is
+ * joined only by a client with the same two variables, so a shell without
+ * them sees no leased emulator.
+ */
+export const CLOUD_ANDROID_SHELL_HINT =
+  "To drive it from a shell (`argent run`, `argent e2e run`), the user exports the same ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY there; without them that shell's Argent does not see it.";
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const RELEASE_TIMEOUT_MS = 4_000;
 /** The tool-server's launcher kills it 6 s after asking it to stop. */
@@ -74,6 +100,12 @@ const BACKOFF_MAX_MS = 10_000;
 /** Tunnels that may fail in a row before an attach gives up or new ones pause. */
 const MAX_TUNNEL_FAILURES = 3;
 const TUNNEL_COOLDOWN_MS = 10_000;
+/** How long every tunnel may fail before the lease is released as unusable. */
+const UNUSABLE_AFTER_MS = 60_000;
+/** How long a held emulator may take to answer over adb before `boot-device` replaces it. */
+const REUSE_CHECK_MS = 10_000;
+/** How often `list-devices` disconnects serials whose tool-server is gone. */
+const ORPHAN_SWEEP_MS = 30_000;
 
 /** The adb calls a lease needs, swappable in tests. */
 export interface CloudAndroidAdb {
@@ -125,19 +157,22 @@ const defaultAdb: CloudAndroidAdb = {
 };
 
 let adb: CloudAndroidAdb = defaultAdb;
-let timing = { heartbeatMs: HEARTBEAT_INTERVAL_MS, idleMs: CLOUD_ANDROID_IDLE_RELEASE_MS };
+const DEFAULT_TIMING = {
+  heartbeatMs: HEARTBEAT_INTERVAL_MS,
+  idleMs: CLOUD_ANDROID_IDLE_RELEASE_MS,
+  cooldownMs: TUNNEL_COOLDOWN_MS,
+  unusableMs: UNUSABLE_AFTER_MS,
+};
+let timing = DEFAULT_TIMING;
 
 export function __setCloudAndroidAdbForTesting(replacement: CloudAndroidAdb | null): void {
   adb = replacement ?? defaultAdb;
 }
 
 export function __setCloudAndroidTimingForTesting(
-  replacement: { heartbeatMs: number; idleMs: number } | null
+  replacement: Partial<typeof DEFAULT_TIMING> | null
 ): void {
-  timing = replacement ?? {
-    heartbeatMs: HEARTBEAT_INTERVAL_MS,
-    idleMs: CLOUD_ANDROID_IDLE_RELEASE_MS,
-  };
+  timing = { ...DEFAULT_TIMING, ...replacement };
 }
 
 interface TunnelHealth {
@@ -146,10 +181,12 @@ interface TunnelHealth {
   /** Failures since the last tunnel that opened. */
   failures: number;
   lastError: string | null;
-  /** The router said this lease can have no tunnel at all. */
-  fatal: boolean;
+  /** When the current run of failures began, or 0 while tunnels open. */
+  failingSince: number;
   /** No tunnel is tried before this, after a run of failures. */
   pausedUntil: number;
+  /** A check of the lease the last refusal asked for, while it runs. */
+  checking: Promise<void> | null;
 }
 
 interface Lease {
@@ -171,13 +208,16 @@ interface Lease {
   ended: boolean;
   /** The release under way, once the lease ends. */
   ending: Promise<void> | null;
+  /** Why the lease ended, for an attach that was still waiting on it. */
+  endReason: string | null;
   tunnel: TunnelHealth;
 }
 
 /** By adb serial. */
 const leases = new Map<string, Lease>();
-/** Serials of ended leases that adb may still list, with the caller that held each. */
-const endedSerials = new Map<string, CloudAndroidConfig>();
+/** Serials of ended leases that adb may still list, with the lease that held each. */
+const endedSerials = new Map<string, string>();
+let lastOrphanSweep = 0;
 const acquireLocks = new Map<string, Promise<unknown>>();
 /** Granted leases not yet in {@linkcode leases}: listening for adb, or before. */
 const starting = new Set<Lease>();
@@ -185,18 +225,8 @@ const starting = new Set<Lease>();
 /** Set once the tool-server stops: nothing new is leased, and late grants go back. */
 let closing = false;
 let shutdown = new AbortController();
-/** Acquire requests still running, so a grant nobody waits for is released. */
-const pendingAsks = new Set<PendingAsk>();
-/** Releases of grants that came back after their caller gave up. */
+/** Releases of grants that arrived after their caller gave up, for the shutdown to wait on. */
 const lateReleases = new Set<Promise<void>>();
-
-interface PendingAsk {
-  config: CloudAndroidConfig;
-  token: string;
-  answer: Promise<router.AcquireAnswer>;
-  /** Set when the caller gave up: a grant then goes straight back. */
-  abandoned: boolean;
-}
 
 export interface CloudAndroidEmulator {
   serial: string;
@@ -232,15 +262,6 @@ function describe(err: unknown): string {
 
 function sameConfig(a: CloudAndroidConfig, b: CloudAndroidConfig): boolean {
   return a.baseUrl === b.baseUrl && a.apiKey === b.apiKey;
-}
-
-/**
- * Runs `run` as the caller that owns a lease. adb refuses another caller's
- * serial, and the tick, the release at shutdown and the cleanup of an ended
- * serial run outside any request.
- */
-function asOwner<T>(config: CloudAndroidConfig, run: () => T): T {
-  return withCloudAndroidConfig(config, run);
 }
 
 /** The caller's leases, in the order they were acquired. */
@@ -281,7 +302,7 @@ function tunnelFailureMessage(err: unknown): string {
 
 function bridge(lease: Lease, local: net.Socket): void {
   local.on("error", () => local.destroy());
-  if (lease.ended || lease.tunnel.fatal || Date.now() < lease.tunnel.pausedUntil) {
+  if (lease.ended || Date.now() < lease.tunnel.pausedUntil) {
     local.destroy();
     return;
   }
@@ -292,6 +313,8 @@ function bridge(lease: Lease, local: net.Socket): void {
     (remote) => {
       lease.tunnel.opened++;
       lease.tunnel.failures = 0;
+      lease.tunnel.failingSince = 0;
+      lease.tunnel.pausedUntil = 0;
       if (lease.ended || local.destroyed) {
         remote.destroy();
         return;
@@ -309,22 +332,73 @@ function bridge(lease: Lease, local: net.Socket): void {
     },
     (err: unknown) => {
       local.destroy();
-      const message = tunnelFailureMessage(err);
-      const health = lease.tunnel;
-      if (message !== health.lastError) log(`${lease.instanceId}: ${message}`);
-      health.lastError = message;
-      health.failures++;
-      if (
-        err instanceof router.CloudRouterError &&
-        (err.code === "lease_not_found" || err.status === 401 || err.status === 403)
-      ) {
-        health.fatal = true;
-      }
-      if (health.failures >= MAX_TUNNEL_FAILURES) {
-        health.pausedUntil = Date.now() + TUNNEL_COOLDOWN_MS;
-      }
+      tunnelFailed(lease, err);
     }
   );
+}
+
+/**
+ * Books a refused tunnel. A run of failures pauses new tunnels for a while;
+ * one the router explains (an expired token, a refused grant, a lease it does
+ * not know) has the lease checked at once, and a run that lasts
+ * {@linkcode UNUSABLE_AFTER_MS} ends the lease.
+ */
+function tunnelFailed(lease: Lease, err: unknown): void {
+  const health = lease.tunnel;
+  const message = tunnelFailureMessage(err);
+  if (message !== health.lastError) log(`${lease.instanceId}: ${message}`);
+  health.lastError = message;
+  health.failures++;
+  health.failingSince ||= Date.now();
+  if (health.failures >= MAX_TUNNEL_FAILURES) {
+    health.pausedUntil = Date.now() + timing.cooldownMs;
+  }
+  if (lease.ended) return;
+  if (
+    health.opened > 0 &&
+    health.failures >= MAX_TUNNEL_FAILURES &&
+    Date.now() - health.failingSince >= timing.unusableMs
+  ) {
+    void endLease(lease, `the router refused every adb tunnel for a minute: ${message}`, true);
+    return;
+  }
+  if (
+    err instanceof router.CloudRouterError &&
+    (err.status === 401 || err.status === 403 || err.code === "lease_not_found")
+  ) {
+    void checkLease(lease, err.status === 401 ? "renew" : "verify");
+  }
+}
+
+/**
+ * Asks the router about a lease a tunnel refusal cast doubt on: renews the
+ * token after a `401`, and otherwise checks the grant and the lease itself.
+ * Ends the lease only on a definite answer; an outage keeps it. Unpauses the
+ * tunnels when the lease is fine, so adb's next dial gets through.
+ */
+function checkLease(lease: Lease, kind: "renew" | "verify"): Promise<void> {
+  lease.tunnel.checking ??= (async () => {
+    if (kind === "renew") forgetCloudAndroidAccess(lease.config);
+    const access = await cloudAndroidAccess({ config: lease.config, fresh: kind === "renew" });
+    if (lease.ended) return;
+    if (!access.granted && access.denied) {
+      await endLease(lease, "the API key no longer has Android access", true);
+      return;
+    }
+    if (access.granted) lease.token = access.token;
+    try {
+      await router.heartbeat(lease.config, lease.token, lease.leaseId);
+    } catch (err) {
+      if (err instanceof router.CloudRouterError && err.code === "lease_not_found") {
+        await endLease(lease, "the router no longer holds the lease", false);
+      }
+      return;
+    }
+    lease.tunnel.pausedUntil = 0;
+  })().finally(() => {
+    lease.tunnel.checking = null;
+  });
+  return lease.tunnel.checking;
 }
 
 function listen(lease: Lease): Promise<number> {
@@ -348,23 +422,30 @@ function listen(lease: Lease): Promise<number> {
 
 /**
  * Ends a lease: the router is told first, and adb is cleaned up beside it
- * without holding the release up. Idempotent; resolves once the release
- * was sent or gave up.
+ * without holding the release up. The serial's marker stays until adb no
+ * longer lists it, so other tool-servers keep hiding the dead row. Idempotent;
+ * resolves once the release was sent or gave up.
  */
 function endLease(lease: Lease, reason: string, releaseOnRouter: boolean): Promise<void> {
   if (lease.ending) return lease.ending;
   lease.ended = true;
+  lease.endReason = reason;
   starting.delete(lease);
   if (lease.timer) clearInterval(lease.timer);
   if (leases.get(lease.serial) === lease) leases.delete(lease.serial);
   for (const socket of lease.sockets) socket.destroy();
   lease.server.close();
   if (lease.serial) {
-    const serial = lease.serial;
-    endedSerials.set(serial, lease.config);
-    void asOwner(lease.config, () => adb.disconnect(serial))
+    const { serial, leaseId } = lease;
+    endedSerials.set(serial, leaseId);
+    void adb
+      .disconnect(serial)
       .catch(() => {})
-      .finally(() => unregisterCloudAndroidSerial(serial));
+      .then(() => adb.state(serial))
+      .then((state) => {
+        if (state === null) forgetEndedSerial(serial, leaseId);
+      })
+      .catch(() => {});
   }
   const release = releaseOnRouter
     ? router
@@ -382,18 +463,22 @@ function endLease(lease: Lease, reason: string, releaseOnRouter: boolean): Promi
   return lease.ending;
 }
 
-/** Hands back a lease the router granted after its caller gave up. Once per ask. */
-function releaseLateGrant(ask: PendingAsk): void {
-  if (ask.abandoned) return;
-  ask.abandoned = true;
-  const release = ask.answer
-    .then(async (answer) => {
-      if (answer.kind !== "acquired") return;
-      log(`releasing ${answer.instanceId}: it was granted after the request was given up`);
-      await router.release(ask.config, ask.token, answer.leaseId, {
-        timeoutMs: RELEASE_TIMEOUT_MS,
-      });
-    })
+/** Drops an ended serial once adb no longer lists it, unless a new lease took it since. */
+function forgetEndedSerial(serial: string, leaseId: string): void {
+  if (endedSerials.get(serial) !== leaseId) return;
+  endedSerials.delete(serial);
+  if (!leases.has(serial)) unregisterCloudAndroidSerial(serial, leaseId);
+}
+
+/** Hands back a lease whose grant arrived after its caller gave up. */
+function releaseLateGrant(
+  config: CloudAndroidConfig,
+  token: string,
+  grant: { leaseId: string; instanceId: string }
+): void {
+  log(`releasing ${grant.instanceId}: it was granted after the request was given up`);
+  const release = router
+    .release(config, token, grant.leaseId, { timeoutMs: RELEASE_TIMEOUT_MS })
     .catch(() => {});
   lateReleases.add(release);
   void release.finally(() => lateReleases.delete(release));
@@ -437,8 +522,12 @@ async function tick(lease: Lease): Promise<void> {
       return;
     }
     // adb drops a network device whose connection broke and does not dial it
-    // again by itself. Idempotent while it is attached.
-    await asOwner(lease.config, () => adb.connect(lease.serial)).catch(() => {});
+    // again by itself; one it still lists as offline it reports as "already
+    // connected", so that one is disconnected first.
+    const state = await adb.state(lease.serial).catch(() => null);
+    if (state === "device" || lease.ended) return;
+    if (state !== null) await adb.disconnect(lease.serial).catch(() => {});
+    await adb.connect(lease.serial).catch(() => {});
   } finally {
     lease.ticking = false;
   }
@@ -480,12 +569,21 @@ class DeadlinePassed extends Error {}
 
 async function attach(lease: Lease, deadline: number, signal: AbortSignal): Promise<void> {
   const { serial, tunnel } = lease;
-  const tunnelGaveUp = () =>
-    tunnel.fatal || (tunnel.opened === 0 && tunnel.failures >= MAX_TUNNEL_FAILURES);
+  const tunnelGaveUp = () => tunnel.opened === 0 && tunnel.failures >= MAX_TUNNEL_FAILURES;
   const connectFailed = (message: string, stage: string, kind: CloudFailureKind) =>
     cloudFailure(message, FAILURE_CODES.CLOUD_ANDROID_CONNECT_FAILED, stage, kind);
+  const ended = () =>
+    connectFailed(
+      `The Argent Cloud Android emulator was released while Argent connected to it: ${lease.endReason}.`,
+      "cloud_android_lease_ended",
+      "unknown"
+    );
   for (;;) {
     signal.throwIfAborted();
+    if (lease.ended) throw ended();
+    // A refusal the router explains is checked first: it may end the lease.
+    if (tunnel.checking) await untilAborted(tunnel.checking, signal);
+    if (lease.ended) throw ended();
     if (tunnelGaveUp()) {
       throw connectFailed(
         `The Argent Cloud Android emulator could not be reached over adb: ${tunnel.lastError}`,
@@ -516,6 +614,7 @@ async function attach(lease: Lease, deadline: number, signal: AbortSignal): Prom
   }
   for (;;) {
     signal.throwIfAborted();
+    if (lease.ended) throw ended();
     if (await adb.bootCompleted(serial).catch(() => false)) return;
     if (Date.now() + ATTACH_POLL_MS > deadline) {
       throw connectFailed(
@@ -562,8 +661,8 @@ function noEmulator(waiting: router.AcquireAnswer | null, waitedMs: number): Fai
 
 /**
  * Asks the router's queue until it grants an emulator, the deadline passes
- * or `signal` aborts. A request still running when the caller gives up is
- * left to finish, and a grant it brings is released at once.
+ * or `signal` aborts. Either ends the request itself, so the router drops the
+ * ask (see the header); a grant whose answer arrived anyway is released.
  */
 async function queue(
   config: CloudAndroidConfig,
@@ -584,25 +683,15 @@ async function queue(
     // Not even the router's answer to an ask without a wait fits any more.
     if (left < QUICK_ANSWER_MS) throw noEmulator(waiting, Date.now() - started);
     const waitSecs = Math.max(0, Math.floor((left - ACQUIRE_ANSWER_MARGIN_MS) / 1000));
-    const ask: PendingAsk = {
-      config,
-      token,
-      answer: router.acquire(config, token, { adbPubkey, waitSecs, ticket }),
-      abandoned: false,
-    };
-    pendingAsks.add(ask);
-    void ask.answer.catch(() => {}).finally(() => pendingAsks.delete(ask));
+    const outOfTime = AbortSignal.timeout(left);
+    const askSignal = AbortSignal.any([signal, outOfTime]);
     const askedAt = Date.now();
-    const stop = giveUp(signal, deadline);
     let answer: router.AcquireAnswer;
     try {
-      answer = await Promise.race([ask.answer, stop.promise]);
+      answer = await router.acquire(config, token, { adbPubkey, waitSecs, ticket }, askSignal);
     } catch (err) {
-      if (err instanceof DeadlinePassed || signal.aborted) {
-        releaseLateGrant(ask);
-        if (err instanceof DeadlinePassed) throw noEmulator(waiting, Date.now() - started);
-        throw err;
-      }
+      signal.throwIfAborted();
+      if (outOfTime.aborted) throw noEmulator(waiting, Date.now() - started);
       if (err instanceof router.CloudRouterError && err.status === 401 && !loggedInAgain) {
         loggedInAgain = true;
         forgetCloudAndroidAccess(config);
@@ -631,12 +720,10 @@ async function queue(
         "cloud_android_acquire",
         "network"
       );
-    } finally {
-      stop.stop();
     }
     if (answer.kind === "acquired") {
       if (signal.aborted || closing) {
-        releaseLateGrant(ask);
+        releaseLateGrant(config, token, answer);
         signal.throwIfAborted();
         throw shutdown.signal.reason as Error;
       }
@@ -675,6 +762,36 @@ async function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T
 function reuse(lease: Lease): CloudAndroidEmulator {
   lease.lastActivityAt = Date.now();
   return { serial: lease.serial, instanceId: lease.instanceId, reused: true };
+}
+
+/**
+ * Whether a held emulator still answers over adb, dialing it again when adb
+ * lost it. Waits at most {@linkcode REUSE_CHECK_MS}. A lease that ends while it
+ * waits is not usable.
+ */
+async function answers(lease: Lease, signal: AbortSignal): Promise<boolean> {
+  const until = Date.now() + REUSE_CHECK_MS;
+  for (;;) {
+    if (lease.ended) return false;
+    if (lease.tunnel.checking) await untilAborted(lease.tunnel.checking, signal);
+    if (lease.ended) return false;
+    const state = await adb.state(lease.serial).catch(() => null);
+    if (state === "device") return true;
+    if (Date.now() + ATTACH_POLL_MS > until) return false;
+    lease.tunnel.pausedUntil = 0;
+    if (state !== null) await adb.disconnect(lease.serial).catch(() => {});
+    await adb.connect(lease.serial).catch(() => {});
+    await pause(ATTACH_POLL_MS, until, signal);
+  }
+}
+
+function inUse(lease: Lease): FailureError {
+  return cloudFailure(
+    `${lease.serial} is in use by a tool call that is still running. Call boot-device with force again when it finishes.`,
+    FAILURE_CODES.CLOUD_ANDROID_LEASE_IN_USE,
+    "cloud_android_force",
+    "unsupported"
+  );
 }
 
 /**
@@ -743,16 +860,25 @@ async function leaseWithin(
   const held = leasesOf(config)[0];
   if (!access.granted) {
     if (access.denied || !held) return null;
-    if (!force) return reuse(held);
-    throw unreachable("lease a fresh emulator");
+    if (force) throw unreachable("lease a fresh emulator");
+    if (await answers(held, signal)) return reuse(held);
+    throw unreachable("check the leased emulator, which does not answer over adb");
   }
   const granted = access;
   const key = cloudAndroidConfigKey(config);
   return untilAborted(
     withKeyedLock(acquireLocks, key, async () => {
       signal.throwIfAborted();
-      const existing = leasesOf(config)[0];
-      if (existing && !force) return reuse(existing);
+      let existing: Lease | undefined = leasesOf(config)[0];
+      if (existing && !force) {
+        if (await answers(existing, signal)) return reuse(existing);
+        // Billed and unreachable: hand it back and lease a working one.
+        signal.throwIfAborted();
+        await endLease(existing, "it no longer answered over adb", true);
+        existing = undefined;
+      }
+      // Another session's call may be driving it right now.
+      if (existing && existing.inFlight > 0) throw inUse(existing);
 
       assertLocalAdbServer();
       let adbPubkey: string;
@@ -769,6 +895,7 @@ async function leaseWithin(
       }
       // Last moment a cancelled `force` can leave the current emulator alone.
       signal.throwIfAborted();
+      if (existing && existing.inFlight > 0) throw inUse(existing);
       if (existing) await endLease(existing, "replaced by a fresh lease", true);
 
       const acquired = await queue(config, granted.token, adbPubkey, deadline, signal);
@@ -789,7 +916,15 @@ async function leaseWithin(
         inFlight: 0,
         ended: false,
         ending: null,
-        tunnel: { opened: 0, failures: 0, lastError: null, fatal: false, pausedUntil: 0 },
+        endReason: null,
+        tunnel: {
+          opened: 0,
+          failures: 0,
+          lastError: null,
+          failingSince: 0,
+          pausedUntil: 0,
+          checking: null,
+        },
       };
       lease.server.on("connection", (socket) => bridge(lease, socket));
       starting.add(lease);
@@ -797,7 +932,7 @@ async function leaseWithin(
         signal.throwIfAborted();
         lease.serial = `127.0.0.1:${await listen(lease)}`;
         signal.throwIfAborted();
-        registerCloudAndroidSerial(lease.serial, config);
+        registerCloudAndroidSerial(lease.serial, lease.leaseId);
         endedSerials.delete(lease.serial);
         leases.set(lease.serial, lease);
         starting.delete(lease);
@@ -843,10 +978,17 @@ export async function cloudAndroidListing(): Promise<{
 }> {
   const config = cloudAndroidConfig();
   if (!config) return { offer: false, held: new Map() };
-  const access = await cloudAndroidAccess({ config, budgetMs: LISTING_ACCESS_BUDGET_MS });
+  // The check itself runs to its normal budget and caches what it learns; the
+  // listing waits for it only so long, and answers "unknown" meanwhile.
+  const access = await cloudAndroidAccess({ config, waitMs: LISTING_ACCESS_BUDGET_MS });
   if (!access.granted) return { offer: false, held: new Map() };
   const mine = new Map(leasesOf(config).map((lease) => [lease.serial, lease.instanceId]));
   return { offer: mine.size === 0, held: mine };
+}
+
+/** Whether `serial` is an emulator this tool-server leased. */
+export function isCloudAndroidSerial(serial: string): boolean {
+  return leases.has(serial) || endedSerials.has(serial);
 }
 
 /** Whether this tool-server holds any lease, for any caller. */
@@ -861,8 +1003,7 @@ export function hasHeldLease(): boolean {
  */
 export function noteCloudAndroidCall(deviceId: string | null | undefined): () => void {
   const lease = deviceId ? leases.get(deviceId) : undefined;
-  const config = lease ? cloudAndroidConfig() : null;
-  if (!lease || !config || !sameConfig(lease.config, config)) return () => {};
+  if (!lease) return () => {};
   lease.inFlight++;
   lease.lastActivityAt = Date.now();
   let done = false;
@@ -882,15 +1023,30 @@ export function noteCloudAndroidCall(deviceId: string | null | undefined): () =>
 export function endedCloudAndroidSerials(listed: readonly string[]): Set<string> {
   const listedSet = new Set(listed);
   const hidden = new Set<string>();
-  for (const [serial, owner] of endedSerials) {
+  for (const [serial, leaseId] of endedSerials) {
     if (!listedSet.has(serial)) {
-      endedSerials.delete(serial);
+      forgetEndedSerial(serial, leaseId);
       continue;
     }
     hidden.add(serial);
-    void asOwner(owner, () => adb.disconnect(serial)).catch(() => {});
+    void adb.disconnect(serial).catch(() => {});
   }
+  sweepOrphans();
   return hidden;
+}
+
+/**
+ * Disconnects the serials of a tool-server that died holding them, and drops
+ * their markers. adb hides them from every tool-server until then.
+ */
+function sweepOrphans(): void {
+  if (Date.now() - lastOrphanSweep < ORPHAN_SWEEP_MS) return;
+  lastOrphanSweep = Date.now();
+  for (const serial of orphanedCloudAndroidSerials()) {
+    void disconnectOrphanedCloudSerial(serial)
+      .catch(() => {})
+      .finally(() => forgetOrphanedCloudAndroidSerial(serial));
+  }
 }
 
 /**
@@ -901,7 +1057,6 @@ export function endedCloudAndroidSerials(listed: readonly string[]): Set<string>
 export async function releaseCloudAndroidLeases(): Promise<void> {
   closing = true;
   shutdown.abort(new Error("the tool server is stopping"));
-  for (const ask of pendingAsks) releaseLateGrant(ask);
   const work = Promise.all([
     ...[...leases.values(), ...starting].map((lease) =>
       endLease(lease, "the tool server stopped", true)
@@ -915,4 +1070,5 @@ export async function releaseCloudAndroidLeases(): Promise<void> {
 export function __reopenCloudAndroidForTesting(): void {
   closing = false;
   shutdown = new AbortController();
+  lastOrphanSweep = 0;
 }

@@ -21,16 +21,26 @@ export function cloudCallTargets(tool: string, args: unknown): string[] {
   return [...new Set(targets)];
 }
 
-/** For calls whose device is chosen during execution, hold this caller's
- * lease until the recording, replay, Lens wait, or debugger call finishes. */
-export function startCloudCall(tool: string, targets: string[]): () => void {
-  const implicit =
-    tool.startsWith("e2e-") ||
-    tool.startsWith("debugger-") ||
-    tool.startsWith("react-profiler-") ||
-    tool === "await_user_selection" ||
-    tool === "propose_variant";
-  const ids = !targets.length && implicit ? cloudAndroidLeases().map((l) => l.serial) : targets;
+/**
+ * Whether a call that names no device may still run on a leased emulator:
+ * `e2e-execute` picks the booted device itself unless `platform` points it
+ * elsewhere, and a recorder step without a target runs on the recording's
+ * device. Nothing else counts: a debugger or profiler call names its device
+ * in `device_id` (a Metro port alone may be another platform's app), and
+ * Lens does not drive cloud emulators.
+ */
+function mayRunOnLease(tool: string, args: unknown): boolean {
+  const platform = (args as { platform?: unknown } | null)?.platform;
+  if (tool === "e2e-execute") return platform === undefined || platform === "android";
+  return tool === "e2e-add-step";
+}
+
+/** Holds the leases a call runs on until it finishes; returns its end. */
+export function startCloudCall(tool: string, targets: string[], args?: unknown): () => void {
+  const ids =
+    !targets.length && mayRunOnLease(tool, args)
+      ? cloudAndroidLeases().map((l) => l.serial)
+      : targets;
   const finish = ids.map((id) => noteCloudAndroidCall(id));
   return () => {
     for (const end of finish) end();
