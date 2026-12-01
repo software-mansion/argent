@@ -142,25 +142,38 @@ export function stageMacosLibraries(
   fs.mkdirSync(libRoot, { recursive: true, mode: 0o700 });
   void removeUnusedLibraries(libRoot, hash);
   const source = JSON.stringify([path.resolve(bootstrapPath), path.resolve(libraryPath)]);
-  if (isComplete()) {
+  const reuseComplete = () => {
     recordLibrarySource(target, source);
     return staged;
-  }
-  if (fs.existsSync(target)) {
-    fs.renameSync(target, path.join(libRoot, `.damaged-${name}-${process.pid}-${Date.now()}`));
-  }
+  };
+  if (isComplete()) return reuseComplete();
 
   const temp = fs.mkdtempSync(path.join(libRoot, `.tmp-${name}-`));
   try {
     fs.writeFileSync(path.join(temp, BOOTSTRAP_NAME), bootstrap, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, LIBRARY_NAME), library, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, SOURCES_NAME), `${source}\n`, { mode: 0o600 });
-    fs.renameSync(temp, target);
-  } catch (err) {
+    if (!tryRename(temp, target)) {
+      if (isComplete()) return reuseComplete();
+      tryRename(target, path.join(libRoot, `.damaged-${name}-${process.pid}-${Date.now()}`));
+      if (!tryRename(temp, target)) {
+        if (!isComplete()) throw new Error(`could not move ${temp} to ${target}`);
+        return reuseComplete();
+      }
+    }
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
-    throw err;
   }
   return staged;
+}
+
+function tryRename(from: string, to: string): boolean {
+  try {
+    fs.renameSync(from, to);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** In a staged directory: one JSON line `[bootstrap, library]` per install that staged it. */
