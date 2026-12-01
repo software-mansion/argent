@@ -126,6 +126,9 @@ import {
 } from "../src/utils/external-devices";
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
+import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
+import { CLOUD_ANDROID_DEVICE_ID } from "../src/utils/cloud-android/leases";
+import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -1281,5 +1284,58 @@ describe("list-devices — platform reach notes", () => {
     } finally {
       vi.mocked(resolveAndroidBinary).mockImplementation(async (name) => name);
     }
+  });
+});
+
+// Android on Argent Cloud is invitation-only. Only a login the router answers
+// with `android_only: true` confirms the grant; a key valid for iOS runners, a
+// refused key and an outage must leave the answer exactly as without it.
+describe("list-devices and Argent Cloud Android", () => {
+  let router: FakeCloudRouter;
+
+  const useKey = (key: string) => {
+    process.env.ARGENT_CLOUD_URL = router.url;
+    process.env.ARGENT_CLOUD_API_KEY = key;
+    forgetCloudAndroidAccess();
+  };
+
+  beforeEach(async () => {
+    router = await startFakeCloudRouter();
+    execFileMock.mockImplementation(() => ({ stdout: "", stderr: "" }));
+  });
+
+  afterEach(async () => {
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    forgetCloudAndroidAccess();
+    await router.close();
+  });
+
+  it("changes nothing unless the router confirmed the Android grant", async () => {
+    const baseline = await listDevicesTool.execute!({}, {});
+
+    for (const key of ["paid", "uninvited"]) {
+      useKey(key);
+      expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    }
+    useKey("invited-android-only");
+    router.behavior.loginStatus = 503;
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+  });
+
+  it("offers a lease to a key with a confirmed Android grant", async () => {
+    useKey("invited-android-only");
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices).toContainEqual({
+      platform: "android",
+      kind: "emulator",
+      udid: CLOUD_ANDROID_DEVICE_ID,
+      name: "Argent Cloud Android emulator",
+      state: "stopped",
+      cloud: true,
+    });
+    expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(true);
   });
 });

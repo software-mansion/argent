@@ -34,6 +34,7 @@ import {
   type CliSessionStartedStats,
 } from "./utils/variant-proposals";
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
+import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
 import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
@@ -373,6 +374,9 @@ export function start(): void {
         process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
       }
     });
+    // After the dispose, so nothing still drives an emulator while it goes back.
+    // A lease that cannot be released ends at the router's idle timeout.
+    await releaseCloudAndroidLeases().catch(() => {});
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 
     try {

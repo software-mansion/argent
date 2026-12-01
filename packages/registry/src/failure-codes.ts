@@ -463,6 +463,17 @@ export const FAILURE_CODES = {
   BOOT_HARMONY_START_FAILED: "BOOT_HARMONY_START_FAILED",
 
   /**
+   * Argent Cloud Android emulators
+   * @see [leases.ts](../../tool-server/src/utils/cloud-android/leases.ts)
+   */
+  CLOUD_ANDROID_ACCESS_DENIED: "CLOUD_ANDROID_ACCESS_DENIED",
+  CLOUD_ANDROID_ACQUIRE_FAILED: "CLOUD_ANDROID_ACQUIRE_FAILED",
+  CLOUD_ANDROID_ADB_KEY_MISSING: "CLOUD_ANDROID_ADB_KEY_MISSING",
+  CLOUD_ANDROID_ADB_SERVER_REMOTE: "CLOUD_ANDROID_ADB_SERVER_REMOTE",
+  CLOUD_ANDROID_CONNECT_FAILED: "CLOUD_ANDROID_CONNECT_FAILED",
+  CLOUD_ANDROID_NO_EMULATOR: "CLOUD_ANDROID_NO_EMULATOR",
+
+  /**
    * External device providers
    * @see [external-devices.ts](../../tool-server/src/utils/external-devices.ts)
    */

@@ -57,6 +57,7 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
+import { noteCloudAndroidCall } from "./utils/cloud-android/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -1210,6 +1211,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
+      // A leased cloud emulator stays leased while calls name it. A flow names its target `device`.
+      const flowDevice = (parsedData as { device?: unknown } | undefined)?.device;
+      const endCloudCall = noteCloudAndroidCall(
+        deviceArg ?? (typeof flowDevice === "string" ? flowDevice : null)
+      );
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1379,6 +1385,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         toolCallsInFlight--;
+        endCloudCall();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
