@@ -42,6 +42,14 @@ describe.skipIf(process.platform === "win32")("writeFileAtomicSync on a mount po
     expect(leftoverTempFiles()).toEqual([]);
   });
 
+  it("lets root write a mounted file of another user in place", () => {
+    fs.writeFileSync(file, "old");
+    vi.spyOn(process, "getuid").mockReturnValue(0);
+    failRenameWithEbusy();
+    writeFileAtomicSync(file, "new");
+    expect(fs.readFileSync(file, "utf8")).toBe("new");
+  });
+
   it("does not write through a link when rename reports EBUSY", () => {
     const victim = path.join(dir, "victim");
     fs.writeFileSync(victim, "untouched");

@@ -22,7 +22,11 @@ export function writeFileAtomicSync(file: string, data: string, mode = 0o666): v
 
 const IN_PLACE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
 
-/** False, without writing, unless `file` is a regular file (not a link) that the current user owns. */
+/**
+ * False, without writing, unless `file` is a regular file (not a link) that the
+ * current user owns. Root may write a file of another user: only a privileged
+ * process can mount one over a path in the home.
+ */
 function writeOwnFileInPlace(file: string, data: string, mode: number): boolean {
   const uid = process.getuid?.();
   if (uid === undefined) return false;
@@ -34,7 +38,7 @@ function writeOwnFileInPlace(file: string, data: string, mode: number): boolean 
   }
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== uid) return false;
+    if (!stat.isFile() || (stat.uid !== uid && uid !== 0)) return false;
     fs.fchmodSync(fd, stat.mode & mode & 0o777);
     fs.ftruncateSync(fd);
     fs.writeFileSync(fd, data);
