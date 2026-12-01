@@ -58,11 +58,11 @@ Argent resolves `recordings.directory` on the client host, the machine that rece
 
 ### Storage
 
-Argent stores the keys as JSON in two files:
+Argent stores the keys as JSON in two files. `<argent-home>` is `~/.argent`, or the directory that [`ARGENT_HOME_DIR`](#argent-home) names:
 
 | Scope   | Path                                 |
 | ------- | ------------------------------------ |
-| Global  | `~/.argent/config.json`              |
+| Global  | `<argent-home>/config.json`          |
 | Project | `<project-root>/.argent/config.json` |
 
 The two files share the shape of the key. `ios.additionalDeviceSets` lives at `{ "ios": { "additionalDeviceSets": [...] } }`.
@@ -126,7 +126,7 @@ Argent stores the flags as JSON in two files:
 
 | Scope   | Path                                |
 | ------- | ----------------------------------- |
-| Global  | `~/.argent/flags.json`              |
+| Global  | `<argent-home>/flags.json`          |
 | Project | `<project-root>/.argent/flags.json` |
 
 Argent reads the project file first, then the global file. Thus a value in the project file replaces the value in the global file. If neither file contains the flag, Argent uses the default of the flag.
@@ -173,7 +173,7 @@ The first source that defines the name wins.
 | 1     | Environment variable `ARGENT_SECRET_<NAME>`             | Prefixed variables only                    |
 | 2     | `<project-root>/.argent/secrets.env`                    | Every key. Add this file to `.gitignore`   |
 | 3     | `<project-root>/.env.local`, then `<project-root>/.env` | Keys with the `ARGENT_SECRET_` prefix only |
-| 4     | `~/.argent/secrets.env`                                 | Every key, for every project               |
+| 4     | `<argent-home>/secrets.env`                             | Every key, for every project               |
 
 Argent looks for `.argent`, `.git`, or `package.json` in the working directory and then in its parents. The first directory with a match is the project root. With no project root, Argent uses sources 1 and 4.
 
@@ -260,7 +260,7 @@ The client does not follow a redirect for a call that sends secret values, and t
 The command prints names only. It never prints a value. When two sources define the same name, the command marks the later copy as shadowed.
 
 ```bash
-echo 'APP_PASSWORD=...' >> ~/.argent/secrets.env
+echo 'APP_PASSWORD=...' >> "${ARGENT_HOME_DIR:-$HOME/.argent}/secrets.env"
 argent secrets
 ```
 
@@ -270,11 +270,11 @@ An environment variable changes the behavior of the process that reads it. Expor
 
 ### Argent home
 
-| Variable          | Default     | Description                                                                                                         |
-| ----------------- | ----------- | ------------------------------------------------------------------------------------------------------------------- |
-| `ARGENT_HOME_DIR` | `~/.argent` | Path of the directory that holds the global files of Argent. A relative path resolves against the working directory |
+| Variable          | Default     | Description                                                                                                                                                                                                                                                                                    |
+| ----------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ARGENT_HOME_DIR` | `~/.argent` | Path of the directory that holds the global files of Argent. Use an absolute path: a relative path resolves against the working directory, which the editor picks for the MCP server. Argent and the editor do not expand `~`, so a quoted `"~/x"` names a folder `~` in the working directory |
 
-Set `ARGENT_HOME_DIR` to run a second Argent install next to the global install, for example a project install, a CI job, or a script. Export the same value for the CLI and for the MCP server. The tables below call this directory `<argent-home>`. It holds these files:
+Set `ARGENT_HOME_DIR` to run a second Argent install next to the global install, for example a project install, a CI job, or a script. Export the same value for the CLI and for the MCP server. This page calls this directory `<argent-home>`. It holds these files:
 
 - Global flags, config, and secrets.
 - Device provider files, the `argent link` file, and the telemetry ID.
@@ -287,6 +287,14 @@ Each directory has its own tool-server:
 - When a tool-server of a different directory uses the port, the start fails. Use `--port 0` to get a free port.
 
 Project-scope files in `<project-root>/.argent/` and screen recordings do not move. A telemetry opt-out or an `autoUpdate.enabled` opt-out in `~/.argent/config.json` also applies when `ARGENT_HOME_DIR` is set.
+
+These stay shared between homes:
+
+- The global install and its automatic update. A tool-server of one home can update it while a tool-server of another home records.
+- Devices. Two homes can drive the same simulator at once.
+- Mac apps. `boot-device` with `force` in one home quits an app that another home started.
+
+A device provider that runs without your `ARGENT_HOME_DIR`, for example an IDE, writes to `~/.argent/providers/`. Only the default home sees its devices.
 
 ### Tool-server
 
@@ -326,7 +334,7 @@ The watcher reads its list at server startup. All clients of that server share t
 
 On an unlisted local simulator, use `launch-app` to start a stopped app with native devtools. Opening a URL or tapping the app on the Home Screen relies on prior setup. Without that setup, the app starts without native devtools and native network capture is unavailable.
 
-A Simulator.app older than the installed CoreSimulator crashes at launch, for example Xcode 16.4’s after an Xcode 27 install. `boot-device` notices this on the first launch and stops opening that Simulator.app, so iOS simulators boot without the window. It keeps the result per Simulator.app and CoreSimulator build in `~/.argent/simulator-app-launch.json`. Delete the file to try again.
+A Simulator.app older than the installed CoreSimulator crashes at launch, for example Xcode 16.4’s after an Xcode 27 install. `boot-device` notices this on the first launch and stops opening that Simulator.app, so iOS simulators boot without the window. It keeps the result per Simulator.app and CoreSimulator build in `<argent-home>/simulator-app-launch.json`. Delete the file to try again.
 
 ### MCP server
 

@@ -242,7 +242,7 @@ describe("secrets the argent client sent", () => {
       "1. secrets the argent client sent with this call — 0 secrets"
     );
     expect(caught!.message).toContain(
-      "ask the user to add `NOPE=…` to ~/.argent/secrets.env on the client's machine"
+      "ask the user to add `NOPE=…` to secrets.env in the Argent home on the client's machine"
     );
     expect(caught!.message).not.toContain("in the tool-server's environment");
   });

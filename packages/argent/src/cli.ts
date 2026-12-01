@@ -112,7 +112,7 @@ async function main(): Promise<void> {
     case "mcp": {
       const mcp = await loadMcp();
       /**
-       * Best-effort heal of `~/.argent/cli.json`, off the startup path. A
+       * Best-effort heal of `<argent-home>/cli.json`, off the startup path. A
        * committed local install (`npm install` only) never runs
        * `init`/`update` and device providers need the record to find a CLI. The
        * CLI path comes from `bundlePath` so it stays on the version-stable

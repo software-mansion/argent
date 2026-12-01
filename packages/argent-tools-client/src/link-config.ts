@@ -80,7 +80,7 @@ export interface ResolvedToolsUrl {
 }
 
 /**
- * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > ~/.argent/link.json
+ * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > <argent-home>/link.json
  * (token from the file) > null, where the caller falls back to auto-spawn.
  */
 export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {

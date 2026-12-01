@@ -10,7 +10,7 @@ import { argentHomeDir } from "@argent/configuration-core";
  */
 export type MacosAppKind = "app" | "catalyst";
 
-/** `~/.argent/macos-apps.json`: the record of each app argent started (macos-apps.ts). */
+/** `<argent-home>/macos-apps.json`: the record of each app argent started (macos-apps.ts). */
 export function trackedMacosAppsFile(): string {
   return path.join(argentHomeDir(), "macos-apps.json");
 }
