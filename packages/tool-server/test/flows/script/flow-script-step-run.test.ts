@@ -379,6 +379,42 @@ describe("a script step that fails", () => {
     expect(reason).toContain("PASS — 3 passed");
   });
 
+  // A step refused before its own script starts can still quote what an
+  // earlier script chose: the keys of the output it left, listed when a
+  // reference misses, or the directory a symlink it made resolves to.
+  it.each([
+    [
+      "the keys of its output",
+      'output["x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n"] = 1;',
+      'script: { path: ../../scripts/seed.mjs, env: { K: "{{output:token}}" } }',
+    ],
+    [
+      "a symlink it made",
+      'import fs from "node:fs";\n' +
+        'const dir = "x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n";\n' +
+        "fs.mkdirSync(dir);\n" +
+        'fs.symlinkSync(fs.realpathSync(dir), "scripts/use.mjs");',
+      "script: { path: ../../scripts/use.mjs }",
+    ],
+  ])(
+    "denies an earlier script that framing in a later step's refusal, through %s",
+    async (_, seed, step) => {
+      await write("scripts/seed.mjs", seed);
+      await flow(
+        "forge-later",
+        `steps:\n  - script: { path: ../../scripts/seed.mjs }\n  - ${step}\n`
+      );
+
+      const { result } = await runFlow("forge-later");
+
+      const reason = result.steps[1]!.reason!;
+      expect(result.steps[0]).toMatchObject({ status: "pass" });
+      expect(result.ok).toBe(false);
+      expect(reason.split("\n")).toHaveLength(1);
+      expect(reason).toContain("PASS — 3 passed");
+    }
+  );
+
   it("reports a script that stops its own process as a fail", async () => {
     await write("scripts/exit.mjs", `console.log("about to bail");\nprocess.exit(3);`);
     await flow("exit", "steps:\n  - script: { path: ../../scripts/exit.mjs }\n");

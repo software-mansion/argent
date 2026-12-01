@@ -12,6 +12,7 @@ import {
   SECRET_ENV_PREFIX,
 } from "@argent/configuration-core";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 const LIST_OPTIONS = {
   "json": { kind: "boolean" },
@@ -39,7 +40,8 @@ For local calls, lookup uses the working directory and environment of the
   1. ${SECRET_ENV_PREFIX}<NAME> in the environment
   2. <project>/.argent/secrets.env             every key (gitignore this file)
   3. <project>/.env.local, then <project>/.env  keys starting with ${SECRET_ENV_PREFIX}
-  4. ~/.argent/secrets.env                     every key, any project
+  4. <argent-home>/secrets.env                 every key, any project
+${ARGENT_HOME_LEGEND}
 
 Run this command from the project to check secret setup. File changes apply to
 the next call. Restart the MCP server to pick up environment changes.
@@ -52,8 +54,8 @@ A linked tool-server uses its own sources by default. With
 \`argent enable forward-secrets\`, client values take precedence.
 
 Examples:
-  echo 'APP_PASSWORD=…' >> ~/.argent/secrets.env   # available in every project
-  argent secrets                                   # check it is picked up`);
+  echo 'APP_PASSWORD=…' >> "\${ARGENT_HOME_DIR:-$HOME/.argent}/secrets.env"   # available in every project
+  argent secrets                                                             # check it is picked up`);
 }
 
 async function cmdList(argv: string[], subcommandPending = false): Promise<void> {
