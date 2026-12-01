@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Registry } from "@argent/registry";
+import type { Registry, ToolContext } from "@argent/registry";
 
 const listVvdImages = vi.fn();
 const isVvdRunning = vi.fn();
@@ -30,6 +30,7 @@ vi.mock("../src/utils/check-deps", async () => {
 });
 
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
+import { deviceClaims } from "../src/utils/device-claims";
 
 const registry = {} as Registry;
 const SERIAL = "amazon-4a27df03c9777152";
@@ -57,6 +58,17 @@ describe("boot-device — Vega VVD path", () => {
     expect(startVvd).toHaveBeenCalledWith({ timeoutSeconds: 120, imagePath: "/sdk/vvd/images/tv" });
     expect(waitForVvdRunning).toHaveBeenCalled();
     expect(result).toEqual({ platform: "vega", serial: SERIAL, vvdImage: "tv", booted: true });
+  });
+
+  it("claims the booted VVD for the session that booted it", async () => {
+    isVvdRunning.mockResolvedValue(false);
+
+    await createBootDeviceTool(registry).execute!({}, { vvdImage: "tv" }, {
+      session: "a",
+    } as ToolContext);
+
+    expect(await deviceClaims.ownerOf(SERIAL, "b")).toBe("another session");
+    deviceClaims.release("a");
   });
 
   it("returns the serial without restarting when the requested image is already running", async () => {

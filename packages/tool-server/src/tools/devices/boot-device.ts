@@ -84,6 +84,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
+import { claimPickedDevice } from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -144,6 +145,23 @@ type BootDeviceResult =
   | ElectronBootResult
   | MacosBootResult
   | NativeDevtoolsInitFailedResult;
+
+function bootedDeviceId(result: BootDeviceResult): string | undefined {
+  if ("serial" in result) return result.serial;
+  if ("udid" in result) return result.udid;
+  if ("id" in result) return result.id;
+  return undefined;
+}
+
+/** A boot that names no device id still hands what it booted to the caller's session. */
+async function claimBooted<T extends BootDeviceResult>(
+  session: string | undefined,
+  result: T
+): Promise<T> {
+  const id = bootedDeviceId(result);
+  if (id) (await claimPickedDevice(session, id))();
+  return result;
+}
 
 function bootTarget(params: BootDeviceParams): string {
   return (
@@ -2940,7 +2958,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
     },
     capability,
     services: () => ({}),
-    async execute(_services, params) {
+    async execute(_services, params, ctx) {
       const hasUdid = Boolean(params.udid);
       const hasAvd = Boolean(params.avdName);
       const hasVega = Boolean(params.vvdImage);
@@ -2971,12 +2989,15 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         );
       }
       if (hasMacos || (hasUdid && classifyDevice(params.udid!) === "macos")) {
-        return bootMacosApp(registry, {
-          appPath: params.macosAppPath,
-          deviceId: hasUdid ? params.udid : undefined,
-          args: params.macosAppArgs,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootMacosApp(registry, {
+            appPath: params.macosAppPath,
+            deviceId: hasUdid ? params.udid : undefined,
+            args: params.macosAppArgs,
+            force: params.force,
+          })
+        );
       }
       if (hasUdid) {
         /**
@@ -3056,38 +3077,50 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
             });
           }
         }
-        return bootAndroid({
-          avdName: params.avdName!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
-          force: params.force,
-          // An explicit argument always wins; the `boot-sound` flag only moves
-          // the default when the caller left `sound` unset. Read live per call
-          // so `argent enable/disable boot-sound` applies without a restart.
-          sound: params.sound ?? isFlagEnabled("boot-sound"),
-          guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
-          readOnly: params.readOnly ?? false,
-          port: params.port,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootAndroid({
+            avdName: params.avdName!,
+            bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
+            force: params.force,
+            // An explicit argument always wins; the `boot-sound` flag only moves
+            // the default when the caller left `sound` unset. Read live per call
+            // so `argent enable/disable boot-sound` applies without a restart.
+            sound: params.sound ?? isFlagEnabled("boot-sound"),
+            guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
+            readOnly: params.readOnly ?? false,
+            port: params.port,
+          })
+        );
       }
       if (hasVega) {
-        return bootVega({
-          vvdImage: params.vvdImage!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootVega({
+            vvdImage: params.vvdImage!,
+            bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
+            force: params.force,
+          })
+        );
       }
       if (hasHarmony) {
-        return bootHarmony({
-          instanceName: harmonyInstanceName(params.harmonyInstance!),
-          bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootHarmony({
+            instanceName: harmonyInstanceName(params.harmonyInstance!),
+            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+            force: params.force,
+          })
+        );
       }
-      return bootElectronApp({
-        appPath: params.electronAppPath!,
-        port: params.electronPort,
-        extraArgs: params.electronArgs,
-      });
+      return claimBooted(
+        ctx?.session,
+        await bootElectronApp({
+          appPath: params.electronAppPath!,
+          port: params.electronPort,
+          extraArgs: params.electronArgs,
+        })
+      );
     },
   };
 }
