@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import {
+  type ChromiumWalkLimits,
   DESCRIBE_DOM_SCRIPT,
+  buildDescribeDomScript,
   describeChromium,
   evaluateDescribeDom,
 } from "../src/tools/describe/platforms/chromium";
@@ -189,6 +191,9 @@ class MockDocument {
   elementsFromPoint(this: { documentElement: unknown }, x: number, y: number): unknown[] {
     return paintedAt([this.documentElement], x, y);
   }
+  elementFromPoint(this: { documentElement: unknown }, x: number, y: number): unknown {
+    return paintedAt([this.documentElement], x, y)[0] ?? null;
+  }
 }
 // The browser's globals of those names, which a page's own can replace.
 const builtins = {
@@ -286,10 +291,9 @@ function el(opts: Opts = {}): MockElement {
   node.__offsetHeight = opts.offset?.height ?? rect.h;
   node.__offsetLeft = opts.offset?.left;
   node.__offsetTop = opts.offset?.top;
-  if (opts.scrollSize) {
-    node.__scrollWidth = opts.scrollSize.width;
-    node.__scrollHeight = opts.scrollSize.height;
-  }
+  // Like a real element's, its scroll size is at least its box when nothing overflows.
+  node.__scrollWidth = opts.scrollSize?.width ?? rect.w;
+  node.__scrollHeight = opts.scrollSize?.height ?? rect.h;
   node.__scrollLeft = opts.scrolled?.left ?? 0;
   node.__scrollTop = opts.scrolled?.top ?? 0;
   node.children = opts.children ?? [];
@@ -325,6 +329,8 @@ function el(opts: Opts = {}): MockElement {
         if (++hitTests > 10_000) throw new Error("hit-tested a shadow root without end");
         return [...paintedAt(opts.shadow!, x, y), ...outerHits(x, y)];
       },
+      elementFromPoint: (x: number, y: number) =>
+        paintedAt(opts.shadow!, x, y)[0] ?? outerHits(x, y)[0] ?? null,
     };
     const own = (n: Record<string, unknown>, parent: unknown) => {
       n.__root = shadowRoot;
@@ -373,6 +379,8 @@ function el(opts: Opts = {}): MockElement {
     position: "static",
     cssFloat: "none",
     writingMode: "horizontal-tb",
+    columnCount: "auto",
+    columnWidth: "auto",
   };
   const s = { ...baseStyle, ...(opts.style ?? {}) };
   if (opts.style?.overflow && !opts.style.overflowX) s.overflowX = opts.style.overflow;
@@ -392,6 +400,17 @@ function inputEl(opts: Opts & { type?: string; value?: string; placeholder?: str
   if (opts.value) node.value = opts.value;
   if (opts.placeholder) node.placeholder = opts.placeholder;
   return node;
+}
+
+// The walker run() evaluates: describe's unless a test sets other limits (withLimits).
+let scriptUnderTest = DESCRIBE_DOM_SCRIPT;
+function withLimits<T>(limits: ChromiumWalkLimits, fn: () => T): T {
+  scriptUnderTest = buildDescribeDomScript(limits);
+  try {
+    return fn();
+  } finally {
+    scriptUnderTest = DESCRIBE_DOM_SCRIPT;
+  }
 }
 
 // `pageGlobals` are globals a page script defines, in scope while the script evaluates;
@@ -510,7 +529,7 @@ function run(
   root.parentNode = g.document;
   Object.assign(g, builtins, pageGlobals);
   try {
-    const payload = (0, eval)(DESCRIBE_DOM_SCRIPT) as string;
+    const payload = (0, eval)(scriptUnderTest) as string;
     return JSON.parse(payload);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
@@ -4402,10 +4421,10 @@ describe("DESCRIBE_DOM_SCRIPT overflow clipping", () => {
       for (let i = 0; i < rowCount; i++) expect(pxFrame(tree, `r${i}`).h).toBe(0);
       return n;
     };
-    // Three times per wrapper: its own walk, the clips the rows' hit tests cross, and
-    // whether it escapes them.
-    expect(reads(1)).toBe(60);
-    expect(reads(30)).toBe(60);
+    // Four times per wrapper: its own walk, the clips the rows' hit tests cross, whether
+    // it escapes them, and the selection's seeds (whether a hit is under an overlay).
+    expect(reads(1)).toBe(80);
+    expect(reads(30)).toBe(80);
   });
 
   it("hit-tests each probe point once however many stacked rows probe it", () => {
@@ -4658,8 +4677,10 @@ describe("DESCRIBE_DOM_SCRIPT overflow clipping", () => {
       for (let i = 0; i < rowCount; i++) expect(pxFrame(tree, `r${i}`).h).toBe(0);
       return { styles, parents };
     };
-    expect(reads(1)).toEqual({ styles: 62, parents: 2 });
-    expect(reads(30)).toEqual({ styles: 62, parents: 2 });
+    // The selection's seeds hit the leaf too: one more style read for each box, and one
+    // more climb past the top for the hit's ancestors and for the overlay check.
+    expect(reads(1)).toEqual({ styles: 93, parents: 4 });
+    expect(reads(30)).toEqual({ styles: 93, parents: 4 });
   });
 
   it("walks a hit up through thousands of display:contents boxes", () => {
@@ -7015,6 +7036,18 @@ describe("describeChromium cut flags", () => {
     const data = await describeChromium(api({ tree, truncated: false, depthCut: false }));
     expect("truncated" in data).toBe(false);
   });
+
+  it("gives the window hint and no truncated when only elements outside the window are cut", async () => {
+    const data = await describeChromium(api({ tree, cutOutsideWindow: true }));
+    expect("truncated" in data).toBe(false);
+    expect(data.hint).toMatch(/all elements in the window, but not all elements outside/);
+  });
+
+  it("keeps the node budget hint when elements in the window are cut too", async () => {
+    const data = await describeChromium(api({ tree, truncated: true, cutOutsideWindow: true }));
+    expect(data.truncated).toBe(true);
+    expect(data.hint).toMatch(/node budget/);
+  });
 });
 
 describe("evaluateDescribeDom compiles the walker once per page", () => {
@@ -7147,5 +7180,192 @@ describe("evaluateDescribeDom compiles the walker once per page", () => {
     expect(p.methods()).toEqual(["Runtime.evaluate", "Runtime.evaluate"]);
     expect(p.sent[1]!.params).toMatchObject({ returnByValue: true });
     expect(p.sent[1]!.params.expression).toBe(DESCRIBE_DOM_SCRIPT);
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
+  type Out = { tree: unknown; truncated: boolean; cutOutsideWindow?: boolean };
+  const rows = (prefix: string, n: number, y0: number) =>
+    Array.from({ length: n }, (_, i) =>
+      row(`${prefix}${i}`, { x: 0, y: y0 + i * 20, w: 200, h: 20 })
+    );
+  const budget = (maxNodes: number) => ({ maxDepth: 60, maxNodes });
+  const ids = (out: Out) => identifiersOf(out.tree);
+  // A page global that replaces Map turns the selection off: the walk in page order.
+  const inPageOrder = { Map: class {} };
+
+  it("keeps every row in the window and fills the rest with the rows nearest to it", () => {
+    // 40 rows above the window, 5 in it, 40 below; 20 units (html and body take 2).
+    const page = () => [...rows("a", 40, -820), ...rows("in", 5, 0), ...rows("b", 40, 1020)];
+    const out = withLimits(budget(20), () => run(page())) as Out;
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(true);
+    const kept = ids(out);
+    expect(kept).toHaveLength(18);
+    for (let i = 0; i < 5; i++) expect(kept).toContain(`in${i}`);
+    for (const near of ["a39", "a33", "b0", "b5"]) expect(kept).toContain(near);
+    for (const far of ["a0", "a32", "b7", "b39"]) expect(kept).not.toContain(far);
+    // Page order.
+    const order = (id: string) =>
+      (id[0] === "a" ? 0 : id[0] === "i" ? 1 : 2) * 100 + Number(id.replace(/\D/g, ""));
+    expect(kept).toEqual([...kept].sort((x, y) => order(x) - order(y)));
+    // In page order the budget goes to the rows above the window.
+    const before = withLimits(budget(20), () =>
+      run(page(), undefined, {}, "CSS1Compat", inPageOrder)
+    ) as Out;
+    expect(before.truncated).toBe(true);
+    expect(ids(before).some((id) => id.startsWith("in"))).toBe(false);
+  });
+
+  it("sets truncated, cutting in page order, when the window alone is over the budget", () => {
+    const out = withLimits(budget(20), () =>
+      run([...rows("a", 5, -120), ...rows("in", 30, 0)])
+    ) as Out;
+    expect(out.truncated).toBe(true);
+    expect(ids(out)).toEqual(Array.from({ length: 18 }, (_, i) => `in${i}`));
+  });
+
+  it("keeps the whole window up to maxNodes and stops the fill outside it at fillNodes", () => {
+    const page = () => [...rows("in", 25, 0), ...rows("b", 20, 1020)];
+    const out = withLimits({ maxDepth: 96, maxNodes: 30, fillNodes: 10 }, () => run(page())) as Out;
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(true);
+    expect(ids(out)).toEqual(Array.from({ length: 25 }, (_, i) => `in${i}`));
+  });
+
+  it("keeps a fixed element whose parent is far from the window when a hit test finds it", () => {
+    const pinned = (painted: boolean) => {
+      // Under the hit-test point at (300, 300).
+      const rect = { x: 250, y: 250, w: 200, h: 100 };
+      return el({
+        attrs: { id: "pinned", onclick: "" },
+        text: "pinned",
+        rect,
+        painted: painted ? rect : undefined,
+        style: { position: "fixed" },
+      });
+    };
+    const page = (painted: boolean) => [
+      el({
+        attrs: { id: "far" },
+        rect: { x: 0, y: -5000, w: 200, h: 20 },
+        children: [pinned(painted)],
+      }),
+      ...rows("b", 40, 1020),
+    ];
+    const out = withLimits(budget(20), () => run(page(true))) as Out;
+    expect(ids(out)).toContain("pinned");
+    expect(pxFrame(out.tree, "pinned")).toEqual({ x: 250, y: 250, w: 200, h: 100 });
+    expect(out.truncated).toBe(false);
+    // With no hit on it, its far parent gets no budget.
+    expect(ids(withLimits(budget(20), () => run(page(false))) as Out)).not.toContain("pinned");
+  });
+
+  it("keeps a slotted light child in the window under a far shadow host", () => {
+    const page = (painted: boolean) => {
+      const rect = { x: 0, y: 300, w: 200, h: 40 };
+      const light = el({
+        attrs: { id: "slotted", onclick: "" },
+        text: "slotted",
+        rect,
+        painted: painted ? rect : undefined,
+      });
+      const slot = el({ tag: "slot", rect: ZERO, style: { display: "contents" } });
+      (light as Record<string, unknown>).assignedSlot = slot;
+      const wrapper = el({ rect: { x: 0, y: -5000, w: 200, h: 20 }, children: [slot] });
+      (slot as Record<string, unknown>).parentNode = wrapper;
+      const host = el({
+        tag: "x-host",
+        rect: { x: 0, y: -5000, w: 200, h: 20 },
+        children: [light],
+        shadow: [wrapper],
+      });
+      return [host, ...rows("b", 40, 1020)];
+    };
+    const out = withLimits(budget(20), () => run(page(true))) as Out;
+    expect(ids(out)).toContain("slotted");
+    expect(out.truncated).toBe(false);
+    expect(ids(withLimits(budget(20), () => run(page(false))) as Out)).not.toContain("slotted");
+  });
+
+  it("keeps the rows of a box above the window whose overflow reaches into it", () => {
+    // A body-like box one window tall, scrolled 3000px up, whose content overflows it.
+    const page = el({
+      attrs: { id: "page" },
+      rect: { x: 0, y: -3000, w: W, h: H },
+      scrollSize: { width: W, height: 5000 },
+      children: rows("in", 5, 0),
+    });
+    const out = withLimits(budget(20), () => run([page, ...rows("b", 40, 1020)])) as Out;
+    for (let i = 0; i < 5; i++) expect(ids(out)).toContain(`in${i}`);
+    expect(out.truncated).toBe(false);
+  });
+
+  it("reads a long block list by index, with the same rows as a read of every child", () => {
+    // Box reads of the rows, through Element.prototype as the script makes them.
+    const bcr = elementProto.getBoundingClientRect as (this: unknown) => unknown;
+    let reads = 0;
+    const read = (style: Record<string, string>) => {
+      // Off by 5px, so no row above the window is as far from it as one below.
+      const kids = rows("r", 1000, -10_005);
+      const isRow = new Set<unknown>(kids);
+      elementProto.getBoundingClientRect = function (this: unknown) {
+        if (isRow.has(this)) reads++;
+        return bcr.call(this);
+      };
+      reads = 0;
+      try {
+        const list = el({
+          attrs: { id: "list" },
+          rect: { x: 0, y: -10_005, w: 200, h: 20_000 },
+          style,
+          children: kids,
+        });
+        return { out: withLimits(budget(100), () => run([list])) as Out, reads };
+      } finally {
+        elementProto.getBoundingClientRect = bcr;
+      }
+    };
+    const block = read({});
+    const flex = read({ display: "flex", flexDirection: "column" });
+    expect(ids(block.out)).toEqual(ids(flex.out));
+    // Rows 500 to 550 are in the window; the rest of the budget goes to the rows next to it.
+    for (let i = 490; i < 560; i++) expect(ids(block.out)).toContain(`r${i}`);
+    expect(block.out.truncated).toBe(false);
+    expect(block.out.cutOutsideWindow).toBe(true);
+    // The flex list reads every row, the block list the ones it needs.
+    expect(flex.reads).toBeGreaterThanOrEqual(1000);
+    expect(block.reads).toBeLessThan(200);
+  });
+
+  it("reads every row of a flex list, where order can move a row into the window", () => {
+    const kids = rows("r", 100, 1100);
+    (kids[70] as unknown as Record<string, unknown>).__rect = { x: 0, y: 500, w: 200, h: 20 };
+    const list = el({
+      attrs: { id: "list" },
+      rect: { x: 0, y: 0, w: 200, h: 3100 },
+      style: { display: "flex", flexDirection: "column" },
+      children: kids,
+    });
+    const out = withLimits(budget(10), () => run([list])) as Out;
+    expect(ids(out)).toContain("r70");
+    expect(out.truncated).toBe(false);
+  });
+
+  it("gives the same tree as the walk in page order on a page under the budget", () => {
+    const page = () => [
+      ...rows("a", 3, -60),
+      ...rows("in", 4, 0),
+      el({
+        rect: { x: 0, y: 2000, w: 200, h: 20 },
+        children: [row("fixed", { x: 0, y: 900, w: 100, h: 20 }, { position: "fixed" })],
+      }),
+      ...rows("b", 3, 2000),
+    ];
+    const out = run(page()) as Out;
+    const before = run(page(), undefined, {}, "CSS1Compat", inPageOrder) as Out;
+    expect(JSON.stringify(out.tree)).toBe(JSON.stringify(before.tree));
+    expect(out.truncated).toBe(false);
+    expect(out.cutOutsideWindow).toBe(false);
   });
 });

@@ -285,9 +285,11 @@ Each read of the runner tree stops at a size limit. Then the tree is cut, and an
 | iOS simulator   | A node, depth and time limit of the accessibility service                   | Yes                         |
 | Physical iPhone | 1500 nodes. Also a depth limit, and a lower limit for a hosted view service | For the node limit only     |
 | Android         | 12000 nodes or depth 128                                                    | Yes                         |
-| Chromium        | 12000 visible elements or depth 96                                          | Yes                         |
+| Chromium        | 12000 visible elements in the window, or depth 96                           | Yes                         |
 | Mac app         | 12000 elements or depth 40, and 12000 items for each web view               | Yes                         |
 | Vega            | None                                                                        | Not applicable              |
+
+On Chromium, a read takes every element in the window first. Then it adds the elements nearest to the window, up to 5000 visible elements in all. The runner tree keeps only the elements on the screen, so a read that leaves out only elements outside the window is not a cut tree.
 
 A cut tree alone does not change the result of a step. When the part past the cut can change the result, the step gets a warning:
 

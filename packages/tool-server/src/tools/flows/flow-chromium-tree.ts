@@ -85,9 +85,10 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
 }
 
 // Raised over the walker's describe defaults (60 / 5000): asserts need every
-// text node and the flatten collapses wrappers anyway. The node cap mirrors
-// Android's FLOW_MAX_NODES.
-const FLOW_WALK_LIMITS: ChromiumWalkLimits = { maxDepth: 96, maxNodes: 12_000 };
+// text node and the flatten collapses wrappers anyway. The elements in the window
+// may take 12000 units (Android's FLOW_MAX_NODES); the fill outside the window
+// stops at describe's 5000 in all, since the flow tree keeps only on-screen leaves.
+const FLOW_WALK_LIMITS: ChromiumWalkLimits = { maxDepth: 96, maxNodes: 12_000, fillNodes: 5_000 };
 
 /**
  * Fetch the CDP DOM walker's tree with flow-sized limits and adapt it into the
