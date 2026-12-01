@@ -627,12 +627,14 @@ const COVER_LABEL_MAX = 40;
 /**
  * The name of an element that covers another, for `coveredBy`: the role, the
  * label in double quotes, then `id=` the identifier, each when there is one.
- * A label longer than 40 characters keeps its first 40 and ends with `...`.
+ * Each run of white space in the label is one space (a Flutter label holds
+ * line breaks). A label longer than 40 characters keeps its first 40 and ends
+ * with `...`.
  * For example `menuitem "Rename"` or `Button "Allow" id=allow_button`.
  */
 export function coverName(cover: { role: string; label?: string; identifier?: string }): string {
   const parts = [cover.role];
-  const label = cover.label;
+  const label = cover.label?.replace(/\s+/g, " ").trim();
   if (label) {
     const chars = Array.from(label);
     parts.push(
