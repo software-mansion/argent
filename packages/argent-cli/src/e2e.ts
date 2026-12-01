@@ -255,11 +255,8 @@ Options (run):
   --update-baselines     Write/refresh screenshot baselines instead of diffing,
                          also those of tests that tool: e2e-execute steps run,
                          unless such a step sets updateBaselines
-  --var NAME=value       Set a var of the test for this run: steps read it as
-                         {{var:NAME}}, scripts as an environment variable
-                         unless it holds a secret. Repeatable. Write a
-                         credential as {{secret:NAME}}, never as the value
-                         itself
+  --var NAME=value       Set a test input for this run. Repeat for more names.
+                         Use {{secret:NAME}} for credentials.
   --output <dir>         Also write failed snapshot images (baseline/current/diff)
                          and failed-step screenshots (step-<n>-screen.png)
                          under <dir>/<test>/ — a stable path for CI artifact

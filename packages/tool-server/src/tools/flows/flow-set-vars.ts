@@ -16,7 +16,7 @@ const zodSchema = z.object({
   name: z.string().describe("Test name passed to e2e-start-recording."),
   project_root: z.string().describe("Absolute project root passed to e2e-start-recording."),
   vars: nameRecordSchema(z.string().nullable(), "vars").describe(
-    "Var names to update. A null value removes that name. Omitted names keep their values. Use {{secret:NAME}} for credentials."
+    "Set values by name. Use null to remove a name and `{{secret:NAME}}` for credentials."
   ),
 });
 
@@ -25,8 +25,7 @@ export const flowSetVarsTool: ToolDefinition<
   { message: string; vars: FlowVars; savedTo: FlowSavedTo }
 > = {
   id: "e2e-set-vars",
-  description: `Set or remove the default vars of an active e2e recording: the test's inputs, which steps read as \`{{var:NAME}}\`. Scripts get them as environment variables, except a var holding \`{{secret:NAME}}\` or named like a host variable (\`PATH\`, \`USER\`, ...); a script step's \`env:\` passes those. Use when several steps need a shared value, or a value a run may override with \`--var\`. Call this tool directly, not through e2e-add-step.
-Returns the updated vars map with secret placeholders intact, plus savedTo. If the tool rejects an invalid value or missing secret, correct the input or define the secret and retry.`,
+  description: `Update the test inputs in an active e2e recording. Call directly before recording steps that use \`{{var:NAME}}\`. Saves the defaults under \`vars:\` and returns them with secret placeholders intact.`,
   zodSchema,
   fileInputs: PROJECT_ROOT_INPUT,
   interaction: {

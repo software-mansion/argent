@@ -63,7 +63,7 @@ const zodSchema = z.object({
   vars: nameRecordSchema(z.string(), "vars")
     .optional()
     .describe(
-      "Top-level var defaults: the test's inputs, read as `{{var:NAME}}`. Supports `{{secret:NAME}}`. Scripts get them as env, except a var holding `{{secret:NAME}}` or named like a host variable (`PATH`, `USER`, ...); a script step's `env:` passes those."
+      "Test inputs to save under `vars:` and read with `{{var:NAME}}`. Use `{{secret:NAME}}` for credentials."
     ),
 });
 
@@ -82,7 +82,7 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start recording a new e2e test, resetting \`.argent/e2e/<name>.yaml\`. Starting over an existing test replaces the whole file, including its \`requires:\` and \`vars:\` blocks (pass \`requires\` and \`vars\` to keep them), and runs pending fragment cleanup on restart.
+  description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
 Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
 Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-app\`; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
