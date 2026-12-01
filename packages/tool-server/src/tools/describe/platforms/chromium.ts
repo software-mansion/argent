@@ -2818,7 +2818,9 @@ export const buildDescribeDomScript = ({
     return shown && (transformed || paintsOver(style));
   }
   const HIT_POINTS = 300;
-  const HIT_MS = 8;
+  // A safety net for a pathological page: a time cap makes marks differ between reads
+  // under load, so the point cap is the limit a normal page meets.
+  const HIT_MS = 50;
   const perf = globalThis.performance;
   const now = perf && typeof perf.now === "function" ? () => perf.now() : () => Date.now();
   // Hit tests run so far (one per point).
@@ -2903,20 +2905,28 @@ export const buildDescribeDomScript = ({
       if (n === el || n === control) return;
       if (isHtml(n, "label") && labelControl.call(n) === el) return;
     }
-    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, x, y, chain)) return;
+    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, el, x, y, chain)) return;
     node.cover = coverOf(at);
   }
   // Whether el takes taps: an element with pointer-events: none (a toast) is no target a
   // cover hides. Unless it inherits that from the body or the root, as a modal turns the
-  // whole page off under it: then the modal's layer covers it.
+  // whole page off under it, and it is in the page's flow: then the modal's layer covers
+  // it. A fixed, sticky or absolute one (a toast over the modal) the hit test skips, so
+  // what it reaches says nothing of what is drawn over it.
   function takesTaps(el) {
-    if (window.getComputedStyle(el).pointerEvents !== "none") return true;
-    let origin = el;
-    for (let p = flatParent(el), i = 0; p && i < 4096; p = flatParent(p), i++) {
-      if (getNodeType.call(p) !== 1 || window.getComputedStyle(p).pointerEvents !== "none") break;
-      origin = p;
+    let style = window.getComputedStyle(el);
+    if (style.pointerEvents !== "none") return true;
+    let positioned = false;
+    for (let n = el, i = 0; n && i < 4096; i++) {
+      if (isHtml(n, "body") || isHtml(n, "html")) return !positioned;
+      const p = style.position;
+      if (p === "fixed" || p === "sticky" || p === "absolute") positioned = true;
+      n = flatParent(n);
+      if (!n || getNodeType.call(n) !== 1) return false;
+      style = window.getComputedStyle(n);
+      if (style.pointerEvents !== "none") return false;
     }
-    return isHtml(origin, "body") || isHtml(origin, "html");
+    return false;
   }
   // Whether el is at the point: a wrapped inline element's box centre can lie in a gap
   // between its line boxes, where whatever the tap reaches covers nothing of it.
@@ -2934,18 +2944,49 @@ export const buildDescribeDomScript = ({
     }
     return false;
   }
-  // Whether the hit shows anything at the point. Not when it, or an ancestor below the one
-  // it shares with the node (chain), has opacity 0. Else when one of those paints there
-  // (paintsHere), or the hit's own text is at the point.
-  function paintsAt(at, x, y, chain) {
-    let paints = false;
+  // Whether something over el shows at the point. First the hit and its ancestors below the
+  // one it shares with el (chain): from that ancestor down, an element at opacity 0 hides
+  // itself and what is inside it, so only one before it paints (paintsHere), and the hit's
+  // own text counts while the hit shows. Else what lies between the hit and el: a modal's
+  // backdrop is often a sibling under a clear full-window container, the hit.
+  function paintsAt(at, el, x, y, chain) {
+    const above = [];
     for (let n = at, i = 0; n && !chain.has(n) && i < 4096; n = flatParent(n), i++) {
       if (getNodeType.call(n) !== 1) break;
-      const style = window.getComputedStyle(n);
-      if (style.opacity === "0") return false;
-      if (!paints) paints = paintsHere(n, style, x, y);
+      above.push(n);
     }
-    return paints || ownTextAt(at, x, y);
+    const seen = nodeMap();
+    let invisible = false;
+    for (let i = above.length - 1; i >= 0; i--) {
+      const n = above[i];
+      seen.set(n, true);
+      const style = window.getComputedStyle(n);
+      if (style.opacity === "0") invisible = true;
+      if (!invisible && paintsHere(n, style, x, y)) return true;
+    }
+    if (!invisible && ownTextAt(at, x, y)) return true;
+    let stack;
+    try {
+      stack = elementsAt(document, x, y);
+    } catch (err) {
+      return false;
+    }
+    for (let i = 0; i < stack.length && i < 4096; i++) {
+      const e = stack[i];
+      if (chain.has(e)) return false;
+      if (!seen.has(e) && showsAt(e, el, x, y, chain)) return true;
+    }
+    return false;
+  }
+  // Whether an element under the hit paints at the point: not inside el (its own content), and
+  // neither it nor an ancestor below the one it shares with el at opacity 0.
+  function showsAt(e, el, x, y, chain) {
+    for (let n = e, i = 0; n && i < 4096; n = flatParent(n), i++) {
+      if (n === el || getNodeType.call(n) !== 1) return false;
+      if (chain.has(n)) break;
+      if (window.getComputedStyle(n).opacity === "0") return false;
+    }
+    return paintsHere(e, window.getComputedStyle(e), x, y);
   }
   // Whether an element paints at the point: a pseudo-element of it paints a box (where, the
   // script cannot measure), or its border box holds the point and it is replaced content, a

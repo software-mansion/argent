@@ -8047,6 +8047,63 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0)" })), "under")).toBeUndefined();
   });
 
+  it("finds what paints between a clear hit and the node: a sibling backdrop, an ancestor", () => {
+    const BOX = { x: 400, y: 300, w: 300, h: 200 };
+    // A modal's clear full-window container over its backdrop, a sibling.
+    const modal = (backdrop: Record<string, string>) =>
+      el({
+        rect: WINDOW,
+        style: { position: "fixed" },
+        children: [
+          el({ rect: WINDOW, painted: WINDOW, style: { position: "fixed", ...backdrop } }),
+          el({
+            attrs: { id: "container" },
+            rect: WINDOW,
+            painted: WINDOW,
+            style: { position: "fixed" },
+            children: [el({ rect: BOX, painted: BOX, style: OPAQUE })],
+          }),
+        ],
+      });
+    const under = () => button("under", LEFT);
+    expect(coverOf(runner([under(), modal(OPAQUE)]).tree, "under")).toEqual({
+      role: "div",
+      identifier: "container",
+    });
+    expect(
+      coverOf(runner([under(), modal({ opacity: "0", ...OPAQUE })]).tree, "under")
+    ).toBeUndefined();
+    expect(coverOf(runner([under(), modal({})]).tree, "under")).toBeUndefined();
+    // The node's own content between the hit and the node is not a cover.
+    const card = el({
+      attrs: { id: "card" },
+      text: "card",
+      rect: LEFT,
+      painted: LEFT,
+      children: [el({ rect: LEFT, painted: LEFT, style: OPAQUE })],
+    });
+    const catcher = el({ rect: LEFT, painted: LEFT, style: { position: "absolute" } });
+    expect(coverOf(runner([card, catcher]).tree, "card")).toBeUndefined();
+    // A transparent input inside a painted panel: opacity 0 hides the input, not the panel.
+    const panel = el({
+      rect: { x: 0, y: 0, w: 400, h: 300 },
+      style: { position: "fixed", ...OPAQUE },
+      children: [
+        el({
+          tag: "input",
+          attrs: { id: "file" },
+          rect: { x: 0, y: 0, w: 400, h: 300 },
+          painted: { x: 0, y: 0, w: 400, h: 300 },
+          style: { position: "absolute", opacity: "0" },
+        }),
+      ],
+    });
+    expect(coverOf(runner([under(), panel]).tree, "under")).toEqual({
+      role: "input",
+      identifier: "file",
+    });
+  });
+
   it("marks no wrapped inline node whose centre lies between its lines", () => {
     // Two lines: the end of the first, the start of the second. The box centre is in neither.
     const lines = [
@@ -8092,6 +8149,13 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
       painted: WINDOW,
       style: { position: "fixed", pointerEvents: "auto", backgroundColor: "rgba(0, 0, 0, 0.5)" },
     });
+    // A toast over the sheet that inherits none too: the hit test skips it.
+    const toast = el({
+      attrs: { id: "toast" },
+      text: "Saved",
+      rect: RIGHT,
+      style: { position: "fixed", ...none },
+    });
     const page = (body: Record<string, string>, wrapper: Record<string, string>) =>
       withLimits(RUNNER, () =>
         run(
@@ -8102,12 +8166,16 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
               children: [button("behind", LEFT, { painted: undefined, style: none })],
             }),
             sheet,
+            toast,
           ],
           el({ tag: "body", rect: WINDOW, style: body })
         )
       ).tree;
     // The body turns the page off (a modal's): the sheet covers.
-    expect(coverOf(page(none, none), "behind")).toEqual({ role: "div", identifier: "sheet" });
+    const off = page(none, none);
+    expect(coverOf(off, "behind")).toEqual({ role: "div", identifier: "sheet" });
+    // Out of the flow, it may be drawn over the hit: no mark.
+    expect(coverOf(off, "toast")).toBeUndefined();
     // A part of the page turns it off: it takes no taps.
     expect(coverOf(page({}, none), "behind")).toBeUndefined();
   });
@@ -8120,9 +8188,9 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     const covered = (tree: unknown) => rows.filter((_, i) => coverOf(tree, `row-${i}`)).length;
     // 300 points.
     expect(covered(runner([...rows, sheet]).tree)).toBe(300);
-    // 8 ms: a clock 5 ms on at each read lets one through.
+    // 50 ms: a clock 30 ms on at each read lets one through.
     let t = 0;
-    const clock = { now: () => (t += 5) };
+    const clock = { now: () => (t += 30) };
     const slow = withLimits(RUNNER, () =>
       run([...rows, sheet], undefined, {}, "CSS1Compat", { performance: clock })
     );
