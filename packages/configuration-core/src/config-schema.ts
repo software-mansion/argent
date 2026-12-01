@@ -28,9 +28,9 @@ export interface ConfigDefinition<T = unknown> {
    */
   readonly manageCommand?: string;
   /**
-   * When ARGENT_HOME_DIR moves the global scope, an opt-out stored in the user's
-   * own ~/.argent still holds: the effective value is merged with it under the
-   * restrictive preset. For booleans about something every Argent home shares.
+   * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
+   * the user's own ~/.argent still holds. For booleans about something every
+   * Argent home shares.
    */
   readonly userHomeOptOut?: boolean;
   /** Example value, shown by `argent config list` and when a value is rejected. */

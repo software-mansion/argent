@@ -205,6 +205,7 @@ describe("autoUpdate.enabled", () => {
     { userHome: false, movedHome: undefined, enabled: false },
     { userHome: false, movedHome: true, enabled: false },
     { userHome: undefined, movedHome: false, enabled: false },
+    { userHome: true, movedHome: false, enabled: false },
     { userHome: false, movedHome: false, enabled: false },
   ])(
     "under ARGENT_HOME_DIR, reads and gates the same (~/.argent $userHome, moved home $movedHome)",
@@ -227,6 +228,18 @@ describe("autoUpdate.enabled", () => {
       }
     }
   );
+
+  it("ignores ~/.argent under ARGENT_HOME_DIR for keys without userHomeOptOut", () => {
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+    try {
+      setConfigValue("lens.agent", "claude", "global", { homeDir });
+      expect(getConfigValueByKey("lens.agent", { cwd: projectDir })).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("listConfig", () => {

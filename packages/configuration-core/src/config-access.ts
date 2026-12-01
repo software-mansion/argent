@@ -40,12 +40,12 @@ export function getConfigValue<T>(
   const local = readScopeValue(def, "project", options);
   const global = readScopeValue(def, "global", options);
   const merged = applyMergePolicy(def.merge, local, global) ?? def.default;
+  if (!def.userHomeOptOut) return merged;
   // `homeDir` pins the global scope to the user's own ~/.argent. Without a
   // moved home that is the global scope merged above.
   const userHome = { homeDir: resolveHomeDir(options) };
-  if (!def.userHomeOptOut || argentHomeDir(options) === argentHomeDir(userHome)) return merged;
-  const userValue = readScopeValue(def, "global", userHome);
-  return applyMergePolicy("prioritize-restrictive", merged, userValue);
+  if (argentHomeDir(options) === argentHomeDir(userHome)) return merged;
+  return readScopeValue(def, "global", userHome) === false ? (false as T) : merged;
 }
 
 /** The raw parsed value stored at a single scope (no merge/default). Throws on
