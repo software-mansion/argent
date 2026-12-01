@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { DESCRIBE_DOM_SCRIPT, describeChromium } from "../src/tools/describe/platforms/chromium";
+import { FAILURE_CODES, FailureError } from "@argent/registry";
+import {
+  DESCRIBE_DOM_SCRIPT,
+  describeChromium,
+  evaluateDescribeDom,
+} from "../src/tools/describe/platforms/chromium";
 
 /**
  * `DESCRIBE_DOM_SCRIPT` is an IIFE injected via Runtime.evaluate that walks the live
@@ -7009,5 +7014,138 @@ describe("describeChromium cut flags", () => {
   it("sets no truncated on a whole walk", async () => {
     const data = await describeChromium(api({ tree, truncated: false, depthCut: false }));
     expect("truncated" in data).toBe(false);
+  });
+});
+
+describe("evaluateDescribeDom compiles the walker once per page", () => {
+  const tree = { role: "html", frame: { x: 0, y: 0, width: 1, height: 1 }, children: [] };
+  const value = { result: { value: JSON.stringify({ tree }) } };
+  const protocolError = (message: string) =>
+    new FailureError(message, {
+      error_code: FAILURE_CODES.DEBUGGER_CDP_PROTOCOL_ERROR,
+      failure_stage: "debugger_cdp_protocol",
+      failure_area: "tool_server",
+      error_kind: "unknown",
+    });
+
+  // A page that keeps each compiled function; `fail` answers the next call with an error.
+  function page(opts: { noObject?: boolean } = {}) {
+    const sent: { method: string; params: Record<string, unknown> }[] = [];
+    const live = new Set<string>();
+    let made = 0;
+    let fail: Error | null = null;
+    const cdp = {
+      send: async (method: string, params: Record<string, unknown>) => {
+        sent.push({ method, params });
+        if (method === "Runtime.evaluate" && !params.returnByValue) {
+          if (opts.noObject) return { result: { type: "undefined" } };
+          const objectId = `fn-${++made}`;
+          live.add(objectId);
+          return { result: { type: "function", objectId } };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          if (fail) {
+            const err = fail;
+            fail = null;
+            throw err;
+          }
+          if (!live.has(params.objectId as string)) {
+            throw protocolError("Could not find object with given id");
+          }
+        }
+        return value;
+      },
+    };
+    return {
+      cdp,
+      sent,
+      methods: () => sent.map((s) => s.method),
+      navigate: () => live.clear(),
+      failNext: (err: Error) => (fail = err),
+    };
+  }
+
+  it("evaluates the function on the first read and only calls it after", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
+    expect(p.sent[0]!.params.objectGroup).toBe("argent-describe");
+    expect(p.sent[1]!.params.objectId).toBe("fn-1");
+    expect(p.sent[2]!.params.objectId).toBe("fn-1");
+  });
+
+  it("keeps one function for each set of limits", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp, { maxDepth: 96, maxNodes: 12_000 });
+    await evaluateDescribeDom(p.cdp);
+    await evaluateDescribeDom(p.cdp, { maxDepth: 96, maxNodes: 12_000 });
+    const calls = p.sent.filter((s) => s.method === "Runtime.callFunctionOn");
+    expect(calls.map((c) => c.params.objectId)).toEqual(["fn-1", "fn-2", "fn-1", "fn-2"]);
+    expect(p.methods().filter((m) => m === "Runtime.evaluate")).toHaveLength(2);
+  });
+
+  it("compiles again once when the page lost the function", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.navigate();
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+    expect(p.sent[4]!.params.objectId).toBe("fn-2");
+  });
+
+  it("compiles again after a lost context too", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    p.failNext(protocolError("Cannot find context with specified id"));
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods().slice(2)).toEqual([
+      "Runtime.callFunctionOn",
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+    ]);
+  });
+
+  it("fails the read on a timeout, with no second walk", async () => {
+    const p = page();
+    await evaluateDescribeDom(p.cdp);
+    const timeout = new FailureError("CDP request Runtime.callFunctionOn timed out", {
+      error_code: FAILURE_CODES.DEBUGGER_CDP_REQUEST_TIMEOUT,
+      failure_stage: "debugger_cdp_send",
+      failure_area: "tool_server",
+      error_kind: "timeout",
+    });
+    p.failNext(timeout);
+    await expect(evaluateDescribeDom(p.cdp)).rejects.toBe(timeout);
+    expect(p.methods()).toEqual([
+      "Runtime.evaluate",
+      "Runtime.callFunctionOn",
+      "Runtime.callFunctionOn",
+    ]);
+    // The function is still there: the next read calls it.
+    await evaluateDescribeDom(p.cdp);
+    expect(p.methods()).toHaveLength(4);
+    expect(p.sent[3]!.params.objectId).toBe("fn-1");
+  });
+
+  it("sends the walker as one expression when the page gives no function", async () => {
+    const p = page({ noObject: true });
+    const data = await evaluateDescribeDom(p.cdp);
+    expect(data.tree).toEqual(tree);
+    expect(p.methods()).toEqual(["Runtime.evaluate", "Runtime.evaluate"]);
+    expect(p.sent[1]!.params).toMatchObject({ returnByValue: true });
+    expect(p.sent[1]!.params.expression).toBe(DESCRIBE_DOM_SCRIPT);
   });
 });

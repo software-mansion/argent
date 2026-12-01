@@ -1,4 +1,4 @@
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import type { ChromiumCdpApi } from "../../../blueprints/chromium-cdp";
 import type { CDPClient } from "../../../utils/debugger/cdp-client";
 import type { DescribeNode, DescribeTreeData } from "../contract";
@@ -2518,15 +2518,67 @@ export async function describeChromium(
   return evaluateDescribeDom(api.cdp, limits);
 }
 
+// The page script, compiled once per page. The page keeps it as a function that the
+// inspector holds by object id (out of the page's reach), and each read calls it. Sent as
+// text on each read, V8 compiles and optimizes it again, and that code goes to old space
+// with each read, which brings garbage collections nearer on pages read in a loop
+// (await-ui-element). Per CDP client, by limits: describe and the runner differ.
+const pageFunctions = new WeakMap<object, Map<string, string>>();
+const scripts = new Map<string, string>();
+const CALL_PAGE_FUNCTION = "function () { return this(); }";
+
+function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } {
+  const key = `${limits.maxDepth}/${limits.maxNodes}`;
+  let script = scripts.get(key);
+  if (script === undefined) scripts.set(key, (script = buildDescribeDomScript(limits)));
+  return { key, script };
+}
+
+function callPageFunction(cdp: Pick<CDPClient, "send">, objectId: string): Promise<unknown> {
+  return cdp.send("Runtime.callFunctionOn", {
+    functionDeclaration: CALL_PAGE_FUNCTION,
+    objectId,
+    returnByValue: true,
+  });
+}
+
+async function runDescribeScript(
+  cdp: Pick<CDPClient, "send">,
+  limits: ChromiumWalkLimits
+): Promise<unknown> {
+  const { key, script } = scriptFor(limits);
+  let fns = pageFunctions.get(cdp);
+  if (!fns) pageFunctions.set(cdp, (fns = new Map()));
+  const known = fns.get(key);
+  if (known) {
+    try {
+      return await callPageFunction(cdp, known);
+    } catch (err) {
+      // The browser answered with an error: the function or its page is gone (a
+      // navigation, a reload, another tab or session). Compile again once. A timeout or
+      // a closed socket fails the read, so a slow page never runs the walk twice.
+      if (getFailureSignal(err)?.error_code !== FAILURE_CODES.DEBUGGER_CDP_PROTOCOL_ERROR) {
+        throw err;
+      }
+      fns.delete(key);
+    }
+  }
+  const made = (await cdp.send("Runtime.evaluate", {
+    expression: `(function () { return ${script}; })`,
+    objectGroup: "argent-describe",
+  })) as { result?: { objectId?: string; type?: string } } | undefined;
+  const objectId = made?.result?.type === "function" ? made.result.objectId : undefined;
+  if (!objectId) return cdp.send("Runtime.evaluate", { expression: script, returnByValue: true });
+  fns.set(key, objectId);
+  return callPageFunction(cdp, objectId);
+}
+
 /** Walks the DOM of the page `cdp` is attached to; Android's Chrome-tab fallback shares it. */
 export async function evaluateDescribeDom(
   cdp: Pick<CDPClient, "send">,
   limits: ChromiumWalkLimits = DEFAULT_WALK_LIMITS
 ): Promise<DescribeTreeData> {
-  const raw = (await cdp.send("Runtime.evaluate", {
-    expression: buildDescribeDomScript(limits),
-    returnByValue: true,
-  })) as {
+  const raw = (await runDescribeScript(cdp, limits)) as {
     result?: { value?: string };
     exceptionDetails?: { text?: string };
   };
