@@ -305,6 +305,22 @@ describe("boot-device Android — readOnly and port", () => {
     deviceClaims.release("b");
   });
 
+  it("boots an emulator for its owner while another session's boot of it is refused", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+    const tool = createBootDeviceTool(registry);
+
+    try {
+      const other = tool.execute!({}, { avdName: AVD }, { session: "a" } as ToolContext);
+      const owner = tool.execute!({}, { avdName: AVD }, { session: "b" } as ToolContext);
+      expect(await failureCode(other)).toBe("DEVICE_IN_USE");
+      expect(await owner).toMatchObject({ serial: "emulator-5554" });
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
   it("refuses to restart an emulator another session holds, before shutting it down", async () => {
     world = [emulator("emulator-5554")];
     const held = await deviceClaims.claim("b", ["emulator-5554"]);

@@ -163,17 +163,17 @@ async function claimBooted<T extends BootDeviceResult>(
   return result;
 }
 
-/** Claims the running emulators a boot reuses or replaces for the caller's session, until `end`. */
+/** Claims the running emulator a boot reuses or replaces for the caller's session, until `end`. */
 function runningEmulatorHold(session: string | undefined): {
   hold: (serial: string) => Promise<void>;
   end: () => void;
 } {
-  const ends: Array<() => void> = [];
+  let end = () => {};
   return {
     hold: async (serial) => {
-      ends.push(await claimPickedDevice(session, serial));
+      end = await claimPickedDevice(session, serial);
     },
-    end: () => ends.forEach((end) => end()),
+    end: () => end(),
   };
 }
 
@@ -1302,11 +1302,13 @@ type AndroidBootParams = {
   guestVulkan: boolean;
   readOnly: boolean;
   port?: number;
+  /** Boots of different sessions never share one in-flight boot, since each holds what it reuses. */
+  session?: string;
   holdRunning?: (serial: string) => Promise<void>;
 };
 
 function inFlightBootKey(params: AndroidBootParams): string {
-  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}`;
+  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}\u0000${params.session ?? ""}`;
 }
 
 // Read-only emulators argent booted are recorded by serial and pid, also across
@@ -3111,6 +3113,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
               guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
               readOnly: params.readOnly ?? false,
               port: params.port,
+              session: ctx?.session,
               holdRunning: running.hold,
             })
           );
