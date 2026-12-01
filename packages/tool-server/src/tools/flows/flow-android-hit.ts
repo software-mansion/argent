@@ -113,16 +113,31 @@ function touchArea(root: ParsedXmlNode): PixelRect[] {
 }
 
 /**
- * Whether the dump tells in which order a view's children are drawn: each one
- * has a `drawing-order` above 0, or each one has 0 (Compose and WebView nodes,
- * which the dump lists in draw order). With none (API 23) or a mix, the dump
- * lists the children by position, not by draw order, so neither covers the
- * other here.
+ * Whether a view's virtual children (each with `drawing-order` 0) are listed
+ * in draw order: true under a `ComposeView`, which reports its class name, so
+ * a minified app that renames it loses this. Any other host does not say:
+ * Flutter (a `FrameLayout`) lists its nodes in reading order, and the hosts
+ * of Compose dialogs and popups report only `android.view.ViewGroup`.
+ * A real view (`drawing-order` above 0) ends the host above it. Web view
+ * nodes need no order: they never cover each other (see {@link stampCovers}).
  */
-function childOrderKnown(kids: readonly ParsedXmlNode[]): boolean {
+function listsInDrawOrder(node: ParsedXmlNode, parentLists: boolean): boolean {
+  if (node.attrs.class === "androidx.compose.ui.platform.ComposeView") return true;
+  return drawingOrder(node) > 0 ? false : parentLists;
+}
+
+/**
+ * Whether the dump tells in which order a view's children are drawn: each one
+ * has a `drawing-order` above 0, or each one has 0 under a host that lists
+ * them in draw order ({@link listsInDrawOrder}). With none (API 23), a mix,
+ * or all 0 under another host, the dump does not list the children in draw
+ * order, so neither covers the other here.
+ */
+function childOrderKnown(kids: readonly ParsedXmlNode[], hostLists: boolean): boolean {
   if (kids.length < 2) return true;
   const orders = kids.map((k) => k.attrs["drawing-order"]);
-  return orders.every((o) => o !== undefined && Number(o) > 0) || orders.every((o) => o === "0");
+  if (orders.every((o) => o !== undefined && Number(o) > 0)) return true;
+  return hostLists && orders.every((o) => o === "0");
 }
 
 function drawingOrder(node: ParsedXmlNode): number {
@@ -156,15 +171,21 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
   let counter = 0;
   windowRoots.forEach((root, z) => {
     const win: Win = { root, z, area: touchArea(root), taps: [] };
-    const visit = (node: ParsedXmlNode, web: Place["web"], parent?: ParsedXmlNode): void => {
+    const visit = (
+      node: ParsedXmlNode,
+      web: Place["web"],
+      hostLists: boolean,
+      parent?: ParsedXmlNode
+    ): void => {
       const start = counter++;
+      const lists = listsInDrawOrder(node, hostLists);
       const place: Place = {
         win,
         start,
         end: start,
         ...(web ? { web } : {}),
         ...(parent ? { parent } : {}),
-        orderKnown: childOrderKnown(childNodes(node)),
+        orderKnown: childOrderKnown(childNodes(node), lists),
       };
       stack.places.set(node, place);
       // The outermost web view: its nodes share this object, whose `end` is
@@ -174,12 +195,12 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
       // Pushed before the children, so `taps` stays in draw order.
       const tap = isTappable(node.attrs) ? tapOf(node, start) : undefined;
       if (tap) win.taps.push(tap);
-      for (const k of drawnChildren(node)) visit(k, ownWeb, node);
+      for (const k of drawnChildren(node)) visit(k, ownWeb, lists, node);
       place.end = counter;
       if (tap) tap.end = counter;
       if (ownWeb && !web) ownWeb.end = counter;
     };
-    visit(root, undefined);
+    visit(root, undefined, false);
     stack.wins.push(win);
   });
   return stack;

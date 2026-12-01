@@ -229,10 +229,59 @@ describe("Android covers in the runner tree", () => {
       );
     // Drawn 2 then 1: "Front" is drawn last although it is first in the dump.
     expect(covers(pair("2", "1"))).toMatchObject({ Front: undefined, Back: 'Button "Front"' });
-    // Each 0 (Compose, WebView, which the dump lists in draw order): the dump's order stands.
-    expect(covers(pair("0", "0"))).toMatchObject({ Front: 'Button "Back"', Back: undefined });
     // A mix: the order is not known, so neither covers the other.
     expect(covers(pair("0", "1"))).toMatchObject({ Front: undefined, Back: undefined });
+  });
+
+  it("takes the dump's order of virtual nodes as drawn only from Compose and web hosts", () => {
+    // As the API 36 dumps list them: a real host view, then its virtual nodes,
+    // each with drawing-order 0. "Top card" is drawn over "Low btn" and sits
+    // higher, so Flutter lists it first (reading order); Compose lists in draw
+    // order, so there the card listed first is drawn first. (Nodes of one web
+    // view never cover each other: the web view does its own hit test.)
+    const onHost = (hostClass: string) =>
+      dump(
+        appWindow(
+          node(
+            { "class": hostClass, "bounds": "[0,0][1080,2400]", "drawing-order": "1" },
+            node(
+              { "class": "android.view.View", "bounds": "[0,0][1080,2400]", "drawing-order": "0" },
+              button("Top card", "[158,677][683,992]", { "drawing-order": "0" }),
+              button("Low btn", "[53,808][893,1333]", { "drawing-order": "0" })
+            )
+          )
+        )
+      );
+    expect(covers(onHost("android.widget.FrameLayout"))).toMatchObject({
+      "Top card": undefined,
+      "Low btn": undefined,
+    });
+    expect(covers(onHost("androidx.compose.ui.platform.ComposeView"))).toMatchObject({
+      "Top card": 'Button "Low btn"',
+      "Low btn": undefined,
+    });
+    // A real view inside a Compose host (an AndroidView) is a host of its own.
+    const nested = dump(
+      appWindow(
+        node(
+          {
+            "class": "androidx.compose.ui.platform.ComposeView",
+            "bounds": "[0,0][1080,2400]",
+            "drawing-order": "1",
+          },
+          node(
+            {
+              "class": "android.widget.FrameLayout",
+              "bounds": "[0,0][1080,2400]",
+              "drawing-order": "1",
+            },
+            button("Top card", "[158,677][683,992]", { "drawing-order": "0" }),
+            button("Low btn", "[53,808][893,1333]", { "drawing-order": "0" })
+          )
+        )
+      )
+    );
+    expect(covers(nested)["Top card"]).toBeUndefined();
   });
 
   it("marks no sibling by another when the dump has no drawing-order (API 23)", () => {
@@ -319,24 +368,27 @@ describe("Android covers in the runner tree", () => {
         "drawing-order": "1",
       },
       node(
-        { class: "android.view.View", bounds: "[0,0][1080,2400]" },
+        { "class": "android.view.View", "bounds": "[0,0][1080,2400]", "drawing-order": "0" },
         node({
-          class: "android.view.View",
-          text: "Row",
-          clickable: "true",
-          bounds: "[0,400][1080,600]",
+          "class": "android.view.View",
+          "text": "Row",
+          "clickable": "true",
+          "drawing-order": "0",
+          "bounds": "[0,400][1080,600]",
         }),
         node({
-          class: "android.view.View",
-          text: "Under bar",
-          clickable: "true",
-          bounds: "[0,2200][1080,2300]",
+          "class": "android.view.View",
+          "text": "Under bar",
+          "clickable": "true",
+          "drawing-order": "0",
+          "bounds": "[0,2200][1080,2300]",
         }),
         node({
-          class: "android.view.View",
-          text: "Popover",
-          clickable: "true",
-          bounds: "[0,300][1080,700]",
+          "class": "android.view.View",
+          "text": "Popover",
+          "clickable": "true",
+          "drawing-order": "0",
+          "bounds": "[0,300][1080,700]",
         })
       )
     );

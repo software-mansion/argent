@@ -385,7 +385,7 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the accessibility data. A view that lets taps through can count as a cover, and a view that takes taps without being clickable does not. Argent does not see a cover inside web content.
+- Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the accessibility data. A view that lets taps through can count as a cover, and a view that takes taps without being clickable does not. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 
