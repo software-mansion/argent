@@ -25,7 +25,7 @@ let installed = false;
 
 // A copy of `@argent/configuration-core`'s `argentHomeDir`: the dispatcher's
 // runtime files import only node builtins.
-function argentHomeDir(): string {
+export function argentHomeDir(): string {
   const override = process.env.ARGENT_HOME_DIR?.trim();
   return override ? path.resolve(override) : path.join(os.homedir(), ".argent");
 }
