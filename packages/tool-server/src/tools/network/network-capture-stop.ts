@@ -40,6 +40,7 @@ import {
   isLiveService,
   jsNotReached,
   macosAppOfCall,
+  noteArmedAtStop,
   resolveJsRuntime,
   otherPortHint,
   requestedLayers,
@@ -60,10 +61,9 @@ export function createNetworkCaptureStopTool(
 ): ToolDefinition<CaptureParams, CaptureResult<StoppedLayer>> {
   return {
     id: "network-capture-stop",
-    description: `Stop network capture and keep the recorded requests. Use when you have the requests you need, before profiling, or to end capture in an e2e test.
-On Chromium, mark the end of the window for await-network-request. The existing connection keeps recording for view-network-logs. If no window was started, call network-capture-start before reproducing the request.
-On other supported targets, read the retained requests with native-network-logs or view-network-logs. Use view-network-request-details with an ID from the log. JS request IDs expire on reload. Capture stays off until network-capture-start, including after relaunch. In-flight requests can finish in the log. Stopping Android native capture marks them failed in the log without interrupting the app's requests. Only bodies read before that stop remain available.
-Returns { status, layers }. Check armed and reason to confirm the stop. If the stop fails to reach the JS runtime, retry once the app reconnects to Metro. total counts the retained requests, or is 0 when the stop cannot count them.`,
+    description: `Stop HTTP capture while keeping recorded requests (closes the \`await-network-request\` window on Chromium; read Android native bodies before stopping).
+Use when done collecting traffic or before profiling.
+Returns \`{ status: "ok", layers }\` with \`armed\` and any \`reason\`. Fails on invalid targets.`,
     zodSchema: captureSchema,
     capability: CAPTURE_CAPABILITY,
     interaction: {
@@ -121,7 +121,7 @@ Returns { status, layers }. Check armed and reason to confirm the stop. If the s
           ...(run.native
             ? [
                 app
-                  ? stopMacosLayer(app, port)
+                  ? stopMacosLayer(app, device.id, params.bundleId, port)
                   : device.platform === "android"
                     ? stopAndroidLayer(registry, device, params.bundleId, port)
                     : stopIosLayer(registry, device, params.bundleId, port),
@@ -361,6 +361,10 @@ async function stopIosLayer(
   if (!api.isNetworkCaptureStarted(bundleId) && !api.isNetworkCaptureStopped(bundleId)) {
     return { layer: "ios-native", armed: false, total: 0, reason: NOT_STARTED };
   }
+  if (!api.isNetworkCaptureStopped(bundleId)) {
+    const armed = api.networkRecords(bundleId)?.state().armed === true;
+    noteArmedAtStop(device.id, bundleId, "ios-native", armed);
+  }
   const { confirmed, reason } = await api.stopNetworkCapture(bundleId);
   return {
     layer: "ios-native",
@@ -371,9 +375,17 @@ async function stopIosLayer(
 }
 
 /** A Mac app's native layer, in the app's own service. */
-async function stopMacosLayer(app: MacosAppApi, port: number): Promise<StoppedLayer> {
+async function stopMacosLayer(
+  app: MacosAppApi,
+  udid: string,
+  bundleId: string,
+  port: number
+): Promise<StoppedLayer> {
   if (!app.isNetworkCaptureStarted() && !app.isNetworkCaptureStopped()) {
     return { layer: "macos-native", armed: false, total: 0, reason: NOT_STARTED };
+  }
+  if (!app.isNetworkCaptureStopped()) {
+    noteArmedAtStop(udid, bundleId, "macos-native", app.networkRecords().state().armed);
   }
   const { confirmed, reason } = await app.stopNetworkCapture();
   return {
@@ -422,6 +434,11 @@ async function stopAndroidLayer(
   // A start that found the app unavailable leaves nothing to stop.
   if (!api.isStarted() && !api.isStopped()) {
     return { layer: "android-native", armed: false, total: 0, reason: NOT_STARTED };
+  }
+  if (!api.isStopped()) {
+    const state = api.state();
+    const armed = state.armed && state.capture?.state !== "unavailable";
+    noteArmedAtStop(device.id, bundleId, "android-native", armed);
   }
   const { confirmed, reason } = await api.stopCapture();
   return {

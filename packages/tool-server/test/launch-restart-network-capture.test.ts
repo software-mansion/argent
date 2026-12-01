@@ -110,7 +110,11 @@ import { androidImpl as launchAndroid } from "../src/tools/launch-app/platforms/
 import { androidImpl as restartAndroid } from "../src/tools/restart-app/platforms/android";
 import { makeIosImpl as makeLaunchIosImpl } from "../src/tools/launch-app/platforms/ios";
 import { makeIosImpl as makeRestartIosImpl } from "../src/tools/restart-app/platforms/ios";
-import { nativeDevtoolsBlueprint, type NativeDevtoolsApi } from "../src/blueprints/native-devtools";
+import {
+  NATIVE_DEVTOOLS_NAMESPACE,
+  nativeDevtoolsBlueprint,
+  type NativeDevtoolsApi,
+} from "../src/blueprints/native-devtools";
 import {
   androidNetworkInspectorBlueprint,
   androidNetworkInspectorRef,
@@ -542,7 +546,10 @@ describe.each(iosTools)(
 
       expect(result).toEqual(ok);
       expect(result).not.toHaveProperty("networkCapture");
-      expect(resolveService).not.toHaveBeenCalled();
+      expect(resolveService).not.toHaveBeenCalledWith(
+        expect.stringMatching(`^${NATIVE_DEVTOOLS_NAMESPACE}:`),
+        expect.anything()
+      );
       expect(networkCaptureAfterLaunch).not.toHaveBeenCalled();
       expect(launchCalls()).toHaveLength(1);
     });
@@ -894,13 +901,32 @@ describe("networkCaptureAfterLaunch on a local iOS simulator", () => {
     await withService(async (api) => {
       await api.startNetworkCapture(APP, METRO_PORT);
       sim.psOutput = psLine("10:00");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      // Past the few seconds in which an agent that dials again reaches a new listener.
+      vi.setSystemTime(Date.now() + 10_000);
 
       const note = await api.networkCaptureAfterLaunch(APP);
 
       expect(note).toBe(
         `native network capture is on for ${APP}, but its running process (pid ${PID}) started before this tool-server's native-devtools listener, so it never connects and capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`
       );
+    });
+  });
+
+  it("waits for a running process older than a listener that started moments ago, whose agent dials again", async () => {
+    await withService(async (api) => {
+      await api.startNetworkCapture(APP, METRO_PORT);
+      sim.psOutput = psLine("10:00");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const note = api.networkCaptureAfterLaunch(APP);
+      await launchWaitStarted();
+
+      // The process's agent reaches this listener after its connection to the last one dropped.
+      const app = await connectApp(api.socketPath);
+
+      // The fake clock never reaches the 5 s, so only the arming can end the wait.
+      await expect(note).resolves.toBe(ARMED_NOTE);
+      app.close();
     });
   });
 

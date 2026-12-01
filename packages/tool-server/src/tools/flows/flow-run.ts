@@ -24,7 +24,6 @@ import type {
   DeviceInfo,
   FailureSignal,
   FileInputSpec,
-  OnDiskSpelling,
   Registry,
   ResolvedFileInput,
   ToolContext,
@@ -41,25 +40,27 @@ import {
   E2E_FILE_TEMPLATES,
   PROJECT_ROOT_INPUT,
   escapeInline,
+  flowVarsProblem,
   flowNameCasingError,
+  flowPathCasingError,
   isBlockStep,
   parseFlow,
   flowFormatVersion,
-  precedesLeadingLaunch,
-  runTargetName,
+  resolveStepReferences,
+  unsetVarProblem,
   type BlockStep,
   type FlowFile,
   type FlowStep,
   type Launch,
   windowsPathRefusal,
 } from "./flow-utils";
-import { createScriptLogBudget, type FlowScriptLogBudget } from "./script/flow-script-executor";
+import { resolveScriptEnv } from "./flow-script-step";
 import {
-  ClientProjectAccess,
-  HostProjectAccess,
-  resolveRunTarget,
-  type ProjectAccess,
-} from "./project-access";
+  createScriptLogBudget,
+  mergeScriptEnv,
+  type FlowScriptLogBudget,
+} from "./script/flow-script-executor";
+import { ClientProjectAccess, HostProjectAccess, type ProjectAccess } from "./project-access";
 import {
   UPLOAD_STAGE_BY_KIND,
   prepareToolStepInputs,
@@ -71,8 +72,26 @@ import {
   type ToolFileFix,
 } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
-import { runFlowScriptStep, typeScriptScriptRefusal } from "./flow-script-step";
+import { runFlowScriptStep } from "./flow-script-step";
+import {
+  fragmentLoadRefusal,
+  guardRunHop,
+  leadingLaunch,
+  leadingLaunchRefusal,
+  loadRunHop,
+  nestedRunRefusal,
+  retiredArgRefusal,
+  runDisplayFor,
+  walkFlow,
+  unrunnableScriptRefusal,
+  walkSteps,
+  type PreflightRefusal,
+  type RunStackEntry,
+  type ToolSchemaLookup,
+} from "./flow-preflight";
 import { describeWhenCondition, stepTarget } from "./flow-step-definitions";
+import { evaluateOutputCheck, StepReferenceError, type FlowOutput } from "./flow-output";
+import type { FlowVars } from "./flow-vars";
 import { sleepOrAbort } from "../../utils/timing";
 import { invokeSubTool, describeNestedParamError } from "../../utils/sub-invoke";
 import { supportsFlowTree } from "./flow-tree";
@@ -145,7 +164,7 @@ import { pinStatusBar, restoreStatusBar } from "../../utils/status-bar";
 //   sees it — dropping it would silently run the saved flow instead.
 // - skipWhenSet: e2e_test_file is client-derived, so alongside e2e_test_path it is
 //   dropped; the caller never authored it.
-const fileInputs: FileInputSpec[] = [
+export const E2E_TEST_FILE_INPUTS: FileInputSpec[] = [
   {
     target: "e2e_test_path",
     path: "${e2e_test_path}",
@@ -255,6 +274,11 @@ export interface StepReport {
    * expand time themselves.
    */
   durationMs?: number;
+  /**
+   * The step is from a `shutdown:` block: the test's own, or a fragment's,
+   * which runs after the test's steps whatever their outcome.
+   */
+  shutdown?: true;
 }
 
 export interface FlowRunResult {
@@ -270,6 +294,8 @@ export interface FlowRunResult {
    * all pass/skip is self-explanatory. Absent on completed runs.
    */
   aborted?: boolean;
+  /** A `shutdown:` step failed or errored, so the run cleaned up only partly. Absent otherwise. */
+  shutdownFailed?: true;
   passed: number;
   failed: number;
   skipped: number;
@@ -318,6 +344,16 @@ function nestedRunArgs(
     args.updateBaselines === undefined
     ? { ...args, updateBaselines: true }
     : args;
+}
+
+/** A root e2e test refused at load time, before anything ran. */
+function preflightFailure(refusal: PreflightRefusal): FailureError {
+  return new FailureError(refusal.message, {
+    error_code: refusal.code,
+    failure_stage: "flow_run_validate",
+    failure_area: "tool_server",
+    error_kind: "validation",
+  });
 }
 
 /** A nested run refused by the cycle or depth guard before anything ran. */
@@ -1155,6 +1191,19 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    */
   attachedAppPath?: string;
   projectRoot: string;
+  /**
+   * The run's own vars (`argent e2e run --var`, `e2e-execute`'s `vars`). They
+   * replace the same names from the test files, in every fragment. A `tool:
+   * e2e-execute` step is a separate run and gets only what its own args pass.
+   */
+  runVars: FlowVars;
+  /**
+   * What the run's script steps returned: each gets it as `output`, and what
+   * it leaves there replaces it. `run:` fragments share it; a `tool:
+   * e2e-execute` step is a separate run with its own. A holder, so a recorder
+   * can share its own (`ToolContext.flowOutput`).
+   */
+  output: { doc: FlowOutput };
   scriptLogBudget: FlowScriptLogBudget;
   /**
    * The last native network capture note this run reported for each app (see
@@ -1163,6 +1212,14 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   networkCaptureNoted: Map<string, string>;
   /** Live progress hook: receives every report the moment it is appended. */
   onStepReport?: (report: StepReport) => void;
+  /**
+   * The `shutdown:` blocks still to run, each with the scope it runs in: the
+   * test's own first, then each fragment's as the fragment loads. Run from the
+   * end, so the newest goes first ({@link execShutdown}).
+   */
+  shutdownQueue: { steps: FlowStep[]; scope: StepScope }[];
+  /** Set while {@link execShutdown} runs: every report pushed then is tagged `shutdown`. */
+  inShutdown: boolean;
 }
 
 /**
@@ -1198,201 +1255,14 @@ interface BootedChromium {
  * intact, and the fallbacks keep a pathological source from rendering as "" or
  * "undefined".
  */
-function displayFlowName(params: { name?: string; e2e_test_path?: string }): string {
+export function displayFlowName(params: { name?: string; e2e_test_path?: string }): string {
   const stem =
     params.e2e_test_path === undefined ? undefined : path.basename(params.e2e_test_path, ".yaml");
   return params.name || stem || params.e2e_test_path || "(unspecified)";
 }
 
-/**
- * Yield every parsed step, recursing into a block directive's children through
- * {@link blockSteps}: this is the sole feeder of
- * {@link assertUploadSelfContained}, so a block absent from the recursion would
- * carry an uploaded flow's nested `run:`, `script:` or `snapshot` past the
- * preflight.
- *
- * Each step arrives with its AUTHORED position - its place in the file as
- * written, every entry counted, `echo` included. A pre-run refusal has no report
- * line to point at, so the file is the one thing its reader can count against;
- * the CLI and MCP renderers number differently again, and already disagree with
- * each other. {@link retiredArgReason} says which counting its number uses.
- *
- * A `run:` target is deliberately not followed: the fragment resolves at run
- * time, so reading it here would duplicate that lookup.
- * {@link execRunStep} repeats the pass where the fragment loads.
- */
-function* walkSteps(steps: FlowStep[], within = ""): Generator<{ step: FlowStep; where: string }> {
-  for (const [i, step] of steps.entries()) {
-    const where = `step ${i + 1}${within}`;
-    yield { step, where };
-    const inner = blockSteps(step);
-    if (inner) yield* walkSteps(inner, ` of the ${step.kind}: block at ${where}`);
-  }
-}
-
-/** A retired key reaching a tool through a `tool:` step, with the guidance that tool declares. */
-interface RetiredArgUse {
-  where: string;
-  tool: string;
-  key: string;
-  guidance: string;
-}
-
-/**
- * The guidance a schema property carries if - and only if - it is a RETIRED
- * field, else undefined (an empty string is retired with no guidance).
- *
- * A retired field is declared `z.never().optional()`, which serializes to a
- * `not: {}` with no `type`. Matched by SHAPE and never by field name, so a key
- * retired on any tool later is refused with no edit here - the same test
- * `isRetiredField` applies on the CLI's flag paths.
- */
-function retiredKeyGuidance(prop: unknown): string | undefined {
-  const schema = prop as { not?: Record<string, unknown>; description?: string } | undefined;
-  if (!schema?.not || Object.keys(schema.not).length > 0) return undefined;
-  // Minus the "Retired: " label - every caller already says retired.
-  return (schema.description ?? "").replace(/^Retired:\s*/, "");
-}
-
-/** The schema properties a registered tool declares, or undefined for a tool this registry lacks. */
-function toolArgProps(registry: Registry, tool: string): Record<string, unknown> | undefined {
-  return (
-    registry.getTool(tool)?.inputSchema as { properties?: Record<string, unknown> } | undefined
-  )?.properties;
-}
-
-/** The first retired key in one invocation's args, against the properties its tool declares. */
-function retiredArgIn(
-  props: Record<string, unknown>,
-  tool: string,
-  args: Record<string, unknown>,
-  where: string
-): RetiredArgUse | undefined {
-  for (const key of Object.keys(args)) {
-    const guidance = retiredKeyGuidance(props[key]);
-    if (guidance !== undefined) return { where, tool, key, guidance };
-  }
-  return undefined;
-}
-
-/**
- * The tool invocations a `tool:` step's args carry inline, each with the
- * position naming it. Matched by SHAPE - a `{ tool, args }` entry, in an arg's
- * array (run-sequence's `steps`) or as an arg itself - never by the carrying
- * tool's name.
- *
- * Only under a key the carrying tool DECLARES: a non-strict schema strips an
- * undeclared key before execute, so the invocation it looks like is never made
- * and refusing the flow over it would refuse a call that never happens.
- *
- * One level only: those args are forwarded verbatim to the named tool, and no
- * tool that batches others allows a batching tool among them.
- */
-function* nestedInvocations(
-  props: Record<string, unknown>,
-  args: Record<string, unknown>
-): Generator<{ tool: string; args: Record<string, unknown>; at: string }> {
-  for (const [key, value] of Object.entries(args)) {
-    if (!Object.hasOwn(props, key)) continue;
-    const entries = Array.isArray(value) ? value : [value];
-    for (const [i, entry] of entries.entries()) {
-      const call = entry as { tool?: unknown; args?: unknown } | null | undefined;
-      if (typeof call?.tool !== "string") continue;
-      if (typeof call.args !== "object" || call.args === null || Array.isArray(call.args)) continue;
-      yield {
-        tool: call.tool,
-        args: call.args as Record<string, unknown>,
-        at: Array.isArray(value) ? `step ${i + 1}` : `\`${key}\``,
-      };
-    }
-  }
-}
-
-/**
- * The first retired key a raw `tool:` step in these steps passes - in its own
- * args, or in an invocation those args carry inline (a recorded run-sequence
- * batch).
- *
- * The typed directives refuse a retired spelling at parse time (`swipe.settle`),
- * but a recorded `tool:` step carries its args opaquely - the parser knows no
- * tool schemas - so the same key reached `registry.invokeTool` and failed only
- * there, with every earlier step already run against the device. Callers use
- * this to move that refusal to load time.
- *
- * An unknown tool is skipped: that step already fails on its own, with a better
- * message than a missing schema could produce here.
- */
-function findRetiredToolArg(registry: Registry, steps: FlowStep[]): RetiredArgUse | undefined {
-  for (const { step, where } of walkSteps(steps)) {
-    if (step.kind !== "tool") continue;
-    const props = toolArgProps(registry, step.name);
-    if (!props) continue;
-    const direct = retiredArgIn(props, step.name, step.args, where);
-    if (direct) return direct;
-    for (const call of nestedInvocations(props, step.args)) {
-      const nestedProps = toolArgProps(registry, call.tool);
-      if (!nestedProps) continue;
-      // Spelled like walkSteps' block position, so both nestings read alike:
-      // "step 1 of the run-sequence step at step 2".
-      const hit = retiredArgIn(
-        nestedProps,
-        call.tool,
-        call.args,
-        `${call.at} of the ${step.name} step at ${where}`
-      );
-      if (hit) return hit;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The refusal text for {@link findRetiredToolArg}'s hit, shared by both callers.
- * The position carries its counting rule, since "step 2" alone is ambiguous: the
- * CLI renderers would call that same step step 1 (see {@link walkSteps}).
- * Qualified once at the end of `use.where`, not once per nesting level.
- */
-function retiredArgReason(use: RetiredArgUse): string {
-  return `${use.where} as written (echo included) passes ${use.tool}'s retired \`${use.key}\` key${use.guidance ? `: ${use.guidance}` : ""}`;
-}
-
-/**
- * The refusal for the first `script:` step in these steps that this host cannot
- * run, or undefined: a TypeScript file, on a Node.js that does not run
- * TypeScript (see `typeScriptScriptRefusal`).
- *
- * Nothing a step does changes that answer, so it is asked before any of them
- * runs, a `when:` block's included. Left to the step, the refusal lands after
- * earlier steps have seeded data and driven the device, and a step under a
- * `when:` guard passes or errors by the branch the device happens to take.
- */
-async function findUnrunnableScript(steps: FlowStep[]): Promise<string | undefined> {
-  for (const { step } of walkSteps(steps)) {
-    if (step.kind !== "script") continue;
-    const refusal = await typeScriptScriptRefusal(step.path);
-    if (refusal !== undefined) return refusal;
-  }
-  return undefined;
-}
-
-/**
- * Why a loaded `run:` fragment is refused before any of its steps runs, or
- * undefined: the root flow's load-time gates, applied to the fragment at the
- * only moment its steps exist. One function for both callers:
- * {@link execRunStep}, which charges the refusal to the `run:` step, and
- * {@link scanLeadingLaunch}, which must not follow a launch into a fragment
- * the executor refuses.
- */
-async function fragmentLoadRefusal(
-  registry: Registry,
-  fragment: FlowFile,
-  target: string
-): Promise<string | undefined> {
-  const retiredArg = findRetiredToolArg(registry, fragment.steps);
-  const shown = escapeInline(target);
-  if (retiredArg) return `fragment "${shown}" ${retiredArgReason(retiredArg)}`;
-  const unrunnableScript = await findUnrunnableScript(fragment.steps);
-  return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
+function toolSchemas(registry: Registry): ToolSchemaLookup {
+  return (tool) => registry.getTool(tool);
 }
 
 /**
@@ -1448,7 +1318,7 @@ async function fragmentLoadRefusal(
  * run checks its own flow again when it starts (a `flow-add-step` call runs
  * one without this check first); `origin` words the refusal for that flow.
  */
-function assertUploadSelfContained(
+export function assertUploadSelfContained(
   registry: Registry,
   flow: FlowFile,
   closure: { project: ClientProjectAccess; rootCanonical: string } | undefined,
@@ -1505,7 +1375,7 @@ function assertUploadSelfContained(
     }
   };
   for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-    for (const { step, where } of walkSteps(file.flow.steps, file.within)) {
+    for (const { step, where } of walkFlow(file.flow, file.within)) {
       if (step.kind === "run") {
         const line = `${where}: run: ${escapeInline(step.flow)}`;
         if (!closure) offending.push({ kind: "run", line });
@@ -1585,51 +1455,55 @@ const zodSchema = z
     name: z
       .string()
       .optional()
-      .describe(
-        'Name of a saved e2e test to run from `<project_root>/.argent/e2e`, or `.argent/flows` when it is not there (e.g. "settings-explore").'
-      ),
+      .describe("Saved e2e test name in `<project_root>/.argent/e2e/` (or `.argent/flows/`)."),
     project_root: z
       .string()
       .describe(
-        "Absolute path to the calling agent's project root: the cwd it is working in, also with e2e_test_path, where the e2e test, its run: siblings, its script: paths and baselines resolve beside the YAML instead. A script still RUNS in this root."
+        "Absolute path to the project root (script cwd; with e2e_test_path, run:/script:/baselines resolve beside the YAML)."
       ),
     e2e_test_file: z
       .string()
       .optional()
-      .describe(
-        "Path to the e2e test .yaml as readable by the tool-server. Internal: the argent client derives it from project_root and name automatically; leave unset."
-      ),
+      .describe("Internal; leave unset (derived from `project_root` and `name`)."),
     e2e_test_path: z
       .string()
       .optional()
-      .describe("Absolute path to an e2e test .yaml on the client."),
+      .describe("Absolute path to an e2e test `.yaml` on the client."),
     device: z
       .string()
       .optional()
       .describe(
-        "Device id to run against (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>), as list-devices reports it. Auto-detected when omitted, but only when exactly one booted device matches (optionally narrowed by `platform` and the e2e test's `requires:` block); with several booted the run fails and lists them, so pass this explicitly whenever more than one device is up."
+        "Target device id from `list-devices` (iOS UDID, Android/Vega serial, Chromium id<flag:macos-apps>, Mac app id</flag:macos-apps>). Auto-detected only when one booted device matches; pass explicitly if multiple are booted."
       ),
     platform: z
       .enum(SELECTABLE_PLATFORMS)
       .optional()
       .describe(
-        "Restrict auto-detection to this platform when several devices are booted. `ios` selects local simulators only; `ios-remote` selects a remote one. `chromium` with no `device` also makes the runner boot an Electron instance for a standalone e2e test from its `launch` step's chromium value and tear it down after the run, with no fallback to auto-detection (a single-key `launch: { chromium: … }` map, or a `requires:` block that allows only chromium, does this on its own; a fragment, or a launch map without a `chromium` key, is still auto-detected). That value must be an Electron app path on the tool-server host: the bare-string `launch:` the recorder writes holds a bundle id, which fails the run with `Electron boot: path does not exist`, so first edit it to `{ chromium: <app path> }`.<flag:macos-apps> `macos` with no `device` runs a standalone e2e test on the Mac app its `launch` names, which need not be running (a single-key `launch: { macos: … }` map does this on its own). Auto-detection never picks a Mac app otherwise.</flag:macos-apps>"
+        "Filter auto-detection (`ios` = local simulator, `ios-remote` = remote). With `chromium` and no `device`, boots Electron from `launch: { chromium: <app path> }` and tears it down after.<flag:macos-apps> With `macos` and no `device`, runs on the Mac app named in `launch` (auto-detection never picks Mac apps otherwise).</flag:macos-apps>"
       )
       .meta({ [FLAG_ENUM_META_KEY]: { macos: MACOS_APPS_FLAG } }),
     updateBaselines: z
       .boolean()
       .optional()
-      .describe(
-        "Write/refresh screenshot baselines for `snapshot` steps instead of diffing against them, also in the e2e tests that tool: e2e-execute steps run, unless such a step sets updateBaselines itself. Over a link, the client writes the new baselines when the run ends."
-      ),
+      .describe("Refresh screenshot baselines for `snapshot` steps instead of diffing."),
     prerequisiteAcknowledged: z
       .boolean()
       .optional()
       .describe(
-        "Set to true to confirm the execution prerequisite has been met. Required when a fragment defines an executionPrerequisite: without it, the call runs no step and returns the prerequisite text. Not a dry run: an e2e test with no prerequisite runs in full. To read a prerequisite without running, read executionPrerequisite in the YAML file."
+        "Set true to confirm a fragment's `executionPrerequisite` is met; otherwise returns the prerequisite text without running. Not a dry run: a test with no prerequisite runs in full (read `executionPrerequisite` in the YAML to inspect without running)."
+      ),
+    vars: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe(
+        "Overrides for the test's `vars:` defaults, including `run:` fragments. Values can contain `{{secret:NAME}}` placeholders."
       ),
   })
   .superRefine((params, ctx) => {
+    const varsProblem = params.vars === undefined ? undefined : flowVarsProblem(params.vars);
+    if (varsProblem) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: varsProblem, path: ["vars"] });
+    }
     if ((params.name === undefined) === (params.e2e_test_path === undefined)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -1652,18 +1526,9 @@ export function createRunFlowTool(
 ): ToolDefinition<Params, FlowRunResult | FlowPrerequisiteNotice> {
   return {
     id: "e2e-execute",
-    description: `Run a saved YAML e2e test end to end. Use when
-asked to replay a recorded path, re-run a QA regression, or check that a known journey still passes; for a
-one-off interaction use the gesture tools instead, and to author an e2e test use e2e-start-recording. Pass
-exactly one e2e test source: name (under project_root) or e2e_test_path.
-Returns a per-step report: the first failure stops the run and the rest report as skipped.
-Over a link (argent link or ARGENT_TOOLS_URL), the client uploads the e2e test with the run: fragments,
-snapshot baselines and absolute .png/.yaml file arguments its steps use, from under project_root or beside
-the e2e test file. The run fails if a step needs any other project file (a script: step, a recording tool,
-a nested e2e-execute not called by name with an absolute project_root, a directory, app or output-directory
-argument, a file path built from several arguments, a relative path): it stops before the first step and the
-error lists each such step. An absolute .png/.yaml argument from anywhere else fails only when its step runs.
-Without a link, every step kind runs.`,
+    description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or QA regression (use gesture tools for one-off actions, \`e2e-start-recording\` to author tests). Pass exactly one e2e test source: \`name\` or \`e2e_test_path\`.
+Returns a per-step report (\`ok: false\` on step failure). A main-step failure skips remaining main steps, then runs \`shutdown:\` steps (marked \`shutdown: true\`; failure sets \`shutdownFailed\`).
+Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the test, \`run:\` fragments, baselines, and absolute \`.png\`/\`.yaml\` args; steps needing other client files (e.g. \`script:\`, recording tools, directories) fail before step 1. Fails if the YAML is invalid, no unique matching device is booted, or pre-step link validation fails.`,
     zodSchema,
     aliases: ["flow-execute"],
     interaction: {
@@ -1673,82 +1538,22 @@ Without a link, every step kind runs.`,
         `Failed to run e2e test ${displayFlowName(params)}: ${failureSignal.error_code}`,
     },
     longRunning: true,
-    fileInputs,
+    fileInputs: E2E_TEST_FILE_INPUTS,
     services: () => ({}),
     async execute(_services, params, ctx?: ToolContext) {
       const runStartedAt = Date.now();
       const signal = ctx?.signal;
-      const { filePath, flowName, viaUpload, shadowed } = await resolveFlowSource(
-        params,
-        ctx?.fileInputs?.e2e_test_file,
-        ctx?.fileInputs?.e2e_test_path
-      );
+      const root = await readRootTest(params, ctx);
+      const { filePath, flowName, viaUpload, shadowed, canonicalPath, project } = root;
+      const clientProject = root.client?.project;
       const warning = shadowed ? { warning: e2eShadowWarning(filePath, shadowed) } : {};
-      // Where the run's file references resolve: on this host, unless the
-      // root flow arrived as an upload with the files its steps reach (the
-      // members of its file input) — then in those files. A nested run gets
-      // the members of the call that runs it. A call with no link reads the
-      // file in place (viaUpload false) and stays on the host, so a run without
-      // a link never changes behavior.
-      const rootInput = viaUpload
-        ? (ctx?.fileInputs?.e2e_test_path ?? ctx?.fileInputs?.e2e_test_file)
-        : undefined;
-      const clientProject = rootInput?.members
-        ? new ClientProjectAccess(rootInput.members)
-        : undefined;
-      const project: ProjectAccess = clientProject ?? new HostProjectAccess();
       // Canonicalize the root path ONCE and derive every root anchor from it:
       // flowsDir (a relative chromium app path + snapshot baselines) and the
       // runStack seed (`run:` targets) must agree, or a symlinked root flow
       // would resolve `run:` beside its real file while the app path and
       // baselines anchored at the symlink's spelling.
-      const canonicalPath = await canonicalFlowPath(filePath);
       const flowsDir = path.dirname(canonicalPath);
-      const flow = parseFlow(await fs.readFile(canonicalPath, "utf8"));
-      if (viaUpload) {
-        assertUploadSelfContained(
-          registry,
-          flow,
-          clientProject && rootInput
-            ? {
-                project: clientProject,
-                rootCanonical: rootInput.canonical ?? rootInput.clientPath,
-              }
-            : undefined,
-          // A nested run's refusal is quoted in the step or the call that runs
-          // it, so it names its own flow, whose steps it numbers.
-          ctx?.flowStack !== undefined
-            ? {
-                subject: `The nested e2e test "${flowName}"`,
-                arrival: "the client sent it with the call",
-              }
-            : undefined
-        );
-      }
-      // Refused before the prerequisite handshake and before any step touches
-      // the device: a mid-run refusal would land after earlier steps had already
-      // driven it (see findRetiredToolArg).
-      const retiredArg = findRetiredToolArg(registry, flow.steps);
-      if (retiredArg) {
-        throw new FailureError(`E2E test "${flowName}" ${retiredArgReason(retiredArg)}`, {
-          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-          failure_stage: "flow_run_validate",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      }
-      // Refused here for the same reason, though the file is sound: it is this
-      // host that cannot run the step (see findUnrunnableScript). A validation
-      // failure all the same, so a directory run goes on to its next e2e test.
-      const unrunnableScript = await findUnrunnableScript(flow.steps);
-      if (unrunnableScript) {
-        throw new FailureError(`E2E test "${flowName}" was not run. ${unrunnableScript}`, {
-          error_code: FAILURE_CODES.FLOW_SCRIPT_TYPESCRIPT_UNSUPPORTED,
-          failure_stage: "flow_run_validate",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      }
+      const flow = parseFlow(root.text);
       // One seed for all three `run:` walks — the prerequisite guard, the
       // chromium hoist, and the executor itself — so none can accept a chain
       // another refuses. In client mode the seed is the root flow's CLIENT
@@ -1757,12 +1562,53 @@ Without a link, every step kind runs.`,
       // and that directory is on the client, not the temp dir this host
       // materialized the upload into.
       const rootEntry: RunStackEntry = {
-        canonical:
-          clientProject && rootInput
-            ? clientRootCanonical(rootInput, params.name, flow)
-            : canonicalPath,
+        canonical: rootTestCanonical(
+          registry,
+          root,
+          flow,
+          params.name,
+          // A nested run's refusal is quoted in the step or the call that runs
+          // it, so it names its own flow, whose steps it numbers.
+          ctx?.flowStack !== undefined
+            ? {
+                subject: `The nested e2e test "${flowName}"`,
+                arrival: "the client sent it with the call",
+              }
+            : undefined
+        ),
         display: flowName,
       };
+      // Refused before the prerequisite handshake and before any step touches
+      // the device: a mid-run refusal would land after earlier steps had already
+      // driven it (see findRetiredToolArg).
+      const retiredArg = retiredArgRefusal(toolSchemas(registry), flow, flowName);
+      if (retiredArg) throw preflightFailure(retiredArg);
+      // Refused here for the same reason, though the file is sound: it is this
+      // host that cannot run the step (see findUnrunnableScript). A validation
+      // failure all the same, so a directory run goes on to its next e2e test.
+      const unrunnableScript = await unrunnableScriptRefusal(flow, flowName);
+      if (unrunnableScript) throw preflightFailure(unrunnableScript);
+      // Before any step, and after the checks above, so a project_root they
+      // refuse is never searched for secret sources: a missing secret in the
+      // run's own vars would fail the step that uses it, later, the same way.
+      // Merged first, as every step merges them: on Windows a name given twice
+      // in different casings reaches the script once.
+      const runVars = mergeScriptEnv(params.vars);
+      resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
+      // Every var is known now, so a reference to one nobody sets is an
+      // authoring mistake, refused before step 1 rather than halfway through.
+      const unsetVar = unsetVarProblem(
+        [...flow.steps, ...(flow.shutdown ?? [])],
+        mergeScriptEnv(flow.vars, runVars)
+      );
+      if (unsetVar) {
+        throw new FailureError(`E2E test "${flowName}" was not run. ${unsetVar}`, {
+          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+          failure_stage: "flow_run_validate",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        });
+      }
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -1770,12 +1616,8 @@ Without a link, every step kind runs.`,
       // through `tool: flow-execute` never stops. Checked before the
       // prerequisite handshake and before any device work.
       const enclosing = ctx?.flowStack ?? [];
-      if (enclosing.some((entry) => entry.canonical === rootEntry.canonical)) {
-        throw nestingFailure(
-          `cyclic e2e test reference: ${[...enclosing, rootEntry].map((entry) => entry.display).join(" → ")}`
-        );
-      }
-      if (enclosing.length >= MAX_RUN_DEPTH) throw nestingFailure("max run depth exceeded");
+      const nesting = nestedRunRefusal(enclosing, rootEntry);
+      if (nesting !== undefined) throw nestingFailure(nesting.refusal);
       const seed: RunStackEntry[] = [...enclosing, rootEntry];
 
       // Run-time analog of validateFlow's e2e-has-prerequisite rule: parse sees
@@ -1794,25 +1636,14 @@ Without a link, every step kind runs.`,
       // `launch` there is restart-app, which terminates and relaunches whatever
       // device it is handed, so those stay refused.
       if (flow.executionPrerequisite && !pinnedToChromium(params.device)) {
-        const leading = await leadingLaunch(flow, seed, { registry, project });
-        if (leading) {
-          // Offer the pin only where it is a real way out (see
-          // chromiumPinnable): the guard also fires for unpinned runs of every
-          // platform and for pinned native ones, and sending the caller of an
-          // android flow after a chromium id would only misdirect.
-          const pinRemedy = chromiumPinnable(leading.app, params.platform)
-            ? ` Or pin the run to a chromium instance you have already brought to that state (--device chromium-cdp-<port>), where the leading launch only attaches.`
-            : "";
-          throw new FailureError(
-            `An e2e test whose leading run: chain reaches a launch step must not declare executionPrerequisite — it launches its own app and controls its start state. Drop the leading launch in "${leading.flow}" to make it a fragment, or drop executionPrerequisite from "${flowName}".${pinRemedy}`,
-            {
-              error_code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
-              failure_stage: "flow_run_validate",
-              failure_area: "tool_server",
-              error_kind: "validation",
-            }
-          );
-        }
+        const leading = await leadingLaunchRefusal(
+          flow,
+          seed,
+          { schemas: toolSchemas(registry), project },
+          flowName,
+          params.platform
+        );
+        if (leading) throw preflightFailure(leading);
       }
 
       // After the file checks, so an invalid test never reads as a skip, and before the
@@ -1927,22 +1758,54 @@ Without a link, every step kind runs.`,
         snapshotApps: new Map(),
         secret: ctx?.flowSecret ?? {},
         projectRoot: params.project_root,
+        runVars,
+        output: ctx?.flowOutput ?? { doc: {} },
         scriptLogBudget: createScriptLogBudget(),
         networkCaptureNoted: new Map(),
         ...(!resolved.booted && device?.platform === "chromium"
           ? { attachedDeviceId: device.id }
           : {}),
         ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
+        shutdownQueue: [],
+        inShutdown: false,
       };
 
       let aborted: boolean;
       try {
-        await execSteps(state, flow.steps, {
+        const rootScope: StepScope = {
           runStack: seed,
+          fileVars: flow.vars ?? {},
           rootDisplay: rootEntry.display,
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
-        });
+        };
+        if (flow.shutdown) state.shutdownQueue.push({ steps: flow.shutdown, scope: rootScope });
+        // A throw out of the steps (a progress consumer that throws, say) still
+        // runs the cleanup queued so far, and the run then fails with that error.
+        let thrown: { error: unknown } | undefined;
+        try {
+          await execSteps(state, flow.steps, rootScope);
+        } catch (error) {
+          thrown = { error };
+        }
+        // A caller that shares its document (a recorder taking this test as a
+        // `run:` step) keeps it as the steps left it: a replay runs this
+        // shutdown at the end of the caller's test, after its later steps.
+        const caller = ctx?.flowOutput;
+        if (caller) state.output = { doc: caller.doc };
+        if (caller?.deferShutdown && !thrown && canDeferShutdown(state, viaUpload)) {
+          caller.deferredShutdown = deferShutdown(state);
+        } else {
+          // Before the teardown below: shutdown steps act on the device and the
+          // app the run left, so a chromium instance the run owns must still be up.
+          try {
+            await execShutdown(state);
+          } catch (error) {
+            thrown ??= { error };
+          }
+          if (caller) caller.shutdownDoc = state.output.doc;
+        }
+        if (thrown) throw thrown.error;
       } finally {
         // Sample the cancel flag before teardown: a client disconnect during
         // status-bar restore / chromium teardown lands after every step
@@ -2013,7 +1876,10 @@ async function resolveRunDevice(
   if (!params.device) {
     // The executor's own runStack seed, so a boot can never precede a chain it
     // then refuses.
-    const leading = await leadingLaunch(flow, runStack, { registry, project });
+    const leading = await leadingLaunch(flow, runStack, {
+      schemas: toolSchemas(registry),
+      project,
+    });
     // A block that allows only chromium (or only macos) picks that entry of a multi-platform launch.
     const only = flow.requires?.platform?.length === 1 ? flow.requires.platform[0] : undefined;
     const platform =
@@ -2044,8 +1910,9 @@ async function resolveRunDevice(
     }
     // Checked after the chromium boot path, which only applies to a flow led by
     // a `launch` step — and a launch needs a device, so the two never compete.
-    if (!flowRequiresDevice(registry, flow.steps)) {
-      if (!flowScopesDevice(registry, flow.steps)) return { device: null, booted: null };
+    const allSteps = [...flow.steps, ...(flow.shutdown ?? [])];
+    if (!flowRequiresDevice(registry, allSteps)) {
+      if (!flowScopesDevice(registry, allSteps)) return { device: null, booted: null };
       // A flow that only SCOPES to a device (a cleanup flow) takes one when one
       // is unambiguous, so the teardown stays narrowed to the run device and
       // cannot reap what another agent is mid-session on. When resolution has
@@ -2124,23 +1991,74 @@ function pinnedToChromium(device: string | undefined): boolean {
   return device !== undefined && resolveDevice(device).platform === "chromium";
 }
 
-/**
- * Does this leading launch declare a chromium target — i.e. would the
- * {@link pinnedToChromium} exemption be any use to the caller staring at the
- * refusal? Pinned to an instance, a launch naming no chromium app doesn't
- * attach, it errors ({@link noChromiumAppReason}), so an ios/android/vega-only
- * launch must not advertise the pin. A multi-platform map counts: pinning is
- * what picks chromium out of it (only the *boot* hoist demands an unambiguous
- * one). A bare string names no platform and is the native bundle-id shape, so it
- * counts under `--platform chromium` alone.
- */
-function chromiumPinnable(app: Launch, platform: string | undefined): boolean {
-  if (typeof app === "string") return platform === "chromium";
-  return chromiumLaunchSpec(app) !== null;
+/** The e2e test an `e2e-execute` or `e2e-check` call names, read from where the call has it. */
+export interface RootTest {
+  filePath: string;
+  flowName: string;
+  viaUpload: boolean;
+  shadowed?: string;
+  canonicalPath: string;
+  text: string;
+  /** The uploaded root and the files the client sent with it, when it sent any. */
+  client?: { input: ResolvedFileInput; project: ClientProjectAccess };
+  project: ProjectAccess;
 }
 
-/** {@link scanLeadingLaunch}'s "keep scanning the parent" outcome. */
-const NO_EXECUTABLE_STEP = "no-executable-step";
+export async function readRootTest(
+  params: Parameters<typeof resolveFlowSource>[0],
+  ctx: ToolContext | undefined
+): Promise<RootTest> {
+  const source = await resolveFlowSource(
+    params,
+    ctx?.fileInputs?.e2e_test_file,
+    ctx?.fileInputs?.e2e_test_path
+  );
+  // Where the run's file references resolve: on this host, unless the
+  // root flow arrived as an upload with the files its steps reach (the
+  // members of its file input) — then in those files. A nested run gets
+  // the members of the call that runs it. A call with no link reads the
+  // file in place (viaUpload false) and stays on the host, so a run without
+  // a link never changes behavior.
+  const input = source.viaUpload
+    ? (ctx?.fileInputs?.e2e_test_path ?? ctx?.fileInputs?.e2e_test_file)
+    : undefined;
+  const client = input?.members
+    ? { input, project: new ClientProjectAccess(input.members) }
+    : undefined;
+  const canonicalPath = await canonicalFlowPath(source.filePath);
+  return {
+    ...source,
+    canonicalPath,
+    text: await fs.readFile(canonicalPath, "utf8"),
+    ...(client && { client }),
+    project: client?.project ?? new HostProjectAccess(),
+  };
+}
+
+/**
+ * The path the `run:` targets of `root` anchor to, after
+ * {@link assertUploadSelfContained} refuses an upload that lacks the files they reach.
+ */
+export function rootTestCanonical(
+  registry: Registry,
+  root: RootTest,
+  flow: FlowFile,
+  name: string | undefined,
+  origin?: Parameters<typeof assertUploadSelfContained>[3]
+): string {
+  if (!root.viaUpload) return root.canonicalPath;
+  const { client } = root;
+  assertUploadSelfContained(
+    registry,
+    flow,
+    client && {
+      project: client.project,
+      rootCanonical: client.input.canonical ?? client.input.clientPath,
+    },
+    origin
+  );
+  return client ? clientRootCanonical(client.input, name, flow) : root.canonicalPath;
+}
 
 /**
  * Where the root flow REALLY lives on the client — what a co-located run gets
@@ -2163,7 +2081,7 @@ function clientRootCanonical(
   name: string | undefined,
   flow: FlowFile
 ): string {
-  const anchors = [...walkSteps(flow.steps)].some(
+  const anchors = [...walkFlow(flow)].some(
     ({ step }) => step.kind === "run" || step.kind === "snapshot"
   );
   if (!anchors) return root.clientPath;
@@ -2173,85 +2091,6 @@ function clientRootCanonical(
       : flowNameCasingError(name, root.spelling);
   }
   return root.canonical ?? root.clientPath;
-}
-
-/**
- * The launch the RUN begins with, following a leading `run:` — a fragment whose
- * first step composes a standalone flow starts with that flow's launch, and the runner
- * has to know that before step 1 to boot a chromium app for it (and to refuse a
- * prerequisite that launch would invalidate). `flow` names the flow whose first
- * step IS the launch, so a rejection can point at the right file. Null when the
- * run doesn't begin with a launch, or when the chain can't be read (a broken
- * `run:` target is reported by {@link execRunStep} when it executes).
- */
-async function leadingLaunch(
-  flow: FlowFile,
-  stack: RunStackEntry[],
-  env: Pick<ExecState, "registry" | "project">
-): Promise<{ app: Launch; flow: string } | null> {
-  // The root of this run is the top of the seed; the entries below it are
-  // the runs that enclose it.
-  const found = await scanLeadingLaunch(flow, stack, stack.at(-1)!.display, env);
-  return found === NO_EXECUTABLE_STEP ? null : found;
-}
-
-/**
- * {@link leadingLaunch}'s recursion, plus the third outcome it needs internally:
- * {@link NO_EXECUTABLE_STEP} — this flow, and everything its leading `run:`s
- * pulled in, contribute no executable step. That is not a reason to give up on
- * the run: {@link execRunStep} inlines such a fragment and carries straight on
- * to the *parent's* next step, so the scan resumes there too. Abandoning the
- * whole scan instead would make `[run: <echo-only frag>, run: <e2e>]` look
- * launch-free while the run really does launch first thing — the chromium hoist
- * would skip and the prerequisite guard would wave through a run that destroys
- * the state it just asked the caller to establish.
- *
- * The walk below IS the executor's, run ahead of time: it takes the same
- * `runStack` (seeded with the enclosing runs and the root flow) and the same
- * `rootDisplay` the hops are named against, and resolves each hop through the same
- * {@link ProjectAccess.resolveFlowFile} {@link execRunStep} uses, then applies
- * the same cycle, depth, and on-disk-casing guards and the same load-time
- * gates ({@link fragmentLoadRefusal}). A chain the executor refuses never
- * reaches its launch, so any hop it would error on stays `null` (give up)
- * here, never transparent. Anything unreadable is `null` too — a fragment the
- * client did not send included: the executor reports that when it executes
- * the step.
- */
-async function scanLeadingLaunch(
-  flow: FlowFile,
-  stack: RunStackEntry[],
-  rootDisplay: string,
-  env: Pick<ExecState, "registry" | "project">
-): Promise<{ app: Launch; flow: string } | typeof NO_EXECUTABLE_STEP | null> {
-  const top = stack[stack.length - 1]!;
-  for (const step of flow.steps) {
-    if (precedesLeadingLaunch(step)) continue;
-    if (step.kind === "launch") return { app: step.app, flow: top.display };
-    if (step.kind !== "run") return null;
-    let nested: FlowFile;
-    let canonical: string;
-    try {
-      const hop = await resolveRunTarget(env.project, path.dirname(top.canonical), step.flow);
-      canonical = hop.canonical;
-      if (stack.some((entry) => entry.canonical === canonical)) return null;
-      if (stack.length >= MAX_RUN_DEPTH) return null;
-      if (hop.spelling.state === "case_folded") return null;
-      const text = await hop.read();
-      if (text === null) return null;
-      nested = parseFlow(text);
-    } catch {
-      return null;
-    }
-    if ((await fragmentLoadRefusal(env.registry, nested, step.flow)) !== undefined) return null;
-    const inner = await scanLeadingLaunch(
-      nested,
-      [...stack, { canonical, display: runDisplayFor(step.flow, rootDisplay) }],
-      rootDisplay,
-      env
-    );
-    if (inner !== NO_EXECUTABLE_STEP) return inner;
-  }
-  return NO_EXECUTABLE_STEP;
 }
 
 /**
@@ -2405,7 +2244,9 @@ function summarize(
   let failed = 0;
   let skipped = 0;
   let errored = 0;
+  let shutdownFailed = false;
   for (const s of steps) {
+    if (s.shutdown && (s.status === "fail" || s.status === "error")) shutdownFailed = true;
     // Echo is narration, not a test step — counting it would let the summary
     // disagree with the renderers' step numbering (which skips echo too).
     if (s.kind === "echo") continue;
@@ -2425,6 +2266,7 @@ function summarize(
     // as a successful omission.
     ok: failed === 0 && errored === 0 && !aborted,
     ...(aborted ? { aborted: true } : {}),
+    ...(shutdownFailed ? { shutdownFailed: true } : {}),
     passed,
     failed,
     skipped,
@@ -2442,17 +2284,9 @@ function summarize(
  */
 function pushReport(state: ExecState, report: StepReport): void {
   if (report.e2eTest !== undefined) report.flow = report.e2eTest;
+  if (state.inShutdown) report.shutdown = true;
   state.reports.push(report);
   state.onStepReport?.(report);
-}
-
-/**
- * One `run:` chain entry: the cycle guard compares canonical (realpath'd)
- * paths; error messages render the human-readable display names.
- */
-interface RunStackEntry {
-  canonical: string;
-  display: string;
 }
 
 /**
@@ -2468,11 +2302,22 @@ interface StepScope {
   rootDisplay: string;
   depth: number;
   /**
+   * The test files' `vars:` defaults in effect here. A fragment's own `vars:`
+   * fills only the names its callers did not set, the way a default argument
+   * does, so a test can override what a shared fragment assumes.
+   */
+  fileVars: FlowVars;
+  /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
    * Set per file: a fragment of either version can run from the other.
    */
   legacyPoints: boolean;
+}
+
+/** The vars in effect in `scope`: the test files' defaults, under the run's own. */
+function scopeVars(state: ExecState, scope: StepScope): FlowVars {
+  return mergeScriptEnv(scope.fileVars, state.runVars);
 }
 
 /** The e2e test steps in this scope are attributed to (StepReport.e2eTest). */
@@ -2482,7 +2327,7 @@ function scopeFlow(scope: StepScope): string {
 
 /**
  * The report attribution for a `run:` target: its basename stem
- * ({@link runTargetName}), except when that stem equals the ROOT flow's name —
+ * (`runTargetName`), except when that stem equals the ROOT flow's name —
  * then the as-written path with the `.yaml` extension stripped (control
  * characters escaped, as only the basename is pattern-checked), or `./<stem>`
  * when the spelling is bare (stripping would reproduce the stem). Two
@@ -2500,20 +2345,6 @@ function scopeFlow(scope: StepScope): string {
  */
 function runDisplayName(target: string, scope: StepScope): string {
   return runDisplayFor(target, scope.rootDisplay);
-}
-
-/**
- * {@link runDisplayName} against a root name rather than a scope, so
- * {@link scanLeadingLaunch} — which walks the same chain before any scope
- * exists — attributes a hop exactly as the executor will.
- */
-function runDisplayFor(target: string, rootDisplay: string): string {
-  const stem = runTargetName(target);
-  if (stem !== rootDisplay) return stem;
-  // Parse guarantees the target ends in lowercase ".yaml", so slicing the
-  // extension off never truncates a real path segment.
-  const spelled = target.slice(0, -".yaml".length);
-  return spelled === stem ? `./${stem}` : escapeInline(spelled);
 }
 
 /**
@@ -2653,13 +2484,36 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       startedAt -= state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
-    if (JSON.stringify(step).includes(SECRET_PLACEHOLDER_MARKER)) state.secret.typed = true;
+    // A script's secret goes to its environment, not to the screen. A var
+    // holding a placeholder counts as one the step spells, so the check reads
+    // the step as it is about to run as well as the file's spelling.
+    const typesSecret = (s: FlowStep) =>
+      s.kind !== "script" && JSON.stringify(s).includes(SECRET_PLACEHOLDER_MARKER);
+    if (typesSecret(step)) state.secret.typed = true;
+    let leaf: typeof step;
+    try {
+      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      if (typesSecret(leaf)) state.secret.typed = true;
+    } catch (err) {
+      if (!(err instanceof StepReferenceError)) throw err;
+      pushReport(state, {
+        index,
+        kind: step.kind,
+        status: "error",
+        e2eTest: scopeFlow(scope),
+        target: stepTarget(step),
+        ...depthOf(scope),
+        reason: escapeInline(err.message),
+      });
+      state.stopped = true;
+      continue;
+    }
     // A version 1 file's raw tool step runs in the native coordinates it was
     // recorded in; everything else, also a nested run such a step starts, in
     // the upright ones.
     const report = await inCoordinateSpace(
       scope.legacyPoints && step.kind === "tool" ? "native" : "upright",
-      () => execLeafStep(state, step, index, scope)
+      () => execLeafStep(state, leaf, index, scope)
     );
     if (report.status !== "skip" && !SCREEN_READING_STEPS.has(step.kind)) {
       state.lastActionAt = Date.now();
@@ -2671,6 +2525,100 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     }
     pushReport(state, report);
     if (report.status === "fail" || report.status === "error") state.stopped = true;
+  }
+}
+
+/**
+ * Run the queued `shutdown:` blocks, newest first: the fragments' in the reverse
+ * of the order they loaded, then the test's own. Every entry is attempted
+ * whatever the run's outcome, and one that fails does not stop the next, so
+ * each cleanup gets its chance. A `when:` or `run:` entry still stops at its own
+ * first failure, which is how a chain that depends on each step is written. A
+ * cancelled run cleans up nothing: execSteps reports each entry skipped as
+ * "run aborted", also when the cancel lands during shutdown.
+ */
+async function execShutdown(state: ExecState): Promise<void> {
+  state.inShutdown = true;
+  const thrown: unknown[] = [];
+  await drainShutdown(state, 0, thrown);
+  // Every entry had its turn; the first throw fails the run.
+  if (thrown.length > 0) throw thrown[0];
+}
+
+/**
+ * Whether a run can hand its queued `shutdown:` to a recorder that asked for
+ * it ({@link deferShutdown}). Not when it has nothing queued, when it was
+ * cancelled (a replay skips shutdown then), when it read its files from an
+ * upload (they are gone after the call), or when it booted a chromium
+ * instance, which goes down at the end of the call.
+ */
+function canDeferShutdown(state: ExecState, viaUpload: boolean): boolean {
+  return (
+    state.shutdownQueue.length > 0 &&
+    !state.signal?.aborted &&
+    !viaUpload &&
+    state.owned.length === 0
+  );
+}
+
+/**
+ * The run's queued `shutdown:` blocks, as a function that runs them later: in
+ * the call it is given, so that call's cancel skips them, against the output
+ * document it is given, as {@link execShutdown} would have at the run's end. A
+ * recorder that records this run as a `run:` step calls it where a replay
+ * reaches the blocks: before the test's own shutdown steps. The reports go to
+ * `reports`, numbered on from those already there.
+ */
+function deferShutdown(
+  state: ExecState
+): (ctx: ToolContext | undefined, output: { doc: FlowOutput }, reports: object[]) => Promise<void> {
+  const queue = state.shutdownQueue;
+  return async (ctx, output, reports) => {
+    const { onStepReport: _, ...rest } = state;
+    const later: ExecState = {
+      ...rest,
+      ctx,
+      signal: ctx?.signal,
+      reports: reports as StepReport[],
+      stopped: false,
+      pinned: false,
+      owned: [],
+      output,
+      scriptLogBudget: createScriptLogBudget(),
+      ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
+      shutdownQueue: [...queue],
+      inShutdown: false,
+    };
+    try {
+      await execShutdown(later);
+    } finally {
+      // A launch in shutdown may boot an instance of its own.
+      for (let i = later.owned.length - 1; i >= 0; i--) {
+        await teardownBootedChromium(state.registry, later.owned[i]!);
+      }
+    }
+  };
+}
+
+/**
+ * Run the queued blocks above `floor`, newest first. A `run:` entry in shutdown
+ * queues its fragment's own shutdown, the newest block of all, so that block
+ * runs before the next entry of the block that loaded it. An entry that throws
+ * goes to `thrown` and does not stop the next one.
+ */
+async function drainShutdown(state: ExecState, floor: number, thrown: unknown[]): Promise<void> {
+  while (state.shutdownQueue.length > floor) {
+    const next = state.shutdownQueue.pop()!;
+    for (const step of next.steps) {
+      const queued = state.shutdownQueue.length;
+      state.stopped = false;
+      try {
+        await execSteps(state, [step], next.scope);
+      } catch (error) {
+        thrown.push(error);
+      }
+      await drainShutdown(state, queued, thrown);
+    }
   }
 }
 
@@ -2757,26 +2705,40 @@ async function execBlockStep(state: ExecState, step: BlockStep, scope: StepScope
  */
 async function execWhenStep(
   state: ExecState,
-  step: Extract<FlowStep, { kind: "when" }>,
+  authored: Extract<FlowStep, { kind: "when" }>,
   scope: StepScope
 ): Promise<void> {
   const index = state.reports.length;
-  const label = describeWhenCondition(step.condition);
-  const target = stepTarget(step);
   // The marker sits at the enclosing depth; the guarded steps one deeper —
   // whether they execute or report as skipped.
-  const marker = {
+  const unresolved = {
     index,
     kind: "when",
     e2eTest: scopeFlow(scope),
-    target,
+    target: stepTarget(authored),
     ...depthOf(scope),
   } as const;
   const inner = childScope(scope);
+  let step: typeof authored;
+  try {
+    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
+  } catch (err) {
+    if (!(err instanceof StepReferenceError)) throw err;
+    pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
+    state.stopped = true;
+    reportBlockSkipped(state, authored.steps, inner, "when guard errored");
+    return;
+  }
+  const marker = { ...unresolved, target: stepTarget(step) } as const;
+  let label = describeWhenCondition(step.condition);
   const guardStartedAt = Date.now();
 
   let met: boolean;
-  if (step.condition.kind === "platform") {
+  if (step.condition.kind === "output") {
+    const check = evaluateOutputCheck(step.condition.check, state.output.doc);
+    label += `: ${escapeInline(check.reason)}`;
+    met = check.ok;
+  } else if (step.condition.kind === "platform") {
     // A guard names an authoring platform ({@link authoringPlatform}): the
     // parser rejects "ios-remote" as a guard spelling, so without the fold
     // every iOS-only block would silently skip on a remote simulator.
@@ -2834,8 +2796,6 @@ async function execRunStep(
 ): Promise<void> {
   const index = state.reports.length;
   const target = step.flow;
-  // Reasons quote the target escaped. A YAML error stays raw (its code frame
-  // is multi-line); a file system error quotes the path, so it is escaped.
   const shown = escapeInline(target);
   // Shared with stepFlow so the marker/error reports here and every skip path
   // there attribute the same `run:` step identically; the fragment's expanded
@@ -2857,100 +2817,16 @@ async function execRunStep(
     state.stopped = true;
   };
 
-  // One resolution through the project seam: on this host, or in the files
-  // the client sent with an uploaded flow (a member carries its text, which
-  // `read` below hands over). A target the client did not send fails this
-  // step with the reason.
-  let hop: Awaited<ReturnType<ProjectAccess["resolveFlowFile"]>>;
-  try {
-    hop = await resolveRunTarget(state.project, scopeFlowDir(scope), target);
-  } catch (err) {
-    return fail(`could not load fragment "${shown}": ${escapeInline(errMsg(err))}`);
-  }
-  const { canonical, spelling } = hop;
-
-  // The cycle guard deliberately runs before the depth guard. A loop that
-  // happens to close on the MAX_RUN_DEPTH-th hop is still a loop, and reporting
-  // it as "max run depth exceeded" would send the author looking for excessive
-  // nesting instead of the repeated reference — and would drop the chain, the
-  // one piece of output that identifies the offending edge. The depth guard
-  // immediately below still stops the recursion.
-  if (scope.runStack.some((entry) => entry.canonical === canonical)) {
-    return fail(
-      `cyclic e2e test reference: ${[...scope.runStack.map((entry) => entry.display), display].join(" → ")}`
-    );
-  }
-
-  if (scope.runStack.length >= MAX_RUN_DEPTH) {
-    return fail("max run depth exceeded");
-  }
-
-  // The canonical path above resolves the spelling by the FILESYSTEM's rules,
-  // and a case-insensitive one (APFS, NTFS) opens a file really named
-  // "frag.yaml" for `run: Frag.yaml`. Every expanded step is then attributed to
-  // a fragment no directory entry carries, and the identical tree fails with
-  // ENOENT on a case-sensitive volume (Linux CI). Only a case-folded verdict
-  // refuses: a basename matching nothing at all is an ordinary missing fragment,
-  // which the read's own ENOENT reports far better, and an unreadable listing
-  // vouches for nothing so it must refuse nothing.
-  const suppliedBase = path.posix.basename(target);
-  if (spelling.state === "case_folded") {
-    // Quote a replacement target only when parseRunTarget would accept one —
-    // `addressable` tests the same FLOW_FILE_NAME_PATTERN that gate applies —
-    // keeping the target's own directory prefix so the hint is a line the author
-    // can paste. An on-disk ".YAML" is reachable by no run: target at all, so
-    // that fork asks for the rename it really needs.
-    const recovery = spelling.addressable
-      ? `reference it as "${escapeInline(target.slice(0, target.length - suppliedBase.length))}${spelling.actual}"`
-      : `rename "${spelling.actual}" to "${suppliedBase}" to compose it — e2e test files must be ` +
-        `lowercase .yaml`;
-    return fail(
-      `mis-cased fragment reference "${shown}": no directory entry is named "${suppliedBase}" ` +
-        `(this filesystem matched it case-insensitively to "${spelling.actual}"), so the fragment ` +
-        `name keying its step reports is one nothing on disk carries and a case-sensitive ` +
-        `checkout could not find the file at all — ${recovery}`
-    );
-  }
-
-  // There is deliberately NO path fence on the host read. A `run:` target is
-  // reachable exactly when the tool-server user can read it, the same reach the
-  // front door already grants: an operator can point e2e_test_path at any YAML on
-  // the host, so restricting composition below that only breaks documented
-  // layouts — a fragment shared sideways (`../shared/login.yaml`), and a flows
-  // dir symlinked to a tree kept outside the project. The one route that
-  // carries untrusted content, an uploaded flow, never reads from this host:
-  // assertUploadSelfContained refuses its `run:` steps unless the client sent
-  // their fragments, and then the resolution above is a lookup of what the
-  // client resolved on its own disk, fenced to the roots the client chose: the
-  // project, its .argent/flows, the root flow's directory, and the project of a
-  // flow saved under .argent/flows. Over a link each layout above works alone,
-  // but a sideways fragment of a flows dir symlinked outside the project lands
-  // under none of those roots, so the client refuses it and the run stops
-  // before step 1.
-  //
-  // A missing file reports the same ENOENT shape on both sides, so a reason
-  // reads the same whichever machine lacked the fragment.
-  let text: string | null;
-  try {
-    text = await hop.read();
-  } catch (err) {
-    return fail(`could not load fragment "${shown}": ${escapeInline(errMsg(err))}`);
-  }
-  if (text === null) {
-    return fail(
-      `could not load fragment "${shown}": ENOENT: no such file or directory, open '${escapeInline(canonical)}'`
-    );
-  }
-  let fragment: FlowFile;
-  try {
-    fragment = parseFlow(text);
-  } catch (err) {
-    return fail(`could not load fragment "${shown}": ${errMsg(err)}`);
-  }
+  const guarded = await guardRunHop(state.project, scope.runStack, scope.rootDisplay, target);
+  if ("refusal" in guarded) return fail(guarded.refusal);
+  const { canonical } = guarded.hop;
+  const loaded = await loadRunHop(guarded.hop, target);
+  if ("refusal" in loaded) return fail(loaded.refusal);
+  const { fragment } = loaded;
 
   // Charged to the run: step, so the fragment is refused whole rather than
   // part-executed up to the offending step.
-  const refusal = await fragmentLoadRefusal(state.registry, fragment, target);
+  const refusal = await fragmentLoadRefusal(toolSchemas(state.registry), fragment, target);
   if (refusal !== undefined) return fail(refusal);
 
   // A failure, not a skip: a fragment that silently did not run would leave a green report.
@@ -2961,6 +2837,14 @@ async function execRunStep(
       return fail(errMsg(err));
     }
   }
+
+  const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
+  const unsetVar = unsetVarProblem(
+    [...fragment.steps, ...(fragment.shutdown ?? [])],
+    mergeScriptEnv(fileVars, state.runVars),
+    `Fragment "${shown}" step`
+  );
+  if (unsetVar) return fail(unsetVar);
 
   // Marker for the composition point, then expand the fragment's steps inline,
   // one level deeper, attributed to the fragment. The fragment's own directory
@@ -2976,14 +2860,18 @@ async function execRunStep(
     ...depthOf(scope),
     durationMs: Date.now() - startedAt,
   });
-  await execSteps(
-    state,
-    fragment.steps,
-    childScope(scope, {
-      runStack: [...scope.runStack, { canonical, display }],
-      legacyPoints: flowFormatVersion(fragment) < 2,
-    })
-  );
+  const fragmentScope = childScope(scope, {
+    runStack: [...scope.runStack, { canonical, display }],
+    fileVars,
+    legacyPoints: flowFormatVersion(fragment) < 2,
+  });
+  // Queued once the fragment loads, so it runs even when one of its steps
+  // fails. At the run's end, beside the test's own shutdown, not indented
+  // under this `run:` step: the step attribution names the fragment.
+  if (fragment.shutdown) {
+    state.shutdownQueue.push({ steps: fragment.shutdown, scope: { ...fragmentScope, depth: 0 } });
+  }
+  await execSteps(state, fragment.steps, fragmentScope);
 }
 
 type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "scriptLogTruncated">;
@@ -3022,13 +2910,18 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const { outcome } = await runFlowScriptStep({
+  const { outcome, result } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
+    device: state.device,
+    vars: scopeVars(state, scope),
+    output: state.output.doc,
+    ...(state.ctx?.clientSecrets ? { clientSecrets: state.ctx.clientSecrets } : {}),
     logBudget: state.scriptLogBudget,
     ...(state.signal ? { signal: state.signal } : {}),
   });
+  if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
   return outcome.reason === undefined
     ? outcome
     : { ...outcome, reason: oneLineReason(outcome.reason) };
@@ -3374,6 +3267,11 @@ async function execLeafStep(
       return { ...base, ...outcome };
     }
 
+    case "output-check": {
+      const check = evaluateOutputCheck(step.check, state.output.doc);
+      return { ...base, status: check.ok ? "pass" : "fail", reason: escapeInline(check.reason) };
+    }
+
     default: {
       const unexecuted: never = step;
       void unexecuted;
@@ -3481,42 +3379,6 @@ function flowNameOf(clientPath: string): string {
   const flowName = bareExtension ? "" : path.basename(clientPath, ".yaml");
   assertSafeFlowName(flowName);
   return flowName;
-}
-
-/**
- * The refusal of an `e2e_test_path` whose basename is not in its directory's listing
- * as spelled. Thrown for the listing on this host ({@link resolveFlowSource})
- * and for the one on the client, which a linked run that composes reads from
- * the root's wire ({@link clientRootCanonical}), so one call fails alike on
- * both routes.
- */
-function flowPathCasingError(
-  clientPath: string,
-  spelling: Exclude<OnDiskSpelling, { state: "listed" }>
-): FailureError {
-  const suppliedBase = path.basename(clientPath);
-  // Hint the real spelling only when this same ladder would accept it (a
-  // stem-case slip like Checkout.yaml); an invalid real name (Upper.YAML)
-  // needs a rename.
-  const recovery =
-    spelling.state === "absent"
-      ? `Pass the basename exactly as it appears on disk.`
-      : spelling.addressable
-        ? `Pass e2e_test_path with the on-disk basename "${spelling.actual}".`
-        : `Rename "${spelling.actual}" to "${suppliedBase}" to run it — e2e test files must be lowercase .yaml.`;
-  return new FailureError(
-    `Invalid e2e_test_path "${clientPath}": the file must be named as it appears on disk — this ` +
-      `filesystem matched "${suppliedBase}" case-insensitively` +
-      (spelling.state === "case_folded" ? ` to "${spelling.actual}"` : "") +
-      `, so the e2e test name (which keys the report and __baselines__/) would be one no ` +
-      `directory entry carries. ${recovery}`,
-    {
-      error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-      failure_stage: "flow_path_casing",
-      failure_area: "tool_server",
-      error_kind: "validation",
-    }
-  );
 }
 
 /**

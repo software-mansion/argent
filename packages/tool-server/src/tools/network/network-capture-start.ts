@@ -79,11 +79,9 @@ export function createNetworkCaptureStartTool(
 ): ToolDefinition<CaptureParams, CaptureResult<StartedLayer>> {
   return {
     id: "network-capture-start",
-    description: `Start network capture on iOS simulators and Android<flag:macos-apps> (also on Mac apps)</flag:macos-apps>. Use when you need to inspect traffic from an upcoming action or check a request with await-network-request. A new start keeps the log and begins a new window for the wait. Capture can slow the app.
-On Chromium, Argent connects if needed and marks the start of the wait window. The log records while connected.
-The JavaScript layer needs an app connected to Metro. After a reload or relaunch, start capture again once JavaScript loads and before triggering the request. Android native capture needs a debuggable build.<flag:macos-apps> For a supported React Native app launched from Xcode, use layer js and form udid as macos-app-<bundle id>. Native capture needs a supported build launched through Argent.</flag:macos-apps>
-Returns { status, layers }: check armed and reason for each requested layer. A pending native layer can become ready when Argent launches or reconnects to the app. On a device whose devtools agent Argent attached to, start native capture again after a relaunch.
-When every requested layer is unavailable, the call fails with NETWORK_CAPTURE_UNAVAILABLE or TOOL_DEPENDENCY_MISSING.`,
+    description: `Start HTTP capture (JS and/or native) on iOS simulators, Android<flag:macos-apps>, Mac apps</flag:macos-apps>, and Chromium, opening a new window for \`await-network-request\`.
+Use when preparing to inspect or assert network traffic before triggering an action (stop with \`network-capture-stop\` afterward; re-call after reload/relaunch for JS capture).<flag:macos-apps> Xcode-launched RN Mac apps: pass \`layer: "js"\`.</flag:macos-apps>
+Returns \`{ status: "ok", layers }\` with each layer's \`armed\` state and any \`reason\`. Fails if every requested layer is unavailable.`,
     zodSchema: captureSchema,
     capability: CAPTURE_CAPABILITY,
     interaction: {
@@ -414,7 +412,15 @@ async function startJsLayer(
   try {
     const api = await registry.resolveService<NetworkInspectorApi>(`NetworkInspector:${payload}`);
     const install = await installNetworkInterceptor(api.cdp, payload, dbg.runtimeApp);
-    if (install.installed) return { layer: "js", armed: true };
+    if (install.installed) {
+      // A mark read before this install names none, so a later reload would leave no trace in
+      // it. The install's own token does, and every request it records is from this start on.
+      if (capture.mark?.install === null) {
+        const installed = await readMark(dbg).catch(() => undefined);
+        if (installed?.install) capture.mark = { install: installed.install, lastId: 0 };
+      }
+      return { layer: "js", armed: true };
+    }
     if (install.reason === NO_XHR_YET) {
       return {
         layer: "js",
