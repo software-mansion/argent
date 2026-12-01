@@ -22,7 +22,11 @@ import {
   type ToolsClient,
   type ToolsServerPaths,
 } from "@argent/tools-client";
-import { isFeatureEnabled, SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
+import {
+  isFeatureEnabled,
+  SECRET_PLACEHOLDER_RE,
+  secretsFileSource,
+} from "@argent/configuration-core";
 import { FlagParseException } from "./flag-parser.js";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import {
@@ -263,6 +267,12 @@ Options (run):
                          sets metroPort. It replaces a port the test file
                          wrote; without it each step keeps its own port, else
                          the device's (8081)
+  --secrets-file <path>  Read {{secret:NAME}} values from this dotenv file
+                         first, ahead of ARGENT_SECRET_* and the default
+                         secrets files, which still supply the other names.
+                         Only ARGENT_SECRET_<NAME> keys count. Over
+                         argent link its values are sent even without
+                         forward-secrets
   --output <dir>         Also write failed snapshot images (baseline/current/diff)
                          and failed-step screenshots (step-<n>-screen.png)
                          under <dir>/<test>/ — a stable path for CI artifact
@@ -288,6 +298,7 @@ Examples:
   argent e2e run checkout --var API_URL=https://staging.example.com
   argent e2e run checkout --metro-port 8096
   argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
+  argent e2e run login --secrets-file /tmp/run-42.env
   argent e2e check checkout
 `);
 }
@@ -305,6 +316,7 @@ const RUN_OPTIONS = {
   "output": { kind: "value" },
   "var": { kind: "value", repeatable: true },
   "metro-port": { kind: "value" },
+  "secrets-file": { kind: "value" },
 } as const satisfies OptionSpecs;
 
 const LIST_OPTIONS = {
@@ -329,6 +341,8 @@ export function parseRunArgs(argv: string[]): {
   /** `--var NAME=value`, in order; a later value for a name wins. */
   vars?: Record<string, string>;
   metroPort?: number;
+  /** `--secrets-file`, as an absolute path. */
+  secretsFile?: string;
   updateBaselines: boolean;
   recursive: boolean;
   json: boolean;
@@ -359,7 +373,7 @@ export function parseRunArgs(argv: string[]): {
     jsonStream: options["json-stream"] === true,
   };
   // Their reads are truthy-guarded, so "" would be silently dropped.
-  for (const name of ["device", "output"] as const) {
+  for (const name of ["device", "output", "secrets-file"] as const) {
     if (options[name] === "") throw new FlagParseException(`--${name} requires a value`);
   }
   if (positionals[0] !== undefined) out.flowRef = positionals[0];
@@ -369,6 +383,9 @@ export function parseRunArgs(argv: string[]): {
   if (options.var !== undefined) out.vars = parseVarFlags(options.var as string[]);
   if (options["metro-port"] !== undefined) {
     out.metroPort = parseMetroPort(options["metro-port"] as string);
+  }
+  if (options["secrets-file"] !== undefined) {
+    out.secretsFile = path.resolve(options["secrets-file"] as string);
   }
   if (out.json && out.jsonStream) {
     throw new FlagParseException("--json and --json-stream cannot be combined");
@@ -693,8 +710,8 @@ function optionSafePath(p: string): string {
 
 /**
  * The command that runs one flow of a directory run alone, from the same
- * working directory, with the same --device, --platform, --update-baselines, --var and --metro-port,
- * and an --output that exports to the directory the batch exported that flow
+ * working directory, with the same --device, --platform, --update-baselines, --var,
+ * --metro-port and --secrets-file, and an --output that exports to the directory the batch exported that flow
  * to. A flow outside that directory keeps its absolute path, since `run`
  * refuses ".." segments, and a path with a leading "-" gets "./" so the parser
  * does not read it as an option.
@@ -705,7 +722,7 @@ function rerunCommand(
   projectRoot: string,
   args: Pick<
     ReturnType<typeof parseRunArgs>,
-    "device" | "platform" | "output" | "updateBaselines" | "vars" | "metroPort"
+    "device" | "platform" | "output" | "updateBaselines" | "vars" | "metroPort" | "secretsFile"
   >
 ): string {
   const pathArg = (p: string) => shellQuoteArg(optionSafePath(p));
@@ -725,6 +742,7 @@ function rerunCommand(
   for (const [name, value] of Object.entries(args.vars ?? {})) {
     parts.push("--var", shellQuoteArg(`${name}=${value}`));
   }
+  if (args.secretsFile) parts.push("--secrets-file", pathArg(args.secretsFile));
   return parts.join(" ");
 }
 
@@ -1671,6 +1689,7 @@ function runToolsClient(
 ): ToolsClient {
   return createToolsClient({
     paths: options.paths,
+    ...(args.secretsFile !== undefined ? { secretsFile: args.secretsFile } : {}),
     ...(args.json
       ? {
           onDiagnostic: (message: string) =>
@@ -2417,6 +2436,16 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
     console.error(args.json ? JSON.stringify(errorRecord(err, message)) : message);
     return exitAfterFlush(code);
   };
+
+  // Read once up front, so a typo stops the run before any device work; each
+  // call reads the file again, as it does the default sources.
+  if (args.secretsFile !== undefined) {
+    try {
+      secretsFileSource(args.secretsFile);
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err), 2, err);
+    }
+  }
 
   const projectRoot = process.cwd();
   // From here a name is indistinguishable from a path the user typed: one set
