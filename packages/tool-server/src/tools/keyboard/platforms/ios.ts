@@ -11,11 +11,16 @@ import { typeSimulatorServer } from "../simulator-server-keys";
 import { typeWithReadback } from "../ios-readback";
 import { typeTv } from "./tv";
 
-/** HID keys, then a read-back of the field where one can tell (../ios-readback.ts). */
+/**
+ * Keys, then a read-back of the field where one can tell (../ios-readback.ts).
+ * With `insert`, text for an empty field that is not secure goes in with one
+ * AX insert instead of keys.
+ */
 async function typeAndReadBack(
   registry: Registry,
   device: DeviceInfo,
-  params: KeyboardParams
+  params: KeyboardParams,
+  insert: boolean
 ): Promise<KeyboardResult> {
   if (params.clear) {
     if (params.text) {
@@ -35,11 +40,17 @@ async function typeAndReadBack(
       return { typed: "", keys: 0, cleared: true };
     }
   }
-  const { result, readback } = await typeWithReadback(registry, device, params.text ?? "", () =>
-    typeSimulatorServer(registry, device, params)
+  const text = params.text ?? "";
+  const { result, readback } = await typeWithReadback(
+    registry,
+    device,
+    text,
+    (rest) => typeSimulatorServer(registry, device, { ...params, text: rest || undefined }),
+    insert ? (): KeyboardResult => ({ typed: text, keys: 0, inserted: true }) : undefined
   );
   return {
     ...result,
+    ...(text ? { typed: text } : {}),
     ...(params.clear ? { cleared: true as const } : {}),
     ...(readback ?? {}),
   };
@@ -54,7 +65,7 @@ export function makeIosImpl(
     handler: async (_services, params, device) =>
       (await isTvOsSimulator(device.id))
         ? typeTv(registry, device, params)
-        : typeAndReadBack(registry, device, params),
+        : typeAndReadBack(registry, device, params, true),
   };
 }
 
@@ -70,7 +81,7 @@ export function makeIosRemoteImpl(
           "clearing a field with `clear: true` is not supported on a TV target"
         );
       }
-      return typeAndReadBack(registry, device, params);
+      return typeAndReadBack(registry, device, params, false);
     },
   };
 }

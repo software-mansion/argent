@@ -180,6 +180,20 @@ describe("run-sequence", () => {
     expect(registry.invokeTool).toHaveBeenNthCalledWith(2, "keyboard", { text: "hi", udid: IOS });
   });
 
+  it("pauses only after a step with no settle that is not typing, and not after the last", async () => {
+    const tool = createRunSequenceTool(mockRegistry());
+    const timed = async (steps: Array<{ tool: string; args: Record<string, unknown> }>) => {
+      const started = Date.now();
+      await tool.execute({}, { udid: IOS, settle: false, steps });
+      return Date.now() - started;
+    };
+    const type = { tool: "keyboard", args: { text: "hi" } };
+    const swipe = { tool: "gesture-swipe", args: { fromX: 0.5 } };
+
+    expect(await timed([type, type, swipe])).toBeLessThan(80);
+    expect(await timed([swipe, type])).toBeGreaterThanOrEqual(95);
+  });
+
   it("stops at an unrecognized tool without invoking it", async () => {
     const registry = mockRegistry();
     const tool = createRunSequenceTool(registry);

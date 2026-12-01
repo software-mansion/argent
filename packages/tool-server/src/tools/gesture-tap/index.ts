@@ -73,6 +73,8 @@ const capability: ToolCapability = {
 // Timings keep a multi-tap inside the OS double-tap window, which separate
 // tool calls could not guarantee.
 const TAP_HOLD_MS = 50;
+/** A 20 ms touch still lands on an iOS simulator's buttons, switches and list rows. */
+const IOS_SIMULATOR_TAP_HOLD_MS = 20;
 const MULTI_TAP_GAP_MS = 100;
 
 async function tapChromium(
@@ -269,6 +271,7 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
       return { tapped: true, timestampMs };
     }
     const api = services.simulatorServer as SimulatorServerApi;
+    const holdMs = device.platform === "ios" ? IOS_SIMULATOR_TAP_HOLD_MS : TAP_HOLD_MS;
     let warning: string | undefined;
     for (let i = 1; i <= clickCount; i++) {
       if (i > 1) await sleep(MULTI_TAP_GAP_MS);
@@ -281,7 +284,7 @@ Use when tapping a button, link, or control. Returns { tapped: true, timestampMs
         second_y: null,
       });
       warning ??= down.warning;
-      await sleep(TAP_HOLD_MS);
+      await sleep(holdMs);
       await sendCommand(api, {
         cmd: "touch",
         type: "Up",

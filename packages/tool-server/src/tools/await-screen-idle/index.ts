@@ -14,8 +14,11 @@ import { isAndroidTv } from "../../utils/adb";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
-import type { DescribeNode, DescribeTreeData } from "../describe/contract";
-import { describeIos, iosRequires } from "../describe/platforms/ios";
+import { watchScreenFrames } from "../../utils/screen-frames";
+import { FRAME_PAUSE_MS, stillVerdict } from "./still-verdict";
+import type { DescribeNode, DescribeResult, DescribeTreeData } from "../describe/contract";
+import { withDescription } from "../describe";
+import { describeIos, iosRequires, withBootCaveatOncePerDevice } from "../describe/platforms/ios";
 import { describeIosDevice } from "../describe/platforms/ios-device";
 import { describeAndroid, androidRequires } from "../describe/platforms/android";
 import { describeChromium } from "../describe/platforms/chromium";
@@ -29,7 +32,9 @@ import { describeMacosForJudging } from "../flows/flow-macos-tree";
 const AWAIT_SCREEN_IDLE_TOOL_ID = "await-screen-idle";
 
 const DEFAULT_TIMEOUT_MS = 3000;
-const DEFAULT_POLL_INTERVAL_MS = 200;
+const DEFAULT_POLL_INTERVAL_MS = 50;
+/** The Apple TV focus reads and their windows below are timed at this poll. */
+const TV_POLL_INTERVAL_MS = 200;
 const DEFAULT_MIN_STABLE_MS = 250;
 /**
  * How long an Apple TV screen with no cursor must hold before it counts as
@@ -42,13 +47,16 @@ const DEFAULT_MIN_STABLE_MS = 250;
 const TV_NO_CURSOR_STABLE_MS = 1200;
 /**
  * How far behind the deadline the last read that came back may lie before the
- * reader counts as hung: two polls, as `await-ui-element` allows, within 2 s.
+ * reader counts as hung: two polls, as `await-ui-element` allows, but at least
+ * as long as a slow read takes, and within 2 s.
  */
 const DARK_TAIL_POLLS = 2;
+const DARK_TAIL_MIN_MS = 400;
 const DARK_TAIL_MAX_MS = 2000;
 const TV_NO_CURSOR_NOTE = "no element holds focus on this screen, so a remote press may be lost";
+const REPAINTING_NOTE = "the screen kept repainting (an animation or a video); the tree held still";
 
-interface IdleResult {
+interface IdleResult extends Partial<DescribeResult> {
   /** Screen rendered content and held it for minStableMs (0: content alone) before the timeout. */
   settled: boolean;
   waitedMs: number;
@@ -113,6 +121,22 @@ function unsettledNote(
   return parts.join("; ");
 }
 
+/** Whether the poll reads the same tree `describe` answers with on this device. */
+function readsDescribeTree(
+  device: DeviceInfo,
+  tvApi: TvControlApi | null,
+  androidIsTv: boolean
+): boolean {
+  if (tvApi || androidIsTv) return false;
+  return device.platform !== "harmony" && device.platform !== "macos";
+}
+
+function describeResult(device: DeviceInfo, data: DescribeTreeData): DescribeResult {
+  const isSimulator =
+    device.platform === "ios-remote" || (device.platform === "ios" && device.kind !== "device");
+  return withDescription(isSimulator ? withBootCaveatOncePerDevice(device.id, data) : data);
+}
+
 const zodSchema = z
   .object({
     udid: z
@@ -136,7 +160,9 @@ const zodSchema = z
       .min(50)
       .max(5000)
       .optional()
-      .describe(`How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}).`),
+      .describe(
+        `How often to re-read the tree (default ${DEFAULT_POLL_INTERVAL_MS}; ${TV_POLL_INTERVAL_MS} on Apple TV).`
+      ),
     minStableMs: z
       .number()
       .int()
@@ -145,6 +171,12 @@ const zodSchema = z
       .optional()
       .describe(
         `The screen must hold the same content for at least this long to count as settled (default ${DEFAULT_MIN_STABLE_MS}); 0 settles on the first non-empty read.`
+      ),
+    includeTree: z
+      .boolean()
+      .optional()
+      .describe(
+        "On settled, also return the tree it settled on as `describe` does (`description`, `source`, `hint?`). Not on TV<flag:harmonyos>, HarmonyOS</flag:harmonyos><flag:macos-apps> or Mac apps</flag:macos-apps>."
       ),
   })
   .strict();
@@ -193,7 +225,7 @@ export function createAwaitScreenIdleTool(registry: Registry): ToolDefinition<Pa
     id: AWAIT_SCREEN_IDLE_TOOL_ID,
     description: `Block until the screen has rendered content and held it for minStableMs, or the timeout elapses. It polls the same element tree as \`describe\`.
 Use when a launch or navigation must finish rendering before a screenshot or tap.
-Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutMs, it returns settled=false instead of failing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
+Returns { settled, waitedMs, polls, note?, description? }. If that is not seen before timeoutMs, it returns settled=false instead of failing.<flag:harmonyos> A note on settled=true means the screen it settled on is not live: a suspended HarmonyOS panel settles instantly on its last frame, and taps land nowhere until it is woken.</flag:harmonyos>`,
     zodSchema,
     searchHint:
       "wait until screen settles idle stable stops changing animation transition rendered ready before screenshot",
@@ -233,11 +265,15 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
       const androidIsTv = device.platform === "android" && (await isAndroidTv(device.id));
       const minStableMs = params.minStableMs ?? DEFAULT_MIN_STABLE_MS;
 
-      const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+      const pollIntervalMs =
+        params.pollIntervalMs ?? (tvApi ? TV_POLL_INTERVAL_MS : DEFAULT_POLL_INTERVAL_MS);
 
       let stableSignature: string | undefined;
       let stableSince = 0;
       let lastReadAt = 0;
+      let repainting = false;
+
+      const frames = tvApi ? null : await watchScreenFrames(registry, device);
 
       const poll = await pollDescribeTree<true>({
         fetchTree: (budgetMs) => fetchTree(device, services, tvApi, androidIsTv, budgetMs),
@@ -264,41 +300,60 @@ Returns { settled, waitedMs, polls, note? }. If that is not seen before timeoutM
             tvApi && !hasTvCursor(data)
               ? Math.max(minStableMs, TV_NO_CURSOR_STABLE_MS)
               : minStableMs;
-          if (nowMs - stableSince >= requiredMs) return { done: true, result: true };
+          const verdict = stillVerdict({
+            heldMs: nowMs - stableSince,
+            requiredMs,
+            frames: frames?.state(stableSince, nowMs, FRAME_PAUSE_MS),
+            shortWindow: params.minStableMs === undefined,
+          });
+          if (verdict.still) {
+            repainting = verdict.repainting;
+            return { done: true, result: true };
+          }
           // Read again after the poll interval, or when the window ends if that
           // is sooner. A read sent when the window ends comes back after it, so
           // it confirms a static screen, and reads inside the window are never
           // more than one poll interval apart.
-          return {
-            done: false,
-            waitMs: Math.min(stableSince + requiredMs - nowMs, pollIntervalMs),
-          };
+          return { done: false, waitMs: Math.min(verdict.waitMs, pollIntervalMs) };
         },
-      });
+      }).finally(() => frames?.close());
 
       const settled = poll.result === true;
       // The last read abandoned at the deadline is routine: the loop straddles it
       // on most timeouts. Only a gap wider than the polls explain is a hung
       // reader; without this it reads like a screen that kept moving.
       const darkTailMs = Date.now() - lastReadAt;
-      const hung =
-        lastReadAt > 0 && darkTailMs > Math.min(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MAX_MS);
+      const darkTailLimitMs = Math.min(
+        Math.max(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MIN_MS),
+        DARK_TAIL_MAX_MS
+      );
+      const hung = lastReadAt > 0 && darkTailMs > darkTailLimitMs;
       // On settled, only a stale read needs a caveat. On unsettled, only an empty
       // or failed read has a diagnosis: a populated tree that kept changing has
       // none, and some hints (Android TV's) are standing advice, not a reason.
       const note = settled
         ? poll.lastData?.stale
           ? poll.lastData.hint
-          : undefined
+          : repainting
+            ? REPAINTING_NOTE
+            : undefined
         : unsettledNote(poll.lastData, poll.lastError, hung ? darkTailMs : undefined);
       const populatedNoCursor =
         tvApi && poll.lastData?.tree.children.length && !hasTvCursor(poll.lastData);
       const cursorNote = populatedNoCursor ? TV_NO_CURSOR_NOTE : undefined;
+      const tree =
+        params.includeTree &&
+        settled &&
+        poll.lastData &&
+        readsDescribeTree(device, tvApi, androidIsTv)
+          ? describeResult(device, poll.lastData)
+          : undefined;
       return {
         settled,
         waitedMs: poll.elapsedMs,
         polls: poll.polls,
         ...(note || cursorNote ? { note: note ?? cursorNote } : {}),
+        ...tree,
       };
     },
   };

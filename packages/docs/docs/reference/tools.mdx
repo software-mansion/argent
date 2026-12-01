@@ -232,6 +232,16 @@ On Android, offline mode removes Argent’s proxy and turns off Wi-Fi and mobile
 | `await-screen-idle` | Block until the screen has rendered content and held it for `minStableMs`        |
 | `await-ui-element`  | Block until a UI element reaches an expected state, instead of polling in a loop |
 
+`await-screen-idle` reads the element tree every 50 ms. The screen is settled when the tree stays the same for `minStableMs` (250 ms by default). On an Apple TV simulator, the tool reads the tree every 200 ms.
+
+On a local iOS simulator, `await-screen-idle` also watches the frames of the screen when the simulator-server of the device runs. A frame with the same pixels as the frame before it does not count as a change. The tool then uses these rules:
+
+- While the frames change, the screen is not settled, also when the element tree stays the same. A push or a pop on iOS 26 changes the frames for about 1.1 seconds, and its element tree is final after about 0.4 seconds.
+- When the screen changed and then had no change for 100 ms, two equal reads of the tree, 50 ms apart, settle the screen. Without a change, the tree must stay the same for `minStableMs`.
+- When the frames do not stop changing, for example on a spinner or a video, the tool settles on the element tree 700 ms after `minStableMs`. The `note` then says that the screen kept repainting.
+
+Pass `includeTree: true` to get the settled element tree as `describe` gives it, in `description`, `source`, and `hint`. Argent does not return the tree on TV targets, Mac apps, and HarmonyOS.
+
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
 
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
@@ -263,6 +273,8 @@ On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safar
 
 By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. Pass `raw: true` to keep them in the output.
 
+On an iOS simulator, `describe` shows the keys of the on-screen keyboard as one `AXKeyboard` line. The line gives the number of keys, the frame of the keys, and the label of the return key. Use `keyboard` to type. Pass `raw: true` to get one line for each key.
+
 ## Interacting
 
 | Tool                     | Description                                                                                  |
@@ -292,7 +304,7 @@ In `run-sequence`, Argent waits for the element tree to stop changing after some
 - An enter or escape key, or `keyboard` text that contains a newline.
 - An `await-ui-element` step with a met condition.
 
-Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
+Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. By default, `delayMs` is 0 after this wait, after a `keyboard` step, and after the last step. After other steps, the default is 100 ms. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
 
 Argent does this wait on a local iOS simulator, an Android device, and Chromium. On Android, the wait reads the tree through the Argent helper app only.
 
@@ -307,7 +319,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
+Through the MCP server, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. Argent uses `await-screen-idle` for this wait, and the element tree that the wait settled on. `describe` returns the element tree without a screenshot and without a wait. After `keyboard` text without a line break, Argent does not wait when the field was read back to contain the text (`verified: true`). These limits apply:
 
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
@@ -1222,7 +1234,7 @@ Some agent tools do not always give the same result as the hidden tool:
 
 - `restart-app` always relaunches the app. No agent tool leaves an app stopped. When the app is not installed, `restart-app` fails and `terminate-app` succeeds.
 - `describe` returns pruned text with one line for each element, not the raw tree. On an iOS simulator, the text does not show which element contains which. `describe` does not give the `hidden`, `covered`, `alertVisible`, `keyboardVisible`, or `foregroundApp` fields.
-- `keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time, for example because the app is busy. `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
+- `keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. On a local iOS simulator, `keyboard` puts the text in an empty field that is not secure with one accessibility insert, not with keys. Then the result has `inserted: true` and `keys: 0`. iOS does not capitalize or correct inserted text. When the field keeps only the start of the text, for example because of a length limit, `keyboard` types the remaining text with keys. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time, for example because the app is busy. `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
 - `native-describe-screen`, `native-find-views`, `native-full-hierarchy`, `native-view-at-point`, `native-user-interactable-view-at-point` and, on iOS after `network-capture-start`, `native-network-logs` return the same `message` as `native-devtools-status` when native devtools are not connected. Their `status` names the remedy, where `native-devtools-status` gives `state`. They fail instead for an Apple system app and for an app that a device provider did not lend. `native-profiler-*` do not use native devtools.
 - `describe` shows the disabled and selected states and the VoiceOver hint on an iOS simulator. `describe` does not show the frames in points, the view class, or some traits, such as `toggleButton`. `native-describe-screen` returns them.
 - `chromium-storage` with no key returns every entry. Through `debugger-evaluate`, a bare `localStorage` returns `{}`, so use `Object.fromEntries(Object.entries(localStorage))`.

@@ -415,3 +415,112 @@ describe("typeSimulatorServer key hold", () => {
     expect(bDown![2] - aUp![2]).toBeGreaterThanOrEqual(110);
   });
 });
+
+describe("typeWithReadback with an insert", () => {
+  const INSERTED = { typed: "hello", keys: 0, inserted: true as const };
+
+  /** Inserts `text` the way the daemon does, unless `answer` says and does otherwise. */
+  function insertingScreen(nodes: AXTreeNode[], answer?: (text: string) => AXFillResponse) {
+    const fake = fakeScreen(nodes);
+    const check = fake.fill.getMockImplementation()!;
+    fake.fill.mockImplementation(async (text: string, opts?: { check?: boolean }) => {
+      if (opts?.check) return check(text, opts);
+      if (answer) return answer(text);
+      fake.screen.nodes = [input(text, { focused: true })];
+      return { focused: true, verified: true };
+    });
+    return fake;
+  }
+
+  function insertOn(fake: ReturnType<typeof fakeScreen>, text: string) {
+    const typed: string[] = [];
+    const run = typeWithReadback(
+      registryWith(fake.api),
+      IOS_SIM,
+      text,
+      async (rest) => {
+        typed.push(rest);
+        return { typed: rest, keys: rest.length };
+      },
+      () => INSERTED
+    );
+    return { run, typed };
+  }
+
+  it("inserts into an empty field with no keys, and verifies it", async () => {
+    const fake = insertingScreen([input("", { focused: true })]);
+
+    const { run, typed } = insertOn(fake, "hello");
+
+    expect(await run).toEqual({ result: INSERTED, readback: { verified: true } });
+    expect(typed).toEqual([]);
+  });
+
+  it("types with keys into a secure field", async () => {
+    const fake = insertingScreen([input("", { focused: true, elementType: SECURE_TEXT_FIELD })]);
+
+    const { run, typed } = insertOn(fake, "secret");
+    await run;
+
+    expect(typed).toEqual(["secret"]);
+    expect(fake.fill.mock.calls.every(([, opts]) => opts?.check)).toBe(true);
+  });
+
+  it("types with keys when the daemon says it changed nothing", async () => {
+    const fake = insertingScreen([input("", { focused: true })], () => ({
+      focused: true,
+      verified: false,
+      untouched: true,
+    }));
+
+    const { run, typed } = insertOn(fake, "hello");
+    await run;
+
+    expect(typed).toEqual(["hello"]);
+  });
+
+  it("types the rest with keys when the field kept only the start of the text", async () => {
+    // A length limit of one, as a code screen with a box per digit has.
+    const fake = insertingScreen([input("", { focused: true })], (text) => {
+      fake.screen.nodes = [input(text.slice(0, 1)), input("", { focused: true, slot: 1 })];
+      return { focused: true, verified: false };
+    });
+
+    const { run, typed } = insertOn(fake, "123456");
+    const out = await run;
+
+    expect(typed).toEqual(["23456"]);
+    expect(out.readback).toBeUndefined();
+  });
+
+  it("warns and types nothing more when the field holds other text", async () => {
+    const fake = insertingScreen([input("", { focused: true })], () => {
+      fake.screen.nodes = [input("(555) 123", { focused: true })];
+      return { focused: true, verified: false };
+    });
+
+    const { run, typed } = insertOn(fake, "555123");
+    const out = await run;
+
+    expect(typed).toEqual([]);
+    expect(out).toEqual({
+      result: INSERTED,
+      readback: { verified: false, warning: READBACK_MISMATCH_WARNING },
+    });
+  });
+
+  it("types nothing more when the insert timed out and the field still reads empty", async () => {
+    // The app may apply the insert late: keys now could type the text twice.
+    const fake = insertingScreen([input("", { focused: true })], () => ({
+      focused: true,
+      verified: false,
+      timedOut: true,
+    }));
+
+    const { run, typed } = insertOn(fake, "hello");
+    const out = await run;
+
+    expect(typed).toEqual([]);
+    expect(out.readback).toEqual({ verified: false, warning: READBACK_MISMATCH_WARNING });
+  });
+});

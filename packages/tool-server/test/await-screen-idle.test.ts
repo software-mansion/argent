@@ -72,6 +72,18 @@ describe("await-screen-idle tool", () => {
     expect(result.polls).toBeGreaterThan(1);
   });
 
+  it("returns the tree it settled on as describe renders it, only when asked", async () => {
+    const tool = createAwaitScreenIdleTool(iosRegistry(makeSequencedAXService([content()])));
+    const params = { udid: IOS_UDID, timeoutMs: 2000, pollIntervalMs: 10, minStableMs: 30 };
+
+    const asked = await tool.execute({}, { ...params, includeTree: true });
+    const plain = await tool.execute({}, params);
+
+    expect(asked.source).toBe("ax-service");
+    expect(asked.description).toContain('"Settings"');
+    expect(plain.description).toBeUndefined();
+  });
+
   it("settles on a degraded simulator without a note", async () => {
     // A degraded tree is live; its boot hint does not qualify a settle.
     const ax = { ...makeSequencedAXService([content()]), degraded: true };

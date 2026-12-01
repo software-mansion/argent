@@ -240,8 +240,11 @@ describe("getAutoScreenshotDelayMs", () => {
     }
   });
 
-  it("keeps run-sequence waiting the full 3s for the screen to settle", () => {
-    expect(AUTO_SCREENSHOT_DELAY_MS_BY_TOOL["run-sequence"]).toBe(3000);
+  it("captures plain text at once only when the field was read back to hold it", () => {
+    expect(getAutoScreenshotDelayMs("keyboard", { text: "hi" }, { verified: true })).toBe(0);
+    expect(getAutoScreenshotDelayMs("keyboard", { text: "hi" }, { keys: 2 })).toBe(300);
+    expect(getAutoScreenshotDelayMs("keyboard", { text: "hi\n" }, { verified: true })).toBe(300);
+    expect(getAutoScreenshotDelayMs("keyboard", { key: "enter" }, { keys: 1 })).toBe(300);
   });
 
   it("returns default 1400ms for an unknown tool", () => {
@@ -259,7 +262,7 @@ describe("getAutoScreenshotDelayMs", () => {
 
   it("uses env override as a floor", () => {
     process.env.ARGENT_AUTO_SCREENSHOT_DELAY_MS = "2000";
-    expect(getAutoScreenshotDelayMs("describe")).toBe(2000); // 100 < 2000 → 2000
+    expect(getAutoScreenshotDelayMs("paste")).toBe(2000); // 300 < 2000 → 2000
     expect(getAutoScreenshotDelayMs("keyboard")).toBe(2000); // 300 < 2000 → 2000
   });
 
@@ -290,11 +293,14 @@ describe("shouldAutoScreenshot — unified surface", () => {
       "launch-app",
       "restart-app",
       "open-url",
-      "describe",
       "run-sequence",
     ]) {
       expect(shouldAutoScreenshot(t)).toBe(true);
     }
+  });
+
+  it("answers describe with its tree alone", () => {
+    expect(shouldAutoScreenshot("describe")).toBe(false);
   });
 });
 

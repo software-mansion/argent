@@ -23,7 +23,6 @@ export const AUTO_SCREENSHOT_TOOLS = new Set([
   "launch-app",
   "restart-app",
   "open-url",
-  "describe",
   "run-sequence",
   // A wait is almost always followed by a look at the screen it waited for.
   "await-ui-element",
@@ -48,16 +47,16 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   "gesture-pinch": 1500,
   "gesture-rotate": 1500,
   // Only the settle after the last step; each step is an in-app action.
-  "run-sequence": 3000,
+  "run-sequence": 1500,
   "button": 1500,
   "tv-remote": 1500,
   "rotate": 1000,
   // The fold tool already waits for the panel hand-over; the cap covers the
   // repaint after it.
   "fold": 1500,
+  // Plain text the field was read back to hold is captured at once (typedTextLanded).
   "keyboard": 300,
   "paste": 300,
-  "describe": 100,
   // The wait returns on the first match, often mid-transition; the cap must
   // leave `await-screen-idle` room to see two identical reads.
   "await-ui-element": 1500,
@@ -190,9 +189,28 @@ function isListCall(canonical: string, args: unknown): boolean {
   );
 }
 
-export function getAutoScreenshotDelayMs(toolName: string): number {
+const LINE_BREAK = /[\r\n]/;
+
+/**
+ * Plain text that the field was read back to hold: nothing else on screen
+ * moves for it, so the capture needs no wait.
+ */
+function typedTextLanded(canonical: string, args: unknown, result: unknown): boolean {
+  if (canonical !== "keyboard") return false;
+  const { key, text } = (args as { key?: unknown; text?: unknown } | null | undefined) ?? {};
+  const verified = (result as { verified?: unknown } | null | undefined)?.verified === true;
+  return key === undefined && typeof text === "string" && !LINE_BREAK.test(text) && verified;
+}
+
+export function getAutoScreenshotDelayMs(
+  toolName: string,
+  args?: unknown,
+  result?: unknown
+): number {
   const canonical = normalizeToolName(toolName);
-  const base = AUTO_SCREENSHOT_DELAY_MS_BY_TOOL[canonical] ?? DEFAULT_DELAY_MS;
+  const base = typedTextLanded(canonical, args, result)
+    ? 0
+    : (AUTO_SCREENSHOT_DELAY_MS_BY_TOOL[canonical] ?? DEFAULT_DELAY_MS);
   const envOverride = process.env.ARGENT_AUTO_SCREENSHOT_DELAY_MS;
   if (envOverride) {
     const envMs = parseInt(envOverride, 10);

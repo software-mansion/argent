@@ -50,9 +50,13 @@ function streamFailure(
 /**
  * Connect to an MJPEG endpoint and start collecting frames. Resolves as soon as
  * the response headers are in (frames may still be pending — use
- * `waitForFirstFrame` for that).
+ * `waitForFirstFrame` for that). `onFrame` runs as each frame lands.
  */
-export function openMjpegStream(url: string, connectTimeoutMs = 10_000): Promise<MjpegStream> {
+export function openMjpegStream(
+  url: string,
+  connectTimeoutMs = 10_000,
+  onFrame?: (frame: Buffer) => void
+): Promise<MjpegStream> {
   return new Promise<MjpegStream>((resolve, reject) => {
     let settled = false;
     const request = http.get(url, (res) => {
@@ -101,6 +105,7 @@ export function openMjpegStream(url: string, connectTimeoutMs = 10_000): Promise
             const frame = Buffer.from(buffer.subarray(frameStart, frameEnd));
             state.latest = frame;
             state.frameCount++;
+            onFrame?.(frame);
             if (firstFrameResolve) {
               firstFrameResolve(frame);
               firstFrameResolve = null;

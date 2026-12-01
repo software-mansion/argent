@@ -33,4 +33,6 @@ export interface KeyboardResult {
   verified?: boolean;
   /** Set with `verified: false`: why the field may not hold what was typed. */
   warning?: string;
+  /** iOS simulator only: the text went in with one accessibility insert, no keys. */
+  inserted?: true;
 }

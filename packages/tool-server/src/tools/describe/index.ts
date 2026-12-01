@@ -24,7 +24,7 @@ import { formatDescribeTree } from "./format-tree";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
-function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
+export function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
   const out: DescribeResult = {
     description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,

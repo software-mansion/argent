@@ -98,7 +98,7 @@ const zodSchema = z.object({
           .number()
           .optional()
           .describe(
-            `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
+            `Extra pause in ms after the step and its settle (default ${DEFAULT_INTER_STEP_DELAY_MS} after a step with no settle; 0 after a settle, a keyboard step, or the last step).`
           ),
       })
     )
@@ -122,6 +122,16 @@ function mayStartTransition(step: Step): boolean {
   const { key, text } = step.args;
   if (typeof key === "string") return KEYS_THAT_SETTLE.has(key.toLowerCase());
   return typeof text === "string" && /[\r\n]/.test(text);
+}
+
+/**
+ * The pause after a step that did not settle. Keys and text land in order
+ * ahead of the next step's input, and the MCP layer settles after the last
+ * step, so neither needs one.
+ */
+function defaultDelayMs(step: Step, next: Step | undefined, settled: boolean): number {
+  if (settled || next === undefined || step.tool === "keyboard") return 0;
+  return DEFAULT_INTER_STEP_DELAY_MS;
 }
 
 function repeatsTap(step: Step, next: Step): boolean {
@@ -267,17 +277,15 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
         }
 
         const next = steps[index + 1];
-        if (
-          readSettleTree &&
-          next &&
+        const settles =
+          readSettleTree !== undefined &&
+          next !== undefined &&
           next.tool !== AWAIT_UI_ELEMENT_TOOL_ID &&
           !repeatsTap(step, next) &&
-          mayStartTransition(step)
-        ) {
-          await waitForStillTree(readSettleTree, signal);
-        }
+          mayStartTransition(step);
+        if (readSettleTree && settles) await waitForStillTree(readSettleTree, signal);
 
-        const delay = step.delayMs ?? DEFAULT_INTER_STEP_DELAY_MS;
+        const delay = step.delayMs ?? defaultDelayMs(step, next, settles);
         if (delay > 0 && !(await sleepOrAbort(delay, signal))) break;
       }
 

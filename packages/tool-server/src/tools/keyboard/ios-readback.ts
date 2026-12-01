@@ -1,5 +1,6 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { axServiceRef, type AXServiceApi, type AXTreeNode } from "../../blueprints/ax-service";
+import { typeableOnSimulator } from "../fill/keys";
 
 /**
  * Reading back what `keyboard` typed on an iOS simulator (#2030).
@@ -28,6 +29,13 @@ import { axServiceRef, type AXServiceApi, type AXTreeNode } from "../../blueprin
  * iOS may have changed the text on purpose (auto-correction, a formatter, a
  * length limit, a field that capitalizes every letter). The warning never
  * quotes the text: it may be a secret.
+ *
+ * With `inserted`, text for an empty input that is not secure goes in with one
+ * AX insert (the ax-service `fill`) instead of keys, and the field is read
+ * back the same way. Keys follow an insert only where the daemon says the
+ * field is unchanged, or for the rest of the text when the field kept a part
+ * of it and focus may have moved on (a length limit, a code screen with one
+ * box per digit).
  */
 
 /** Mutable for tests only. */
@@ -96,9 +104,10 @@ export async function typeWithReadback<T>(
   registry: Registry,
   device: DeviceInfo,
   text: string,
-  type: () => Promise<T>
+  type: (text: string) => Promise<T>,
+  inserted?: () => T
 ): Promise<{ result: T; readback?: ReadbackOutcome }> {
-  if (!text || FOCUS_MOVING.test(text)) return { result: await type() };
+  if (!text || FOCUS_MOVING.test(text)) return { result: await type(text) };
 
   const ax = await within(READBACK_TIMING.resolveMs, async () => {
     const ref = axServiceRef(device);
@@ -112,7 +121,12 @@ export async function typeWithReadback<T>(
   const field = before && focusedInput(before);
   const typedInto = field && heldText(field) === "" ? field : undefined;
 
-  const result = await type();
+  if (ax && typedInto && inserted && typedInto.elementType !== SECURE_TEXT_FIELD) {
+    const outcome = await insertInto(ax, typedInto, text, readTree);
+    if (outcome.kind !== "untouched") return afterInsert(outcome, text, type, inserted);
+  }
+
+  const result = await type(text);
   if (!ax || !typedInto) return { result };
 
   // "unread" when the tree read gave up: a busy app answers late, and that
@@ -141,6 +155,60 @@ export async function typeWithReadback<T>(
   // leaves the field unjudged rather than mismatched.
   if (late === "moved" || late === "unread") return { result };
   return { result, readback: { verified: false, warning: READBACK_MISMATCH_WARNING } };
+}
+
+type InsertOutcome =
+  | { kind: "holds" }
+  | { kind: "untouched" }
+  | { kind: "differs" }
+  | { kind: "unread" }
+  | { kind: "partial"; held: string };
+
+/**
+ * Inserts `text` into the empty input `typedInto`. "untouched" only where the
+ * daemon says nothing changed; any other answer that is not a match is judged
+ * from the tree, because the field may have changed.
+ */
+async function insertInto(
+  ax: AXServiceApi,
+  typedInto: AXTreeNode,
+  text: string,
+  readTree: () => Promise<AXTreeNode[] | undefined>
+): Promise<InsertOutcome> {
+  const answer = await within(READBACK_TIMING.checkMs, () =>
+    ax.fill(text, { typeable: typeableOnSimulator(text) })
+  );
+  if (answer?.verified) return { kind: "holds" };
+  if (answer && (!answer.focused || answer.unsupported || answer.untouched || answer.secure)) {
+    return { kind: "untouched" };
+  }
+  const field = (await readTree())?.find((node) => sameInput(node, typedInto));
+  const held = field && heldText(field);
+  if (held === undefined) return { kind: "unread" };
+  if (held !== "" && holdsTyped(text, held)) return { kind: "holds" };
+  if (held !== "" && text.startsWith(held)) return { kind: "partial", held };
+  return { kind: "differs" };
+}
+
+async function afterInsert<T>(
+  outcome: Exclude<InsertOutcome, { kind: "untouched" }>,
+  text: string,
+  type: (text: string) => Promise<T>,
+  inserted: () => T
+): Promise<{ result: T; readback?: ReadbackOutcome }> {
+  switch (outcome.kind) {
+    case "holds":
+      return { result: inserted(), readback: { verified: true } };
+    case "partial":
+      return { result: await type(text.slice(outcome.held.length)) };
+    case "differs":
+      return {
+        result: inserted(),
+        readback: { verified: false, warning: READBACK_MISMATCH_WARNING },
+      };
+    case "unread":
+      return { result: inserted() };
+  }
 }
 
 /**

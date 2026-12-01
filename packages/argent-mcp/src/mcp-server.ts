@@ -63,6 +63,12 @@ const SAVES_FILES_AFTER_CANCEL = new Set(["screen-recording-stop", "native-profi
 // esbuild stamps the public package version into the bundle, including canaries.
 declare const ARGENT_CLI_VERSION: string | undefined;
 
+interface SettleOutcome {
+  settled: boolean;
+  /** The element tree the wait settled on, rendered as `describe` renders it. */
+  tree?: string;
+}
+
 export interface StartMcpServerOptions {
   /**
    * Locations of bundled artifacts in the published package, used when no
@@ -192,36 +198,59 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   /**
    * Lets the screen settle before capturing, bounded by the per-tool budget:
    * `await-screen-idle` polls the tree server-side and usually returns well
-   * under the cap. If the call fails (e.g. a tool-server without that tool),
-   * falls back to sleeping out the rest of the budget or until the call is
-   * cancelled. Resolves whether it settled.
+   * under the cap. With `withTree`, a settled wait also answers the tree it
+   * settled on, so the capture need not read it again. If the call fails (e.g.
+   * a tool-server without that tool), falls back to sleeping out the rest of
+   * the budget or until the call is cancelled.
    */
   async function awaitScreenSettled(
     udid: string,
     toolName: string,
+    call: { args: unknown; result: unknown },
+    withTree: boolean,
     signal: AbortSignal
-  ): Promise<boolean> {
-    const maxWaitMs = getAutoScreenshotDelayMs(toolName);
-    if (maxWaitMs === 0) return true;
+  ): Promise<SettleOutcome> {
+    const maxWaitMs = getAutoScreenshotDelayMs(toolName, call.args, call.result);
+    if (maxWaitMs === 0) return { settled: true };
     const started = Date.now();
     try {
       // The tool bounds its poll to maxWaitMs; the rest covers its setup.
       const idle = await withDeadline(signal, maxWaitMs + captureTimeoutMs, (s) =>
-        callTool("await-screen-idle", { udid, timeoutMs: maxWaitMs }, { signal: s })
+        callIdle(udid, maxWaitMs, withTree, s)
       );
+      const {
+        description,
+        source: _source,
+        hint: _hint,
+        ...readiness
+      } = (idle.result as Record<string, unknown> | null) ?? {};
       await spyLog({
         ts: new Date().toISOString(),
         event: "auto_screenshot_readiness",
         name: toolName,
         maxWaitMs,
-        ...(idle.result as Record<string, unknown>),
+        ...readiness,
+        ...(description !== undefined ? { withTree: true } : {}),
       });
-      return (idle.result as { settled?: unknown } | null)?.settled === true;
+      const settled = readiness.settled === true;
+      return { settled, ...(settled ? { tree: describedTree(idle.result) } : {}) };
     } catch {
       await sleep(Math.max(0, maxWaitMs - (Date.now() - started)), undefined, { signal }).catch(
         () => {}
       );
-      return false;
+      return { settled: false };
+    }
+  }
+
+  /** A tool-server that predates `includeTree` rejects it as unknown; the call is then sent without it. */
+  async function callIdle(udid: string, timeoutMs: number, withTree: boolean, signal: AbortSignal) {
+    const args = { udid, timeoutMs };
+    if (!withTree) return callTool("await-screen-idle", args, { signal });
+    try {
+      return await callTool("await-screen-idle", { ...args, includeTree: true }, { signal });
+    } catch (err) {
+      if (signal.aborted || !String(err).includes("`includeTree`")) throw err;
+      return callTool("await-screen-idle", args, { signal });
     }
   }
 
@@ -279,12 +308,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   async function captureTreeBlocks(
     udid: string,
     toolName: string,
+    settledTree: string | undefined,
     signal: AbortSignal
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool("describe", { udid }, { signal });
-      const tree = describedTree(d.result);
+      const tree =
+        settledTree ?? describedTree((await callTool("describe", { udid }, { signal })).result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
       await spyLog({
         ts: new Date().toISOString(),
@@ -297,6 +327,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // `identical` is the repeat rate; `note` is what the agent was spared.
         identical: shown?.identical ?? false,
         note: shown?.note ?? false,
+        ...(settledTree !== undefined ? { fromSettle: true } : {}),
       });
       if (shown === undefined) return [];
       return [{ type: "text" as const, text: `${AUTO_DESCRIBE_HEADER}\n${shown.text}` }];
@@ -472,11 +503,23 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // it. `describe` has already answered with the tree, so it needs no
         // pointer to itself.
         if (params.name !== "describe") {
-          await awaitScreenSettled(udid, params.name, signal);
+          await awaitScreenSettled(
+            udid,
+            params.name,
+            { args: params.arguments, result },
+            false,
+            signal
+          );
           content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
         }
       } else if (udid && (wantScreenshot || wantTree)) {
-        const screenSettled = await awaitScreenSettled(udid, params.name, signal);
+        const settle = await awaitScreenSettled(
+          udid,
+          params.name,
+          { args: params.arguments, result },
+          wantTree,
+          signal
+        );
         if (wantScreenshot) screenshotUdid = udid;
         if (wantTree) treeUdid = udid;
         const captured = await withDeadline(signal, captureTimeoutMs, async (captureSignal) => {
@@ -485,9 +528,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
             : Promise.resolve([]);
           // An unsettled screen can leave a tree read in flight, which a
           // concurrent describe would reuse (physical iPhone).
-          if (!screenSettled) await screenshot;
+          if (!settle.settled) await screenshot;
           const tree = wantTree
-            ? captureTreeBlocks(udid, params.name, captureSignal)
+            ? captureTreeBlocks(udid, params.name, settle.tree, captureSignal)
             : Promise.resolve([]);
           return [...(await screenshot), ...(await tree)];
         });
