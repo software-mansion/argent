@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
+import { argentHomeDir } from "@argent/configuration-core";
 
 export interface RichLogEntry {
   marker: string;
@@ -84,7 +84,7 @@ export class LogFileWriter {
 
   constructor(port: number) {
     const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
-    const dir = path.join(os.homedir(), ".argent", "tmp");
+    const dir = path.join(argentHomeDir(), "tmp");
     try {
       fs.mkdirSync(dir, { recursive: true });
     } catch {
@@ -352,7 +352,7 @@ function isHighSurrogate(code: number): boolean {
 }
 
 /** A `slice` can keep the whole original string alive; a byte copy holds only the cut. */
-function detachedCopy(text: string): string {
+export function detachedCopy(text: string): string {
   return Buffer.from(text, "utf16le").toString("utf16le");
 }
 

@@ -126,6 +126,7 @@ import {
 } from "../src/utils/external-devices";
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
+import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -315,6 +316,67 @@ describe("list-devices", () => {
     expect(remote.map((d) => [d.name, "runtimeKind" in d ? d.runtimeKind : "missing"])).toEqual([
       ["Apple TV", "tv"],
       ["iPhone 16", "mobile"],
+    ]);
+  });
+
+  it("asks this machine's Xcode once more, not once per device type it does not know", async () => {
+    const types = ["iPhone-19", "iPhone-19-Pro", "iPhone-19-Air", "iPhone-20"];
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-28-0": types.map((type, i) => ({
+        udid: `NEW-${i}`,
+        name: type,
+        state: "Shutdown",
+        deviceTypeIdentifier: `com.apple.CoreSimulator.SimDeviceType.${type}`,
+      })),
+    };
+    let listings = 0;
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      if (cmd === "xcrun" && args.includes("devicetypes")) {
+        listings += 1;
+        return { stderr: "", stdout: JSON.stringify({ devicetypes: [] }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    await listDevicesTool.execute!({}, {});
+    await listDevicesTool.execute!({}, {});
+
+    expect(listings).toBeLessThanOrEqual(2);
+  });
+
+  it("marks a remote iPhone Duo foldable, on a machine whose Xcode does not know the device type", async () => {
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+        {
+          udid: "DUO-1",
+          name: "iPhone Duo",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        },
+        {
+          udid: "PHONE-1",
+          name: "iPhone 18",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18",
+        },
+      ],
+    };
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const remote = result.devices.filter((d) => d.platform === "ios-remote");
+    expect(remote.map((d) => [d.name, "foldable" in d ? d.foldable : "missing"])).toEqual([
+      ["iPhone Duo", true],
+      ["iPhone 18", "missing"],
     ]);
   });
 
@@ -1189,6 +1251,32 @@ describe("list-devices — platform reach notes", () => {
         /^iOS: this machine cannot run iOS simulators locally; sim-remote is installed but not logged in/
       ),
     ]);
+  });
+
+  it("names the resolved CLI in the login note", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
+    try {
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
+      ]);
+    } finally {
+      vi.mocked(argentCloudCommand).mockReset();
+    }
+  });
+
+  it("suggests an update only when the CLI reports a version below the minimum", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it with `argent cloud install`.",
+    ]);
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
   });
 
   it("lists cloud simulators and adds no note once sim-remote is logged in", async () => {
