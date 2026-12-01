@@ -8,7 +8,7 @@ sidebar_custom_props:
 
 ## Prerequisites
 
-- **macOS** on Apple Silicon, or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer).
+- **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
 - An **API key** for Argent Cloud.
 - No Xcode. `sim-remote` does not use a local Xcode installation.
 
@@ -18,7 +18,7 @@ We publish `sim-remote` as one binary per platform at [github.com/software-mansi
 
 | Asset                                  | Platform             |
 | -------------------------------------- | -------------------- |
-| `sim-remote-aarch64-apple-darwin`      | macOS, Apple Silicon |
+| `sim-remote-aarch64-apple-darwin`      | macOS, Apple silicon |
 | `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
 | `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
 
@@ -52,7 +52,7 @@ sim-remote --help
 
 ## Authentication
 
-`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable or from the `--api-key` option. Export the variable in your shell profile, in a `.envrc` file or in a secret manager. Do not put the key in a committed script.
+`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable or from the `--api-key` option. Export the variable in your shell profile, in a `.envrc` file, or in a secret manager. Do not put the key in a committed script.
 
 ```bash
 export SIM_REMOTE_API_KEY=<your key>
