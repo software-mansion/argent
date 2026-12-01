@@ -202,11 +202,14 @@ function transportError(cmd: string, apiUrl: string, detail: string): FailureErr
   );
 }
 
-function connectionRefusedError(cmd: string, detail: string): FailureError {
+function connectionRefusedError(cmd: string, api: SimulatorServerApi): FailureError {
+  const next = api.external
+    ? `The provider's simulator-server at ${api.apiUrl} refused the connection; check that it is running.`
+    : "The next call connects to a new simulator-server.";
   return new FailureError(
-    `simulator-server did not accept the '${cmd}' command: ${detail}. ` +
-      `The command was NOT delivered to the device. The next call connects to a new simulator-server.`,
-    COMMAND_TRANSPORT_FAILURE
+    `simulator-server did not accept the '${cmd}' command: the connection was refused. ` +
+      `The command was NOT delivered to the device. ${next}`,
+    { ...COMMAND_TRANSPORT_FAILURE, failure_stage: "simulator_command_connection_refused" }
   );
 }
 
@@ -306,7 +309,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
   ws.on("error", (err: Error) => {
     connections.delete(key);
     if (isConnectionRefused(err)) {
-      failAllPending(conn, (cmd) => connectionRefusedError(cmd, err.message));
+      failAllPending(conn, (cmd) => connectionRefusedError(cmd, api));
       for (const user of conn.apis) user.onConnectionRefused?.();
       return;
     }
@@ -361,8 +364,9 @@ export async function sendCommand(
     await sendViaTransport(api.transport, native, cmdName);
     return turnWarning !== undefined ? { warning: turnWarning } : {};
   }
-  const conn = getOrCreateConnection(api);
   const { cmd: targeted, warning: screenWarning } = await withActiveScreen(api, native);
+  // Only after the panel query: a refusal that lands during it has no command to fail.
+  const conn = getOrCreateConnection(api);
   const warning =
     turnWarning !== undefined && screenWarning !== undefined
       ? `${screenWarning} ${turnWarning}`
