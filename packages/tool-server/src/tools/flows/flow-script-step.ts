@@ -45,6 +45,7 @@ interface FlowScriptStepOutcome {
 
 interface FlowScriptStepRun {
   outcome: FlowScriptStepOutcome;
+  /** The executor's result. None when the step was refused before its script started. */
   result?: FlowScriptResult;
   ran: ScriptRan;
 }

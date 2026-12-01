@@ -2892,6 +2892,12 @@ type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "s
  * the same measure for the same reason (`format-tree.ts`), on labels read off a
  * device — a less hostile source than a local process's uncaught throw.
  *
+ * Only the reason of a script that ran is escaped. A step refused before its
+ * script started (no `result`: a missing file, or a `{{secret:NAME}}` in its
+ * `env:` that no source defines) has a reason this server wrote, and it keeps
+ * its line breaks as a `tool:` step's error does: the unknown-secret error
+ * lists the sources it consulted one per line.
+ *
  * Length is left to the executor's own `SCRIPT_MAX_FAILURE_MESSAGE_CHARS`: it
  * is the budget that decides what a failed script may say about itself, and a
  * second ceiling here would cut the step's only diagnostic without moving that
@@ -2922,7 +2928,7 @@ async function runScriptStep(
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined
+  return outcome.reason === undefined || result === undefined
     ? outcome
     : { ...outcome, reason: oneLineReason(outcome.reason) };
 }
