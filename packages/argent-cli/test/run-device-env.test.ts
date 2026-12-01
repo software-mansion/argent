@@ -163,7 +163,7 @@ describe("ARGENT_UDID in argent run", () => {
     );
   });
 
-  it.each(["--device-id", "--deviceId", "--UDID"])(
+  it.each(["--device-id", "--deviceId", "--UDID", "--device", "--serial", "--id", "--uuid"])(
     "refuses the mistyped device flag %s",
     async (flag) => {
       toolsClientMock.fetchTool.mockResolvedValue(debuggerStatus);
@@ -174,6 +174,34 @@ describe("ARGENT_UDID in argent run", () => {
       expect(stderr()).toContain(`Error: unknown flag ${flag} (did you mean --device_id?)`);
     }
   );
+
+  it.each(["-udid", "\u2014udid", "\u2013udid", "-udid=OTHER"])(
+    "refuses the device flag typed as %s",
+    async (flag) => {
+      toolsClientMock.fetchTool.mockResolvedValue(gestureTap);
+      await expect(
+        invoke(["gesture-tap", flag, "OTHER", "--x", "0.5", "--y", "0.5"])
+      ).rejects.toThrow("process.exit:2");
+      expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+      expect(stderr()).toContain(`Error: unknown flag ${flag} (did you mean --udid?)`);
+    }
+  );
+
+  it("passes on a tool's own --id", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue({
+      name: "with-id",
+      inputSchema: {
+        type: "object",
+        properties: { udid: { type: "string" }, id: { type: "string" } },
+        required: ["udid"],
+      },
+    });
+    await invoke(["with-id", "--id", "row-1"]);
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("with-id", {
+      id: "row-1",
+      udid: "ENV-DEVICE",
+    });
+  });
 
   it("refuses a mistyped device key inside --args", async () => {
     toolsClientMock.fetchTool.mockResolvedValue(gestureTap);
@@ -188,19 +216,19 @@ describe("ARGENT_UDID in argent run", () => {
 describe("applyDeviceFromEnv", () => {
   it("does nothing when the variable is unset", () => {
     const payload = {};
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, {});
+    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], {});
     expect(payload).toEqual({});
   });
 
   it("trims the value", () => {
     const payload: Record<string, unknown> = {};
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, { ARGENT_UDID: " emulator-5554\n" });
+    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], { ARGENT_UDID: " emulator-5554\n" });
     expect(payload).toEqual({ udid: "emulator-5554" });
   });
 
   it("keeps a device field the call set to null", () => {
     const payload: Record<string, unknown> = { udid: null };
-    applyDeviceFromEnv(payload, gestureTap.inputSchema, { ARGENT_UDID: "X" });
+    applyDeviceFromEnv(payload, gestureTap.inputSchema, [], { ARGENT_UDID: "X" });
     expect(payload).toEqual({ udid: null });
   });
 
@@ -211,7 +239,7 @@ describe("applyDeviceFromEnv", () => {
       properties: { udid: { not: {}, description: "Retired: use --device" } },
       required: ["udid"],
     };
-    applyDeviceFromEnv(payload, schema, { ARGENT_UDID: "X" });
+    applyDeviceFromEnv(payload, schema, [], { ARGENT_UDID: "X" });
     expect(payload).toEqual({});
   });
 });

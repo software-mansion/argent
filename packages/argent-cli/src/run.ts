@@ -306,17 +306,6 @@ settled=false or debugger-status's not_connected.
     return;
   }
 
-  // `argent run` takes no positionals, so anything left here was typed and dropped —
-  // e.g. `--flag yes`, since a boolean consumes only `true`/`false`/`1`/`0`. Dropping it
-  // silently is the failure this warning exists to stop (#586). stderr keeps `--json`
-  // output parseable.
-  if (parsed.positional.length > 0) {
-    console.error(
-      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
-        `Pass values as --flag <value> or --flag=<value>.`
-    );
-  }
-
   // Precedence: --args JSON first, per-flag values merged on top, so
   // `--args '{...}' --x 0.5` overrides a single field.
   let payload: Record<string, unknown> = {};
@@ -352,15 +341,26 @@ settled=false or debugger-status's not_connected.
   for (const [k, v] of Object.entries(parsed.args)) {
     payload[k] = v;
   }
-  const mistypedDeviceFlag = applyDeviceFromEnv(payload, schema);
+  const mistypedDeviceFlag = applyDeviceFromEnv(payload, schema, parsed.positional);
   if (mistypedDeviceFlag) {
     await failInvocation(
-      `unknown flag --${mistypedDeviceFlag} (did you mean --${deviceField}?)`,
+      `unknown flag ${mistypedDeviceFlag} (did you mean --${deviceField}?)`,
       null,
       {
         error_code: FAILURE_CODES.CLI_RUN_FLAG_PARSE_FAILED,
         failure_stage: "cli_run_device_env",
       }
+    );
+  }
+
+  // `argent run` takes no positionals, so anything left here was typed and dropped —
+  // e.g. `--flag yes`, since a boolean consumes only `true`/`false`/`1`/`0`. Dropping it
+  // silently is the failure this warning exists to stop (#586). stderr keeps `--json`
+  // output parseable.
+  if (parsed.positional.length > 0) {
+    console.error(
+      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
+        `Pass values as --flag <value> or --flag=<value>.`
     );
   }
 
