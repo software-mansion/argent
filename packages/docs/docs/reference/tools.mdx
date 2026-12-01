@@ -151,6 +151,12 @@ To move a full-screen app into Split View on an open iPhone Duo simulator, use o
 5. Keep y = 0.5. Send `Up` at the same point after 200 ms.
 6. Check that the app occupies the requested half and the Home Screen occupies the other half.
 
+On a remote iOS simulator:
+
+- The machine that hosts the simulator folds it and moves the input, the stream and a recording to the active panel.
+- The `fold` result does not give the size of the panel.
+- A fold made outside Argent must go through `sim-remote fold`.
+
 On an Android emulator:
 
 - The result gives `deviceState` (`CLOSED`, `HALF_OPENED` or `OPENED`) and the matching `posture`.
@@ -363,7 +369,7 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `view-network-request-details` | Get full details of one request by its `requestId` from `view-network-logs`, or by an `ios-`, `android-` or `macos-` ID from `native-network-logs` |
 | `network-capture-start`        | Start network capture or mark the start of a Chromium capture window                                                                               |
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                  |
-| `await-network-request`        | Wait for a matching request to finish in the current capture window                                                                                |
+| `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                              |
 
 When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise.
 
@@ -461,30 +467,78 @@ If iOS native devtools blocks a read, follow the recovery action in `message` be
 
 Call `network-capture-start`, trigger the request, then call `await-network-request`. The wait can match a request that has already finished since the latest capture start. It works on the same targets as start, including Chromium. On Chromium, match the final URL, method, and status after redirects.
 
-| Parameter          | Meaning                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `udid`, `bundleId` | Use the device and app IDs from start. The wait reuses the Metro target from that call.                                                |
-| `url`              | URL text or a regular expression. Match a part that contains no secrets. The wait rejects secret placeholders.                         |
-| `urlMatch`         | `contains` (default) and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression with no implicit anchors. |
-| `method`           | HTTP method, matched without regard to case.                                                                                           |
-| `status`           | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.           |
-| `outcome`          | `complete` (default) accepts a finished response, including HTTP errors. `failed` accepts a request error. `any` accepts either.       |
-| `timeoutMs`        | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                           |
-| `pollIntervalMs`   | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                   |
+| Parameter                     | Meaning                                                                                                                                                                                                                           |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `udid`, `bundleId`            | Use the device and app IDs from start. The wait reuses the Metro target from that call.                                                                                                                                           |
+| `url`                         | URL text or a regular expression. Supports [secret placeholders](#secrets-in-the-criteria).                                                                                                                                       |
+| `urlMatch`                    | `contains` (default) and `equals` ignore case. `matches` uses a case-sensitive JavaScript regular expression with no implicit anchors.                                                                                            |
+| `method`                      | HTTP method, matched without regard to case.                                                                                                                                                                                      |
+| `status`                      | Exact HTTP status (100–599) or a class such as `"2xx"`. A failed request can match a status if it received response headers.                                                                                                      |
+| `outcome`                     | `complete` matches finished responses, including HTTP errors. `failed` matches network errors. `any` matches either. `sent` matches any state, including open requests. The default is `complete`, or `sent` with `absent: true`. |
+| `requestBody`, `responseBody` | Compare a value in the [request or response body](#check-a-body).                                                                                                                                                                 |
+| `header`                      | Compare one [request header](#check-a-header).                                                                                                                                                                                    |
+| `absent`                      | Set to `true` to check for [no matching requests](#check-that-no-request-is-sent).                                                                                                                                                |
+| `timeoutMs`                   | Wait limit in milliseconds. Default 10,000, maximum 120,000.                                                                                                                                                                      |
+| `pollIntervalMs`              | Interval between reads in milliseconds. Default 400, range 50–5,000.                                                                                                                                                              |
 
-The wait uses retained requests that started inside the latest capture window. Its JavaScript search requires that the start included JavaScript. A native layer already recording can also supply requests that started after the latest start. Clearing the native log listing leaves those records available to the wait. The wait can search a stopped window while the records remain available. For stopped JS capture, the wait needs an existing debugger connection. Requests that are still open or whose outcome Argent missed cannot match.
+The wait uses retained requests that started inside the latest capture window. Its JavaScript search requires that the start included JavaScript. A native layer already recording can also supply requests that started after the latest start. Clearing the native log listing leaves those records available to the wait. The wait can search a stopped window while the records remain available. For stopped JS capture, the wait needs an existing debugger connection.
 
 On Chromium, Chrome reports the end of a `fetch()` response with `Cache-Control: no-store` only after the page reads its body. Argent marks such a request complete when the tab receives every byte that `Content-Length` declares. Thus the wait can match before the page reads the body, or when the page never reads it. `view-network-request-details` returns that body. A compressed response, a response with `Transfer-Encoding` or a response without `Content-Length` stays open until the page reads the body.
 
 With an active JavaScript window, the wait can reconnect to Metro and resume capture after a reload or relaunch. Repeat the action if it ran before capture resumed. If the window is missing (`NETWORK_CAPTURE_NOT_STARTED`), start capture and repeat the action.
 
-On success, pass `match.id` to `view-network-request-details`. Use the same target and port as the log for `match.layer`. Check `note` for gaps in capture. If `success` is false, check `cause`:
+Use `match.id` with `view-network-request-details` on the same target and port as the log for `match.layer`. Check `note` for gaps in capture. If `success` is false, check `cause`.
 
-- `unmet` means Argent searched a recently readable, armed layer or finished searching stopped layers. Check the request and criteria. The miss only tells you that no captured request matched.
-- `unreadable` means Argent could not verify capture near the deadline. Use the layer notes to restore capture, then repeat the action and wait.
+- `unmet` means Argent found no matching request in the available capture. With `absent: true`, it means `match` contains a request that broke the check.
+- `unreadable` means Argent could not verify the check. Follow `note` and the layer notes before repeating the action and wait.
 - `cancelled` means the client ended the wait. Retry if needed.
 
-`nearMisses` shows up to three observed requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for a recorded example.
+For a wait for a match, `nearMisses` shows up to three requests and which criteria they missed. A false result fails an e2e step and stops a run sequence. If a failed replay skips cleanup, stop capture before the next run. See [Network checks](/docs/reference/e2e-yaml#network-checks) for examples.
+
+#### Check a body
+
+Use one comparator per `requestBody` or `responseBody` check. Argent compares numbers and booleans as text.
+
+| Comparator | Meaning                                                                  |
+| ---------- | ------------------------------------------------------------------------ |
+| `equals`   | Exact, case-sensitive match.                                             |
+| `contains` | Case-sensitive substring.                                                |
+| `matches`  | Case-sensitive JavaScript regular expression.                            |
+| `exists`   | Use `true` for a present value or `false` for a missing or `null` value. |
+
+The check uses the whole body by default. To select a JSON field, set `path` to dot-separated keys and array indexes, such as `data.items.0.id`. Use `claim` to decode the selected text as a JWT and read a claim such as `consents.analytics`. Argent accepts a `Bearer ` prefix and reads the payload without validating the signature. See [Network checks](/docs/reference/e2e-yaml#network-checks) for an example.
+
+Use `exists` to check for a JSON object, array, or whole binary body. To compare a value in an object or array, select that value with `path` or `claim`.
+
+Argent reads bodies for requests that meet the other criteria. Body reads can continue for up to one second after `timeoutMs`. The `values` field shows the first 200 characters of each matched value. If the check misses, `nearMisses[].reason` can show the value or explain why Argent could not read it.
+
+Argent needs a complete body for a comparison. Native and JavaScript capture keep up to 1 MiB per body. Native decoding is limited to 16 MiB. JavaScript capture can omit uploads it cannot decode, including some `FormData`, `Blob`, or byte uploads. Chrome may omit large or streamed uploads.
+
+Wait for the response to finish and, when needed, for the app to read it. A response that fails after headers arrive or that capture loses cannot be checked. If the request fails before response headers arrive, its response body counts as missing. Read a body before an app exit or JavaScript reload makes it unavailable.
+
+#### Check a header
+
+Set `header.name` to a request header name. Argent matches the name without regard to case. Use one of the [body check comparators](#check-a-body). Set `claim` to check a JWT payload claim. Use `exists: false` to check for a missing header.
+
+Argent checks the headers sent over the network when capture reports them. It can fall back to the headers the app set. A header the HTTP stack adds, such as `Cookie`, may be missing from those results.
+
+On Chromium and Android native capture, a header check may wait for headers even with `outcome: "sent"`. Chromium can also wait for a response or redirect to determine which URL the headers belong to.
+
+Argent shows `[REDACTED]` in `values` for a sensitive header, such as `Authorization` or `Cookie`, and hides the captured value in near misses. A `claim` check can show the decoded claim value. Use secret placeholders if the comparison itself needs a credential.
+
+#### Secrets in the criteria
+
+Use `{{secret:NAME}}` in `url` or in `equals`, `contains`, or `matches` for a body or header check. Argent compares against the secret value and treats it as literal text in a regular expression. Results show placeholders in place of secret values. If a name is unknown, the call fails and lists the available names. See [Secrets](/docs/reference/configuration#secrets).
+
+#### Check that no request is sent
+
+With `absent: true`, Argent searches from the latest capture start and watches for `timeoutMs` after the wait begins. The first match ends the wait. To include requests an action sends, start capture before the action. To check later traffic only, start after the action. Allow a second or two for native capture to receive earlier requests before you start the new window.
+
+Every selected layer must cover the whole window for the check to pass. If a layer was unarmed, a reload interrupted capture, or history dropped requests from the window, Argent returns `unreadable`. Start a new window once capture is ready. Shorten the capture window if requests fell out of history. If the check only concerns native traffic, use `layer: "native"` on start.
+
+Argent also returns `unreadable` if a request could match but Argent cannot check its body or header.
+
+Argent reads each running layer at the end of the wait. The final JavaScript read can extend `elapsed` past `timeoutMs`. If all layers have stopped and no requests are open, Argent checks the start-to-stop window immediately. A native layer must have been armed when capture stopped.
 
 ## Native devtools
 
@@ -1136,6 +1190,7 @@ Argent hides these tools from MCP, so the agent does not see them. Call them wit
 | `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
 | `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
 | `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
+| `e2e-check`                              | Check an e2e test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
 | `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
 | `native-describe-screen`                 | Read the app's native accessibility screen description                   | `describe`                                       |
 | `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |
