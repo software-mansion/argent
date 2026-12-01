@@ -381,7 +381,11 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 `tap`, `type` and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
-An element that another element covers at its center counts as hidden for `assert`, `await` and `when`. Argent finds such covers on an iOS simulator in portrait. Argent does not see a cover inside web content of an iOS app or inside SwiftUI content. On a physical iPhone, it sees only the keyboard.
+An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. When a `visible` check fails on a covered element, the reason names the cover, for example `it is covered by dialog id=dlg`.
+
+Argent finds such covers on:
+
+- An iOS simulator in portrait, from the app's own hit test. Argent does not see a cover inside web content or SwiftUI content. In landscape and on a physical iPhone, Argent sees only the keyboard.
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 

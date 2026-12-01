@@ -67,7 +67,7 @@ async function run(tree: DescribeNode, port: number, yaml: string): Promise<Flow
 
 const VISIBLE_MISS = `element(s) matched text="Save" but none was visible: it is covered by ${COVER}`;
 
-describe("an e2e condition on an element another element covers at its centre", () => {
+describe("an e2e condition on an element another element covers at its center", () => {
   it("passes exists and hidden, and fails visible with the cover's name", async () => {
     const r = await run(
       page(save({ coveredBy: COVER })),
