@@ -13,7 +13,7 @@ import { SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
  * refused, so the syntax cannot grow into an expression language by accident.
  */
 
-const OUTPUT_REFERENCE_MARKER = "{{output:";
+export const OUTPUT_REFERENCE_MARKER = "{{output:";
 
 /** The values the script steps of one run returned. */
 export type FlowOutput = Record<string, unknown>;
@@ -23,22 +23,46 @@ const PATH_RE = new RegExp(`^${SEGMENT}(?:\\.${SEGMENT})*$`);
 const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const MAX_LISTED_KEYS = 20;
 
-const GRAMMAR =
-  "write `{{output:PATH}}` or `{{output:PATH ?? FALLBACK}}`, where PATH is keys and array " +
-  "indexes joined by dots, e.g. `{{output:user.id}}` or `{{output:items.0.name ?? none}}`";
+/**
+ * One kind of `{{<kind>:NAME ?? FALLBACK}}` reference: what opens it, what NAME
+ * may be, and the advice a malformed one gets. `{{var:...}}` shares the rest of
+ * the grammar (see flow-vars.ts).
+ */
+export interface ReferenceSyntax {
+  marker: string;
+  name: RegExp;
+  grammar: string;
+}
 
-/** A reference that cannot resolve, or a value that cannot go where it was put. */
-export class OutputReferenceError extends Error {}
+const OUTPUT_SYNTAX: ReferenceSyntax = {
+  marker: OUTPUT_REFERENCE_MARKER,
+  name: PATH_RE,
+  grammar:
+    "write `{{output:PATH}}` or `{{output:PATH ?? FALLBACK}}`, where PATH is keys and array " +
+    "indexes joined by dots, e.g. `{{output:user.id}}` or `{{output:items.0.name ?? none}}`",
+};
 
-interface OutputReference {
+/**
+ * A reference of a step that cannot resolve, or a value that cannot go where
+ * it was put: the step errors and the run stops.
+ */
+export class StepReferenceError extends Error {}
+
+/** An `{{output:...}}` reference that cannot resolve, or a value that cannot go where it was put. */
+class OutputReferenceError extends StepReferenceError {}
+
+export interface Reference {
   start: number;
   end: number;
   /** As written, for messages. */
   source: string;
+  /** The output PATH, or the var NAME. */
   path: string;
   /** `text` is what the fallback puts in text: a string, or the literal as written. */
   fallback?: { value: unknown; text: string };
 }
+
+type OutputReference = Reference;
 
 /** Why `text` holds a malformed reference, or undefined. */
 export function outputReferenceProblem(text: string): string | undefined {
@@ -55,21 +79,27 @@ export function holdsOutputMarker(text: string): boolean {
 }
 
 function scan(text: string): OutputReference[] {
-  const refs: OutputReference[] = [];
-  let at = text.indexOf(OUTPUT_REFERENCE_MARKER);
+  return scanReferences(text, OUTPUT_SYNTAX);
+}
+
+/** Every reference of `syntax` in `text`, in order. Throws on a malformed one. */
+export function scanReferences(text: string, syntax: ReferenceSyntax): Reference[] {
+  const { marker, grammar } = syntax;
+  const refs: Reference[] = [];
+  let at = text.indexOf(marker);
   while (at !== -1) {
-    const close = text.indexOf("}}", at + OUTPUT_REFERENCE_MARKER.length);
+    const close = text.indexOf("}}", at + marker.length);
     if (close === -1) {
-      throw new Error(`has a reference with no closing \`}}\`: ${GRAMMAR}`);
+      throw new Error(`has a reference with no closing \`}}\`: ${grammar}`);
     }
     const source = text.slice(at, close + 2);
-    const body = text.slice(at + OUTPUT_REFERENCE_MARKER.length, close);
+    const body = text.slice(at + marker.length, close);
     const split = body.indexOf("??");
     const path = (split === -1 ? body : body.slice(0, split)).trim();
-    if (!PATH_RE.test(path)) {
-      throw new Error(`has an invalid reference ${JSON.stringify(source)}: ${GRAMMAR}`);
+    if (!syntax.name.test(path)) {
+      throw new Error(`has an invalid reference ${JSON.stringify(source)}: ${grammar}`);
     }
-    const ref: OutputReference = { start: at, end: close + 2, source, path };
+    const ref: Reference = { start: at, end: close + 2, source, path };
     if (split !== -1) {
       const literal = body.slice(split + 2).trim();
       if (!literal.startsWith('"') && literal.includes("??")) {
@@ -86,7 +116,7 @@ function scan(text: string): OutputReference[] {
       ref.fallback = { value, text: typeof value === "string" ? value : literal };
     }
     refs.push(ref);
-    at = text.indexOf(OUTPUT_REFERENCE_MARKER, close + 2);
+    at = text.indexOf(marker, close + 2);
   }
   return refs;
 }

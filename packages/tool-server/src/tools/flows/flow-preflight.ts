@@ -22,6 +22,7 @@ import {
   escapeInline,
   flowNameCasingError,
   flowPathCasingError,
+  holdsReferenceMarker,
   hostFileArgumentStat,
   intoStep,
   parseFlow,
@@ -637,7 +638,9 @@ const CHECK_DEVICE_ID = "e2e-check-device";
 /**
  * Why `registry.invokeTool` would refuse a `tool:` step's args, with its text,
  * after the runner binds the device keys. A retired key is left to
- * {@link findRetiredToolArg}.
+ * {@link findRetiredToolArg}, and an arg holding a var or output reference is
+ * not judged: its value, and a whole reference's JSON type, are known only
+ * when the step runs.
  */
 function toolArgsRefusal(
   tool: string,
@@ -659,7 +662,12 @@ function toolArgsRefusal(
   args = bindDeviceArgsTo(def.inputSchema, CHECK_DEVICE_ID, args);
   const parsed = def.zodSchema?.safeParse(args);
   if (!parsed || parsed.success) return undefined;
-  const issues = parsed.error.issues.filter((issue) => !BOUND_KEYS.includes(String(issue.path[0])));
+  const issues = parsed.error.issues.filter((issue) => {
+    const key = String(issue.path[0]);
+    if (BOUND_KEYS.includes(key)) return false;
+    const value = args[key];
+    return !holdsReferenceMarker(typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+  });
   if (issues.length === 0) return undefined;
   return `Invalid params for tool "${toolId}": ${describeParamIssues({ issues }, args)}`;
 }
