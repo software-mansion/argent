@@ -21,10 +21,14 @@
  *   through `releaseHeldTouch`. If that lift fails, the error is thrown, so
  *   the new Down is not sent.
  *
- * The one exception to "only after an acknowledged Up" is `discardHeldTouch`,
- * run when the device's simulator-server is torn down: its Up is tried, but
- * the record goes either way, since the transport that could lift the finger
- * is going away and a record pointing at it would fail every later Down.
+ * The one exception to "only after an acknowledged Up" is a finger whose
+ * simulator-server (its `owner`) is torn down. `discardHeldTouch`, run on that
+ * teardown, tries its Up, but the record goes either way, since the transport
+ * that could lift the finger is going away and a record pointing at it would
+ * fail every later Down. The owner is then marked as disposed, so a train still
+ * in flight on it when teardown ran, which records its finger only when it
+ * ends, records nothing, and a lift of a finger a disposed owner holds forgets
+ * it instead of sending an Up there.
  *
  * This module holds no transport: the holder passes the release, so it stays
  * free of an import cycle with `simulator-client`.
@@ -69,6 +73,12 @@ interface Entry extends HeldTouch {
 }
 
 const held = new Map<string, Entry>();
+/** Owners (simulator-server apis) whose teardown has started. */
+const disposedOwners = new WeakSet<object>();
+
+function isDisposed(owner: unknown): boolean {
+  return typeof owner === "object" && owner !== null && disposedOwners.has(owner);
+}
 /** Tail of the per-device touch lock queue. */
 const locks = new Map<string, Promise<void>>();
 
@@ -99,6 +109,10 @@ function armTimer(deviceId: string, entry: Entry, delayMs: number): void {
     void withTouchLock(deviceId, async () => {
       // A train continued or lifted this finger while the timer waited.
       if (held.get(deviceId) !== entry) return;
+      if (isDisposed(entry.owner)) {
+        forget(deviceId, entry);
+        return;
+      }
       try {
         await entry.release();
       } catch {
@@ -126,10 +140,12 @@ function forget(deviceId: string, entry: Entry): void {
 /**
  * Record a finger left down on `deviceId`, replacing (not lifting) any
  * earlier one, and arm its safety timer. Call it while holding the touch lock.
+ * A finger whose owner was torn down is not recorded: nothing can lift it.
  */
 export function holdTouch<T>(deviceId: string, touch: HeldTouch<T>): void {
   const previous = held.get(deviceId);
   if (previous) forget(deviceId, previous);
+  if (isDisposed(touch.owner)) return;
   const entry: Entry = {
     contact: touch.contact,
     release: touch.release,
@@ -167,11 +183,16 @@ export function forgetHeldTouch(deviceId: string): void {
  * lock. The record goes only once the Up succeeded. If the lift fails, the
  * finger stays recorded as it was (with whatever safety timer it has left), so
  * a later Down or the timer tries again, and the error is thrown so the caller
- * does not send a new Down over a finger that may still be down.
+ * does not send a new Down over a finger that may still be down. A finger
+ * whose owner was torn down is forgotten without an Up.
  */
 export async function releaseHeldTouch(deviceId: string): Promise<void> {
   const entry = held.get(deviceId);
   if (!entry) return;
+  if (isDisposed(entry.owner)) {
+    forget(deviceId, entry);
+    return;
+  }
   try {
     await entry.release();
   } catch (error) {
@@ -191,8 +212,15 @@ export async function releaseHeldTouch(deviceId: string): Promise<void> {
  * later server for the device is a new transport the old release cannot
  * reach, so a record kept past teardown would fail every later Down. A finger
  * another (newer) server holds is left alone.
+ *
+ * `owner` is marked as disposed first, before any early return: a train still
+ * in flight on it records its finger only when it ends, after this has
+ * returned, and `holdTouch` then drops it. This waits for the touch lock only
+ * when `owner` holds a finger, so stopping a server does not wait out a train
+ * that holds none.
  */
 export async function discardHeldTouch(deviceId: string, owner: unknown): Promise<void> {
+  if (typeof owner === "object" && owner !== null) disposedOwners.add(owner);
   if (held.get(deviceId)?.owner !== owner) return;
   await withTouchLock(deviceId, async () => {
     const entry = held.get(deviceId);

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gestureCustomTool } from "../../src/tools/gesture-custom";
 import { gestureTapTool } from "../../src/tools/gesture-tap";
 import {
+  discardHeldTouch,
   HELD_TOUCH_RETRY_MS,
   HELD_TOUCH_TIMEOUT_MS,
   HELD_TOUCH_TIMER_ATTEMPTS,
@@ -387,5 +388,150 @@ describe("gesture-custom holding a finger down between calls", () => {
       "Down@0.7,0.7",
       "Up@0.7,0.7",
     ]);
+  });
+});
+
+/**
+ * The simulator-server goes away (killed, or stop-simulator-server) while a
+ * train is in flight. Its teardown finds no held finger yet, since the train
+ * records one only when it ends. The finger the train then records belongs to
+ * a server that is gone, so nothing can lift it: it must not block the touches
+ * a later server for the device sends.
+ */
+describe("gesture-custom when its simulator-server is torn down mid-train", () => {
+  const log: string[] = [];
+  /** A fake simulator-server api; while `dead`, every touch is refused. */
+  const makeServer = (name: string) => {
+    const server = {
+      dead: false,
+      api: {
+        deviceId: udid,
+        transport: {
+          touch(opts: { type: string; x: number; y: number }) {
+            log.push(`${name}:${opts.type}@${opts.x},${opts.y}`);
+            if (server.dead) throw new Error("connect ECONNREFUSED 127.0.0.1:1234");
+          },
+        },
+      },
+    };
+    return server;
+  };
+  let old = makeServer("old");
+  let fresh = makeServer("new");
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    log.length = 0;
+    old = makeServer("old");
+    fresh = makeServer("new");
+  });
+  afterEach(async () => {
+    // A record a failing test left must not leak into the next test.
+    old.dead = false;
+    await runOn(old, [
+      { type: "Down", x: 0, y: 0 },
+      { type: "Up", x: 0, y: 0 },
+    ]).catch(() => undefined);
+    await vi.runAllTimersAsync();
+    vi.useRealTimers();
+  });
+
+  const runOn = async (server: ReturnType<typeof makeServer>, events: Events) => {
+    const pending = gestureCustomTool.execute({ simulatorServer: server.api } as never, {
+      udid,
+      events,
+    });
+    const settled = pending.then(
+      () => undefined,
+      () => undefined
+    );
+    await vi.advanceTimersByTimeAsync(16 * (events.length + 1));
+    await settled;
+    return pending;
+  };
+
+  const tapOn = async (server: ReturnType<typeof makeServer>, x: number, y: number) => {
+    const pending = gestureTapTool.execute(
+      { simulatorServer: server.api } as never,
+      { udid, x, y },
+      undefined as never
+    );
+    const settled = pending.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    return settled;
+  };
+
+  it("does not let a train that fails after teardown block the next server's touches", async () => {
+    const train = gestureCustomTool.execute({ simulatorServer: old.api } as never, {
+      udid,
+      events: [
+        { type: "Down", x: 0.5, y: 0.5 },
+        { type: "Move", x: 0.5, y: 0.4, delayMs: 8_000 },
+        { type: "Up", x: 0.5, y: 0.4 },
+      ],
+    });
+    const trainError = train.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(log).toEqual(["old:Down@0.5,0.5"]);
+
+    // The server dies and is torn down while the train waits out its Move.
+    old.dead = true;
+    await discardHeldTouch(udid, old.api);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await trainError).toBeInstanceOf(Error);
+
+    log.length = 0;
+    expect(await tapOn(fresh, 0.7, 0.7)).toBeUndefined();
+    expect(log).toEqual(["new:Down@0.7,0.7", "new:Up@0.7,0.7"]);
+    // Nothing tries the dead server again later.
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS * 2);
+    expect(log).toEqual(["new:Down@0.7,0.7", "new:Up@0.7,0.7"]);
+  });
+
+  it("does not record a finger held through a server torn down during the train", async () => {
+    const train = gestureCustomTool.execute({ simulatorServer: old.api } as never, {
+      udid,
+      events: [
+        { type: "Down", x: 0.5, y: 0.5 },
+        { type: "Move", x: 0.5, y: 0.4, delayMs: 8_000 },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    // Teardown starts while the train runs; the server still acknowledges the
+    // Move (it has not exited yet), then goes.
+    await discardHeldTouch(udid, old.api);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await train).toEqual({ events: 2, held: true });
+    old.dead = true;
+
+    log.length = 0;
+    expect(await tapOn(fresh, 0.7, 0.7)).toBeUndefined();
+    expect(log).toEqual(["new:Down@0.7,0.7", "new:Up@0.7,0.7"]);
+    await vi.advanceTimersByTimeAsync(HELD_TOUCH_TIMEOUT_MS * 2);
+    expect(log).toEqual(["new:Down@0.7,0.7", "new:Up@0.7,0.7"]);
+  });
+
+  it("keeps the finger of a live server whose Up fails, and drops it once that server is torn down", async () => {
+    expect(await runOn(old, [{ type: "Down", x: 0.5, y: 0.5 }])).toEqual({
+      events: 1,
+      held: true,
+    });
+    old.dead = true;
+
+    // The server is alive as far as Argent knows: the record stays.
+    const error = await tapOn(fresh, 0.7, 0.7);
+    expect((error as Error).message).toMatch(/Could not lift the finger.*ECONNREFUSED/);
+    expect(log).toEqual(["old:Down@0.5,0.5", "old:Up@0.5,0.5"]);
+
+    await discardHeldTouch(udid, old.api);
+    log.length = 0;
+    expect(await tapOn(fresh, 0.7, 0.7)).toBeUndefined();
+    expect(log).toEqual(["new:Down@0.7,0.7", "new:Up@0.7,0.7"]);
   });
 });
