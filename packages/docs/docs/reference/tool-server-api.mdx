@@ -313,42 +313,31 @@ Keep the client and the tool-server at the same version.
 
 ## The `x-argent-client-secrets` header
 
-The client sends this header in these cases:
+This header carries secret values for `POST /tools/<name>`. Encode a JSON object as base64. Use secret names as keys and strings as values. Include only names the call uses. Send `{}` encoded as base64 when there are no values.
 
-- With each `POST /tools/<name>` call to a tool-server on the same computer, that is a call without the [`x-argent-linked` header](#the-x-argent-linked-header).
-- With a `POST /tools/<name>` call over a link, when the `forward-secrets` flag is on and the call contains a `{{secret:NAME}}` placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
+Current Argent clients send the header on every local call. Over a link, they send it when `forward-secrets` is on and the call contains a secret placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
 
-The value is base64 text of a JSON object. Each key is a secret name, and each value is the secret value as a string:
+| Request headers                                                                    | Secret lookup order                                 |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `x-argent-client-secrets` without `x-argent-linked: 1`                             | Header values only, even when the object is empty   |
+| `x-argent-client-secrets` with [`x-argent-linked: 1`](#the-x-argent-linked-header) | Header values first, then the tool-server’s sources |
+| No `x-argent-client-secrets`                                                       | Tool-server sources only                            |
 
-```text
-x-argent-client-secrets: eyJBUFBfUEFTU1dPUkQiOiJodW50ZXIyIn0=
-```
-
-The object holds only the names that the call contains, and is empty when the client does not define any of them.
-
-The tool-server resolves each placeholder of the call as follows:
-
-| Call                                        | Sources of the tool-server                                                    |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| With this header, without `x-argent-linked` | Only these values. The tool-server does not read its own environment or files |
-| With this header and `x-argent-linked`      | These values first, then its own sources                                      |
-| Without this header                         | Its own sources only                                                          |
-
-When a name resolves nowhere, the error says that the client did not provide the secret. A sub-tool call of `run-sequence` or `e2e-execute` uses the same values. The tool-server keeps the values in memory only, to show them as placeholders in later network results. The tool-server accepts 16 KiB of request headers in total. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON object, a key is not a valid secret name, or a value is not a string.
+Calls made inside `run-sequence` or `e2e-execute` use the same lookup order and values. The tool-server accepts 16 KiB of request headers in total. It returns `400` if the header fails to decode to a JSON object with valid secret names and string values.
 
 ## The `x-argent-client-secret-sources` header
 
-The client sends this header with the `x-argent-client-secrets` header on a call to a tool-server on the same computer, when the call contains a `{{secret:NAME}}` placeholder. The header describes the sources in which the client looked up the names. The value is base64 text of a JSON array. Each item has these keys:
+Current Argent clients send this optional header with `x-argent-client-secrets` on local calls that contain placeholders. It supplies lookup details for `Unknown secret` errors. Encode a JSON array of source descriptions as base64. Include source names and status only.
 
-| Key           | Value                                                               |
-| ------------- | ------------------------------------------------------------------- |
-| `label`       | The source, for example the path of a secrets file                  |
-| `kind`        | `env`, `file` or `client`                                           |
-| `present`     | `false` for a file that does not exist                              |
-| `names`       | The secret names that the source defines. It never holds a value    |
-| `needsPrefix` | `true` for a shared file that has no `ARGENT_SECRET_` key. Optional |
+| Key           | Value                                                                 |
+| ------------- | --------------------------------------------------------------------- |
+| `label`       | Source label, such as a file path                                     |
+| `kind`        | `env`, `file`, or `client`                                            |
+| `present`     | Boolean. `false` if a secrets file is missing                         |
+| `names`       | Array of secret names that the source defines                         |
+| `needsPrefix` | Optional boolean. `true` if a shared file has no `ARGENT_SECRET_` key |
 
-The error for a name that the client does not define lists these sources. When the headers would be larger than 16 KiB, the client sends empty `names` lists, or no header. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON array of such items.
+To fit the header limit, Argent clears the `names` arrays or omits this header. The tool-server returns `400` if the header cannot decode to an array of valid source descriptions.
 
 ## Archive formats
 

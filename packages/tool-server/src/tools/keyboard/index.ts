@@ -41,9 +41,9 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Text to type. Cannot be combined with `key` (use two steps in `run-sequence` to type then press enter). " +
-        "Supports `{{secret:<NAME>}}` placeholders, resolved outside your context from `ARGENT_SECRET_<NAME>` / the project's `.argent/secrets.env` " +
-        "(auto-screenshot is skipped; combine with submit in one `run-sequence` to keep the skip; never ask the user for plaintext)."
+      "Text to type. Cannot be combined with `key`. " +
+        "Use `{{secret:NAME}}` for credentials. Ask the user to configure missing secrets without sharing their values. " +
+        "Secret placeholders suppress the automatic screenshot for the call. Use one `run-sequence` to type a secret and press Enter with the same protection."
     ),
   key: z
     .string()

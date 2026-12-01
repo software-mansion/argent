@@ -748,7 +748,7 @@ Use the [var name and value rules](#vars) for `env` entries. Values can also con
 
 #### Secrets in the script environment
 
-Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. The client that starts the run looks up the name, as for a `type` step. The client is the `argent` command, or the MCP server of an agent. See [Secrets](/docs/reference/configuration#secrets).
+Use `{{secret:NAME}}` for credentials. A placeholder can be the whole value or part of a longer string. See [Secret lookup](/docs/reference/configuration#secrets) for where Argent reads the value.
 
 An unknown secret in a script’s `env` stops the step before the script starts. An unknown secret in a run override stops the run before the first step.
 
