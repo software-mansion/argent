@@ -25,7 +25,7 @@ sidebar_custom_props:
 | `the request to sim-router timed out`                          | The server did not answer in time                            | Run the command again                                                                                                     |
 | `the sim-remote daemon is not responding: <detail>`            | The daemon on your computer is stuck                         | Run `sim-remote daemon stop`, then run the command again                                                                  |
 | `upload exceeds the 1 GiB limit`                               | The file is too large                                        | Reduce the size of the bundle or the file                                                                                 |
-| `simulator operation failed: <detail>`                         | `simctl` on the Mac failed                                   | Read the detail. It is the message of `simctl`                                                                            |
+| `simulator operation failed: <detail>`                         | `simctl` on the simulator host failed                        | Read the detail. It is the message of `simctl`                                                                            |
 | `the running daemon is incompatible with this client`          | You updated `sim-remote` while the old daemon ran            | Run `sim-remote daemon stop` and log in again. This releases the session                                                  |
 | `SIM_REMOTE_SESSION="<value>" is not a valid session name`     | The name has characters that `sim-remote` does not accept    | Use 1 to 32 lowercase letters, digits, `.`, `_` or `-`, with no leading `.`                                               |
 | `no sim-router URL: pass --server <URL> or set SIM_ROUTER_URL` | The binary has no server URL                                 | Use the release binary, or pass `--server <URL>`                                                                          |
@@ -40,7 +40,7 @@ sidebar_custom_props:
 
 **The app in the simulator cannot reach your local server.** The simulator has no route to your `localhost`. Run `sim-remote reverse start <UDID> <PORT>` and confirm the tunnel with `sim-remote reverse status`. See [Connect to local servers](/docs/cloud/guides/local-servers).
 
-**The app crashes on the hosted simulator.** The crash report is a file on the Mac. Run `sim-remote logs <UDID> --process <BUNDLE_ID>` to download the crash reports and the recent logs of the app. See [Get crash reports and logs](/docs/cloud/guides/logs).
+**The app crashes on the hosted simulator.** The crash report is a file on the simulator host. Run `sim-remote logs <UDID> --process <BUNDLE_ID>` to download the crash reports and the recent logs of the app. See [Get crash reports and logs](/docs/cloud/guides/logs).
 
 **Argent shows no hosted simulators.** Argent needs `sim-remote` on `PATH` and a session that you hold. Run `sim-remote login` and list the devices again.
 

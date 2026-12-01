@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: arrow-left-right
 ---
 
-The hosted simulator cannot reach the `localhost` of your computer, and your computer cannot reach the `localhost` of the Mac. `sim-remote` provides one tunnel command for each direction.
+The hosted simulator cannot reach the `localhost` of your computer, and your computer cannot reach the `localhost` of the simulator host. `sim-remote` provides one tunnel command for each direction.
 
 ## Reverse tunnels
 
@@ -20,7 +20,7 @@ Argent opens a reverse tunnel for Metro and for the debugger on its own. See [Ar
 
 ## Forward tunnels
 
-A forward tunnel lets your computer reach a server on the Mac, for example a test runner next to the simulator. Most apps do not listen on a port, so most apps need a reverse tunnel only. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the Mac.
+A forward tunnel lets your computer reach a server on the simulator host, for example a test runner next to the simulator. Most apps do not listen on a port, so most apps need a reverse tunnel only. The command below binds port 9000 on your computer and sends the traffic to port 8000 on the simulator host.
 
 ```bash
 sim-remote forward start <UDID> 9000:8000
@@ -29,7 +29,7 @@ sim-remote forward start <UDID> 9000:8000
 A forward tunnel reaches only the servers that your own session started.
 
 :::warning
-The sessions on one Mac share its network interfaces, so only one simulator on the Mac can bind a given port. A server on a fixed port fails to start when another simulator already holds that port. Make the server request port 0, read the port that the system assigns, and forward to that port.
+The sessions on one simulator host share its network interfaces, so only one simulator on the simulator host can bind a given port. A server on a fixed port fails to start when another simulator already holds that port. Make the server request port 0, read the port that the system assigns, and forward to that port.
 :::
 
 ## Lifetime

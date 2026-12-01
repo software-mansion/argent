@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: key-round
 ---
 
-A session is one of the four isolated parts of a Mac. See [How it works](/docs/cloud/fundamentals/how-it-works#macs-and-sessions).
+A session is one of the four isolated parts of a simulator host. See [How it works](/docs/cloud/fundamentals/how-it-works#simulator-hosts-and-sessions).
 
 ## Log in and reserve a session
 
@@ -22,7 +22,7 @@ You can also log in without a session and reserve one later with `sim-remote acq
 
 Keep at most two booted simulators in each session, including the pre-booted simulator, so that the session stays responsive. To run more simulators in parallel, hold more than one session. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
 
-The Mac also has a cap of six booted simulators, shared by its four sessions. Four sessions with two simulators each make eight, which is more than the cap. Three sessions can run two simulators each only if the fourth session has no booted simulator. If a teammate runs the pre-booted simulator in the fourth session, the other three sessions can run five more simulators between them.
+The simulator host also has a cap of six booted simulators, shared by its four sessions. Four sessions with two simulators each make eight, which is more than the cap. Three sessions can run two simulators each only if the fourth session has no booted simulator. If a teammate runs the pre-booted simulator in the fourth session, the other three sessions can run five more simulators between them.
 
 One daemon holds one session. To hold several sessions from one computer, run one daemon per session: set `SIM_REMOTE_SESSION` to a different name in each shell or agent before you run `sim-remote login`. See [Several sessions on one computer](/docs/cloud/reference/sessions#several-sessions-on-one-computer).
 
