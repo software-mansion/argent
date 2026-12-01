@@ -62,7 +62,7 @@ An e2e test can contain more than taps and text. A step can wait for an element,
 
 An e2e test can [check that an action sends a request](/docs/features/network#wait-for-a-request). Start capture after launch and before the action. Wait for the request, then stop capture. Check start and stop results in the replay report to confirm the layer was ready or stopped. If a failed check skips the stop, ask the agent to stop capture before the next run. See [Network checks in YAML](/docs/reference/e2e-yaml#network-checks).
 
-Use a local script for setup or cleanup that device steps cannot do. The script is a JavaScript or TypeScript file. Ask the agent to add the script at the required point in the e2e test. Use environment values to run the same script against different servers. Use a secret placeholder to pass credentials without storing them in the e2e test file.
+Use a local script for setup or cleanup that device steps cannot do. The script is a JavaScript or TypeScript file. Ask the agent to add the script at the required point in the e2e test. The script can read the device that the e2e test runs on, so it can prepare that simulator, emulator or app. Use environment values to run the same script against different servers. Use a secret placeholder to pass credentials without storing them in the e2e test file.
 
 A script can return a value, such as the ID of a user it creates. Later steps can use that ID to find the user in the app or pass it to a cleanup script.
 
@@ -79,6 +79,8 @@ You ask the agent to run an e2e test by its name. The agent replays each step in
 An e2e test also runs without an agent. The `argent e2e run` command replays an e2e test from the terminal. The command prints the result of each step and exits with a status code. Thus an e2e test runs in a CI job or in a script. The command runs one e2e test, an e2e test file in a different location, or the e2e tests in a directory. When the command runs the e2e tests in a directory, the command prints the failed e2e tests at the end. For each failed e2e test, the command also prints the reason and a command that runs only that e2e test.
 
 On a shared Mac, you can limit automatic devtools setup to the simulators assigned to your CI job. Set the watcher scope when you start the job's tool-server. See [Simulator watcher configuration](/docs/reference/configuration#devices).
+
+The `argent e2e check` command checks an e2e test file without a device and without running a step. The command also checks the fragments and the e2e tests that the steps reach. Run it after you edit an e2e test file by hand.
 
 ## Suites
 
