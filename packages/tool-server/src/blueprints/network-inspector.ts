@@ -52,6 +52,11 @@ export interface JsCapture {
   /** A stop paused that interceptor; a start clears it. */
   paused?: true;
   /**
+   * Why the interceptor missed requests since the start: a wait installed or resumed it. Every
+   * later read of the window says so, and a start, which stores a new entry, clears it.
+   */
+  missed?: string;
+  /**
    * The udid that the start or stop gave, which a read gives the debugger it opens again after a
    * disconnect: a provider's grant and socket go by this id, not by a Metro logicalDeviceId.
    */
@@ -168,6 +173,27 @@ export function findJsCapture(
   bundleId: string
 ): (JsCapture & { port: number }) | undefined {
   return jsCapturesOn(device).find((capture) => capture.bundleId === bundleId);
+}
+
+/**
+ * The app's entry for the device `udid`, with its payload: under that id, or under the
+ * logicalDeviceId a start gave on a Metro that several devices share, whose entry keeps the
+ * udid as `physicalDeviceId`. An entry under the id itself wins.
+ */
+export function findJsCaptureOfDevice(
+  udid: string,
+  bundleId: string
+): { payload: string; port: number; capture: JsCapture } | undefined {
+  let byPhysical: { payload: string; port: number; capture: JsCapture } | undefined;
+  for (const [payload, capture] of jsCaptures) {
+    if (capture.bundleId !== bundleId) continue;
+    const { port, device } = splitPayload(payload);
+    if (sameDevice(device, udid)) return { payload, port, capture };
+    if (capture.physicalDeviceId !== undefined && sameDevice(capture.physicalDeviceId, udid)) {
+      byPhysical ??= { payload, port, capture };
+    }
+  }
+  return byPhysical;
 }
 
 /** The app's entries on the Metro port under any device id but `exceptDevice`. */

@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { createServer, type Server, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -173,6 +181,24 @@ describe("createToolsClient options", () => {
       /cannot spawn tool-server without `paths`/
     );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link.json in a home that other users can write before sending anything",
+    async () => {
+      const home = join(TEST_HOME, ".argent");
+      mkdirSync(home, { recursive: true });
+      const link = { url, host: "127.0.0.1", port: 1, createdAt: "2026-12-01T00:00:00.000Z" };
+      writeFileSync(join(home, "link.json"), JSON.stringify(link));
+      chmodSync(home, 0o777);
+      try {
+        await expect(createToolsClient().fetchTools()).rejects.toThrow(/writable by other users/);
+        expect(requests).toEqual([]);
+      } finally {
+        chmodSync(home, 0o700);
+        rmSync(join(home, "link.json"));
+      }
+    }
+  );
 
   it("routes GET /tools and POST /tools/:name through fetchImpl with the tool's longRunning flag", async () => {
     const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));

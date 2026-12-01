@@ -17,7 +17,7 @@ import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import {
   __resetRecordingsForTesting,
   getRecordingSession,
-  holdsOutputReference,
+  holdsReference,
   parseFlow,
   type FlowStep,
 } from "../../../src/tools/flows/flow-utils";
@@ -68,7 +68,7 @@ async function start(name: string, projectRoot = root, ctx?: ToolContext) {
 async function addScript(
   name: string,
   scriptPath: string,
-  extra: { timeout?: number; project_root?: string } = {},
+  extra: { timeout?: number; project_root?: string; udid?: string } = {},
   ctx?: ToolContext
 ) {
   const { project_root: projectRoot = root, ...rest } = extra;
@@ -340,13 +340,15 @@ describe("recording a script step", () => {
     // The append re-parses the whole file, so an output reference a mid-recording
     // hand edit put in an EARLIER step refuses this write. The script itself ran
     // and passed; wording it as "recording it failed" would send the author back
-    // over the one call that did nothing wrong.
-    await write("scripts/seed.mjs", `output.ok = true;`);
+    // over the one call that did nothing wrong. The edit lands while the script
+    // runs: one made before the call stops it before the script runs.
     await start("handedited");
-    await fs.writeFile(
-      flowPath("handedited"),
-      `steps:\n  - echo: "created {{output:user.id}}"\n`,
-      "utf8"
+    await write(
+      "scripts/seed.mjs",
+      `import * as fs from "node:fs";\n` +
+        `fs.writeFileSync(${JSON.stringify(flowPath("handedited"))}, ` +
+        `${JSON.stringify(`steps:\n  - echo: "created {{output:user[0]}}"\n`)});\n` +
+        `output.ok = true;`
     );
 
     const err = (await addScript("handedited", "../../scripts/seed.mjs").catch(
@@ -367,7 +369,7 @@ describe("recording a script step", () => {
     // reads no field a `script:` step has, so a refusal on the append path can
     // only be about a step that was already in the file.
     expect(
-      holdsOutputReference({ kind: "script", path: "../../scripts/{{output:user.id}}.mjs" })
+      holdsReference({ kind: "script", path: "../../scripts/{{output:user.id}}{{var:V}}.mjs" })
     ).toBe(false);
   });
 
@@ -447,12 +449,17 @@ describe("recording a script step", () => {
   });
 
   it("needs no device of any kind", async () => {
-    expect(Object.keys(flowAddScriptTool.zodSchema!.shape).sort()).toEqual([
+    const shape = flowAddScriptTool.zodSchema!.shape;
+    expect(Object.keys(shape).sort()).toEqual([
+      "env",
       "name",
       "path",
       "project_root",
+      "shutdown",
       "timeout",
+      "udid",
     ]);
+    expect(shape.udid.isOptional()).toBe(true);
 
     await write("scripts/seed.mjs", `output.ok = true;`);
     await start("deviceless");
@@ -532,6 +539,45 @@ describe("recording a script step", () => {
   });
 });
 
+describe("the device values a recorded script gets", () => {
+  const PRINT_DEVICE_ENV =
+    `const names = ["ARGENT_DEVICE_ID", "ARGENT_DEVICE_PLATFORM", "ARGENT_DEVICE_KIND"];\n` +
+    `console.log(JSON.stringify(Object.fromEntries(names.map((n) => [n, process.env[n] ?? null]))));`;
+
+  it("hands the script the udid it is given, and records the step without it", async () => {
+    await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+    await start("on-device");
+
+    const result = await addScript("on-device", "../../scripts/device.mjs", {
+      udid: "emulator-5554",
+    });
+
+    expect(result.status).toBe("pass");
+    expect(JSON.parse(result.log!.trim())).toEqual({
+      ARGENT_DEVICE_ID: "emulator-5554",
+      ARGENT_DEVICE_PLATFORM: "android",
+      ARGENT_DEVICE_KIND: "emulator",
+    });
+    expect(await steps("on-device")).toEqual([
+      { kind: "script", path: "../../scripts/device.mjs" },
+    ]);
+  });
+
+  it("leaves them unset without a udid", async () => {
+    await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+    await start("no-device");
+
+    const result = await addScript("no-device", "../../scripts/device.mjs");
+
+    expect(result.status).toBe("pass");
+    expect(JSON.parse(result.log!.trim())).toEqual({
+      ARGENT_DEVICE_ID: null,
+      ARGENT_DEVICE_PLATFORM: null,
+      ARGENT_DEVICE_KIND: null,
+    });
+  });
+});
+
 describe("a script that did not pass records nothing", () => {
   it("returns the failure and leaves the recording untouched", async () => {
     await write(
@@ -600,16 +646,23 @@ describe("a script that did not pass records nothing", () => {
   // With the file unreadable the only count left is the session's, which is the
   // steps as of the last append - a third number again. An author comparing it
   // with what the next append renumbers to has to know which one they are
-  // holding, so it is qualified here as the sibling recorder qualifies it.
+  // holding, so it is qualified here as the sibling recorder qualifies it. The
+  // script breaks the file itself: one already broken runs nothing, since its
+  // vars: are unknown.
   it("says when the step count could not come off the file", async () => {
     await start("counted");
     await flowInsertEchoTool.execute(
       {},
       { name: "counted", project_root: root, message: "recorded" }
     );
-    await fs.appendFile(flowPath("counted"), "  - echo: hand-added\n  - bogus: [\n", "utf8");
+    await write(
+      "scripts/break.mjs",
+      `import * as fs from "node:fs";\n` +
+        `fs.appendFileSync(${JSON.stringify(flowPath("counted"))}, "  - echo: hand-added\\n  - bogus: [\\n");\n` +
+        `throw new Error("broke it");`
+    );
 
-    const failed = await addScript("counted", "../../scripts/gone.mjs");
+    const failed = await addScript("counted", "../../scripts/break.mjs");
 
     expect(failed.status).toBe("fail");
     // The in-memory snapshot, while the file itself holds two steps.
