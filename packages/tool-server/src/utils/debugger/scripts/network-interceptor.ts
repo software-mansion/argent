@@ -1270,7 +1270,8 @@ function metroFilter(metroPort: number): string {
  */
 export function makeNetworkWaitReadScript(
   mark: { install: string; lastId: number } | { install: null },
-  metroPort: number
+  metroPort: number,
+  withHeaders = false
 ): string {
   return `(function() {
   var g = globalThis;
@@ -1309,7 +1310,7 @@ export function makeNetworkWaitReadScript(
       status: e.response ? e.response.status : undefined,
       durationMs: e.durationMs,
       errorText: e.errorText,
-      timestamp: e.timestamp
+      timestamp: e.timestamp${withHeaders ? ",\n      headers: e.request ? e.request.headers : undefined" : ""}
     });
   }
   return JSON.stringify({

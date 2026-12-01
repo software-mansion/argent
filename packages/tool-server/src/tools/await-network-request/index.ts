@@ -20,14 +20,17 @@ import { networkRedactorOf, networkSecrets } from "../network/network-secrets";
 import { assertMacosAppBundle } from "../native-devtools/macos-view-hierarchy";
 import { markedLayers, type LayerRead, type MarkedLayer } from "./layers";
 import {
+  checkHeader,
   checkValue,
   fillSecrets,
+  headerCheckOf,
+  headerCheckSchema,
   regexProblem,
   valueCheckOf,
   valueCheckSchema,
   type ValueVerdict,
 } from "./value-check";
-import type { BodyKind, BodyText } from "../network/network-request";
+import { isSensitiveHeader, type BodyKind, type BodyText } from "../network/network-request";
 import {
   BODY_CRITERIA,
   STATUS_CLASSES,
@@ -88,6 +91,11 @@ const zodSchema = z
       .optional()
       .describe(
         "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
+      ),
+    header: headerCheckSchema
+      .optional()
+      .describe(
+        "Check one request header using exactly one of `equals`, `contains`, `matches`, or `exists`."
       ),
     requestBody: valueCheckSchema
       .optional()
@@ -171,6 +179,9 @@ function criteriaOf(params: Params, ctx?: ToolContext): RequestCriteria {
     ...(params.method !== undefined ? { method: params.method } : {}),
     ...(params.status !== undefined ? { status: params.status as RequestCriteria["status"] } : {}),
     outcome: params.outcome ?? (params.absent ? "sent" : "complete"),
+    ...(params.header
+      ? { header: headerCheckOf(params.header, secrets, (name) => isSensitiveHeader(name)) }
+      : {}),
     ...(params.requestBody ? { requestBody: valueCheckOf(params.requestBody, secrets) } : {}),
     ...(params.responseBody ? { responseBody: valueCheckOf(params.responseBody, secrets) } : {}),
   };
@@ -205,7 +216,7 @@ export function createAwaitNetworkRequestTool(
     // A literal, so scripts/extract-tools.mjs finds the description it scores.
     id: "await-network-request",
     description: `Wait for an HTTP request or check for no match with \`absent: true\`. Requires a \`network-capture-start\` window for the target. Unavailable on physical iPhones and Vega. On Chromium, match the final URL and method after redirects.
-Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews of matched body values. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
+Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews of matched values and redacts sensitive headers. A header claim check can show the claim. Check \`cause\` and \`note\` on failure. \`success: false\` fails an e2e step and stops \`run-sequence\`.`,
     zodSchema,
     searchHint:
       "wait await network request http api call fetch xhr response status url match after capture start e2e assert",
@@ -244,7 +255,9 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
       if (device.platform === "macos") {
         assertMacosAppBundle(parseMacosAppBundleId(device.id) ?? device.id, params.bundleId);
       }
-      const layers = await markedLayers(registry, device, params.bundleId);
+      const layers = await markedLayers(registry, device, params.bundleId, {
+        headers: params.header !== undefined,
+      });
       if (layers.length === 0) throw notStartedError(params);
 
       const criteria = criteriaOf(params, ctx);
@@ -400,12 +413,21 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
       const judge = async (layer: MarkedLayer, record: LayerRecord) => {
         const verdicts: Array<{ name: BodyCriterion; verdict: ValueVerdict }> = [];
         for (const name of bodyChecks) {
-          const kind: BodyKind = name === "requestBody" ? "request" : "response";
-          const body = await readBody(layer, record, kind);
-          verdicts.push({
-            name,
-            verdict: checkValue(criteria[name]!, body, `${kind} body`),
-          });
+          if (name === "header") {
+            verdicts.push({
+              name,
+              verdict: record.headersPending
+                ? {
+                    verdict: "unknown",
+                    reason: `header ${criteria.header!.name}: the headers sent on the wire are not known yet`,
+                  }
+                : checkHeader(criteria.header!, record.requestHeaders),
+            });
+          } else {
+            const kind: BodyKind = name === "requestBody" ? "request" : "response";
+            const body = await readBody(layer, record, kind);
+            verdicts.push({ name, verdict: checkValue(criteria[name]!, body, `${kind} body`) });
+          }
           // A failed check settles it: the other body need not be read.
           if (verdicts.at(-1)!.verdict.verdict === "fail") break;
         }

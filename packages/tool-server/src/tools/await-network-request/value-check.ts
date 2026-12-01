@@ -15,53 +15,77 @@ type Comparator = (typeof COMPARATORS)[number];
 
 const PATH_HELP = "keys and array indexes joined by dots, e.g. `data.items.0.id`";
 
-export const valueCheckSchema = z
-  .object({
-    path: z
-      .string()
-      .optional()
-      .describe(`JSON field specified as ${PATH_HELP}. Omit to use the whole body.`),
-    claim: z
-      .string()
-      .optional()
-      .describe(
-        "Dot-separated JWT payload claim, such as `consents.analytics`. Accepts a `Bearer ` prefix and reads the payload without validating the signature."
-      ),
-    equals: z
-      .union([z.string(), z.number(), z.boolean()])
-      .optional()
-      .describe("Exact, case-sensitive match. Compares numbers and booleans as text."),
-    contains: z.string().optional().describe("Case-sensitive substring."),
-    matches: z.string().optional().describe("Case-sensitive JavaScript regular expression."),
-    exists: z
-      .boolean()
-      .optional()
-      .describe("Use true for a present value or false for a missing or null value."),
-  })
-  .strict()
-  .superRefine((check, ctx) => {
-    const given = COMPARATORS.filter((name) => check[name] !== undefined);
-    if (given.length !== 1) {
+const valueFields = {
+  path: z
+    .string()
+    .optional()
+    .describe(`JSON field specified as ${PATH_HELP}. Omit to use the whole body.`),
+  claim: z
+    .string()
+    .optional()
+    .describe(
+      "Dot-separated JWT payload claim, such as `consents.analytics`. Accepts a `Bearer ` prefix and reads the payload without validating the signature."
+    ),
+  equals: z
+    .union([z.string(), z.number(), z.boolean()])
+    .optional()
+    .describe("Exact, case-sensitive match. Compares numbers and booleans as text."),
+  contains: z.string().optional().describe("Case-sensitive substring."),
+  matches: z.string().optional().describe("Case-sensitive JavaScript regular expression."),
+  exists: z
+    .boolean()
+    .optional()
+    .describe("Use true for a present value or false for a missing or null value."),
+};
+
+function refineValueCheck(
+  check: Partial<Record<Comparator | "path" | "claim", unknown>>,
+  ctx: z.RefinementCtx
+): void {
+  const given = COMPARATORS.filter((name) => check[name] !== undefined);
+  if (given.length !== 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `give exactly one of ${COMPARATORS.join(", ")}${given.length ? ` (got ${given.join(", ")})` : ""}`,
+    });
+  }
+  for (const key of ["path", "claim"] as const) {
+    if (check[key] !== undefined && !isValuePath(check[key])) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `give exactly one of ${COMPARATORS.join(", ")}${given.length ? ` (got ${given.join(", ")})` : ""}`,
+        path: [key],
+        message: `${key} must be ${PATH_HELP}`,
       });
     }
-    for (const key of ["path", "claim"] as const) {
-      if (check[key] !== undefined && !isValuePath(check[key])) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [key],
-          message: `${key} must be ${PATH_HELP}`,
-        });
-      }
-    }
-    if (check.matches !== undefined) {
-      const problem = regexProblem(check.matches);
-      if (problem)
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["matches"], message: problem });
-    }
-  });
+  }
+  if (typeof check.matches === "string") {
+    const problem = regexProblem(check.matches);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["matches"], message: problem });
+  }
+}
+
+export const valueCheckSchema = z.object(valueFields).strict().superRefine(refineValueCheck);
+
+/** A check of one request header, by name; a header holds text, so it takes no JSON `path`. */
+export const headerCheckSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "a header name, such as authorization")
+      // A layer can list a header as an indexed name and value pair, under a key such as "0".
+      .refine((name) => !/^\d+$/.test(name), "a header name, not a number")
+      .describe(
+        "Case-insensitive header name, such as `authorization`. Names of only digits are invalid."
+      ),
+    claim: valueFields.claim,
+    equals: valueFields.equals,
+    contains: valueFields.contains,
+    matches: valueFields.matches,
+    exists: valueFields.exists,
+  })
+  .strict()
+  .superRefine(refineValueCheck);
 
 export type ValueCheckParams = z.infer<typeof valueCheckSchema>;
 
@@ -102,6 +126,74 @@ export function fillSecrets(text: string, regex: boolean, options: SecretOptions
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+}
+
+/** A header check with its secrets filled in; `sensitive` hides the header's value in messages. */
+export interface HeaderCheck extends ValueCheck {
+  /** Lowercase. */
+  name: string;
+  sensitive: boolean;
+}
+
+export function headerCheckOf(
+  params: z.infer<typeof headerCheckSchema>,
+  options: SecretOptions,
+  sensitive: (name: string) => boolean
+): HeaderCheck {
+  const { name, ...check } = params;
+  const lower = name.toLowerCase();
+  return { ...valueCheckOf(check, options), name: lower, sensitive: sensitive(lower) };
+}
+
+/**
+ * The value of header `name` in `headers`, the first map that has it winning.
+ * whatwg-fetch gives a `[name, value]` pair as `"0": "name,value"`.
+ */
+function headerIn(
+  headers: ReadonlyArray<Record<string, string>>,
+  name: string
+): string | undefined {
+  for (const map of headers) {
+    for (const [key, value] of Object.entries(map)) {
+      if (key.toLowerCase() === name) return String(value);
+      if (/^\d+$/.test(key) && typeof value === "string") {
+        const comma = value.indexOf(",");
+        if (comma > 0 && value.slice(0, comma).trim().toLowerCase() === name) {
+          return value.slice(comma + 1);
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Checks `check` against a record's request headers; undefined headers mean
+ * the layer gave none, so the check is not judged. The value of a sensitive
+ * header, such as an Authorization, stays out of the reason and the value,
+ * unless the check reads a claim of it.
+ */
+export function checkHeader(
+  check: HeaderCheck,
+  headers: ReadonlyArray<Record<string, string>> | undefined
+): ValueVerdict {
+  const label = `header ${check.name}`;
+  if (!headers) return { verdict: "unknown", reason: `${label}: the layer gave no headers` };
+  const value = headerIn(headers, check.name);
+  const source: BodyText = value === undefined ? { kind: "none" } : { kind: "text", text: value };
+  const verdict = checkValue(check, source, label);
+  if (value === undefined) {
+    // Only `exists: false` holds for a header that was not sent, and there is no value to hide.
+    const reason = `${label} was not sent`;
+    return verdict.verdict === "pass"
+      ? { verdict: "pass", reason, value: "" }
+      : { verdict: "fail", reason };
+  }
+  if (!check.sensitive || check.claim !== undefined) return verdict;
+  const hidden = `the value of the sensitive ${label} stays hidden`;
+  return verdict.verdict === "pass"
+    ? { verdict: "pass", reason: hidden, value: "[REDACTED]" }
+    : { verdict: verdict.verdict, reason: `${label} does not match (${hidden})` };
 }
 
 export function valueCheckOf(params: ValueCheckParams, options: SecretOptions): ValueCheck {

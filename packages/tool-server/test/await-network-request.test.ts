@@ -98,6 +98,11 @@ interface RecordSpec {
   /** The response body the agent gives; with `cut`, only its start. */
   responseBody?: string;
   cut?: boolean;
+  /** The request headers the app set, and the ones the agent saw on the wire. */
+  headers?: Record<string, string>;
+  wireHeaders?: Record<string, string>;
+  /** The layer the agent reports the record for; Android's reports its wire headers in a later event. */
+  layer?: NativeNetworkRecord["layer"];
 }
 
 /** The simulator's native-devtools service, with one app's records, numbered across the tool-server. */
@@ -127,19 +132,23 @@ class FakeIos {
       postData,
       responseBody,
       cut,
+      headers = {},
+      wireHeaders,
+      layer = "ios-native",
     }: RecordSpec
   ): void {
     const id = `ios-t7-${n}`;
     this.records.push({
       id,
-      layer: "ios-native",
+      layer,
       layerId: String(n),
       connection: 1,
       state,
       request: {
         url: `${API}${url}`,
         method,
-        headers: {},
+        headers,
+        ...(wireHeaders ? { wireHeaders } : {}),
         ...(postData !== undefined ? { hasPostData: true } : {}),
       },
       ...(status !== undefined
@@ -1477,6 +1486,376 @@ describe("body checks", () => {
     );
     expect((await problem({ path: "a..b", exists: true })).message).toContain("path must be");
     expect((await problem({ matches: "(" })).message).toContain("not a valid regular expression");
+  });
+});
+
+describe("header checks", () => {
+  const revoked = jwt({ sub: "user-123", consents: { analytics: false } });
+
+  it("checks a claim of the Authorization token, and shows the claim", async () => {
+    await startIos();
+    ios.add(11, {
+      url: REFRESH,
+      method: "POST",
+      status: 200,
+      headers: { Authorization: `Bearer ${revoked}` },
+    });
+
+    const result = await wait({
+      url: REFRESH,
+      header: { name: "Authorization", claim: "consents.analytics", equals: "false" },
+    });
+
+    expect(result.match?.id).toBe("ios-t7-11");
+    expect(result.values).toEqual({ header: "false" });
+    expect(result.match).not.toHaveProperty("requestHeaders");
+  });
+
+  it("never shows a sensitive header's value, matched or not", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", status: 200, headers: { authorization: `Bearer ${revoked}` } });
+
+    const hit = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", contains: "Bearer " },
+    });
+    expect(hit.values).toEqual({ header: "[REDACTED]" });
+
+    const miss = await wait({ url: "/v1/me", header: { name: "authorization", equals: "nope" } });
+    expect(miss.nearMisses?.[0]?.reason).toBe(
+      "header authorization does not match (the value of the sensitive header authorization stays hidden)"
+    );
+    expect(JSON.stringify(miss)).not.toContain(revoked);
+
+    // A sensitive header that was not sent has no value to hide.
+    const unsent = await wait({ url: "/v1/me", header: { name: "cookie", exists: false } });
+    expect(unsent.success).toBe(true);
+    expect(unsent.values).toEqual({ header: "" });
+  });
+
+  it("refuses a header name that is a number, which could read an indexed pair", async () => {
+    await startIos();
+    const err = (await wait({ url: "/v1/me", header: { name: "0", contains: "x" } }).catch(
+      (e: Error) => e
+    )) as Error;
+    expect(err.message).toContain("a header name, not a number");
+  });
+
+  it("checks a plain header as text, the wire headers first, and a header that was not sent", async () => {
+    await startIos();
+    ios.add(11, {
+      url: "/v1/track",
+      status: 200,
+      headers: { "X-Consent-State": "granted" },
+      wireHeaders: { "x-consent-state": "denied" },
+    });
+
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-consent-state", equals: "denied" } }))
+        .values
+    ).toEqual({ header: "denied" });
+    expect(
+      (await wait({ url: "/v1/track", header: { name: "x-missing", exists: false } })).success
+    ).toBe(true);
+    const missing = await wait({ url: "/v1/track", header: { name: "x-missing", equals: "a" } });
+    expect(missing.nearMisses?.[0]).toMatchObject({
+      mismatch: ["header"],
+      reason: "header x-missing was not sent",
+    });
+  });
+
+  it("forbids, with absent, only the requests whose header matches", async () => {
+    await startIos();
+    ios.add(11, { url: "/analytics", status: 204, headers: { "x-consent-state": "granted" } });
+
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "denied" },
+          absent: true,
+        })
+      ).success
+    ).toBe(true);
+    expect(
+      (
+        await wait({
+          url: "/analytics",
+          header: { name: "x-consent-state", equals: "granted" },
+          absent: true,
+        })
+      ).cause
+    ).toBe("unmet");
+  });
+
+  it("reads the JS layer's headers only for a header check, also in whatwg-fetch's pair form", async () => {
+    const runtime = new FakeRuntime();
+    await startJs(runtime, { install: runtime.token, lastId: 0 });
+    runtime.pushEntry({
+      id: 1,
+      requestId: "rn-net-1",
+      state: "finished",
+      request: {
+        method: "GET",
+        url: `${API}/v1/me`,
+        headers: { "0": `authorization,Bearer ${revoked}` },
+      },
+      response: { status: 200, headers: {} },
+    });
+    const scripts: string[] = [];
+    const evaluate = runtime.evaluate.bind(runtime);
+    runtime.evaluate = (expr: string) => {
+      scripts.push(expr);
+      return evaluate(expr);
+    };
+
+    await wait({ url: "/v1/me" });
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(false);
+
+    const result = await wait({
+      url: "/v1/me",
+      header: { name: "authorization", claim: "sub", equals: "user-123" },
+    });
+    expect(result.match?.id).toBe("rn-net-1");
+    expect(scripts.some((expr) => expr.includes("headers: e.request"))).toBe(true);
+  });
+
+  it("checks a header Chrome reported, wire headers included", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "c1",
+      request: { method: "GET", url: `${API}/v1/me`, headers: {} },
+      timestamp: 1,
+    });
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { "x-consent-state": "denied" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c1",
+      response: { status: 200 },
+    });
+    events.emit("event", "Network.loadingFinished", { requestId: "c1", timestamp: 1.5 });
+
+    const result = await wait(
+      { url: "/v1/me", header: { name: "x-consent-state", equals: "denied" } },
+      CHROMIUM
+    );
+
+    expect(result.match?.id).toBe("c1");
+  });
+
+  it("waits for Chrome's wire headers before it judges a header", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const sent = (requestId: string) =>
+      events.emit("event", "Network.requestWillBeSent", {
+        requestId,
+        request: { method: "GET", url: `${API}/v1/${requestId}`, headers: {} },
+        timestamp: 1,
+      });
+    const noCookie = (requestId: string, more: Record<string, unknown> = {}) =>
+      wait(
+        {
+          url: `/v1/${requestId}`,
+          outcome: "sent",
+          header: { name: "cookie", exists: false },
+          ...more,
+        },
+        CHROMIUM
+      );
+    const pendingReason = "header cookie: the headers sent on the wire are not known yet";
+
+    const responded = (requestId: string) =>
+      events.emit("event", "Network.responseReceived", {
+        requestId,
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
+
+    // The Cookie comes in the ExtraInfo event, after a poll read the request.
+    sent("c1");
+    const pending = noCookie("c1", { timeoutMs: 400 });
+    await new Promise((r) => setTimeout(r, 120));
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "c1",
+      headers: { cookie: "session=1" },
+    });
+    responded("c1");
+    const sentCookie = await pending;
+    expect(sentCookie.success).toBe(false);
+    expect(sentCookie.nearMisses?.[0]).toMatchObject({
+      id: "c1",
+      mismatch: ["header"],
+      reason:
+        "header cookie does not match (the value of the sensitive header cookie stays hidden)",
+    });
+
+    // Until the wire headers come, the check is not judged, and no absence is proven.
+    sent("c2");
+    const undecided = await noCookie("c2");
+    expect(undecided.success).toBe(false);
+    expect(undecided.nearMisses?.[0]?.reason).toBe(pendingReason);
+    const absent = await noCookie("c2", { absent: true });
+    expect(absent.cause).toBe("unreadable");
+    expect(absent.note).toContain(pendingReason);
+
+    // A response that says no ExtraInfo comes, as one from the cache, settles them.
+    events.emit("event", "Network.responseReceived", {
+      requestId: "c2",
+      response: { status: 200 },
+      hasExtraInfo: false,
+    });
+    expect((await noCookie("c2")).match?.id).toBe("c2");
+
+    // An ExtraInfo event may come before its request. Until the response, it may also
+    // belong to a hop after this one.
+    events.emit("event", "Network.requestWillBeSentExtraInfo", { requestId: "c3", headers: {} });
+    sent("c3");
+    expect((await noCookie("c3")).nearMisses?.[0]?.reason).toBe(pendingReason);
+    responded("c3");
+    expect((await noCookie("c3")).match?.id).toBe("c3");
+
+    // A request that failed before it went out gets none.
+    sent("c4");
+    events.emit("event", "Network.loadingFailed", {
+      requestId: "c4",
+      errorText: "net::ERR_FAILED",
+    });
+    expect((await noCookie("c4", { outcome: "any" })).match?.id).toBe("c4");
+  });
+
+  it("keeps Chrome's wire headers to their redirect hop", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const emit = (method: string, params: Record<string, unknown>) =>
+      events.emit("event", method, { requestId: "r1", ...params });
+    emit("Network.requestWillBeSent", {
+      request: { method: "GET", url: "https://a.example/start", headers: { "X-App": "1" } },
+      timestamp: 1,
+    });
+    emit("Network.requestWillBeSentExtraInfo", { headers: { Cookie: "a=1" } });
+    emit("Network.requestWillBeSent", {
+      request: { method: "GET", url: "https://b.example/landing", headers: {} },
+      redirectResponse: { status: 302, headers: { location: "https://b.example/landing" } },
+      timestamp: 2,
+    });
+    emit("Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    emit("Network.responseReceived", { response: { status: 200 }, hasExtraInfo: true });
+
+    const landing = (header: Record<string, unknown>) =>
+      wait({ url: "b.example/landing", outcome: "sent", header }, CHROMIUM);
+    // The Cookie went to a.example only.
+    expect((await landing({ name: "cookie", exists: false })).match?.id).toBe("r1");
+    expect((await landing({ name: "host", equals: "b.example" })).match?.id).toBe("r1");
+    expect((await landing({ name: "x-app", exists: false })).match?.id).toBe("r1");
+
+    // A hop that never reached the network, as an internal HSTS redirect, has no ExtraInfo.
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "r2",
+      request: { method: "GET", url: "http://c.example/secure", headers: {} },
+      timestamp: 3,
+    });
+    events.emit("event", "Network.requestWillBeSent", {
+      requestId: "r2",
+      request: { method: "GET", url: "https://c.example/secure", headers: {} },
+      redirectResponse: { status: 307, headers: {} },
+      redirectHasExtraInfo: false,
+      timestamp: 3,
+    });
+    const secure = (header: Record<string, unknown>) =>
+      wait({ url: "https://c.example/secure", outcome: "sent", header }, CHROMIUM);
+    expect((await secure({ name: "cookie", exists: false })).nearMisses?.[0]?.reason).toBe(
+      "header cookie: the headers sent on the wire are not known yet"
+    );
+    events.emit("event", "Network.requestWillBeSentExtraInfo", {
+      requestId: "r2",
+      headers: { Cookie: "c=1" },
+    });
+    events.emit("event", "Network.responseReceived", {
+      requestId: "r2",
+      response: { status: 200 },
+      hasExtraInfo: true,
+    });
+    expect((await secure({ name: "cookie", exists: true })).match?.id).toBe("r2");
+  });
+
+  it("pairs Chrome's URL and headers of one hop, in either event order", async () => {
+    tab.network.startCapture();
+    await registry.resolveService(chromiumCdpRef(resolveDevice(CHROMIUM)).urn);
+    const events = (tab as unknown as { cdp: { events: EventEmitter } }).cdp.events;
+    const emit = (requestId: string, method: string, params: Record<string, unknown> = {}) =>
+      events.emit("event", method, { requestId, ...params });
+    const hop = (requestId: string, url: string, more: Record<string, unknown> = {}) =>
+      emit(requestId, "Network.requestWillBeSent", {
+        request: { method: "GET", url, headers: {} },
+        timestamp: 1,
+        ...more,
+      });
+    const redirect = { redirectResponse: { status: 302, headers: {} } };
+    const sentTo = (url: string, header: Record<string, unknown>) =>
+      wait({ url, outcome: "sent", header }, CHROMIUM);
+    const unknown = "the headers sent on the wire are not known yet";
+    const responded = (requestId: string) =>
+      emit(requestId, "Network.responseReceived", {
+        response: { status: 200 },
+        hasExtraInfo: true,
+      });
+
+    // The destination's ExtraInfo comes before its request event: until that comes,
+    // the record names the source and never pairs it with the destination's headers.
+    hop("e1", "https://a.example/start");
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "a.example" } });
+    emit("e1", "Network.requestWillBeSentExtraInfo", { headers: { Host: "b.example" } });
+    const source = await sentTo("a.example/start", { name: "host", equals: "b.example" });
+    expect(source.success).toBe(false);
+    expect(source.nearMisses?.[0]?.reason).toContain(unknown);
+    hop("e1", "https://b.example/landing", redirect);
+    responded("e1");
+    expect((await sentTo("b.example/landing", { name: "host", equals: "b.example" })).success).toBe(
+      true
+    );
+
+    // A source hop with no ExtraInfo, and the destination's ExtraInfo before its request event.
+    hop("e2", "http://c.example/secure");
+    emit("e2", "Network.requestWillBeSentExtraInfo", { headers: { Cookie: "c=1" } });
+    // The ExtraInfo may belong to a later hop until a response or a redirect says.
+    const early = await sentTo("http://c.example/secure", { name: "cookie", exists: true });
+    expect(early.success).toBe(false);
+    expect(early.nearMisses?.[0]?.reason).toBe(`header cookie: ${unknown}`);
+    hop("e2", "https://c.example/secure", { ...redirect, redirectHasExtraInfo: false });
+    responded("e2");
+    const secure = await sentTo("https://c.example/secure", { name: "cookie", exists: true });
+    expect(secure.success).toBe(true);
+    expect(secure.match?.id).toBe("e2");
+    emit("e2", "Network.loadingFinished", { timestamp: 2 });
+    expect(
+      (await sentTo("https://c.example/secure", { name: "cookie", exists: false })).success
+    ).toBe(false);
+  });
+
+  it("waits for the Android agent's wire headers before it judges a header", async () => {
+    await startIos();
+    ios.add(11, { url: "/v1/me", state: "pending", layer: "android-native" });
+    const noCookie = (url: string) =>
+      wait({ url, outcome: "sent", header: { name: "cookie", exists: false } });
+
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie: the headers sent on the wire are not known yet"
+    );
+
+    ios.records[0]!.request.wireHeaders = { cookie: "session=1" };
+    expect((await noCookie("/v1/me")).nearMisses?.[0]?.reason).toBe(
+      "header cookie does not match (the value of the sensitive header cookie stays hidden)"
+    );
+
+    // The iOS agent reports no wire headers: the headers the app set are all it has.
+    ios.add(12, { url: "/v1/you", state: "pending" });
+    expect((await noCookie("/v1/you")).success).toBe(true);
   });
 });
 

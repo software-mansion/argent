@@ -436,7 +436,17 @@ Use `requestBody` or `responseBody` to check a value in a body. This step checks
     responseBody: { path: access_token, claim: consents.analytics, equals: false }
 ```
 
-See [body checks](/docs/reference/tools#check-a-body) for comparators and [secrets in the criteria](/docs/reference/tools#secrets-in-the-criteria) for placeholders.
+Use `header` to check a request header. This step checks the analytics consent claim in the token sent with the request.
+
+```yaml
+- tool: await-network-request
+  args:
+    bundleId: com.example.app
+    url: /identity/v3/token/refresh
+    header: { name: authorization, claim: consents.analytics, equals: false }
+```
+
+See [body checks](/docs/reference/tools#check-a-body) and [header checks](/docs/reference/tools#check-a-header) for comparators. Use [secret placeholders](/docs/reference/tools#secrets-in-the-criteria) to keep credentials out of the test file.
 
 Use `absent: true` to fail the step if any captured request matches. Start capture before an action to include requests it sends. In this example, the test starts capture after the app confirms that consent is off. The wait then watches for analytics requests for 10 seconds.
 

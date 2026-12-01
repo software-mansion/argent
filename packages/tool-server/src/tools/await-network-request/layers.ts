@@ -168,6 +168,16 @@ function fromNative(record: NativeNetworkRecord): LayerRecord {
     ...(record.errorText ? { errorText: record.errorText } : {}),
     // From the agent's wallTime, on the app's clock, as the start of a JS request.
     startedAt: record.timing.startedAt,
+    // The headers sent on the wire hold what the app's HTTP stack added, so they come first.
+    requestHeaders: record.request.wireHeaders
+      ? [record.request.wireHeaders, record.request.headers]
+      : [record.request.headers],
+    // The Android agent reports them in a later event, before the response or a failure.
+    ...(record.layer === "android-native" &&
+    record.state === "pending" &&
+    !record.request.wireHeaders
+      ? { headersPending: true as const }
+      : {}),
   };
 }
 
@@ -200,7 +210,9 @@ function nativeAfter(records: NativeNetworkRecord[], floor: number): LayerRecord
 export async function markedLayers(
   registry: Registry,
   device: DeviceInfo,
-  bundleId: string
+  bundleId: string,
+  /** The JS layer reads each request's headers too; the other layers always have them. */
+  options: { headers?: boolean } = {}
 ): Promise<MarkedLayer[]> {
   const layers: MarkedLayer[] = [];
   const start = lastCaptureStart(device.id, bundleId);
@@ -232,7 +244,7 @@ export async function markedLayers(
   if (native) layers.push(native);
   // Chromium's one layer records the page's JavaScript requests too.
   if (device.platform !== "chromium") {
-    const js = jsLayer(registry, device, bundleId, startWindow);
+    const js = jsLayer(registry, device, bundleId, startWindow, options.headers === true);
     if (js) layers.push(js);
   }
   return layers;
@@ -387,7 +399,7 @@ async function macosLayer(
   };
 }
 
-function fromChromium(record: NetworkRequestRecord): WaitRecord {
+function fromChromium(record: NetworkRequestRecord): LayerRecord {
   return {
     id: record.requestId,
     layer: "chromium",
@@ -403,6 +415,8 @@ function fromChromium(record: NetworkRequestRecord): WaitRecord {
           : "pending",
     ...(record.durationMs !== undefined ? { durationMs: Math.round(record.durationMs) } : {}),
     ...(record.errorText ? { errorText: record.errorText } : {}),
+    requestHeaders: [record.requestHeaders ?? {}],
+    ...(record.wireHeadersPending ? { headersPending: true as const } : {}),
   };
 }
 
@@ -463,6 +477,8 @@ interface WaitReadAnswer {
     errorText?: string;
     /** When the request started, in epoch seconds of the app's clock. */
     timestamp?: number;
+    /** The request headers, when the read asked for them. */
+    headers?: Record<string, string>;
   }>;
 }
 
@@ -488,6 +504,7 @@ function fromJs(
     ...(typeof entry.durationMs === "number" ? { durationMs: Math.round(entry.durationMs) } : {}),
     ...(entry.errorText ? { errorText: entry.errorText } : {}),
     ...(typeof entry.timestamp === "number" ? { startedAt: entry.timestamp * 1000 } : {}),
+    ...("headers" in entry ? { requestHeaders: [entry.headers ?? {}] } : {}),
     ...(install ? { install } : {}),
   };
 }
@@ -503,7 +520,8 @@ function jsLayer(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string,
-  startWindow: Window
+  startWindow: Window,
+  withHeaders: boolean
 ): MarkedLayer | undefined {
   const found = findJsCaptureOfDevice(device.id, bundleId);
   if (!found?.capture.mark) return undefined;
@@ -600,7 +618,7 @@ function jsLayer(
         }
         const answer = JSON.parse(
           String(
-            await dbg.cdp.evaluate(makeNetworkWaitReadScript(mark, port), {
+            await dbg.cdp.evaluate(makeNetworkWaitReadScript(mark, port, withHeaders), {
               timeout: Math.max(1, budgetMs),
             })
           )
