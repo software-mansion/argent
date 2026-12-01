@@ -3312,9 +3312,27 @@ describe("stageMacosLibraries", () => {
     );
   });
 
+  it("removes incomplete copies of the current build so staging recovers", async () => {
+    const files = shipped("1");
+    const stageAndDamage = () => {
+      const dir = path.dirname(stageMacosLibraries(...files));
+      fs.rmSync(path.join(dir, "libNativeDevtoolsMacos.dylib"));
+      return path.basename(dir);
+    };
+    const hash = stageAndDamage();
+    stageAndDamage();
+    stageAndDamage();
+    await removeUnusedLibraries(libRoot(), hash);
+    expect(stageMacosLibraries(...files)).toBe(
+      path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib")
+    );
+    expect(fs.readdirSync(libRoot())).toEqual([hash]);
+  });
+
   it("removes the directories of other builds that no process maps", async () => {
     const make = (name: string) => {
       fs.mkdirSync(path.join(libRoot(), name), { recursive: true });
+      fs.writeFileSync(path.join(libRoot(), name, "libArgentInjectionBootstrap.dylib"), name);
       fs.writeFileSync(path.join(libRoot(), name, "libNativeDevtoolsMacos.dylib"), name);
     };
     for (const name of [

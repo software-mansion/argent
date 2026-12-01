@@ -151,8 +151,6 @@ export function stageMacosLibraries(
   const name = teamId ? `${hash}-${teamId}` : hash;
   const libRoot = macosLibraryRoot();
   const targets = STAGED_NAME_SUFFIXES.map((suffix) => path.join(libRoot, name + suffix));
-  const isComplete = (dir: string) =>
-    fs.existsSync(path.join(dir, BOOTSTRAP_NAME)) && fs.existsSync(path.join(dir, LIBRARY_NAME));
 
   fs.mkdirSync(libRoot, { recursive: true, mode: 0o700 });
   void removeUnusedLibraries(libRoot, hash);
@@ -162,7 +160,7 @@ export function stageMacosLibraries(
     recordLibrarySource(dir, source);
     return path.join(dir, BOOTSTRAP_NAME);
   };
-  const complete = targets.find(isComplete);
+  const complete = targets.find(isCompleteCopy);
   if (complete) return reuse(complete);
 
   const temp = fs.mkdtempSync(path.join(libRoot, `.tmp-${name}-`));
@@ -172,7 +170,7 @@ export function stageMacosLibraries(
     fs.writeFileSync(path.join(temp, SOURCES_NAME), `${source}\n`, { mode: 0o600 });
     for (const target of targets) {
       if (tryRename(temp, target)) return path.join(target, BOOTSTRAP_NAME);
-      if (isComplete(target)) return reuse(target);
+      if (isCompleteCopy(target)) return reuse(target);
     }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -181,6 +179,12 @@ export function stageMacosLibraries(
 }
 
 const STAGED_NAME_SUFFIXES = ["", ".2", ".3"];
+
+function isCompleteCopy(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, BOOTSTRAP_NAME)) && fs.existsSync(path.join(dir, LIBRARY_NAME))
+  );
+}
 
 function tryRename(from: string, to: string): boolean {
   try {
@@ -256,8 +260,8 @@ async function librarySourceInstalled(dir: string, name: string): Promise<boolea
 }
 
 /**
- * Removes the staged directories in `libRoot` of builds other than `keep`
- * (another release) that no process maps, as `lsof` reports, and that no
+ * Removes the staged directories in `libRoot` that no process maps, as `lsof`
+ * reports: an incomplete one of the `keep` build, and one of another build that no
  * argent install still ships: another installed version keeps its directory,
  * which the user may have signed. A directory of the `superseded` build, which
  * now stages elsewhere, goes once no process maps it. A temporary directory
@@ -290,12 +294,15 @@ export async function removeUnusedLibraries(
         .map((line) => line.slice(root.length + 2).split("/")[0])
     );
     for (const name of fs.readdirSync(root)) {
-      if ((keep && name.startsWith(keep)) || used.has(name)) continue;
       const dir = path.join(root, name);
+      const current = keep !== undefined && name.startsWith(keep);
+      if (used.has(name) || (current && isCompleteCopy(dir))) continue;
       const temporary = name.startsWith(".");
       if (temporary && isRecent(dir)) continue;
       const restaged = superseded !== undefined && name.startsWith(superseded);
-      if (!temporary && !restaged && (await librarySourceInstalled(dir, name))) continue;
+      if (!current && !temporary && !restaged && (await librarySourceInstalled(dir, name))) {
+        continue;
+      }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   } catch {
