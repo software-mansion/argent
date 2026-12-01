@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import * as fs from "node:fs";
 import { TypedEventEmitter } from "@argent/registry";
 import {
@@ -27,6 +27,7 @@ function makeFakeChromiumCdpApi(): {
   events: TypedEventEmitter<CDPClientEvents>;
   sendSpy: ReturnType<typeof vi.fn>;
   addBindingSpy: ReturnType<typeof vi.fn>;
+  tab: { targetId: string };
 } {
   const events = new TypedEventEmitter<CDPClientEvents>();
   const sendSpy = vi.fn().mockResolvedValue({});
@@ -40,13 +41,15 @@ function makeFakeChromiumCdpApi(): {
     getLoadedScripts: () => new Map(),
     getEnabledDomains: () => new Set<string>(),
   };
-  // Cast through unknown — the blueprint only touches `cdp`, `port`, and
-  // the events the test exercises, so a partial fake is fine.
+  // Cast through unknown: the blueprint only touches `cdp`, `port`, the
+  // active tab id and the events the test exercises, so a partial fake is fine.
+  const tab = { targetId: "tab-a" };
   const api = {
     port: 19222,
     cdp,
+    server: { tabs: { activeTargetId: () => tab.targetId } },
   } as unknown as ChromiumCdpApi;
-  return { api, events, sendSpy, addBindingSpy };
+  return { api, events, sendSpy, addBindingSpy, tab };
 }
 
 describe("ChromiumJsRuntimeDebugger blueprint", () => {
@@ -390,5 +393,271 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
     } finally {
       await instance.dispose();
     }
+  });
+
+  async function captureLogs() {
+    const fake = makeFakeChromiumCdpApi();
+    const instance = await chromiumJsRuntimeDebuggerBlueprint.factory(
+      { chromium: fake.api },
+      "chromium-cdp-19222",
+      { device: chromiumDevice }
+    );
+    const received: Array<{ level: string; message: string }> = [];
+    instance.api.consoleEvents.on("log", (entry) =>
+      received.push({ level: entry.level, message: entry.message })
+    );
+    return { fake, instance, received };
+  }
+
+  it("records a failed load from Log.entryAdded with its URL first", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      fake.events.emit("event", "Log.entryAdded", {
+        entry: {
+          source: "network",
+          level: "error",
+          text: "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+          url: "http://127.0.0.1/missing.png",
+          timestamp: 1710000000000.5,
+        },
+      });
+      expect(received).toEqual([
+        {
+          level: "error",
+          message:
+            "http://127.0.0.1/missing.png Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        },
+      ]);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  describe("with a secret exposed to argent", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("puts the secret placeholder in place of its value in a browser message", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("event", "Log.entryAdded", {
+          entry: {
+            source: "network",
+            level: "error",
+            text: "Failed to load resource: the server responded with a status of 404 (Not Found)",
+            url: "http://127.0.0.1/api?api_key=zq7SECRETval991",
+            timestamp: 1710000000000.5,
+          },
+        });
+        expect(received[0].message).toContain("api_key={{secret:APIKEY}}");
+        expect(instance.api.logWriter.readAll()[0].message).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("keeps the secret out of a browser message's stack in the log file and the live event", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance } = await captureLogs();
+      const emitted: unknown[] = [];
+      instance.api.consoleEvents.on("log", (entry) => emitted.push(entry));
+      try {
+        fake.events.emit("event", "Log.entryAdded", {
+          entry: {
+            source: "javascript",
+            level: "warning",
+            text: "Deprecated API",
+            timestamp: 1710000000000.5,
+            stackTrace: {
+              callFrames: [
+                {
+                  functionName: "load",
+                  url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                  lineNumber: 3,
+                  columnNumber: 1,
+                  scriptId: "1",
+                },
+              ],
+            },
+          },
+        });
+        expect(emitted).toHaveLength(1);
+        expect(JSON.stringify(emitted)).not.toContain("zq7SECRETval991");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain("Deprecated API");
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("drops the replay of a browser message after the secrets change", async () => {
+      const { fake, instance, received } = await captureLogs();
+      try {
+        const failedLoad = () =>
+          fake.events.emit("event", "Log.entryAdded", {
+            entry: {
+              source: "network",
+              level: "error",
+              text: "Failed to load resource",
+              url: "http://127.0.0.1/api?api_key=zq7SECRETval991",
+              timestamp: 1710000000000.5,
+            },
+          });
+        failedLoad();
+        vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+        fake.events.emit("connected");
+        failedLoad();
+        expect(received).toHaveLength(1);
+      } finally {
+        await instance.dispose();
+      }
+    });
+  });
+
+  it("records uncaught errors and unhandled rejections from Runtime.exceptionThrown", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      fake.events.emit("event", "Runtime.exceptionThrown", {
+        timestamp: 1710000000000.25,
+        exceptionDetails: {
+          text: "Uncaught",
+          exception: { type: "object", description: "Error: boom\n    at http://x/app.js:1:1" },
+        },
+      });
+      fake.events.emit("event", "Runtime.exceptionThrown", {
+        timestamp: 1710000000001.25,
+        exceptionDetails: {
+          text: "Uncaught (in promise)",
+          exception: { type: "string", value: "plain reason" },
+        },
+      });
+      expect(received).toEqual([
+        { level: "error", message: "Uncaught Error: boom" },
+        { level: "error", message: "Uncaught (in promise) plain reason" },
+      ]);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("drops only as many copies of a message as the tab logged before it was selected again", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const log = () =>
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          args: [{ type: "string", value: "same" }],
+          timestamp: 1710000000000.125,
+        });
+      log();
+      log();
+      fake.events.emit("connected");
+      log();
+      log();
+      fake.events.emit("domainEnabled", "Runtime");
+      expect(received.map((r) => r.message)).toEqual(["same", "same"]);
+      log();
+      expect(received).toHaveLength(3);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("records a live copy once the tab's Runtime.enable answers, even if fewer copies replayed", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const log = () =>
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          args: [{ type: "string", value: "same" }],
+          timestamp: 1710000000000.125,
+        });
+      log();
+      log();
+      log();
+      fake.events.emit("connected");
+      log();
+      fake.events.emit("domainEnabled", "Runtime");
+      log();
+      expect(received).toHaveLength(4);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("keeps a message another tab logged with the same timestamp", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const log = () =>
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          args: [{ type: "string", value: "same" }],
+          timestamp: 1710000000000.125,
+        });
+      log();
+      fake.tab.targetId = "tab-b";
+      fake.events.emit("connected");
+      log();
+      fake.tab.targetId = "tab-a";
+      fake.events.emit("connected");
+      log();
+      expect(received).toHaveLength(2);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("drops replayed Log.entryAdded and Runtime.exceptionThrown messages", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const replayBoth = () => {
+        fake.events.emit("event", "Log.entryAdded", {
+          entry: { level: "error", text: "Failed to load resource", timestamp: 1710000000000.5 },
+        });
+        fake.events.emit("event", "Runtime.exceptionThrown", {
+          timestamp: 1710000000000.75,
+          exceptionDetails: { text: "Uncaught", exception: { description: "Error: boom" } },
+        });
+      };
+      replayBoth();
+      fake.events.emit("connected");
+      replayBoth();
+      fake.events.emit("domainEnabled", "Runtime");
+      fake.events.emit("domainEnabled", "Log");
+      expect(received.map((r) => r.message)).toEqual([
+        "Failed to load resource",
+        "Uncaught Error: boom",
+      ]);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("records every message that has no timestamp", async () => {
+    const { fake, instance, received } = await captureLogs();
+    try {
+      const entry = { entry: { level: "warning", text: "no time" } };
+      fake.events.emit("event", "Log.entryAdded", entry);
+      fake.events.emit("event", "Log.entryAdded", entry);
+      expect(received).toEqual([
+        { level: "warning", message: "no time" },
+        { level: "warning", message: "no time" },
+      ]);
+    } finally {
+      await instance.dispose();
+    }
+  });
+
+  it("dispose stops recording browser messages", async () => {
+    const { fake, instance, received } = await captureLogs();
+    await instance.dispose();
+    fake.events.emit("event", "Runtime.exceptionThrown", {
+      timestamp: 1710000000000,
+      exceptionDetails: { text: "Uncaught" },
+    });
+    expect(received).toHaveLength(0);
   });
 });
