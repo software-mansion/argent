@@ -879,7 +879,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     // Both axes. The walker clips each edge alone, so a sideways node is zero-WIDTH.
     expect(warning).toContain("zero width for one cut off left or right");
     // Not the other direction: the live `exists` passed, so the recorder saw it.
-    expect(warning).toContain("5000-node walk limit is not what went wrong");
+    expect(warning).toContain("5000-element limit is not what went wrong");
     expect(warning).not.toContain("past the end of what it read");
 
     expect(warning).toContain("does NOT hold against the tree the runner resolves");

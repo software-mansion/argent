@@ -234,6 +234,8 @@ On an Apple TV simulator, `await-screen-idle` checks focus during keyboard trans
 
 By default, `screenshot` captures an Apple TV simulator frame as JPEG and resizes it to PNG. Set `scale` explicitly to avoid JPEG compression. Use `scale: 1` for full-resolution comparisons.
 
+On Chromium, `describe` reads up to 5000 visible elements. It takes every element in the window first, then the elements nearest to the window. When the page has more, a hint tells which part is absent.
+
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.
 
 On Chromium, `describe` shows the current value of a text field or a select element. It does not show the value of a password field, a one-time code field or a payment card field.
