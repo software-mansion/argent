@@ -983,14 +983,15 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // matches more exactly: the app's "Done" button, not the return key "done",
   // and a row "Google", not the return key "go". A test selects a key by its id.
   (a, b) => Number(a.node.keyboard === true) - Number(b.node.keyboard === true),
+  // An element the user sees before one Android reports as hidden from the
+  // user (transparent, or behind another window), also when the hidden one is
+  // smaller or matches more exactly: `tap: { text: Join }` taps the "Join now"
+  // button on screen, which a `visible` check passes on, not an invisible
+  // "Join". Also for a field-less selector.
+  (a, b) => Number(a.node.hidden === true) - Number(b.node.hidden === true),
   // The most fields matched exactly, not as a substring: the leaf carrying the
   // text beats the container whose aggregated label contains it.
   (a, b) => b.exact - a.exact,
-  // An element the user sees before one Android reports as hidden from the
-  // user (transparent, or behind another window), also when the hidden one is
-  // smaller: a tap goes to the "Join" button on screen, not to an invisible
-  // twin. Also for a field-less selector.
-  (a, b) => Number(a.node.hidden === true) - Number(b.node.hidden === true),
   // The smallest frame: a labelled container and the leaf inside it match the
   // same text, and the leaf is the one meant. Not for a field-less selector,
   // where it would degenerate to a hairline spacer.

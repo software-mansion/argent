@@ -2026,10 +2026,10 @@ describe("an element Android reports as hidden from the user", () => {
     expect(selectorToNode(screenOf(shown, ghost), { text: "Join" })).toBe(shown);
   });
 
-  it("is still the pick when it matches more exactly than the shown one", () => {
+  it("gives way to a shown match also when it matches more exactly", () => {
     const ghost = node({ role: "Button", label: "Join", frame: small, hidden: true });
-    const shown = node({ role: "Button", label: "Join the club", frame: big });
-    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(ghost);
+    const shown = node({ role: "Button", label: "Join now", frame: big });
+    expect(selectorToNode(screenOf(ghost, shown), { text: "Join" })).toBe(shown);
   });
 
   it("is the pick, the smallest of them, when every match is hidden", () => {
