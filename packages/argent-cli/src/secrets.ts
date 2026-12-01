@@ -27,22 +27,21 @@ export async function secrets(argv: string[]): Promise<void> {
 function printUsage(): void {
   console.log(`Usage: argent secrets [list] [--json]
 
-List the secrets a \`{{secret:<NAME>}}\` placeholder can resolve, and the sources
-they come from. Names only — a value is never printed.
+List secret names and their sources without printing values.
 
-A name is resolved by the machine running the tool-server, taking the first
-source that defines it:
+For local calls, lookup uses the working directory and environment of the
+\`argent\` command or the agent's MCP server. The first matching source wins.
 
-  1. ${SECRET_ENV_PREFIX}<NAME> in the environment    prefixed variables only
+  1. ${SECRET_ENV_PREFIX}<NAME> in the environment
   2. <project>/.argent/secrets.env             every key (gitignore this file)
-  3. <project>/.env.local, then <project>/.env  only ${SECRET_ENV_PREFIX}-prefixed keys
+  3. <project>/.env.local, then <project>/.env  keys starting with ${SECRET_ENV_PREFIX}
   4. ~/.argent/secrets.env                     every key, any project
 
-A secrets file applies to the next tool call — no restart. An environment
-variable only reaches a tool-server started after it was exported.
+Run this command from the project to check secret setup. File changes apply to
+the next call. Restart the MCP server to pick up environment changes.
 
-Over a link, \`argent enable forward-secrets\` makes each call send the value
-this machine has for each placeholder in the call, ahead of the tool-server's.
+A linked tool-server uses its own sources by default. With
+\`argent enable forward-secrets\`, client values take precedence.
 
 Examples:
   echo 'APP_PASSWORD=…' >> ~/.argent/secrets.env   # available in every project

@@ -17,7 +17,7 @@ import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import {
   __resetRecordingsForTesting,
   getRecordingSession,
-  holdsOutputReference,
+  holdsReference,
   parseFlow,
   type FlowStep,
 } from "../../../src/tools/flows/flow-utils";
@@ -369,7 +369,7 @@ describe("recording a script step", () => {
     // reads no field a `script:` step has, so a refusal on the append path can
     // only be about a step that was already in the file.
     expect(
-      holdsOutputReference({ kind: "script", path: "../../scripts/{{output:user.id}}.mjs" })
+      holdsReference({ kind: "script", path: "../../scripts/{{output:user.id}}{{var:V}}.mjs" })
     ).toBe(false);
   });
 
@@ -648,7 +648,7 @@ describe("a script that did not pass records nothing", () => {
   // with what the next append renumbers to has to know which one they are
   // holding, so it is qualified here as the sibling recorder qualifies it. The
   // script breaks the file itself: one already broken runs nothing, since its
-  // env: is unknown.
+  // vars: are unknown.
   it("says when the step count could not come off the file", async () => {
     await start("counted");
     await flowInsertEchoTool.execute(

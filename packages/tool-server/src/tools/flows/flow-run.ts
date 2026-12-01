@@ -40,15 +40,15 @@ import {
   E2E_FILE_TEMPLATES,
   PROJECT_ROOT_INPUT,
   escapeInline,
-  flowEnvProblem,
+  flowVarsProblem,
   flowNameCasingError,
   flowPathCasingError,
   isBlockStep,
   parseFlow,
   flowFormatVersion,
-  resolveStepOutputs,
+  resolveStepReferences,
+  unsetVarProblem,
   type BlockStep,
-  type FlowEnv,
   type FlowFile,
   type FlowStep,
   type Launch,
@@ -90,7 +90,8 @@ import {
   type ToolSchemaLookup,
 } from "./flow-preflight";
 import { describeWhenCondition, stepTarget } from "./flow-step-definitions";
-import { evaluateOutputCheck, OutputReferenceError, type FlowOutput } from "./flow-output";
+import { evaluateOutputCheck, StepReferenceError, type FlowOutput } from "./flow-output";
+import type { FlowVars } from "./flow-vars";
 import { sleepOrAbort } from "../../utils/timing";
 import { invokeSubTool, describeNestedParamError } from "../../utils/sub-invoke";
 import { supportsFlowTree } from "./flow-tree";
@@ -1213,12 +1214,11 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   attachedAppPath?: string;
   projectRoot: string;
   /**
-   * The run's own environment values (`argent e2e run --env`, `e2e-execute`'s
-   * `env`). They replace the same names from every other layer, in every
-   * fragment. A `tool: e2e-execute` step is a separate run and gets only what
-   * its own args pass.
+   * The run's own vars (`argent e2e run --var`, `e2e-execute`'s `vars`). They
+   * replace the same names from the test files, in every fragment. A `tool:
+   * e2e-execute` step is a separate run and gets only what its own args pass.
    */
-  runEnv: FlowEnv;
+  runVars: FlowVars;
   /**
    * What the run's script steps returned: each gets it as `output`, and what
    * it leaves there replaces it. `run:` fragments share it; a `tool:
@@ -1514,15 +1514,17 @@ const zodSchema = z
       .describe(
         "Set true to confirm a fragment's `executionPrerequisite` is met; otherwise returns the prerequisite text without running. Not a dry run: a test with no prerequisite runs in full (read `executionPrerequisite` in the YAML to inspect without running)."
       ),
-    env: z
+    vars: z
       .record(z.string(), z.string())
       .optional()
-      .describe("Script env overrides (also for `run:` fragments). Supports `{{secret:NAME}}`."),
+      .describe(
+        "Overrides for the test's `vars:` defaults, including `run:` fragments. Values can contain `{{secret:NAME}}` placeholders."
+      ),
   })
   .superRefine((params, ctx) => {
-    const envProblem = params.env === undefined ? undefined : flowEnvProblem(params.env);
-    if (envProblem) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: envProblem, path: ["env"] });
+    const varsProblem = params.vars === undefined ? undefined : flowVarsProblem(params.vars);
+    if (varsProblem) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: varsProblem, path: ["vars"] });
     }
     if ((params.name === undefined) === (params.e2e_test_path === undefined)) {
       ctx.addIssue({
@@ -1610,11 +1612,25 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       if (unrunnableScript) throw preflightFailure(unrunnableScript);
       // Before any step, and after the checks above, so a project_root they
       // refuse is never searched for secret sources: a missing secret in the
-      // run's own values would fail every script step of the run the same way.
+      // run's own vars would fail the step that uses it, later, the same way.
       // Merged first, as every step merges them: on Windows a name given twice
       // in different casings reaches the script once.
-      const runEnv = mergeScriptEnv(params.env);
-      resolveScriptEnv(runEnv, params.project_root, ctx?.clientSecrets);
+      const runVars = mergeScriptEnv(params.vars);
+      resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
+      // Every var is known now, so a reference to one nobody sets is an
+      // authoring mistake, refused before step 1 rather than halfway through.
+      const unsetVar = unsetVarProblem(
+        [...flow.steps, ...(flow.shutdown ?? [])],
+        mergeScriptEnv(flow.vars, runVars)
+      );
+      if (unsetVar) {
+        throw new FailureError(`E2E test "${flowName}" was not run. ${unsetVar}`, {
+          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+          failure_stage: "flow_run_validate",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        });
+      }
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -1765,7 +1781,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         snapshotApps: new Map(),
         secret: ctx?.flowSecret ?? {},
         projectRoot: params.project_root,
-        runEnv,
+        runVars,
         output: ctx?.flowOutput ?? { doc: {} },
         scriptLogBudget: createScriptLogBudget(),
         networkCaptureNoted: new Map(),
@@ -1781,7 +1797,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       try {
         const rootScope: StepScope = {
           runStack: seed,
-          fileEnv: flow.env ?? {},
+          fileVars: flow.vars ?? {},
           rootDisplay: rootEntry.display,
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
@@ -2316,17 +2332,22 @@ interface StepScope {
   rootDisplay: string;
   depth: number;
   /**
-   * The test files' `env:` defaults in effect here. A fragment's own `env:`
+   * The test files' `vars:` defaults in effect here. A fragment's own `vars:`
    * fills only the names its callers did not set, the way a default argument
    * does, so a test can override what a shared fragment assumes.
    */
-  fileEnv: FlowEnv;
+  fileVars: FlowVars;
   /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
    * Set per file: a fragment of either version can run from the other.
    */
   legacyPoints: boolean;
+}
+
+/** The vars in effect in `scope`: the test files' defaults, under the run's own. */
+function scopeVars(state: ExecState, scope: StepScope): FlowVars {
+  return mergeScriptEnv(scope.fileVars, state.runVars);
 }
 
 /** The e2e test steps in this scope are attributed to (StepReport.e2eTest). */
@@ -2493,15 +2514,18 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       startedAt -= state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
-    // A script's secret goes to its environment, not to the screen.
-    if (step.kind !== "script" && JSON.stringify(step).includes(SECRET_PLACEHOLDER_MARKER)) {
-      state.secret.typed = true;
-    }
+    // A script's secret goes to its environment, not to the screen. A var
+    // holding a placeholder counts as one the step spells, so the check reads
+    // the step as it is about to run as well as the file's spelling.
+    const typesSecret = (s: FlowStep) =>
+      s.kind !== "script" && JSON.stringify(s).includes(SECRET_PLACEHOLDER_MARKER);
+    if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepOutputs(step, state.output.doc);
+      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
-      if (!(err instanceof OutputReferenceError)) throw err;
+      if (!(err instanceof StepReferenceError)) throw err;
       pushReport(state, {
         index,
         kind: step.kind,
@@ -2727,9 +2751,9 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepOutputs(authored, state.output.doc);
+    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
   } catch (err) {
-    if (!(err instanceof OutputReferenceError)) throw err;
+    if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
     state.stopped = true;
     reportBlockSkipped(state, authored.steps, inner, "when guard errored");
@@ -2844,6 +2868,14 @@ async function execRunStep(
     }
   }
 
+  const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
+  const unsetVar = unsetVarProblem(
+    [...fragment.steps, ...(fragment.shutdown ?? [])],
+    mergeScriptEnv(fileVars, state.runVars),
+    `Fragment "${shown}" step`
+  );
+  if (unsetVar) return fail(unsetVar);
+
   // Marker for the composition point, then expand the fragment's steps inline,
   // one level deeper, attributed to the fragment. The fragment's own directory
   // becomes the anchor for `run:` paths inside it; baselines stay anchored to
@@ -2860,7 +2892,7 @@ async function execRunStep(
   });
   const fragmentScope = childScope(scope, {
     runStack: [...scope.runStack, { canonical, display }],
-    fileEnv: mergeScriptEnv(fragment.env, scope.fileEnv),
+    fileVars,
     legacyPoints: flowFormatVersion(fragment) < 2,
   });
   // Queued once the fragment loads, so it runs even when one of its steps
@@ -2909,13 +2941,12 @@ async function runScriptStep(
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
   state.scriptRan = true;
-  const env = mergeScriptEnv(scope.fileEnv, step.env, state.runEnv);
   const { outcome, result } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
     device: state.device,
-    env,
+    vars: scopeVars(state, scope),
     output: state.output.doc,
     ...(state.ctx?.clientSecrets ? { clientSecrets: state.ctx.clientSecrets } : {}),
     logBudget: state.scriptLogBudget,
