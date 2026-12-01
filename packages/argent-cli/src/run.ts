@@ -468,12 +468,7 @@ settled=false or debugger-status's not_connected.
       await write();
     } catch (err) {
       console.error(`Failed to save image: ${err instanceof Error ? err.message : err}`);
-      await trackRunFailure(toolName, startedAt, {
-        error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
-        failure_stage: "cli_run_save_image",
-        failure_area: "cli",
-        error_kind: "unknown",
-      });
+      await screenOutFailed();
       process.exit(1);
     }
   };
