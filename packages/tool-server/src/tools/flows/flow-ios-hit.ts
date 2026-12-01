@@ -67,10 +67,10 @@ interface HitPoint {
 
 /**
  * The most points one read asks about; the nodes past it get no cover. A point
- * costs UIKit's hit test up to about 0.13 ms (360 sibling buttons, whose tree
- * read takes about 200 ms), so 120 keep the read within 10% of its time.
+ * costs UIKit's hit test up to about 0.15 ms (360 sibling buttons, whose tree
+ * read takes about 200 ms), so 100 keep the read within 10% of its time.
  */
-export const MAX_HIT_POINTS = 120;
+export const MAX_HIT_POINTS = 100;
 
 /** The cells of the grid that finds the nodes near a point, along each side of the screen. */
 const GRID = 16;
