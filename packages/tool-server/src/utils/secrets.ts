@@ -117,7 +117,7 @@ function unknownCallerSecret(
   return new InvalidToolInputError(
     `Unknown secret "${rawName}" — the argent client that sent this call (the \`argent\` command, ` +
       `or the MCP server of the agent's session) found no ${name} in its environment, its ` +
-      `project or ~/.argent/secrets.env. The tool-server does not read its own. ` +
+      `project or the secrets.env of its Argent home. The tool-server does not read its own. ` +
       `Available secrets: ${names.length ? names.join(", ") : "(none)"}.\n` +
       listed +
       callerSecretPlacementAdvice(name),

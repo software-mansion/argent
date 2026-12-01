@@ -128,7 +128,7 @@ export function isUpdatingAutomatically(version: string | null): boolean {
 const AUTOMATIC_UPDATE_IDLE_MS = 10 * 60_000;
 
 export interface ServerActivity {
-  lastActivityAt: () => number;
+  lastToolCallAt: () => number;
   toolCallsInFlight: () => number;
 }
 
@@ -151,7 +151,7 @@ function msUntilInstall(activity: ServerActivity): number {
     listActiveRecordings().length
   )
     return AUTOMATIC_UPDATE_IDLE_MS;
-  return Math.max(0, activity.lastActivityAt() + AUTOMATIC_UPDATE_IDLE_MS - Date.now());
+  return Math.max(0, activity.lastToolCallAt() + AUTOMATIC_UPDATE_IDLE_MS - Date.now());
 }
 
 function scheduleUpdater(updateArgs: string[], cliEntry: string | null, automatic = false): void {

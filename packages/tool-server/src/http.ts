@@ -90,6 +90,9 @@ const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 const BEARER_PREFIX = "Bearer ";
 const ARTIFACTS_LIST_ENDPOINT_FLAG = "artifacts-list-endpoint";
 
+const TOKEN_FILE_HINT =
+  "tool-server-*.json in the Argent home of the server's machine (~/.argent unless ARGENT_HOME_DIR is set)";
+
 // Constant-time comparison so a leaked token can't be recovered byte-by-byte
 // via response-timing measurements.
 function constantTimeEqual(a: string, b: string): boolean {
@@ -362,8 +365,9 @@ export interface HttpAppHandle {
   app: express.Application;
   /** Clears the idle timer. Call on server shutdown. */
   dispose: () => void;
-  /** Timestamp of the last tool invocation (ms since epoch). Exposed for testing. */
-  getLastActivityAt: () => number;
+  /** When a tool call last started or finished (ms since epoch). Unlike the
+   * idle timeout, listing tools (the MCP health check) does not count. */
+  getLastToolCallAt: () => number;
   /** Tool calls that have started and not yet finished. */
   getToolCallsInFlight: () => number;
   /** Attach the per-Chromium-device WebSocket upgrade handler to the live
@@ -502,9 +506,8 @@ export function checkTokenExemptAccess(
     error:
       `This request came ${from}. Without a token, the tool-server serves /preview ` +
       `and its WebSocket only to clients on its own machine. Send ` +
-      "`Authorization: Bearer <token>` (the token is in ~/.argent/tool-server.json on " +
-      "the server's machine and is printed by `argent server start`), or reach the " +
-      "server through an SSH tunnel to 127.0.0.1.",
+      "`Authorization: Bearer <token>`, or reach the server through an SSH tunnel to " +
+      `127.0.0.1. \`argent server start\` prints the token and saves it to ${TOKEN_FILE_HINT}.`,
   };
 }
 
@@ -582,6 +585,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
   const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
   let toolCallsInFlight = 0;
+  // A connected MCP session lists tools every 30 s as a health check, which
+  // keeps the idle timer warm. The automatic update waits for tool calls alone.
+  let lastToolCallAt = Date.now();
 
   // A non-loopback bind host is added so its legitimate clients pass the guard;
   // a wildcard bind disables the guard.
@@ -598,12 +604,6 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     hostGuardDisabled
       ? new Set([...allowedHostnames, ...interfaceAddresses(), ...machineHostnames()])
       : allowedHostnames;
-
-  const homeId = argentHomeId();
-  app.use((req, res, next) => {
-    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
-    next();
-  });
 
   // Closes the DNS-rebinding bypass, where a public origin's hostname briefly
   // resolves to 127.0.0.1 and the browser forwards that origin's cookies/CSRF
@@ -631,6 +631,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       });
       return;
     }
+    next();
+  });
+
+  // Sent on a 401 too, so the EADDRINUSE probe, which has no token, can tell
+  // whose peer holds the port.
+  const homeId = argentHomeId();
+  app.use((req, res, next) => {
+    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
     next();
   });
 
@@ -666,8 +674,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       res.status(401).json({
         error:
           "Missing or invalid Authorization header. Tool-server requires " +
-          "`Authorization: Bearer <token>` where <token> matches the value in " +
-          "~/.argent/tool-server.json.",
+          `\`Authorization: Bearer <token>\` where <token> matches the value in ${TOKEN_FILE_HINT}.`,
       });
       return;
     }
@@ -876,6 +883,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     "/tools/:name",
     (req, _res, next) => {
       idleTimer.touch();
+      lastToolCallAt = Date.now();
       next();
     },
     async (req: Request, res: Response) => {
@@ -1379,6 +1387,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         toolCallsInFlight--;
+        lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
@@ -1402,7 +1411,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       for (const entry of uploads.values()) rm(entry.tarPath, { force: true }).catch(() => {});
       uploads.clear();
     },
-    getLastActivityAt: () => idleTimer.getLastActivityAt(),
+    getLastToolCallAt: () => lastToolCallAt,
     getToolCallsInFlight: () => toolCallsInFlight,
     attachChromiumWebsockets: (httpServer: HttpServer) => {
       attachChromiumServerWebsocket(

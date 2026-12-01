@@ -54,7 +54,7 @@ function stateWithUpdate(latestVersion = "99.0.0") {
 const TEN_MINUTES_MS = 10 * 60_000;
 
 function idleServer() {
-  return { lastActivityAt: () => Date.now() - TEN_MINUTES_MS, toolCallsInFlight: () => 0 };
+  return { lastToolCallAt: () => Date.now() - TEN_MINUTES_MS, toolCallsInFlight: () => 0 };
 }
 
 function stateHeldByPolicy(latestVersion = "99.0.0") {
@@ -183,15 +183,15 @@ describe("update-argent tool", () => {
 
   it("waits for the server to be idle before installing automatically", () => {
     vi.mocked(fs.existsSync).mockReturnValueOnce(true);
-    let lastActivityAt = Date.now();
+    let lastToolCallAt = Date.now();
     let toolCallsInFlight = 0;
     scheduleAutomaticUpdate("99.0.0", {
-      lastActivityAt: () => lastActivityAt,
+      lastToolCallAt: () => lastToolCallAt,
       toolCallsInFlight: () => toolCallsInFlight,
     });
 
     vi.advanceTimersByTime(TEN_MINUTES_MS / 2);
-    lastActivityAt = Date.now();
+    lastToolCallAt = Date.now();
     vi.advanceTimersByTime(TEN_MINUTES_MS / 2 + 2000);
     expect(mockSpawn).not.toHaveBeenCalled();
 
@@ -270,7 +270,7 @@ describe("update-argent tool", () => {
   it("drops a pending automatic update when the user updates manually", async () => {
     vi.mocked(fs.existsSync).mockReturnValueOnce(true);
     scheduleAutomaticUpdate("99.0.0", {
-      lastActivityAt: () => Date.now(),
+      lastToolCallAt: () => Date.now(),
       toolCallsInFlight: () => 0,
     });
 

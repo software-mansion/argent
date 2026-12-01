@@ -5,6 +5,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   canonicalToolId,
+  assertPrivateArgentHome,
   ensureToolsServer,
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
@@ -77,6 +78,7 @@ export interface StartMcpServerOptions {
 }
 
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
+  assertPrivateArgentHome();
   // Once per installation. `argent update` runs the OLD binary, so the editor
   // relaunching `argent mcp` is often the first run of the new code. stdout is
   // the JSON-RPC channel — the notice MUST go to stderr.
@@ -102,7 +104,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
 
   let TOOLS_URL: string;
   let AUTH_TOKEN: string;
-  // Honor a configured remote target (ARGENT_TOOLS_URL env or ~/.argent/link.json)
+  // Honor a configured remote target (ARGENT_TOOLS_URL env or <argent-home>/link.json)
   // before auto-spawning; it carries its own token, while the local auto-spawn
   // path mints one.
   const resolved = await getResolvedToolsUrl();
