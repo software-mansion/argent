@@ -47,7 +47,6 @@ import {
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
-  unsetVarProblem,
   type BlockStep,
   type FlowFile,
   type FlowStep,
@@ -75,6 +74,7 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { runFlowScriptStep } from "./flow-script-step";
 import {
   fragmentLoadRefusal,
+  fragmentUnsetVarProblem,
   guardRunHop,
   leadingLaunch,
   leadingLaunchRefusal,
@@ -2830,10 +2830,10 @@ async function execRunStep(
   }
 
   const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
-  const unsetVar = unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
-    mergeScriptEnv(fileVars, state.runVars),
-    `Fragment "${shown}" step`
+  const unsetVar = fragmentUnsetVarProblem(
+    fragment,
+    target,
+    mergeScriptEnv(fileVars, state.runVars)
   );
   if (unsetVar) return fail(unsetVar);
 

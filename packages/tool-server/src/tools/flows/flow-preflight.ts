@@ -604,6 +604,23 @@ export function unsetVarRefusal(
 }
 
 /**
+ * Why the `run:` fragment `target` is refused when it loads: a step references
+ * a var that `vars`, the fragment's defaults under its callers' and the run's,
+ * does not set.
+ */
+export function fragmentUnsetVarProblem(
+  fragment: FlowFile,
+  target: string,
+  vars: FlowVars
+): string | undefined {
+  return unsetVarProblem(
+    [...fragment.steps, ...(fragment.shutdown ?? [])],
+    vars,
+    `Fragment "${escapeInline(target)}" step`
+  );
+}
+
+/**
  * Does this leading launch declare a chromium target — i.e. would the
  * {@link pinnedToChromium} exemption be any use to the caller staring at the
  * refusal? Pinned to an instance, a launch naming no chromium app doesn't
@@ -736,8 +753,8 @@ function scopeVars(scope: VarScope): FlowVars {
  * argument, or undefined when the step resolves it from a reference. A value
  * that holds a reference still sets its name.
  */
-function nestedRunVars(toolName: string, args: Record<string, unknown>): FlowVars | undefined {
-  const { vars } = canonicalToolArgs(canonicalToolId(toolName), args);
+function nestedRunVars(args: Record<string, unknown>): FlowVars | undefined {
+  const { vars } = args;
   if (vars === undefined) return {};
   if (typeof vars !== "object" || vars === null || Array.isArray(vars)) return undefined;
   if (!Object.values(vars).every((value) => typeof value === "string")) return undefined;
@@ -897,7 +914,7 @@ async function followReferences(
     } else if (step.kind === "tool" && canonicalToolId(step.name) === "e2e-execute") {
       const target = nestedFlowTarget(step.args);
       if (target) {
-        const runVars = nestedRunVars(step.name, step.args);
+        const runVars = nestedRunVars(step.args);
         await followNested(walk, step.name, target, stack, at, runVars, floor);
       }
     }
@@ -944,12 +961,7 @@ async function followRun(
   if (inner === undefined) {
     const refusal =
       (await fragmentLoadRefusal(walk.schemas, fragment, target)) ??
-      (fragmentVars &&
-        unsetVarProblem(
-          [...fragment.steps, ...(fragment.shutdown ?? [])],
-          scopeVars(fragmentVars),
-          `Fragment "${escapeInline(target)}" step`
-        ));
+      (fragmentVars && fragmentUnsetVarProblem(fragment, target, scopeVars(fragmentVars)));
     if (refusal !== undefined) report(walk, at, refusal);
   }
   await followReferences(
