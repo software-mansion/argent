@@ -511,6 +511,9 @@ export function start(): void {
           crashShutdown(`Failed to bind ${HOST}:${PORT}`, `${code}${err.message}`, bindSignal, err);
         };
 
+        // A healthy tool-server of this Argent home on HOST:PORT means this one is
+        // redundant: exit 0 so a supervisor does not respawn into a bind-crash loop.
+        // Any other holder still crashes, so a stuck port stays visible.
         if (err.code === "EADDRINUSE") {
           void probeArgentToolServer(HOST, PORT).then((isArgentPeer) => {
             if (!isArgentPeer) {
