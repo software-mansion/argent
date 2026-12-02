@@ -7,6 +7,7 @@ import {
   type Registry,
 } from "@argent/registry";
 import {
+  nativeDevtoolsLaunchEnv,
   nativeDevtoolsRef,
   precheckNativeDevtools,
   type NativeDevtoolsApi,
@@ -80,7 +81,11 @@ export function makeIosImpl(
         await execFileAsync(
           "xcrun",
           await simctlArgsForUdid(udid, ["launch", udid, bundleId, ...(params.launchArgs ?? [])]),
-          { timeout: 30_000, killSignal: SIMCTL_KILL_SIGNAL }
+          {
+            timeout: 30_000,
+            killSignal: SIMCTL_KILL_SIGNAL,
+            env: nativeDevtoolsLaunchEnv(nativeDevtools),
+          }
         );
       } catch (err) {
         // Its message says what to do, and a flow step reports only the thrown message.

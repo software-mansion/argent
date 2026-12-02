@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { withKeyedLock } from "../utils/keyed-lock";
+import { argentHomeId } from "../utils/argent-home-id";
 import {
   attachNdjsonReader,
   createNdjsonCdpRequester,
@@ -718,10 +719,21 @@ function handshakeCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-function getNativeDevtoolsSocketPath(udid: string): string {
-  // Deterministic and short: 28 chars, well under the 104-char macOS Unix
-  // socket limit.
-  return `/tmp/argent-nd-${udid.slice(0, 8)}.sock`;
+/**
+ * One per simulator and Argent home, so tool-servers of two homes on one Mac
+ * keep their own listeners. Well under the 104-char macOS socket path limit.
+ */
+export function getNativeDevtoolsSocketPath(udid: string): string {
+  return `/tmp/argent-nd-${udid.slice(0, 8)}-${argentHomeId()}.sock`;
+}
+
+/**
+ * `simctl launch` env that points the new process at this service's socket.
+ * The simulator-wide endpoint names whichever tool-server armed it last.
+ */
+export function nativeDevtoolsLaunchEnv(api: NativeDevtoolsApi | undefined): NodeJS.ProcessEnv {
+  if (!api) return process.env;
+  return { ...process.env, SIMCTL_CHILD_NATIVE_DEVTOOLS_IOS_CDP_SOCKET: api.socketPath };
 }
 
 /**

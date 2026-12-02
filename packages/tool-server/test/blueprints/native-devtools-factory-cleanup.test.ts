@@ -54,6 +54,7 @@ vi.mock("../../src/utils/ios-devices", async () => {
 
 import type { DeviceInfo } from "@argent/registry";
 import {
+  getNativeDevtoolsSocketPath,
   MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
   NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS,
   nativeDevtoolsBlueprint,
@@ -65,7 +66,7 @@ const UDID = processScopedUdid("-1111-1111-1111-111111111111");
 // Arming creates the simulator's audio control directory in /tmp: remove what this file's fake simulator left.
 afterAll(() => fs.rmSync(audioDir(UDID), { recursive: true, force: true }));
 const device: DeviceInfo = { id: UDID, platform: "ios", kind: "simulator" };
-const SOCKET_PATH = `/tmp/argent-nd-${UDID.slice(0, 8)}.sock`;
+const SOCKET_PATH = getNativeDevtoolsSocketPath(UDID);
 
 beforeEach(() => {
   execFileMock.mockReset();
