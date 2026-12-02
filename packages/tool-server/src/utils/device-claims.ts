@@ -1,4 +1,9 @@
-import { FAILURE_CODES, isValidSession, withFailureSignal } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  canonicalToolId,
+  isValidSession,
+  withFailureSignal,
+} from "@argent/registry";
 import { ensureCdpReachable } from "../chromium-server/cdp-session";
 import { adbShell } from "./adb";
 import { runEmuConsole } from "./emulator-console";
@@ -20,6 +25,7 @@ const CAPTURE_STOPS: Readonly<Record<string, string>> = {
   "native-profiler-stop": "native-profiler-start",
 };
 const CAPTURE_STARTS = new Set(Object.values(CAPTURE_STOPS));
+const RECORDED_STEP_TOOL = "e2e-add-step";
 
 export const RELEASE_DEVICE_TOOL_ID = "release-device";
 
@@ -80,14 +86,15 @@ interface Claim {
   lastUsedAt: number;
   activeCalls: number;
   boot: Promise<string | null>;
-  /** When each running capture started: the claim lasts until it stops, for at most {@link CAPTURE_HOLD_MS}. */
+  /** When each running capture's hold ends: at its stop, or after at most {@link CAPTURE_HOLD_MS}. */
   captures: Map<string, number>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
 }
 
 export type ClaimResult =
-  { ok: true; done: (succeeded?: boolean) => void } | { ok: false; device: string };
+  | { ok: true; done: (succeeded?: boolean, result?: unknown) => void }
+  | { ok: false; device: string };
 
 /**
  * Which session drives each device. A claim lasts while its session keeps
@@ -108,21 +115,26 @@ export class DeviceClaims {
    * or names the first one another session holds. Call `done` when the call
    * ends, saying whether it succeeded.
    */
-  async claim(session: string, devices: readonly string[], toolId?: string): Promise<ClaimResult> {
+  async claim(
+    session: string,
+    devices: readonly string[],
+    toolId?: string,
+    args?: unknown
+  ): Promise<ClaimResult> {
     for (const device of devices) {
       const claim = this.liveClaim(device);
       if (claim === undefined || claim.session === session) continue;
       if (!(await this.isAnotherBoot(claim))) return { ok: false, device };
       this.drop(claim);
-      return this.claim(session, devices, toolId);
+      return this.claim(session, devices, toolId, args);
     }
 
     const held = devices.map((device) => this.hold(device, session));
     return {
       ok: true,
-      done: (succeeded = false) => {
+      done: (succeeded = false, result?: unknown) => {
         for (const claim of held) {
-          if (toolId !== undefined) this.trackCapture(claim, toolId, succeeded);
+          if (toolId !== undefined) this.trackCapture(claim, toolId, args, succeeded, result);
           claim.activeCalls -= 1;
           claim.lastUsedAt = this.now();
           claim.boot = this.reidentify(claim);
@@ -148,6 +160,14 @@ export class DeviceClaims {
       released.push(claim.device);
     }
     return released;
+  }
+
+  /** Ends the capture holds on `devices`, or on every device, once their captures were stopped. */
+  endCaptures(devices?: readonly string[]): void {
+    const keys = devices && new Set(devices.map((device) => foldCase(claimKey(device))));
+    for (const [key, claim] of this.claims) {
+      if (!keys || keys.has(key)) claim.captures.clear();
+    }
   }
 
   async ownerOf(device: string, session: string | undefined): Promise<ClaimOwner | undefined> {
@@ -176,9 +196,22 @@ export class DeviceClaims {
     return this.identify(claim.device).then((current) => current ?? known);
   }
 
-  private trackCapture(claim: Claim, toolId: string, succeeded: boolean): void {
-    if (succeeded && CAPTURE_STARTS.has(toolId)) claim.captures.set(toolId, this.now());
-    const start = CAPTURE_STOPS[toolId];
+  private trackCapture(
+    claim: Claim,
+    toolId: string,
+    args: unknown,
+    succeeded: boolean,
+    result: unknown
+  ): void {
+    const recorded = toolId === RECORDED_STEP_TOOL;
+    const tool = recorded ? recordedCommand(args) : toolId;
+    if (tool === undefined) return;
+    const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
+    if (succeeded && CAPTURE_STARTS.has(tool)) {
+      const holdMs = captureHoldMs(answer);
+      if (holdMs !== undefined) claim.captures.set(tool, this.now() + holdMs);
+    }
+    const start = CAPTURE_STOPS[tool];
     if (start !== undefined) claim.captures.delete(start);
   }
 
@@ -190,9 +223,7 @@ export class DeviceClaims {
   private liveClaim(device: string): Claim | undefined {
     const claim = this.claims.get(foldCase(device));
     if (!claim) return undefined;
-    const capturing = [...claim.captures.values()].some(
-      (startedAt) => this.now() - startedAt <= CAPTURE_HOLD_MS
-    );
+    const capturing = [...claim.captures.values()].some((holdEndsAt) => this.now() <= holdEndsAt);
     if (
       claim.activeCalls === 0 &&
       !capturing &&
@@ -220,6 +251,19 @@ export class DeviceClaims {
     this.claims.set(foldCase(device), claim);
     return claim;
   }
+}
+
+function recordedCommand(args: unknown): string | undefined {
+  const command = (args as { command?: unknown } | undefined)?.command;
+  return typeof command === "string" ? canonicalToolId(command) : undefined;
+}
+
+/** How long a started capture holds its device: none when it was already running, at most its time limit. */
+function captureHoldMs(result: unknown): number | undefined {
+  const answer = (result ?? {}) as { already_running?: unknown; timeLimitSeconds?: unknown };
+  if (answer.already_running === true) return undefined;
+  if (typeof answer.timeLimitSeconds !== "number") return CAPTURE_HOLD_MS;
+  return Math.min(answer.timeLimitSeconds * 1_000, CAPTURE_HOLD_MS);
 }
 
 /** Refuses a call with `DEVICE_IN_USE`; the HTTP layer answers it with 409. */

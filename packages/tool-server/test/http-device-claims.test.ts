@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { createHttpApp } from "../src/http";
 import { claimPickedDevice, deviceClaims } from "../src/utils/device-claims";
 import { releaseDeviceTool } from "../src/tools/devices/release-device";
+import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
 const OTHER_SIM = "AAAAAAAA-2222-3333-4444-555555555555";
@@ -65,6 +66,7 @@ function app() {
     },
   });
   registry.registerTool(releaseDeviceTool);
+  registry.registerTool(createStopAllSimulatorServersTool(registry));
   return createHttpApp(registry).app;
 }
 
@@ -135,6 +137,24 @@ describe("device claims over HTTP", () => {
     expect((await capture("network-capture-stop")).status).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
     vi.advanceTimersByTime(60_000 + 1);
+    expect((await tap(server, SIM, "b")).status).toBe(200);
+  });
+
+  it("ends a capture's hold when stop-all-simulator-servers stops every device's services", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const server = app();
+    const start = await request(server)
+      .post("/tools/network-capture-start")
+      .set("x-argent-session", "a")
+      .send({ udid: SIM });
+    expect(start.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(60_000 + 1);
+    expect((await tap(server, SIM, "b")).status).toBe(409);
+
+    expect((await request(server).post("/tools/stop-all-simulator-servers").send({})).status).toBe(
+      200
+    );
     expect((await tap(server, SIM, "b")).status).toBe(200);
   });
 

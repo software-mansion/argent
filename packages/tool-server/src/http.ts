@@ -1200,9 +1200,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
-      let endClaim: ((succeeded: boolean) => void) | undefined;
+      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
       if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
-        const claim = await deviceClaims.claim(session, claimTargets(parsedData), def.id);
+        const claim = await deviceClaims.claim(
+          session,
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
         if (!claim.ok) {
           emitHttpFailure(
             {
@@ -1222,7 +1227,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }
         endClaim = claim.done;
         if (callerGone) {
-          endClaim(false);
+          endClaim(false, undefined);
           return;
         }
       }
@@ -1286,6 +1291,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       toolCallsInFlight++;
       const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
       let succeeded = false;
+      let result: unknown;
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1308,6 +1314,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             : {}),
         });
         succeeded = true;
+        result = data;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
         // version the resolver would install: both honour the release-age policy.
         const { updateInstallable, currentVersion, installableVersion } = getUpdateState();
@@ -1469,7 +1476,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
-        endClaim?.(succeeded);
+        endClaim?.(succeeded, result);
       }
     }
   );

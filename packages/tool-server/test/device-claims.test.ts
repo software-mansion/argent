@@ -9,6 +9,7 @@ import {
 
 const SIM = "11111111-2222-3333-4444-555555555555";
 const EMU = "emulator-5554";
+const OTHER_EMU = "emulator-5556";
 
 function clock(start = 0): { now: () => number; advance: (ms: number) => void } {
   let time = start;
@@ -156,6 +157,53 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [SIM])).ok).toBe(false);
     time.advance(1);
     expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("holds a capture started or stopped through e2e-add-step like a direct one", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const step = (command: string) => ({ command, args: JSON.stringify({ udid: SIM }) });
+    const recorded = await claims.claim("a", [SIM], "e2e-add-step", step("network-capture-start"));
+    if (recorded.ok) recorded.done(true, { toolResult: { status: "ok" } });
+    const direct = await claims.claim("a", [EMU], "network-capture-start");
+    if (direct.ok) direct.done(true, { status: "ok" });
+    time.advance(1_001);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+
+    const stop = await claims.claim("a", [EMU], "e2e-add-step", step("network-capture-stop"));
+    if (stop.ok) stop.done(true, { toolResult: { status: "ok" } });
+    time.advance(1_001);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
+  it("ends a capture hold at a recording's time limit, and holds nothing for an already running profiler", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const recording = await claims.claim("a", [SIM], "screen-recording-start");
+    if (recording.ok) recording.done(true, { status: "recording", timeLimitSeconds: 5 });
+    const profiler = await claims.claim("a", [EMU], "react-profiler-start");
+    if (profiler.ok) profiler.done(true, { already_running: true, mine: false });
+    time.advance(5_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    time.advance(1);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("ends the capture holds on the devices whose captures were stopped", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    for (const device of [SIM, EMU, OTHER_EMU]) {
+      const start = await claims.claim("a", [device], "network-capture-start");
+      if (start.ok) start.done(true, {});
+    }
+    time.advance(1_001);
+    claims.endCaptures([SIM.toLowerCase()]);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    claims.endCaptures();
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    expect((await claims.claim("b", [OTHER_EMU])).ok).toBe(true);
   });
 
   it("answers who holds a device within a deadline while its boot id read hangs", async () => {
