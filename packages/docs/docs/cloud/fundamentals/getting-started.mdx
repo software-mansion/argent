@@ -10,7 +10,7 @@ Argent Cloud is a platform from Software Mansion that hosts isolated iOS simulat
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span> {#set-up-with-an-ai-agent}
 
-1. Generate an API key in the Argent Cloud dashboard.
+1. Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 2. Set the key in the terminal where you start your agent. `read -s` hides the key while you type it and keeps it out of the shell history.
 
    ```bash
@@ -28,7 +28,7 @@ Follow the documentation at https://docs.swmansion.com/argent/docs/cloud/fundame
    https://github.com/software-mansion/sim-remote-releases/releases/latest
    and check it with sim-remote --help.
 2. If SIM_REMOTE_API_KEY is missing, stop and ask me to set it. I generate
-   the key in the Argent Cloud dashboard. Never ask for, print or store the key.
+   the key at https://dashboard.argent.swmansion.com/. Never ask for, print or store the key.
    Then run \`sim-remote login\`.
 3. Run \`sim-remote simctl list devices available\`, pick an iPhone,
    boot it, and wait with \`sim-remote simctl bootstatus <UDID> -b\`.
@@ -51,7 +51,7 @@ If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PA
 
 ### Step 2: Log in
 
-Generate an API key in the Argent Cloud dashboard. Set the key with `read -s`, then log in. `sim-remote login` reserves a session and prints its ID.
+Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Set the key with `read -s`, then log in. `sim-remote login` reserves a session and prints its ID.
 
 ```bash
 read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
