@@ -220,7 +220,7 @@ describe("argent run input validation", () => {
       expect(stdout()).toBe("");
       const envelope = JSON.parse(stderr());
       expect(envelope).toEqual({
-        error: "missing required flags --udid, --x, --y",
+        error: "missing required flags --udid, --x, --y (--udid can come from ARGENT_UDID)",
         missing: ["--udid", "--x", "--y"],
         issues: [],
       });

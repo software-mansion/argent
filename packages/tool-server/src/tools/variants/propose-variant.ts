@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { variantProposalStore } from "../../utils/variant-proposals";
 import { captureElementFrame } from "../../utils/match-element-frame";
+import { InvalidToolInputError } from "../../utils/capability";
+import { isCloudAndroidSerial } from "../../utils/cloud-android/leases";
 
 const zodSchema = z.object({
   element: z
@@ -124,6 +126,11 @@ it does not wait for the user.`,
     },
     services: () => ({}),
     async execute(_services, params) {
+      if (params.udid && isCloudAndroidSerial(params.udid)) {
+        throw new InvalidToolInputError(
+          `The Lens preview does not show Argent Cloud emulators such as ${params.udid}. Propose the variants on a local device.`
+        );
+      }
       // Describe NOW — the variant is on screen at propose time — so each variant
       // crops to its own layout instead of inheriting the first variant's frame.
       // Best-effort: failure leaves the frame undefined and the preview UI falls back.

@@ -14,6 +14,7 @@ import { listIosSimulators, cacheSimulatorRuntimeKind } from "../utils/ios-devic
 import { simctlTargetForUdidSync } from "../utils/ios-device-sets";
 import { firstSimulatorPoll } from "../utils/simulator-watcher";
 import { UnsupportedOperationError } from "../utils/capability";
+import { planTvosTyping, pressLines, type TvosKeyPress } from "./tvos-typing";
 import type {
   TvControlApi,
   TvDescribeResponse,
@@ -101,9 +102,29 @@ export function typeTimeoutMs(textLength: number): number {
   return TYPE_BASE_MS + textLength * TYPE_MS_PER_CHAR;
 }
 
-async function sendJson(socketPath: string, command: string, timeoutMs?: number): Promise<unknown> {
-  return parseReply((await sendLine(socketPath, command, timeoutMs)).trim(), command);
+// Every HID daemon request goes through here. The daemon answers a request it
+// refuses with `{"ok":false,"error":...}`. `verb` names the request in errors
+// instead of `command`, which can hold typed text.
+async function sendHid(
+  socketPath: string,
+  verb: string,
+  command: string,
+  timeoutMs?: number
+): Promise<void> {
+  const reply = parseReply((await sendLine(socketPath, command, timeoutMs)).trim(), verb);
+  if (reply && typeof reply === "object" && (reply as { ok?: unknown }).ok === false) {
+    const error = (reply as { error?: unknown }).error;
+    throw new Error(
+      `tvOS HID daemon refused "${verb}": ${typeof error === "string" ? error : "no reason given"}`
+    );
+  }
 }
+
+// How long a key stays down, and the gap around a modifier. Short and fixed, so
+// tvOS does not auto-repeat the key.
+const KEY_HOLD_MS = 20;
+const MODIFIER_GAP_MS = 10;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function parseReply(raw: string, command: string): unknown {
   if (!raw) return {};
@@ -460,6 +481,29 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       }
     }
 
+    // Presses one key with its modifiers wrapped around it.
+    async function pressKey(press: TvosKeyPress): Promise<void> {
+      const { down, up } = pressLines(press);
+      try {
+        for (const keyCode of down) {
+          await sendHid(hidSock, "key_down", `key_down ${keyCode}`);
+          await sleep(keyCode === press.keyCode ? KEY_HOLD_MS : MODIFIER_GAP_MS);
+        }
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`);
+          await sleep(MODIFIER_GAP_MS);
+        }
+      } catch (err) {
+        // Release every key, so a stuck Option does not alter the next input.
+        // A `key_up` for a key that is not down is a no-op in the daemon.
+        // Best effort: the original error is the one to report.
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`).catch(() => {});
+        }
+        throw err;
+      }
+    }
+
     const api: TvControlApi = {
       async describe(): Promise<TvDescribeResponse> {
         const r = (await sendAx("describe", 10_000)) as Partial<TvDescribeResponse>;
@@ -475,7 +519,7 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       },
 
       async navigate(direction: TvDirection): Promise<void> {
-        await sendJson(hidSock, `navigate ${direction}`);
+        await sendHid(hidSock, "navigate", `navigate ${direction}`);
       },
 
       async type(text: string): Promise<void> {
@@ -485,7 +529,15 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
         if (/[\n\r]/.test(text)) {
           throw new Error("Apple TV keyboard text must not contain newlines");
         }
-        await sendJson(hidSock, `type ${text}`, typeTimeoutMs(text.length));
+        // Throws before anything is typed if a character has no key sequence:
+        // the daemon's `type` skips non-ASCII yet replies ok.
+        for (const step of planTvosTyping(text)) {
+          if (step.kind === "text") {
+            await sendHid(hidSock, "type", `type ${step.text}`, typeTimeoutMs(step.text.length));
+            continue;
+          }
+          await pressKey(step.press);
+        }
       },
 
       async recycleAx(): Promise<void> {

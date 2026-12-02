@@ -52,6 +52,8 @@ Set the `ARGENT_UDID` environment variable to give `argent run` a default device
 When a tool requires `--udid` or `--device_id` and the call does not pass it, `argent run` uses the value of `ARGENT_UDID`.
 The value is a device ID from `list-devices`, for example an iOS simulator UDID or an Android serial.
 A flag or a field in `--args` takes precedence over the variable.
+If the call passes a common misspelling of the device flag, `argent run` exits with code 2 and does not use the variable.
+It catches `--udid` and `--device_id` in another case or with other separators, for example `--device-id` or `--UDID`, the flags `--device`, `--serial`, `--id` and `--uuid`, and any of these typed with one dash, an en dash or an em dash.
 `argent run` does not use the variable for an optional device field, for example `--udid` of `boot-device`, or for a tool without a device field.
 `argent e2e` does not read `ARGENT_UDID`.
 

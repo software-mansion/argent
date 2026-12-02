@@ -34,6 +34,8 @@ import {
   type CliSessionStartedStats,
 } from "./utils/variant-proposals";
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
+import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
+import { captureCloudAndroidConfig } from "./utils/cloud-android/config";
 import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
@@ -101,6 +103,8 @@ function initializeStdioTimestampWrapper(): void {
 
 export function start(): void {
   initializeStdioTimestampWrapper();
+  // Before anything spawns: no child process may inherit an Argent Cloud key.
+  captureCloudAndroidConfig();
 
   const adbServerPort = configuredAdbServerPort(process.env, getAndroidAdbServerPort());
   if (adbServerPort !== null) {
@@ -324,6 +328,7 @@ export function start(): void {
     // First, before any await: the watcher's simctl calls run in their own
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
+    const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
 
     eventLog?.info({
       type: "tool_server.stopping",
@@ -373,6 +378,7 @@ export function start(): void {
         process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
       }
     });
+    await cloudReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 
     try {

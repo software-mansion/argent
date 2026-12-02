@@ -6,7 +6,12 @@ import * as readline from "node:readline";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, readdir, unlink } from "node:fs/promises";
-import { argentHomeDir, writeFileAtomicSync } from "@argent/configuration-core";
+import {
+  argentHomeDir,
+  cloudAndroidLeaseHolders,
+  parseCloudAndroidCredential,
+  writeFileAtomicSync,
+} from "@argent/configuration-core";
 
 const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
@@ -23,6 +28,59 @@ export const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 // Idle shutdown for auto-spawned servers only; `argent server start` passes its
 // own (0 = never).
 const AUTOSPAWN_IDLE_TIMEOUT_MINUTES = 30;
+
+/**
+ * Argent Cloud Android credentials, read from the client's environment. Android
+ * on Argent Cloud is invitation-only, so these are set only by invited users.
+ *
+ * A client that has them never talks to the shared tool-server about them:
+ * it gets a tool-server of its own for that credential (see
+ * {@linkcode ensureToolsServer}), started with the two variables in its
+ * environment and authenticated like every auto-spawned server. Its state
+ * file is named after an opaque digest of the credential, so another client
+ * with the same two variables (an `argent run` in the user's shell) finds and
+ * joins it, and a client without them never does. The key itself is never
+ * written to a state file, a request or a log.
+ */
+const CLOUD_URL_ENV = "ARGENT_CLOUD_URL";
+const CLOUD_API_KEY_ENV = "ARGENT_CLOUD_API_KEY";
+
+export interface CloudCredential {
+  url: string;
+  apiKey: string;
+}
+
+/**
+ * The client's Argent Cloud Android credential, in the spelling the
+ * tool-server reads it in, or null when either variable is unset or the URL is
+ * unusable. One spelling per router, so `https://h` and `https://h/` reach the
+ * same server and its lease.
+ */
+export function cloudCredential(env: NodeJS.ProcessEnv = process.env): CloudCredential | null {
+  const parsed = parseCloudAndroidCredential(env);
+  return parsed ? { url: parsed.baseUrl, apiKey: parsed.apiKey } : null;
+}
+
+/**
+ * The one line a client prints when it talks to a linked tool-server while it
+ * has a credential: the link never carries it, so the linked server leases
+ * nothing. Null without a credential, so nobody else ever sees it.
+ */
+export function linkedCloudCredentialNotice(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!cloudCredential(env)) return null;
+  return (
+    "[argent] ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY are not used over a linked tool-server " +
+    "(ARGENT_TOOLS_URL or `argent link`): it never receives them. Unlink to use them on this machine."
+  );
+}
+
+/** Names a credential's tool-server without revealing the credential. */
+export function cloudProfileId(credential: CloudCredential): string {
+  return createHash("sha256")
+    .update(`argent-cloud-android\u0000${credential.url}\u0000${credential.apiKey}`)
+    .digest("hex")
+    .slice(0, 12);
+}
 
 // Passed explicitly: the child inherits this process's env, so an exported
 // ARGENT_HOST would bind it away from the url and state file recorded here.
@@ -72,6 +130,8 @@ export interface BuildToolsServerEnvOptions {
   token?: string;
   /** Who manages the server's lifecycle. `cli` servers keep the consent path for updates. */
   managed?: "autospawn" | "cli";
+  /** Only for a credential's own tool-server; every other server runs without one. */
+  cloud?: CloudCredential;
 }
 
 export function buildToolsServerEnv(
@@ -86,6 +146,13 @@ export function buildToolsServerEnv(
     ARGENT_SIMULATOR_SERVER_DIR: paths.simulatorServerDir,
     ARGENT_NATIVE_DEVTOOLS_DIR: paths.nativeDevtoolsDir,
   };
+  // Only a credential's own server holds it; the shared one never inherits it.
+  delete env[CLOUD_API_KEY_ENV];
+  delete env[CLOUD_URL_ENV];
+  if (options.cloud) {
+    env[CLOUD_URL_ENV] = options.cloud.url;
+    env[CLOUD_API_KEY_ENV] = options.cloud.apiKey;
+  }
   if (options.host !== undefined) env.ARGENT_HOST = options.host;
   if (options.idleTimeoutMinutes !== undefined) {
     env.ARGENT_IDLE_TIMEOUT_MINUTES = String(options.idleTimeoutMinutes);
@@ -123,6 +190,11 @@ export interface ToolsServerState {
    * legacy state files, which are treated as "not ours to kill".
    */
   managed?: "autospawn" | "cli";
+  /**
+   * {@linkcode cloudProfileId} of the credential this server was started with.
+   * Absent on the shared server.
+   */
+  cloudProfile?: string;
 }
 
 /** Handle returned to clients: the base URL plus the matching auth token. */
@@ -416,9 +488,10 @@ export function spawnToolsServer(
  * slot, so spawning one install's server never clobbers another's record and
  * orphans that server.
  */
-export function stateFileForBundle(bundlePath: string): string {
+export function stateFileForBundle(bundlePath: string, cloudProfile?: string): string {
   const key = createHash("sha256").update(bundlePath).digest("hex").slice(0, 12);
-  return path.join(STATE_DIR, `tool-server-${key}.json`);
+  const profile = cloudProfile ? `-cloud-${cloudProfile}` : "";
+  return path.join(STATE_DIR, `tool-server-${key}${profile}.json`);
 }
 
 async function readStateFile(file: string): Promise<ToolsServerState | null> {
@@ -435,8 +508,15 @@ async function readStateFile(file: string): Promise<ToolsServerState | null> {
  * legacy single-slot file when it records the same bundle. Without, the legacy
  * file only.
  */
-export async function readToolsServerState(bundlePath?: string): Promise<ToolsServerState | null> {
+export async function readToolsServerState(
+  bundlePath?: string,
+  cloudProfile?: string
+): Promise<ToolsServerState | null> {
   if (bundlePath === undefined) return readStateFile(STATE_FILE);
+  if (cloudProfile) {
+    const own = await readStateFile(stateFileForBundle(bundlePath, cloudProfile));
+    return own?.cloudProfile === cloudProfile ? own : null;
+  }
   const own = await readStateFile(stateFileForBundle(bundlePath));
   if (own) return own;
   const legacy = await readStateFile(STATE_FILE);
@@ -517,7 +597,7 @@ export async function writeToolsServerState(state: ToolsServerState): Promise<vo
 export function writeToolsServerStateSync(state: ToolsServerState): void {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   writeFileAtomicSync(
-    stateFileForBundle(state.bundlePath),
+    stateFileForBundle(state.bundlePath, state.cloudProfile),
     JSON.stringify(state, null, 2) + "\n",
     0o600
   );
@@ -527,9 +607,14 @@ export function writeToolsServerStateSync(state: ToolsServerState): void {
  * With `bundlePath`, remove that install's per-bundle file plus the legacy file
  * when it records the same bundle; without, the legacy file only.
  */
-export async function clearToolsServerState(bundlePath?: string): Promise<void> {
+export async function clearToolsServerState(
+  bundlePath?: string,
+  cloudProfile?: string
+): Promise<void> {
   const files = [STATE_FILE];
-  if (bundlePath !== undefined) {
+  if (bundlePath !== undefined && cloudProfile) {
+    files[0] = stateFileForBundle(bundlePath, cloudProfile);
+  } else if (bundlePath !== undefined) {
     files[0] = stateFileForBundle(bundlePath);
     const legacy = await readStateFile(STATE_FILE);
     if (legacy && legacy.bundlePath === bundlePath) files.push(STATE_FILE);
@@ -543,7 +628,7 @@ export async function clearToolsServerState(bundlePath?: string): Promise<void> 
   }
 }
 
-const STATE_FILE_RE = /^tool-server(-[0-9a-f]{12})?\.json$/;
+const STATE_FILE_RE = /^tool-server(-[0-9a-f]{12}(-cloud-[0-9a-f]{12})?)?\.json$/;
 
 /**
  * Every tracked record: the legacy single-slot file plus all per-bundle files.
@@ -657,15 +742,41 @@ async function terminatePid(pid: number, stillOurs?: () => boolean): Promise<voi
  * recycled pid) is left alone, and its record kept, as in
  * killToolServerForInstallDir.
  */
-export async function killToolServer(bundlePath?: string): Promise<boolean> {
-  const state = await readState(bundlePath);
+export async function killToolServer(bundlePath?: string, cloudProfile?: string): Promise<boolean> {
+  // One server only: another credential's server holds another session's
+  // billed emulator, and only `argent update` / `uninstall` stop them all.
+  const state = await readState(bundlePath, cloudProfile);
   if (!state) return false;
   const stillOurs = () => couldBeOurToolServer(state.pid, state.bundlePath);
   const alive = isProcessAlive(state.pid);
   if (alive && !stillOurs()) return false;
   if (alive) await terminatePid(state.pid, stillOurs);
-  await clearToolsServerState(bundlePath ?? state.bundlePath);
+  await clearToolsServerState(bundlePath ?? state.bundlePath, cloudProfile);
   return alive;
+}
+
+/**
+ * Which server of a bundle a client with `env` uses: a credential's own
+ * (its {@linkcode cloudProfileId}), or `undefined` for the shared one.
+ */
+export function clientCloudProfile(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const cloud = cloudCredential(env);
+  return cloud ? cloudProfileId(cloud) : undefined;
+}
+
+/** The live servers of `bundlePath` other than the one `cloudProfile` names. */
+export async function otherToolServersOfBundle(
+  bundlePath: string,
+  cloudProfile: string | undefined
+): Promise<ToolsServerState[]> {
+  return (await readAllToolsServerStates())
+    .map(({ state }) => state)
+    .filter(
+      (state) =>
+        state.bundlePath === bundlePath &&
+        state.cloudProfile !== cloudProfile &&
+        isProcessAlive(state.pid)
+    );
 }
 
 function isPathWithin(child: string, parent: string): boolean {
@@ -934,7 +1045,11 @@ async function reusableHandle(
   // SIGTERMs. Only when the disk is unreadable do we fall back to the caller's
   // frozen version, and then only when it is newer. A server with no recorded
   // version is reused.
-  if (wantBundlePath !== undefined && state.version !== undefined) {
+  // A credential's server holding a billed emulator keeps serving, on its old
+  // code, until the lease ends: replacing it would end the lease and its app
+  // state. Its next client after that starts the new version.
+  const holdsLease = state.cloudProfile !== undefined && cloudAndroidLeaseHolders().has(state.pid);
+  if (wantBundlePath !== undefined && state.version !== undefined && !holdsLease) {
     const diskVersion = readBundlePackageVersion(wantBundlePath);
     if (diskVersion !== undefined) {
       if (diskVersion !== state.version) return null;
@@ -952,16 +1067,20 @@ async function reusableHandle(
   return { url: formatUrl(healthCheckHost(host), state.port), token: state.token ?? "" };
 }
 
-export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsServerHandle> {
+export async function ensureToolsServer(
+  paths: ToolsServerPaths,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ToolsServerHandle> {
   assertPrivateArgentHome();
+  // A client with an Argent Cloud Android credential gets that credential's
+  // own server; everyone else the bundle's shared one, exactly as before.
+  const cloud = cloudCredential(env) ?? undefined;
+  const cloudProfile = clientCloudProfile(env);
+  const readOwnState = () => readState(paths.bundlePath, cloudProfile);
   // Fast path: a healthy server running OUR bundle is already tracked — reuse
   // it without paying for the spawn lock. Records are per bundle, so another
   // install's server is neither considered nor disturbed.
-  const fast = await reusableHandle(
-    await readState(paths.bundlePath),
-    paths.bundlePath,
-    paths.version
-  );
+  const fast = await reusableHandle(await readOwnState(), paths.bundlePath, paths.version);
   if (fast) return fast;
 
   // Slow path: a spawn is likely needed. Serialize it across processes so two
@@ -970,7 +1089,7 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
   const lock = await acquireSpawnLock();
   try {
     // A peer may have spawned a healthy server of our bundle while we waited.
-    const state = await readState(paths.bundlePath);
+    const state = await readOwnState();
     const reuse = await reusableHandle(state, paths.bundlePath, paths.version);
     if (reuse) return reuse;
 
@@ -995,7 +1114,7 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
     // Retire only OUR OWN record — another install's must survive so its server
     // stays reachable by its owner. The sweep then clears per-bundle files whose
     // pid is gone or whose bundle was deleted from disk.
-    await clearToolsServerState(paths.bundlePath);
+    await clearToolsServerState(paths.bundlePath, cloudProfile);
     await sweepDeadStateFiles();
 
     // A missing bundle means the install serving this session was replaced (a
@@ -1023,9 +1142,11 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
       token,
       host: AUTOSPAWN_HOST,
       idleTimeoutMinutes: AUTOSPAWN_IDLE_TIMEOUT_MINUTES,
+      ...(cloud ? { cloud } : {}),
     });
 
     await writeState({
+      ...(cloudProfile ? { cloudProfile } : {}),
       port: actualPort,
       pid,
       startedAt: new Date().toISOString(),
