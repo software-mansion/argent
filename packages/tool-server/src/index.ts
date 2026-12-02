@@ -34,6 +34,8 @@ import {
   type CliSessionStartedStats,
 } from "./utils/variant-proposals";
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
+import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
+import { captureCloudAndroidConfig } from "./utils/cloud-android/config";
 import { pauseJsCapturesOf } from "./blueprints/network-inspector";
 import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
@@ -101,6 +103,8 @@ function initializeStdioTimestampWrapper(): void {
 
 export function start(): void {
   initializeStdioTimestampWrapper();
+  // Before anything spawns: no child process may inherit an Argent Cloud key.
+  captureCloudAndroidConfig();
 
   const adbServerPort = configuredAdbServerPort(process.env, getAndroidAdbServerPort());
   if (adbServerPort !== null) {
@@ -324,6 +328,7 @@ export function start(): void {
     // First, before any await: the watcher's simctl calls run in their own
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
+    const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
 
     eventLog?.info({
       type: "tool_server.stopping",
@@ -373,6 +378,7 @@ export function start(): void {
         process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
       }
     });
+    await cloudReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
 
     try {
@@ -451,7 +457,7 @@ export function start(): void {
         // Past this point a crash is a serving-time fault, not a startup fault.
         listening = true;
         const serverActivity = {
-          lastActivityAt: httpHandle.getLastActivityAt,
+          lastToolCallAt: httpHandle.getLastToolCallAt,
           toolCallsInFlight: httpHandle.getToolCallsInFlight,
         };
         updateChecker = startUpdateChecker({
@@ -479,12 +485,6 @@ export function start(): void {
           /* swallow */
         }
       });
-      // EADDRINUSE means another server owns HOST:PORT; crashing on it feeds a
-      // supervisor respawn → re-bind → crash loop (a real 0.16.0 restart-loop
-      // population). If a healthy argent peer answers there, this instance is
-      // redundant: exit 0 and defer to it. A foreign or wedged holder still
-      // crashes, so a genuinely stuck port stays visible. Every other bind error
-      // is a genuine fault → crashShutdown.
       const bindSignal: FailureSignal = {
         error_code: FAILURE_CODES.ARGENT_UNCLASSIFIED_FAILURE,
         failure_stage: "toolserver_bind",

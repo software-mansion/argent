@@ -2892,6 +2892,14 @@ type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "s
  * the same measure for the same reason (`format-tree.ts`), on labels read off a
  * device — a less hostile source than a local process's uncaught throw.
  *
+ * One reason is left as written: a step whose `env:` names a `{{secret:NAME}}`
+ * that no source defines gets the error a `tool:` step gets for that name,
+ * which lists the sources it consulted one per line, and no script writes any
+ * part of it. Every other reason is escaped, a refusal made before the script
+ * started included: it can quote what an earlier script left, the keys of its
+ * output when an `{{output:...}}` reference misses, or the path a symlink it
+ * made resolves to.
+ *
  * Length is left to the executor's own `SCRIPT_MAX_FAILURE_MESSAGE_CHARS`: it
  * is the budget that decides what a failed script may say about itself, and a
  * second ceiling here would cut the step's only diagnostic without moving that
@@ -2910,7 +2918,7 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const { outcome, result } = await runFlowScriptStep({
+  const { outcome, result, unknownSecret } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
@@ -2922,7 +2930,7 @@ async function runScriptStep(
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined
+  return outcome.reason === undefined || unknownSecret
     ? outcome
     : { ...outcome, reason: oneLineReason(outcome.reason) };
 }

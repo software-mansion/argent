@@ -19,6 +19,20 @@ vi.mock("../src/utils/update-checker", () => ({
   suppressUpdateNote: vi.fn(),
 }));
 
+// checkTokenExemptAccess counts a client whose address this machine owns as
+// local. Pin this machine's addresses, so the network client below
+// (192.168.1.50) is remote whatever machine runs the tests.
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  networkInterfaces: () => ({
+    lo: [
+      { address: "127.0.0.1", family: "IPv4" },
+      { address: "::1", family: "IPv6", scopeid: 0 },
+    ],
+    en0: [{ address: "192.168.1.10", family: "IPv4" }],
+  }),
+}));
+
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 const guard = { allowedHostnames: LOOPBACK };
 

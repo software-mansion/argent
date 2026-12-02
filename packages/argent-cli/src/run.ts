@@ -29,7 +29,7 @@ import {
   type ValidationReport,
 } from "./run-validation.js";
 import { exitAfterFlush } from "./e2e.js";
-import { applyDeviceFromEnv } from "./run-device-env.js";
+import { applyDeviceFromEnv, requiredDeviceField } from "./run-device-env.js";
 
 export interface RunCommandOptions {
   paths: ToolsServerPaths;
@@ -102,6 +102,8 @@ function printToolHelp(meta: ToolMeta): void {
   console.log("  --json                 Print the raw JSON result");
   console.log("  --out <path>           For image results, save to <path> instead of fetching URL");
   console.log("  --help, -h             Show this help");
+  const deviceField = requiredDeviceField(schema);
+  if (deviceField) console.log(`\nARGENT_UDID sets --${deviceField} when the call leaves it out.`);
 }
 
 async function fetchImageToFile(
@@ -242,6 +244,7 @@ settled=false or debugger-status's not_connected.
   }
 
   const schema = meta.inputSchema as JsonSchema | undefined;
+  const deviceField = requiredDeviceField(schema);
 
   // The one place a rejected invocation is reported, so the three ways one can be refused
   // (unparseable flags, locally detected, server-reported) cannot drift apart in wording, output
@@ -279,8 +282,8 @@ settled=false or debugger-status's not_connected.
     process.exit(2);
   };
 
-  const failValidation = (report: ValidationReport, stage: string): Promise<never> =>
-    failInvocation(formatValidationError(report, schema), report, {
+  const failValidation = (report: ValidationReport, stage: string, hint = ""): Promise<never> =>
+    failInvocation(formatValidationError(report, schema) + hint, report, {
       error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
       failure_stage: stage,
     });
@@ -301,17 +304,6 @@ settled=false or debugger-status's not_connected.
   if (parsed.helpRequested) {
     printToolHelp(meta);
     return;
-  }
-
-  // `argent run` takes no positionals, so anything left here was typed and dropped —
-  // e.g. `--flag yes`, since a boolean consumes only `true`/`false`/`1`/`0`. Dropping it
-  // silently is the failure this warning exists to stop (#586). stderr keeps `--json`
-  // output parseable.
-  if (parsed.positional.length > 0) {
-    console.error(
-      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
-        `Pass values as --flag <value> or --flag=<value>.`
-    );
   }
 
   // Precedence: --args JSON first, per-flag values merged on top, so
@@ -349,14 +341,43 @@ settled=false or debugger-status's not_connected.
   for (const [k, v] of Object.entries(parsed.args)) {
     payload[k] = v;
   }
-  applyDeviceFromEnv(payload, schema);
+  const mistypedDeviceFlag = applyDeviceFromEnv(payload, schema, parsed.positional);
+  if (mistypedDeviceFlag) {
+    await failInvocation(
+      `unknown flag ${mistypedDeviceFlag} (did you mean --${deviceField}?)`,
+      null,
+      {
+        error_code: FAILURE_CODES.CLI_RUN_FLAG_PARSE_FAILED,
+        failure_stage: "cli_run_device_env",
+      }
+    );
+  }
+
+  // `argent run` takes no positionals, so anything left here was typed and dropped —
+  // e.g. `--flag yes`, since a boolean consumes only `true`/`false`/`1`/`0`. Dropping it
+  // silently is the failure this warning exists to stop (#586). stderr keeps `--json`
+  // output parseable.
+  if (parsed.positional.length > 0) {
+    console.error(
+      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
+        `Pass values as --flag <value> or --flag=<value>.`
+    );
+  }
 
   // Checked against the merged payload, so a required field supplied through `--args` or
   // `--<field>-json` counts. Answering here spares a round trip — and, for a tool that takes
   // file inputs, spares uploading those files only to be told a flag was missing.
   const missing = findMissingRequired(payload, schema);
   if (missing.length > 0) {
-    await failValidation({ missing, invalid: [], rawIssues: null }, "cli_run_required_flags");
+    const envHint =
+      deviceField && missing.includes(deviceField)
+        ? ` (--${deviceField} can come from ARGENT_UDID)`
+        : "";
+    await failValidation(
+      { missing, invalid: [], rawIssues: null },
+      "cli_run_required_flags",
+      envHint
+    );
   }
 
   let result: unknown;

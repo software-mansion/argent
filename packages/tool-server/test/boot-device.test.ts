@@ -70,6 +70,7 @@ vi.mock("../src/utils/ax-prefs", () => ({
 const launchSimulatorAppMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/utils/simulator-app-launch", () => ({
   launchSimulatorApp: (...args: unknown[]) => launchSimulatorAppMock(...args),
+  verdictFilePath: () => "/argent-home/simulator-app-launch.json",
 }));
 
 import { createHttpApp } from "../src/http";
@@ -347,7 +348,7 @@ describe("boot-device — iOS path", () => {
         platform: "ios",
         udid,
         booted: true,
-        note: `${SIMULATOR_APP} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ~/.argent/simulator-app-launch.json to try opening it again.`,
+        note: `${SIMULATOR_APP} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete /argent-home/simulator-app-launch.json to try opening it again.`,
       });
       expect(launchSimulatorAppMock).toHaveBeenCalledWith(SIMULATOR_APP, expect.any(Function));
       expect(openCalls()).toEqual([]);
@@ -1216,7 +1217,7 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
 
     await expect(
       tool.execute!({}, { udid: "remote:11111111-1111-1111-1111-111111111111" })
-    ).rejects.toThrow(/`sim-remote` CLI not found/);
+    ).rejects.toThrow(/Argent Cloud CLI not found/);
   });
 
   it.each([{ udid: "chromium-cdp-9222" }, { udid: "iPhone 16 Pro" }, {}])(
