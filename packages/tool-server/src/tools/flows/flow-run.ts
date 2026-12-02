@@ -3219,10 +3219,13 @@ async function execLeafStep(
         // that the app was never judged. Scoped to `idle`, whose whole verdict
         // rests on being able to observe the screen, and to platforms with no
         // flow tree source, where every read fails.
+        // `error` is set by a step that could not run for a cause outside the
+        // app (the Argent library in it is not connected).
         if (
           !r.ok &&
-          r.indeterminate &&
-          (step.kind === "idle" || (device !== null && !supportsFlowTree(device.platform)))
+          (r.error === true ||
+            (r.indeterminate &&
+              (step.kind === "idle" || (device !== null && !supportsFlowTree(device.platform)))))
         ) {
           return { ...base, status: "error", reason: r.reason, ...warned };
         }

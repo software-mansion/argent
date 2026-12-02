@@ -395,6 +395,13 @@ Argent finds such covers on:
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
 - A Mac app: a view or web element over the element, another window, an open menu, a sheet, a popover, or an alert. Argent does not see a cover inside SwiftUI content or inside the UIKit content of a Mac Catalyst app.
 
+On an iOS simulator, the hit test needs the Argent library in the app. The library connects a few seconds after the app starts. Until it connects, these steps wait for it, for up to 15 s from the start of the step:
+
+- A `tap`, `long-press`, `type`, `pinch`, or `rotate` step on an element, and the `from` end of a `swipe`.
+- A `visible`, `hidden`, or `text` condition whose result a cover could change. A `visible` check that fails and a `hidden` check that passes do not wait.
+
+When the library does not connect, the step ends with an error, and the reason tells you what to do. In Apple's own apps, which do not load the library, Argent does not use the hit test.
+
 A `tap`, `long-press`, `type`, `pinch`, or `rotate` step does not press a covered target. The `from` end of a `swipe` follows the same rule. The step waits for the cover to go away, as it waits for a target that is not on the screen yet. When the target is still covered after 7500 ms, the step fails. The step does not use a different match. The reason names the cover:
 
 ```

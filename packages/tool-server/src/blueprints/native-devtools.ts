@@ -170,6 +170,9 @@ const NATIVE_DEVTOOLS_AGE_SLOP_MS = 3000;
  * service on every device. A shorter budget hands that remedy to an app the
  * gate would still be waiting for — and a cold start can outlast even this one,
  * which is why `unregistered` carries a second-landing escape.
+ *
+ * A version 2 e2e step that needs the library to tell what covers its target
+ * waits as long from its own start (`flow-actions`), then measures the state.
  */
 export const NATIVE_DEVTOOLS_CONNECT_BUDGET_MS = 15_000;
 
