@@ -22,7 +22,7 @@ Argent Cloud does not record screen video, keystrokes, or app content. A screen 
 
 You generate your API key in the Argent Cloud dashboard. Treat the key like a password and do not commit it to a repository.
 
-`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable or from the `--api-key` option. Export the variable in your shell profile, in a `.envrc` file, or in a secret manager. In CI, supply the variable as a secret.
+`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable with `read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY`, or load it from a secret manager or a `.envrc` file. In CI, supply the variable as a secret.
 
 `sim-remote` keeps the login token in the daemon’s memory. `sim-remote` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `sim-remote` writes.
 

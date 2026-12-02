@@ -34,12 +34,12 @@ sim-remote [OPTIONS] <COMMAND>
 
 `login` accepts these options:
 
-| Option             | Description                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------- |
-| `--api-key <KEY>`  | The API key. Without the option, `login` reads `SIM_REMOTE_API_KEY`                           |
-| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value at 3600 |
-| `--no-wait`        | Fail at once when no session is free                                                          |
-| `--no-acquire`     | Log in without a session                                                                      |
+| Option             | Description                                                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <KEY>`  | The API key. Without the option, `login` reads `SIM_REMOTE_API_KEY`. The shell history keeps the key, so prefer the variable |
+| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value at 3600                                |
+| `--no-wait`        | Fail at once when no session is free                                                                                         |
+| `--no-acquire`     | Log in without a session                                                                                                     |
 
 `--timeout`, `--no-wait`, and `--no-acquire` are mutually exclusive.
 

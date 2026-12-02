@@ -10,13 +10,11 @@ type Platform = "macos" | "linux";
 
 const RELEASES = "https://github.com/software-mansion/sim-remote-releases/releases/latest/download";
 
+const TARGET = "~/.local/bin/sim-remote";
+
 const COMMANDS: Record<Platform, string> = {
-  macos: `curl -fL -o sim-remote ${RELEASES}/sim-remote-aarch64-apple-darwin
-chmod +x sim-remote
-mkdir -p ~/.local/bin && mv sim-remote ~/.local/bin/`,
-  linux: `curl -fL -o sim-remote "${RELEASES}/sim-remote-$(uname -m)-unknown-linux-gnu"
-chmod +x sim-remote
-mkdir -p ~/.local/bin && mv sim-remote ~/.local/bin/`,
+  macos: `curl -fL --create-dirs -o ${TARGET} ${RELEASES}/sim-remote-aarch64-apple-darwin && chmod +x ${TARGET}`,
+  linux: `curl -fL --create-dirs -o ${TARGET} "${RELEASES}/sim-remote-$(uname -m)-unknown-linux-gnu" && chmod +x ${TARGET}`,
 };
 
 /*

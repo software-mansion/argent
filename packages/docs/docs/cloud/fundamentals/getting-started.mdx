@@ -8,17 +8,29 @@ sidebar_custom_props:
 
 Argent Cloud is a platform from Software Mansion that hosts isolated iOS simulators on dedicated Apple hardware. AI coding agents, such as Claude Code or Cursor Cloud Agents, use these simulators to run, inspect, debug, and test iOS and React Native apps. CI pipelines on Linux use them in the same way.
 
-<Prompt>
+## Set up with an AI agent
+
+1. Generate an API key in the Argent Cloud dashboard.
+2. Set the key in the terminal where you start your agent. `read -s` hides the key while you type it and keeps it out of the shell history.
+
+   ```bash
+   read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+   ```
+
+3. Start your agent in that terminal and paste the prompt below. The agent installs `sim-remote`, logs in and boots a simulator.
+
+<Prompt label="Recommended: paste this prompt into your agent">
 {`
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
 Follow the documentation at https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation
 
-1. Download the latest sim-remote binary for this platform from
-   https://github.com/software-mansion/sim-remote-releases/releases/latest
-   into ~/.local/bin, make it executable, add ~/.local/bin to PATH if missing,
-   and confirm with sim-remote --help.
-2. If SIM_REMOTE_API_KEY is set, run \`sim-remote login\`. If not, ask me to add
-   it to my shell profile or a secret manager. Never ask for, print, or store the key.
+1. Download https://github.com/software-mansion/sim-remote-releases/releases/latest/download/sim-remote-<target>
+   to ~/.local/bin/sim-remote and make it executable. <target> is
+   aarch64-apple-darwin on macOS and $(uname -m)-unknown-linux-gnu on Linux.
+   Add ~/.local/bin to PATH if missing. Check with sim-remote --help.
+2. If SIM_REMOTE_API_KEY is missing, stop and ask me to set it. I generate
+   the key in the Argent Cloud dashboard. Never ask for, print or store the key.
+   Then run \`sim-remote login\`.
 3. Run \`sim-remote simctl list devices available\`, pick an iPhone,
    boot it, and wait with \`sim-remote simctl bootstatus <UDID> -b\`.
 4. Confirm the simulator shows up in Argent's list-devices as a remote device.
@@ -30,74 +42,42 @@ Do not run sim-remote logout or release. I want to keep the session.
 
 </Prompt>
 
-## Quick start
+## Set up by hand
 
-### Step 1: Install the `sim-remote` CLI
+### Step 1: Install `sim-remote`
 
 <InstallCommand />
 
-If `~/.local/bin` is not on your `PATH`, add this line to your shell profile and run it in the current shell:
+If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile. See [Installation](/docs/cloud/fundamentals/installation) for the prerequisites and the release assets.
+
+### Step 2: Log in
+
+Generate an API key in the Argent Cloud dashboard. Set the key with `read -s`, then log in. `sim-remote login` reserves a session and prints its ID.
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Confirm the installation:
-
-```bash
-sim-remote --help
-```
-
-See [Installation](/docs/cloud/fundamentals/installation) for the prerequisites and the list of release assets.
-
-### Step 2: Generate an API key
-
-Generate an API key in the Argent Cloud dashboard. Treat the key like a password. See [Security and data](/docs/cloud/reference/security-and-data).
-
-### Step 3: Authenticate
-
-Put your API key in the `SIM_REMOTE_API_KEY` environment variable and log in. `sim-remote login` reserves a session for you and prints its ID.
-
-```bash
-export SIM_REMOTE_API_KEY=<API_KEY>
+read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
 sim-remote login
 ```
 
-Set the variable once in your shell profile. In CI, supply it as a secret. You can also pass the key with the `--api-key` option:
+### Step 3: Boot a simulator
 
-```bash
-sim-remote login --api-key <API_KEY>
-```
-
-### Step 4: Boot a simulator
-
-List the simulators in your session and copy the UDID of one of them.
+Copy the UDID of a simulator from the list, then boot it and wait for the boot to complete.
 
 ```bash
 sim-remote simctl list devices available
-```
-
-Boot the simulator and wait until the boot completes. The `-b` option boots the simulator if it is not booted yet.
-
-```bash
 sim-remote simctl bootstatus <UDID> -b
 ```
 
-### Step 5: Install and launch your app
+### Step 4: Install and launch your app
 
-Install your app from a path on your computer. `sim-remote` uploads the bundle for you.
+`sim-remote` uploads the app bundle from your computer.
 
 ```bash
 sim-remote simctl install <UDID> ./build/MyApp.app
-```
-
-Launch your app.
-
-```bash
 sim-remote simctl launch <UDID> com.example.MyApp
 ```
 
-### Step 6: Log out
+### Step 5: Log out
 
 Log out when you are done. Other users on your team can then use the session.
 
