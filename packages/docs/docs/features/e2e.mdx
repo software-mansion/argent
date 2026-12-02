@@ -41,7 +41,7 @@ When the agent has recorded the last step, the agent finishes the recording. Arg
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 
-Argent makes a recorded tap portable. When the tapped element has a stable text or identifier, Argent records the element instead of the coordinates. When the same text appears more than once on the screen, Argent also records a container or a neighbor that makes the element unique. During a replay, Argent finds the element on the screen again. When no text, identifier, container or neighbor identifies the element, Argent records the coordinates and adds a warning.
+Argent makes a recorded tap portable. When the tapped element has a stable text or identifier, Argent records the element instead of the coordinates. When the same text appears more than once on the screen, Argent also records a container or a neighbor that makes the element unique. During a replay, Argent finds the element on the screen again. When no text, identifier, container or neighbor identifies the element, Argent records the coordinates and adds a warning. Argent also records the coordinates when another element, such as a sheet or the on-screen keyboard, covers the center of the tapped element. The warning names the cover, because a replay refuses to tap a covered element.
 
 <a id="the-flow-file" />
 
