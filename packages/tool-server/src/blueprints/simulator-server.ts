@@ -34,7 +34,7 @@ import {
 } from "../utils/external-devices";
 import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
-import { firstSimulatorPoll } from "../utils/simulator-watcher";
+import { armSimulator } from "../utils/simulator-watcher";
 import { discardHeldTouch } from "../utils/held-touch";
 import {
   detectAgentSocket,
@@ -104,17 +104,17 @@ const STDERR_MAX_LINE_CHARS = 500;
 // about why the binary stopped; its errors are printed without that prefix.
 const ROUTINE_LOG_LINE = /^\[\S+\s+(?:INFO|DEBUG|TRACE)\s/;
 
+function describeExit(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === "number") return `exited with code ${code}`;
+  return signal ? `was killed by ${signal}` : "exited";
+}
+
 function exitedBeforeReadyMessage(
   code: number | null,
   signal: NodeJS.Signals | null,
   stderrTail: readonly string[]
 ): string {
-  const how =
-    typeof code === "number"
-      ? `exited with code ${code}`
-      : signal
-        ? `was killed by ${signal}`
-        : "exited";
+  const how = describeExit(code, signal);
   const reason = stderrTail.join("\n");
   return `simulator-server ${how} before becoming ready${reason ? `:\n${reason}` : ""}`;
 }
@@ -713,6 +713,7 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       return withHeldTouchTeardown(device.id, await buildRemoteInstance(device));
     }
 
+    let arming = Promise.resolve();
     if (device.platform === "ios") {
       // A tvOS sim classifies as platform "ios" by UDID shape, but simulator-server
       // cannot drive the Apple TV focus engine: it accepts a touch and acks it
@@ -729,9 +730,8 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
             "presses, and `keyboard` to type (see the argent-tv-interact skill)"
         );
       }
-      // Input could open an app from the home screen, which must not launch
-      // before the watcher has armed native-devtools injection.
-      await Promise.all([clearAutomationEnabledOrWarn(device.id), firstSimulatorPoll()]);
+      arming = armSimulator(device.id);
+      await clearAutomationEnabledOrWarn(device.id);
     } else if (device.platform === "android") {
       // Both the emulator and the physical-device controller talk to the target
       // through adb (gRPC bridge / screen-sharing agent respectively).
@@ -748,11 +748,15 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     const { proc, apiUrl, streamUrl, agentSocket } = await spawnWithEmulatorFallback(device);
 
     const events = new TypedEventEmitter<ServiceEvents>();
+    let exited: Error | undefined;
+    const terminate = (error: Error) => {
+      exited = error;
+      events.emit("terminated", error);
+    };
 
-    proc.on("exit", (code) => {
-      events.emit(
-        "terminated",
-        new FailureError(`Process exited with code ${code}`, {
+    proc.on("exit", (code, signal) => {
+      terminate(
+        new FailureError(`simulator-server ${describeExit(code, signal)}`, {
           error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
           failure_stage: "simulator_server_process_exit",
           failure_area: "tool_server",
@@ -760,9 +764,12 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
         })
       );
     });
-    proc.on("error", (err) => {
-      events.emit("terminated", err);
-    });
+    proc.on("error", terminate);
+
+    // Input could open an app from the home screen, which must not launch
+    // before native-devtools injection is armed.
+    await arming;
+    if (exited) throw exited;
 
     const api: SimulatorServerApi = {
       apiUrl,

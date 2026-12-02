@@ -446,9 +446,8 @@ export function start(): void {
   // Bind once the identity warm-up settles, so the accept path never pays for it.
   // Not on the watcher's first poll: on a cold CoreSimulatorService its
   // `simctl list` runs to its 10s timeout, which with process startup can pass
-  // the launcher's 15s ready timeout. What can start an iOS app either arms
-  // injection itself (launch-app, restart-app) or waits for that poll
-  // (firstSimulatorPoll).
+  // the launcher's 15s ready timeout. What can start an iOS app arms injection
+  // on its simulator itself (launch-app, restart-app) or through `armSimulator`.
   identityWarm
     .then(() => {
       if (shuttingDown) return;
@@ -512,6 +511,9 @@ export function start(): void {
           crashShutdown(`Failed to bind ${HOST}:${PORT}`, `${code}${err.message}`, bindSignal, err);
         };
 
+        // A healthy tool-server of this Argent home on HOST:PORT means this one is
+        // redundant: exit 0 so a supervisor does not respawn into a bind-crash loop.
+        // Any other holder still crashes, so a stuck port stays visible.
         if (err.code === "EADDRINUSE") {
           void probeArgentToolServer(HOST, PORT).then((isArgentPeer) => {
             if (!isArgentPeer) {

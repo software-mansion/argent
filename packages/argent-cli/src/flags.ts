@@ -18,6 +18,7 @@ import {
   type FlagScope,
   type FlagDefinition,
 } from "@argent/configuration-core";
+import { assertPrivateArgentHome } from "@argent/tools-client";
 import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 // Pad before coloring so column alignment ignores ANSI escapes. Gate on isTTY
@@ -118,6 +119,7 @@ function runToggle(
     process.exit(2);
   }
 
+  if (parsed.scope === "global") assertPrivateArgentHome();
   const filePath = getFlagsPath(parsed.scope);
   const warning = degenerateProjectScopeWarning(parsed.scope, filePath);
   let wrote = true;
