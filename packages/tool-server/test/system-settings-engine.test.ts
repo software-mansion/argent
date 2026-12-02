@@ -405,7 +405,7 @@ describe("system-settings engine: a failure partway through", () => {
     const failure = androidSettingFailure("emulator-5554", "refused");
     const b = fakeBackend("b", log, {
       initial: "b0",
-      read: async () => {
+      write: async () => {
         throw failure;
       },
     });
@@ -422,7 +422,45 @@ describe("system-settings engine: a failure partway through", () => {
     expect(codeOf(err)).toBe(FAILURE_CODES.ANDROID_SYSTEM_SETTING_FAILED);
     // `a` was changed, so the agent must learn that even though no undo can
     // put its old value back.
-    expect((err as Error).message).toContain("Already changed: a");
+    expect((err as Error).message).toContain("Already changed: a.");
+    expect((err as Error).message).toContain('settings {"b":"b0"}');
+  });
+});
+
+describe("system-settings engine: coupled settings", () => {
+  // Airplane mode turns Wi-Fi off: reading Wi-Fi's previous value after that
+  // write would make `restore` turn Wi-Fi off even though the call found it on.
+  it("takes every previous value from before the first write", async () => {
+    const log: string[] = [];
+    let radio = true;
+    const airplane = fakeBackend("airplane", log, {
+      initial: false,
+      write: async (value) => {
+        if (value === true) radio = false;
+      },
+    });
+    const wifi = fakeBackend("wifi", log, {
+      initial: true,
+      read: async () => radio,
+      write: async (value) => {
+        radio = value as boolean;
+      },
+    });
+    const result = await runSystemSettings<Ctx>({
+      platform: "android",
+      deviceId: nextDevice(),
+      ctx,
+      requested: { airplane: true, wifi: true },
+      settings: [
+        androidSetting("airplane", airplane.backend),
+        androidSetting("wifi", wifi.backend),
+      ],
+    });
+    expect(result).toMatchObject({
+      settings: { wifi: { value: true, previous: true } },
+      restore: { airplane: false, wifi: true },
+    });
+    expect(log.slice(0, 2)).toEqual(["airplane:read", "wifi:read"]);
   });
 });
 

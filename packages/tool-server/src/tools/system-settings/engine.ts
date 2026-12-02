@@ -153,20 +153,21 @@ async function writeRequested<C>(
     );
   }
 
+  // Every previous value is read before the first write: one setting can
+  // change another (airplane mode turns Wi-Fi off), and `restore` must put
+  // back the device as the call found it.
+  const previousValues: unknown[] = [];
+  for (const { backend } of plan) previousValues.push(await backend.read(options.ctx));
+
   const settings: Record<string, SettingChange> = {};
   const restore: Record<string, unknown> = {};
   const notes: string[] = [];
 
-  for (const { descriptor, backend } of plan) {
+  for (const [index, { descriptor, backend }] of plan.entries()) {
     const { key } = descriptor;
     const value = requested[key];
-    let previous: unknown;
-    let previousRead = false;
-    let writeStarted = false;
+    const previous = previousValues[index];
     try {
-      previous = await backend.read(options.ctx);
-      previousRead = true;
-      writeStarted = true;
       await backend.write(options.ctx, value);
       const readBack = await readBackSettled(backend, options.ctx, value);
       if (!isDeepStrictEqual(readBack, value)) {
@@ -194,9 +195,8 @@ async function writeRequested<C>(
       // The failed setting may be half written (reduceMotion sets three
       // values), so its old value belongs in the undo too.
       const undo = { ...restore };
-      if (previousRead && !isOtherValue(previous)) undo[key] = previous;
-      const failedKey = writeStarted ? key : undefined;
-      throw withAppliedSettings(err, failedKey, touched, undo, options.platform);
+      if (!isOtherValue(previous)) undo[key] = previous;
+      throw withAppliedSettings(err, key, touched, undo, options.platform);
     }
   }
 
@@ -220,16 +220,14 @@ async function readBackSettled<C>(
 
 function withAppliedSettings(
   err: unknown,
-  failedKey: string | undefined,
+  failedKey: string,
   touched: string[],
   undo: Record<string, unknown>,
   platform: SettingsPlatform
 ): unknown {
-  // Nothing was written, so the device is as it was.
-  if (touched.length === 0 && failedKey === undefined) return err;
   const parts: string[] = [];
   if (touched.length > 0) parts.push(`Already changed: ${touched.join(", ")}.`);
-  if (failedKey !== undefined) parts.push(`${failedKey} may be partly changed.`);
+  parts.push(`${failedKey} may be partly changed.`);
   if (Object.keys(undo).length > 0) {
     parts.push(`To undo, call system-settings with settings ${JSON.stringify(undo)}.`);
   }

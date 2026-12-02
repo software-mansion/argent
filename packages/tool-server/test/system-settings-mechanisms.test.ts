@@ -41,6 +41,7 @@ import {
 import { parseDefaultsArray } from "../src/tools/system-settings/mechanisms/ios";
 import { appearance } from "../src/tools/system-settings/settings/appearance";
 import { boldText } from "../src/tools/system-settings/settings/bold-text";
+import { cellular } from "../src/tools/system-settings/settings/cellular";
 import { clock } from "../src/tools/system-settings/settings/clock";
 import { language } from "../src/tools/system-settings/settings/language";
 import { textSize } from "../src/tools/system-settings/settings/text-size";
@@ -234,6 +235,24 @@ describe("Android setting parsers", () => {
   ])("appearance reads %j as %j", async (out, expected) => {
     const ctx = fakeAndroidCtx(() => `${out}\n`);
     await expect(appearance.android!.read(ctx)).resolves.toEqual(expected);
+  });
+
+  // A dual-SIM phone keeps the switch per subscription; plain `mobile_data`
+  // there can be stale and disagree with what Settings shows.
+  it.each([
+    ["dsds", { mobile_data: "1", multi_sim_data_call: "2", mobile_data2: "0" }, false],
+    ["dsds", { mobile_data: "0", multi_sim_data_call: "-1" }, false],
+    ["dsds", { mobile_data: "1", multi_sim_data_call: "3" }, true],
+    ["", { mobile_data: "1", multi_sim_data_call: "2", mobile_data2: "0" }, true],
+  ])("cellular on multisim config %j reads %j as %j", async (config, keys, expected) => {
+    const values: Record<string, string> = keys;
+    const ctx = fakeAndroidCtx((command) => {
+      if (command === "getprop persist.radio.multisim.config") return `${config}\n`;
+      const key = /^settings get global '?([\w]+)'?$/.exec(command)?.[1];
+      if (key === undefined) throw new Error(`unexpected command ${command}`);
+      return `${values[key] ?? "null"}\n`;
+    });
+    await expect(cellular.android!.read(ctx)).resolves.toBe(expected);
   });
 });
 

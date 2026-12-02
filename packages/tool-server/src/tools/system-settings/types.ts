@@ -96,13 +96,14 @@ export type SettingsPlatform = "ios" | "android";
 export interface SettingChange {
   /** The read-back after the write, never the requested value echoed. */
   value: unknown;
+  /** The value before the call: every setting is read before the first write. */
   previous: unknown;
   applies: Applies;
 }
 
 export interface SystemSettingsWriteResult {
   settings: Record<string, SettingChange>;
-  /** Exactly the `settings` argument that undoes this call. */
+  /** The `settings` argument that undoes this call, minus settings whose previous value was `{ other }`. */
   restore: Record<string, unknown>;
   notes?: string[];
 }

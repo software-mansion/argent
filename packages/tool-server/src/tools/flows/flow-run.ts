@@ -1,6 +1,7 @@
 import { z } from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   baselineKeyFor,
   canonicalFlowPath,
@@ -89,7 +90,7 @@ import {
   type RunStackEntry,
   type ToolSchemaLookup,
 } from "./flow-preflight";
-import { describeWhenCondition, stepTarget } from "./flow-step-definitions";
+import { describeWhenCondition, settingValueLabel, stepTarget } from "./flow-step-definitions";
 import { evaluateOutputCheck, StepReferenceError, type FlowOutput } from "./flow-output";
 import type { FlowVars } from "./flow-vars";
 import { sleepOrAbort } from "../../utils/timing";
@@ -762,6 +763,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   state.treeTarget = undefined;
+  state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
   const key = authoringPlatform(device.platform);
@@ -1227,6 +1229,13 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   shutdownQueue: { steps: FlowStep[]; scope: StepScope }[];
   /** Set while {@link execShutdown} runs: every report pushed then is tagged `shutdown`. */
   inShutdown: boolean;
+  /**
+   * True once an app may be running: after a launch step or a raw tool step
+   * that starts one, or from the start when a fragment's
+   * `executionPrerequisite` says one runs. A `system-settings:` step warns on
+   * it about settings a running app reads only at start.
+   */
+  appStarted: boolean;
 }
 
 /**
@@ -1784,6 +1793,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
         shutdownQueue: [],
         inShutdown: false,
+        appStarted: Boolean(flow.executionPrerequisite),
       };
 
       let aborted: boolean;
@@ -3020,20 +3030,11 @@ async function runFold(
   }
 }
 
-/** A setting value in a report line: `[de-DE, en-US]`, `dark`, `true`. */
-function settingValueLabel(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(settingValueLabel).join(", ")}]`;
-  if (value !== null && typeof value === "object" && "other" in value) {
-    return String((value as { other: unknown }).other);
-  }
-  return escapeInline(String(value));
-}
-
 /**
  * A `system-settings:` step runs the `system-settings` tool on the run device
  * with the step's settings. The reason lists each change as the tool read it
- * back. A setting that reaches an app only when it starts gets a warning once
- * the run has launched an app (outside shutdown), since the running app does
+ * back. A changed setting that reaches an app only when it starts gets a
+ * warning once an app may be running (outside shutdown), since that app does
  * not see it yet.
  */
 async function runSystemSettings(
@@ -3058,11 +3059,13 @@ async function runSystemSettings(
       )
       .join(", ");
     const notes = result.notes?.length ? ` ${result.notes.join(" ")}` : "";
-    const onRestart = changes.filter(([, c]) => c.applies !== "live").map(([key]) => key);
+    const onRestart = changes
+      .filter(([, c]) => c.applies !== "live" && !isDeepStrictEqual(c.previous, c.value))
+      .map(([key]) => key);
     const warning =
       // A shutdown step puts the device back for the next run, not for the
       // app this run launched, so there is nothing to warn about.
-      onRestart.length > 0 && state.treeTarget !== undefined && !state.inShutdown
+      onRestart.length > 0 && state.appStarted && !state.inShutdown
         ? `${onRestart.join(", ")} take${onRestart.length === 1 ? "s" : ""} effect when the app ` +
           `starts. Put this step before the launch, or restart the app after it.`
         : undefined;
@@ -3247,6 +3250,7 @@ async function execLeafStep(
       // have switched apps. The next `launch` step re-pins.
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
         state.treeTarget = undefined;
+        if (step.name !== "button") state.appStarted = true;
         // A relaunch is also the repair a proven tree outage asks for by name -
         // the same clear `runLaunch` makes for the directive spelling.
         if (state.treeOutage) state.treeOutage.proven = undefined;

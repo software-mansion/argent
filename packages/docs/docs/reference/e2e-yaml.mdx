@@ -437,7 +437,7 @@ A `system-settings` step changes device-wide settings with the `system-settings`
 - Put the step before `launch:`. Then the app starts with the settings. The e2e test stays standalone.
 - `language` and `region` reach an app only when the app starts. After a launch, a step that changes them passes with a warning. Restart the app after that step.
 - Argent does not undo the change. Put a `system-settings` step in `shutdown`, as in the example. Use the `restore` value of the tool result as its body. The shutdown step also runs when a step fails.
-- When you record an e2e test, Argent saves each `system-settings` tool call that changes settings as a `system-settings` step. To record the undo, see [Record shutdown steps](#record-shutdown-steps).
+- When you record a `system-settings` call that changes settings with `e2e-add-step` and no `delayMs`, Argent saves it as a `system-settings` step. To record the undo, see [Record shutdown steps](#record-shutdown-steps).
 
 A key that only one platform supports fails on the other platform. In a cross-platform e2e test, put that key in a `when: { platform }` block. A block like this before `launch:` also keeps the e2e test standalone:
 

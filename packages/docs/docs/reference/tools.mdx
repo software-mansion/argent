@@ -238,7 +238,7 @@ The tool supports these targets:
 - An iOS simulator on the same Mac as the tool-server.
 - An Android emulator or device.
 
-The tool does not support physical iPhones, Apple TV simulators, Android TV, remote iOS simulators, Chromium, Mac apps, or Vega.
+The tool does not support physical iPhones, Apple TV simulators, Android TV, remote iOS simulators, Chromium, Mac apps, Vega, or HarmonyOS.
 
 | Key                  | Values                                         | iOS simulator | Android                  | `applies`  |
 | -------------------- | ---------------------------------------------- | ------------- | ------------------------ | ---------- |
@@ -272,11 +272,11 @@ A read returns `{ current, unsupported }`. `current` gives the value of each set
 
 A change returns `{ settings, restore, notes }`:
 
-| Field      | Meaning                                                                                      |
-| ---------- | -------------------------------------------------------------------------------------------- |
-| `settings` | For each changed key, `value` (the value that Argent reads back), `previous`, and `applies`. |
-| `restore`  | The `settings` argument that undoes the call.                                                |
-| `notes`    | Side effects and hints. The field is absent when there are none.                             |
+| Field      | Meaning                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `settings` | For each changed key, `value` (the value that Argent reads back), `previous` (the value before the call), and `applies`. |
+| `restore`  | The `settings` argument that undoes the call.                                                                            |
+| `notes`    | Side effects and hints. The field is absent when there are none.                                                         |
 
 `applies` tells when a running app sees the change:
 
@@ -294,7 +294,7 @@ Argent checks all the settings in the call before it changes one. If a setting i
 - The device has no mobile data (`cellular`) or is a physical device (`autoRotate`).
 - adb reaches the device over the network, and the call turns Wi-Fi off or turns airplane mode on. The change would cut the adb connection.
 
-Argent changes the settings one at a time, in the order of the settings table, and reads each one back after the change. A Wi-Fi, mobile data, airplane mode, location, or Do Not Disturb change can take some seconds, so Argent reads it again until the value matches or the time limit ends.
+Argent reads every requested setting before it changes any of them, so `previous` and `restore` describe the device as the call found it. It then changes the settings one at a time, in the order of the settings table, and reads each one back after the change. Some changes take a few seconds: Wi-Fi, mobile data, airplane mode, location, and Do Not Disturb. For these, Argent reads the value again until it matches or the time limit ends.
 
 A change can also fail with these error codes:
 

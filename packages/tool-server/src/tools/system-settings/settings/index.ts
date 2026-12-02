@@ -30,9 +30,12 @@ export const SETTINGS: readonly SettingDescriptor[] = [
   language,
   region,
   clock,
+  // Before the radios it switches off, so a call that turns airplane mode on
+  // and a radio back on (in-flight Wi-Fi) ends with that radio on, and a
+  // restore turns airplane mode off before it restores them.
+  airplaneMode,
   wifi,
   cellular,
-  airplaneMode,
   locationServices,
   autoRotate,
   doNotDisturb,

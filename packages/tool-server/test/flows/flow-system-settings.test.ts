@@ -68,11 +68,12 @@ async function writeFlow(name: string, flow: FlowFile): Promise<void> {
 
 async function run(
   name: string,
-  systemSettings?: (args: Record<string, unknown>) => unknown
+  systemSettings?: (args: Record<string, unknown>) => unknown,
+  params: Record<string, unknown> = {}
 ): Promise<FlowRunResult & { calls: Call[] }> {
   const calls: Call[] = [];
   const tool = createRunFlowTool(mockRegistry(calls, systemSettings));
-  const result = await tool.execute({}, { name, project_root: tmpDir, device: DEVICE });
+  const result = await tool.execute({}, { name, project_root: tmpDir, device: DEVICE, ...params });
   if (!("steps" in result)) throw new Error(`expected a run result, got: ${result.notice}`);
   return Object.assign(result, { calls });
 }
@@ -250,6 +251,62 @@ describe("system-settings: run", () => {
       status: "pass",
       warning: expect.stringContaining("language takes effect when the app starts"),
     });
+  });
+
+  it("warns after a raw step that may start an app, or in a fragment whose app runs", async () => {
+    await writeFlow("deep-link", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "tool", name: "open-url", args: { url: "example://home" } },
+        { kind: "system-settings", settings: { language: ["fr-FR"] } },
+      ],
+    });
+    await writeFlow("fragment", {
+      executionPrerequisite: "The app is open",
+      steps: [{ kind: "system-settings", settings: { language: ["fr-FR"] } }],
+    });
+    const relaunch = (args: Record<string, unknown>) => changed(args, "relaunch");
+    const deepLink = await run("deep-link", relaunch);
+    const fragment = await run("fragment", relaunch, { prerequisiteAcknowledged: true });
+    for (const result of [deepLink, fragment]) {
+      expect(result.steps.find((s) => s.kind === "system-settings")).toMatchObject({
+        status: "pass",
+        warning: expect.stringContaining("language takes effect when the app starts"),
+      });
+    }
+  });
+
+  it("does not warn when the setting already had the value", async () => {
+    await writeFlow("same", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "tool", name: "launch-app", args: { bundleId: "com.example.app" } },
+        { kind: "system-settings", settings: { language: ["fr-FR"] } },
+      ],
+    });
+    const result = await run("same", (args) => {
+      const value = (args.settings as { language: string[] }).language;
+      return { settings: { language: { value, previous: value, applies: "relaunch" } } };
+    });
+    const step = result.steps.find((s) => s.kind === "system-settings");
+    expect(step).toMatchObject({ status: "pass" });
+    expect(step).not.toHaveProperty("warning");
+  });
+
+  it("escapes a raw device reading in the reason", async () => {
+    await writeFlow("raw", {
+      executionPrerequisite: "",
+      steps: [{ kind: "system-settings", settings: { appearance: "dark" } }],
+    });
+    const result = await run("raw", () => ({
+      settings: {
+        appearance: { value: "dark", previous: { other: "odd\nline\u001b[2J" }, applies: "live" },
+      },
+    }));
+    const reason = String(result.steps[0]!.reason);
+    expect(reason).not.toContain("\n");
+    expect(reason).not.toContain("\u001b");
+    expect(reason).toContain("odd");
   });
 
   it("does not warn on a shutdown step that restores such a setting", async () => {

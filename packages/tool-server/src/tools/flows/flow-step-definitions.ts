@@ -71,11 +71,22 @@ function foldLabel(step: Extract<FlowStep, { kind: "fold" }>): string {
 }
 
 /** `appearance=dark, language=[de-DE, en-US]`, in the order written. */
+/**
+ * A system setting's value on one line: `[de-DE, en-US]`, `dark`, `true`, or
+ * the raw device reading of an `{ other }` value. Escaped, since `other` is
+ * device output and the rest come from the flow file.
+ */
+export function settingValueLabel(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(settingValueLabel).join(", ")}]`;
+  if (value !== null && typeof value === "object" && "other" in value) {
+    return escapeInline(String((value as { other: unknown }).other));
+  }
+  return escapeInline(String(value));
+}
+
 function systemSettingsLabel(step: Extract<FlowStep, { kind: "system-settings" }>): string {
-  const value = (v: unknown): string =>
-    Array.isArray(v) ? `[${v.map(value).join(", ")}]` : escapeInline(String(v));
   return Object.entries(step.settings)
-    .map(([key, v]) => `${key}=${value(v)}`)
+    .map(([key, v]) => `${key}=${settingValueLabel(v)}`)
     .join(", ");
 }
 

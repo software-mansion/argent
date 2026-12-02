@@ -1,6 +1,6 @@
 import { shellQuote } from "../../../utils/adb";
 import { androidSettingFailure } from "../errors";
-import type { AndroidSettingContext, Applies, OtherValue, SettingBackend } from "../types";
+import type { AndroidSettingContext, OtherValue, SettingBackend } from "../types";
 
 /**
  * Backend factories for Android. Each one calls only the context; none runs
@@ -46,10 +46,9 @@ export function settingsKey<V>(options: {
   key: string;
   toDevice(value: V): string | null;
   fromDevice(raw: string | null): V | undefined;
-  applies?: Applies;
 }): SettingBackend<AndroidSettingContext, V> {
   return {
-    applies: options.applies ?? "live",
+    applies: "live",
     async read(ctx) {
       const raw = await settingsGet(ctx, options.namespace, options.key);
       const value = options.fromDevice(raw);
@@ -92,11 +91,10 @@ export function shellCommand<V>(options: {
   writeOk?(output: string): boolean;
   read: string;
   parse(output: string): V | undefined;
-  applies?: Applies;
   settleMs?: number;
 }): SettingBackend<AndroidSettingContext, V> {
   return {
-    applies: options.applies ?? "live",
+    applies: "live",
     settleMs: options.settleMs,
     async read(ctx) {
       const out = (await ctx.shell(options.read)).trim();
