@@ -356,6 +356,24 @@ describe("createToolsClient options", () => {
     for (const headers of sent) expect(headers["x-argent-deadline-ms"]).toBe("300000");
   });
 
+  it("declares the time left of a withDeadline signal", async () => {
+    const { withDeadline } = await import("../src/auto-capture.js");
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+    });
+
+    await withDeadline(new AbortController().signal, 15_000, (signal) =>
+      callTool("slow", {}, { signal })
+    );
+
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/slow"))![1];
+    const declared = Number((init.headers as Record<string, string>)["x-argent-deadline-ms"]);
+    expect(declared).toBeGreaterThan(14_000);
+    expect(declared).toBeLessThanOrEqual(15_000);
+  });
+
   it("sends ARGENT_SESSION as the session header, and a session the caller sets wins", async () => {
     const sessionOf = async (headers?: () => Record<string, string>) => {
       const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));

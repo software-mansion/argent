@@ -317,8 +317,8 @@ The client sends this header with each `POST /tools/<name>` call. The value is t
 
 - 300000, which is 5 minutes. Node’s `fetch` closes a connection after 5 minutes without a byte of the answer.
 - For the MCP server, the limit of one attempt, 30 seconds. This limit applies to a tool that is not `longRunning`, in a call that sends no upload.
-- For the screenshot and the element tree that the MCP server gets after an interaction tool, the time that is left of the 15 seconds for the capture. See [Interacting](/docs/reference/tools#interacting).
-- For the wait of the MCP server until the screen stops changing, the longest time of that wait plus 15 seconds.
+- For the screenshot and the element tree that the MCP server or `argent run` gets after an interaction tool, the time that is left of the 15 seconds for the capture. See [Interacting](/docs/reference/tools#interacting).
+- For the wait of the MCP server or `argent run` until the screen stops changing, the longest time of that wait plus 15 seconds.
 
 When the connection closes before the result, the tool-server stops the tool. The tool-server then measures the time since the last byte that it sent for the call. Before the first byte, it measures the time since the call arrived. The tool-server compares that time with the value minus 2 seconds:
 

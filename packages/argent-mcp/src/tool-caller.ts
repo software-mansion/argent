@@ -42,7 +42,7 @@ export async function fetchWithReconnect(
         ? AbortSignal.any([controller.signal, callerSignal])
         : controller.signal;
       const headers = new Headers(attemptInit?.headers);
-      // The tools client declares fetch's own idle timeout; a nearer limit of
+      // The tools client declares its wait as of the call; a nearer limit of
       // this attempt replaces it.
       const declared = Number(headers.get(CALLER_DEADLINE_HEADER));
       const callerDeadline = callerSignal ? signalDeadline(callerSignal) : undefined;
