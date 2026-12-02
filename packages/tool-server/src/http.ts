@@ -579,7 +579,7 @@ function takeToolNote(data: unknown): string | undefined {
 
 export function createHttpApp(registry: Registry, options?: HttpAppOptions): HttpAppHandle {
   const app = express();
-  // Before the body is read: a caller's deadline clock runs while it sends one.
+  // Before the body is read: a caller's own timer, unlike fetch's, runs while it sends one.
   const arrivedAt = new WeakMap<Request, number>();
   app.use((req, _res, next) => {
     arrivedAt.set(req, performance.now());
