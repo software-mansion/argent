@@ -79,11 +79,11 @@ describe("argent run after an interaction tool", () => {
 
   const tapArgs = ["gesture-tap", "--udid", "SIM-1", "--x", "0.5", "--y", "0.5"];
 
-  it("prints the result, then the screen after it settled", async () => {
+  it("keeps stdout to the result and prints the settled screen on stderr", async () => {
     await run(tapArgs, { paths: {} as never });
 
-    expect(logs).toEqual([
-      JSON.stringify({ tapped: true }, null, 2),
+    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+    expect(errs).toEqual([
       "Screen after action: /tmp/after.png",
       AUTO_DESCRIBE_HEADER,
       "button Done (0.1,0.2,0.3,0.1)",
@@ -120,7 +120,8 @@ describe("argent run after an interaction tool", () => {
     await run([...tapArgs, "--out", out], { paths: {} as never });
 
     expect(fs.readFileSync(out)).toEqual(SHOT.data);
-    expect(logs.at(-1)).toBe(`Wrote: ${out}`);
+    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+    expect(errs.at(-1)).toBe(`Wrote: ${out}`);
   });
 
   it("exits 1 when --out was not written because no screen was captured", async () => {
@@ -151,5 +152,18 @@ describe("argent run after an interaction tool", () => {
 
     expect(fs.existsSync(out)).toBe(false);
     expect(errs.at(-1)).toBe(`The disable-auto-screenshot flag is on, so ${out} was not written.`);
+  });
+
+  it("names the profiler when describe --out gets no screen while it records", async () => {
+    const out = path.join(tmp, "after.png");
+    client.fetchTool.mockResolvedValue({ ...gestureTap, name: "describe" });
+    client.callTool.mockResolvedValue({ data: { description: "tree" }, profiling: true });
+    mockExit();
+
+    await expect(
+      run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never })
+    ).rejects.toThrow("process.exit:1");
+
+    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
   });
 });

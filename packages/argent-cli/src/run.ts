@@ -221,10 +221,11 @@ Examples:
 
 After an interaction tool (gestures, key presses, app launches), argent run
 waits for the screen to settle, then prints a screenshot path and the element
-tree; after describe it adds only the screenshot. --out also saves that
-screenshot. \`argent enable disable-auto-screenshot\` and
+tree on stderr, so stdout holds only the result; after describe it adds only
+the screenshot. --out also saves that screenshot.
+\`argent enable disable-auto-screenshot\` and
 \`argent enable disable-auto-describe\` turn these off. --json prints only the
-result.
+result, without waiting.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
@@ -522,14 +523,20 @@ settled=false or debugger-status's not_connected.
       await saveImage(async () => writeImageFile(screenOut, screenshot.data));
       screenOutWritten = true;
     }
+    if (capture.note || capture.lines.length > 0 || wantsScreenOut) {
+      await drainStdout();
+      if (readerClosed) return;
+    }
     if (capture.note) console.error(capture.note);
-    for (const line of capture.lines) console.log(line);
+    for (const line of capture.lines) console.error(line);
     if (screenOutWritten) {
-      console.log(`Wrote: ${screenOut}`);
+      console.error(`Wrote: ${screenOut}`);
     } else if (wantsScreenOut) {
-      const reason = autoScreenshotEnabled()
-        ? "No screen was captured"
-        : "The disable-auto-screenshot flag is on";
+      const reason = !autoScreenshotEnabled()
+        ? "The disable-auto-screenshot flag is on"
+        : profiling
+          ? "A profiler is recording on this device"
+          : "No screen was captured";
       console.error(`${reason}, so ${screenOut} was not written.`);
     }
   }
