@@ -272,7 +272,7 @@ export interface ScreenSettledResult {
  * Lets the screen settle before capturing, bounded by the per-tool budget:
  * `await-screen-idle` polls the tree server-side and usually returns well
  * under the cap, which grows by LAUNCH_SETTLE_MS while an app is still
- * launching. If the call fails (e.g. a tool-server without that tool),
+ * launching after an action. If the call fails (e.g. a tool-server without that tool),
  * falls back to sleeping out the rest of the budget or until the call is
  * cancelled.
  */
@@ -293,7 +293,9 @@ export async function awaitScreenSettled(
     )) as Record<string, unknown> | null;
   try {
     let idle = await awaitIdle(maxWaitMs);
-    if (idle?.launching === true) idle = await awaitIdle(LAUNCH_SETTLE_MS);
+    if (idle?.launching === true && normalizeToolName(toolName) !== "describe") {
+      idle = await awaitIdle(LAUNCH_SETTLE_MS);
+    }
     return {
       settled: idle?.settled === true,
       readiness: { maxWaitMs, ...idle },

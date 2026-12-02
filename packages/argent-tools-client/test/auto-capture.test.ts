@@ -403,4 +403,16 @@ describe("awaitScreenSettled", () => {
     ]);
     expect(result.settled).toBe(true);
   });
+
+  it("does not wait for a launching app before describe's screenshot", async () => {
+    const calls: unknown[] = [];
+    const call = async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return { settled: false, launching: true };
+    };
+
+    await awaitScreenSettled(call, "emulator-5554", "describe", new AbortController().signal, 1000);
+
+    expect(calls).toEqual([["await-screen-idle", { udid: "emulator-5554", timeoutMs: 100 }]]);
+  });
 });
