@@ -317,10 +317,11 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
   it("leaves no home behind for doctor, uninstall, --help or --version", () => {
     for (const args of [["doctor"], ["uninstall", "--yes"], ["--help"], ["--version"]]) {
       const home = path.join(stageRoot, "untouched-home", args[0]!);
-      spawnSync(process.execPath, [cliEntry, ...args], {
+      const result = spawnSync(process.execPath, [cliEntry, ...args], {
         cwd: stageRoot,
         env: { ...process.env, ARGENT_HOME_DIR: home, ARGENT_E2E_MARKER: freshMarker() },
       });
+      expect(result.status).toBe(0);
       expect(fs.existsSync(home)).toBe(false);
     }
   });

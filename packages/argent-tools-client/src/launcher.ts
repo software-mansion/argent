@@ -572,7 +572,7 @@ function homeRefusal(stat: fs.Stats, uid: number): string | null {
   const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
   const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
   if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
-    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
+    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
   }
   return null;
 }
