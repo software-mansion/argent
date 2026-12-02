@@ -1,9 +1,6 @@
-import {
-  AXDescribeElement,
-  AXDescribeResponse,
-  AXTreeResponse,
-} from "../../../../blueprints/ax-service";
+import { AXDescribeElement, AXDescribeResponse } from "../../../../blueprints/ax-service";
 import { DescribeFrame, DescribeNode, parseDescribeResult } from "../../contract";
+import { nativeFrameToUi, uiPointToNative, uiScreenSize } from "../../../../utils/ui-orientation";
 import { mapNativeTraitsToDescribeRole } from "./ios-native-adapter";
 
 function clamp01(value: number): number {
@@ -14,92 +11,71 @@ function roundNormalized(value: number): number {
   return Math.round(value * 1e12) / 1e12;
 }
 
-// XCUIElementType.switch.
-const SWITCH_ELEMENT_TYPE = 40;
+// The width of a UISwitch in points: 63 from iOS 26, 51 before. A point this far
+// from the row's edge is on either.
+const SWITCH_WIDTH_PT = 63;
+// How far the label can sit from the row's edge and still count as flush to it.
+const FLUSH_PT = 2;
 
-/** A toggle whose switch is a separate, smaller element inside it. */
-interface ToggleSwitch {
-  label?: string;
-  identifier?: string;
-  frame: DescribeFrame;
-  /** The center of the switch. */
-  tapPoint: { x: number; y: number };
+function containsFrame(outer: DescribeFrame, inner: DescribeFrame): boolean {
+  const eps = 1e-6;
+  return (
+    inner.x >= outer.x - eps &&
+    inner.y >= outer.y - eps &&
+    inner.x + inner.width <= outer.x + outer.width + eps &&
+    inner.y + inner.height <= outer.y + outer.height + eps
+  );
 }
 
-function centerOf(f: DescribeFrame): { x: number; y: number } {
-  return { x: f.x + f.width / 2, y: f.y + f.height / 2 };
-}
-
-// The switch can overhang the toggle's frame by a point or two, so its center is
-// what has to be inside.
-function holdsPoint(f: DescribeFrame, p: { x: number; y: number }): boolean {
-  return p.x > f.x && p.x < f.x + f.width && p.y > f.y && p.y < f.y + f.height;
+function onScreen(f: DescribeFrame): boolean {
+  return f.x >= 0 && f.y >= 0 && f.x + f.width <= 1 && f.y + f.height <= 1;
 }
 
 /**
- * A SwiftUI `Toggle`, as in the Settings app from iOS 27, is one element that spans
- * its label and its switch, and its activation point is the middle of that span. A
- * touch there toggles nothing. The `tree` read shows the switch as an unlabeled
- * switch element inside the toggle, framed where it is drawn, on either side in a
- * right-to-left UI. A toggle without exactly one such switch gets no tap point.
+ * Where to tap a switch row whose element spans its label and its switch, such as
+ * a Settings or Calendar switch. The middle of that span toggles nothing. The
+ * read has the row's label as a separate text element inside the row, flush to
+ * one side; the switch is on the other side, in left-to-right and right-to-left
+ * UIs alike. Only such a row gets a point: an on-screen switch (`toggleButton`,
+ * value 0 or 1) wider than a switch, with that label as the one element inside it,
+ * and room for a switch beside the label. Its frame stays as read.
  */
-function findToggleSwitches(tree: AXTreeResponse): ToggleSwitch[] {
-  const switchesOf = new Map<number, DescribeFrame[]>();
-  const byIndex = new Map(tree.nodes.map((node) => [node.index, node]));
-  for (const node of tree.nodes) {
-    if (node.parentIndex === undefined || !node.frame || node.label) continue;
-    if (node.elementType !== SWITCH_ELEMENT_TYPE || !node.traits?.includes("toggleButton")) {
-      continue;
-    }
-    const parent = byIndex.get(node.parentIndex);
-    if (!parent?.frame || !parent.traits?.includes("toggleButton")) continue;
-    const smaller = node.frame.width * node.frame.height < parent.frame.width * parent.frame.height;
-    if (!smaller || !holdsPoint(parent.frame, centerOf(node.frame))) continue;
-    switchesOf.set(node.parentIndex, [...(switchesOf.get(node.parentIndex) ?? []), node.frame]);
-  }
-  const toggles: ToggleSwitch[] = [];
-  for (const [index, frames] of switchesOf) {
-    const parent = byIndex.get(index)!;
-    if (frames.length !== 1) continue;
-    const sw = frames[0]!;
-    toggles.push({
-      label: parent.label,
-      identifier: parent.identifier,
-      frame: parent.frame!,
-      tapPoint: centerOf(sw),
-    });
-  }
-  return toggles;
-}
-
-// The two reads frame the same element apart by float noise only.
-const SAME_FRAME_EPS = 0.002;
-
-function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
-  return (
-    Math.abs(a.x - b.x) <= SAME_FRAME_EPS &&
-    Math.abs(a.y - b.y) <= SAME_FRAME_EPS &&
-    Math.abs(a.width - b.width) <= SAME_FRAME_EPS &&
-    Math.abs(a.height - b.height) <= SAME_FRAME_EPS
-  );
-}
-
-function toggleTapPoint(
+function switchRowTapPoint(
   el: AXDescribeElement,
-  toggles: readonly ToggleSwitch[]
+  elements: readonly AXDescribeElement[],
+  response: AXDescribeResponse
 ): { x: number; y: number } | undefined {
-  if (!el.frame || !el.traits?.includes("toggleButton")) return undefined;
-  const matches = toggles.filter(
-    (t) => t.label === el.label && t.identifier === el.identifier && sameFrame(t.frame, el.frame!)
-  );
-  if (matches.length !== 1) return undefined;
-  const p = matches[0]!.tapPoint;
-  return { x: roundNormalized(clamp01(p.x)), y: roundNormalized(clamp01(p.y)) };
+  const screen = response.screenFrame;
+  const frame = el.frame;
+  if (!screen || screen.width <= 0 || screen.height <= 0 || !frame || !el.label) return undefined;
+  if (!el.traits?.includes("toggleButton") || (el.value !== "0" && el.value !== "1")) {
+    return undefined;
+  }
+  if (!onScreen(frame)) return undefined;
+  const inside = elements.filter((o) => o !== el && o.frame && containsFrame(frame, o.frame));
+  const label = inside[0];
+  if (inside.length !== 1 || label?.label?.trim() !== el.label.trim()) return undefined;
+
+  // The row as the user sees it: native frames turn with a landscape UI.
+  const orientation = response.interfaceOrientation;
+  const row = nativeFrameToUi(frame, orientation);
+  const text = nativeFrameToUi(label.frame!, orientation);
+  const pt = 1 / uiScreenSize(screen, orientation).width;
+  const switchWidth = SWITCH_WIDTH_PT * pt;
+  if (row.width <= switchWidth) return undefined;
+  const flushLeading = Math.abs(text.x - row.x) <= FLUSH_PT * pt;
+  const flushTrailing = Math.abs(text.x + text.width - (row.x + row.width)) <= FLUSH_PT * pt;
+  if (flushLeading === flushTrailing) return undefined;
+  const free = flushLeading ? row.x + row.width - (text.x + text.width) : text.x - row.x;
+  if (free < switchWidth) return undefined;
+  const x = flushLeading ? row.x + row.width - switchWidth / 2 : row.x + switchWidth / 2;
+  const p = uiPointToNative({ x, y: row.y + row.height / 2 }, orientation);
+  return { x: roundNormalized(p.x), y: roundNormalized(p.y) };
 }
 
 export function adaptAXElement(
   el: AXDescribeElement,
-  toggles: readonly ToggleSwitch[] = []
+  response?: AXDescribeResponse
 ): DescribeNode | null {
   if (!el.frame) return null;
   const x1 = clamp01(el.frame.x);
@@ -111,7 +87,7 @@ export function adaptAXElement(
   if (width <= 0 || height <= 0) return null;
 
   const traits = el.traits ?? [];
-  const tapPoint = toggleTapPoint(el, toggles);
+  const tapPoint = response && switchRowTapPoint(el, response.elements, response);
   return {
     role: mapNativeTraitsToDescribeRole(traits),
     frame: {
@@ -133,19 +109,9 @@ export function adaptAXElement(
   };
 }
 
-/** Whether a read has a toggle that `tree` may show the switch of. */
-export function hasToggle(response: AXDescribeResponse): boolean {
-  return response.elements.some((el) => el.traits?.includes("toggleButton"));
-}
-
-/** `tree`, read beside `response`, gives each toggle with a separate switch its tap point. */
-export function adaptAXDescribeToDescribeResult(
-  response: AXDescribeResponse,
-  tree?: AXTreeResponse
-): DescribeNode {
-  const toggles = tree ? findToggleSwitches(tree) : [];
+export function adaptAXDescribeToDescribeResult(response: AXDescribeResponse): DescribeNode {
   const children = response.elements
-    .map((el) => adaptAXElement(el, toggles))
+    .map((el) => adaptAXElement(el, response))
     .filter((n): n is DescribeNode => n !== null);
 
   return parseDescribeResult({

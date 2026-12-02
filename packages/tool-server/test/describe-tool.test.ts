@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceInitializationError } from "@argent/registry";
-import type {
-  AXServiceApi,
-  AXDescribeResponse,
-  AXTreeResponse,
-} from "../src/blueprints/ax-service";
-import settingsGrid from "./fixtures/ios-settings-grid-toggle.json";
+import type { AXServiceApi, AXDescribeResponse } from "../src/blueprints/ax-service";
+import switchRows from "./fixtures/ios-switch-rows.json";
 import { axDaemonExitError } from "../src/blueprints/ax-service";
 import type { NativeDevtoolsApi, NativeDevtoolsAppState } from "../src/blueprints/native-devtools";
 import { NON_INJECTABLE_NATIVE_WARNING } from "../src/blueprints/native-devtools";
@@ -172,14 +168,14 @@ describe("describe tool", () => {
     expect(result.description).toMatch(/AXButton\s+"General"/);
   });
 
-  it("reads the tree for a toggle and prints where its switch is", async () => {
-    const tree = vi.fn(async () => settingsGrid.rtl.tree as AXTreeResponse);
-    const axApi = { ...makeAXServiceApi(settingsGrid.rtl.describe as AXDescribeResponse), tree };
+  it("prints where to tap a switch row from the flat read alone", async () => {
+    const axApi = makeAXServiceApi(switchRows.settingsCameraRtl as unknown as AXDescribeResponse);
+    const tree = vi.spyOn(axApi, "tree");
     const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
-    expect(tree).toHaveBeenCalledTimes(1);
     expect(result.description).toContain("(0.09,0.75,0.821,0.032) tap=(0.168,0.766)");
+    expect(tree).not.toHaveBeenCalled();
   });
 
   it("returns dialog elements when alertVisible is true", async () => {

@@ -1,0 +1,992 @@
+{
+  "//": "Flat ax-service describe reads on an iPhone 18 Pro simulator (iOS 27.2) with AutomationEnabled cleared, in English (Ltr) and Arabic (Rtl). Each keeps the elements that share a row with a toggleButton element.",
+  "settingsCameraLtr": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "Grid",
+        "frame": {
+          "y": 0.7463767883161113,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7623950949522669
+        }
+      },
+      {
+        "label": "Level",
+        "frame": {
+          "y": 0.8070175205815575,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraLevelSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8230358272177131
+        }
+      },
+      {
+        "label": "Mirror Front Camera",
+        "frame": {
+          "y": 0.8676582528470037,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "MIRROR",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8836765594831594
+        }
+      },
+      {
+        "label": "View Outside the Frame",
+        "frame": {
+          "y": 0.9282989851124499,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "1",
+        "identifier": "OVER_CAPTURE_VIEW_OUTSIDE_THE_FRAME_SWITCH",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9443172917486056
+        }
+      },
+      {
+        "label": "Grid",
+        "frame": {
+          "y": 0.7505720794701013,
+          "x": 0.08955223880597014,
+          "width": 0.08043117744610281,
+          "height": 0.023264683447749724
+        },
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.12976782752902155,
+          "y": 0.7622044211939761
+        }
+      },
+      {
+        "label": "Level",
+        "frame": {
+          "y": 0.8112128117355475,
+          "x": 0.08955223880597014,
+          "width": 0.09867330016583746,
+          "height": 0.023264683447749724
+        },
+        "identifier": "CameraLevelSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.13888888888888887,
+          "y": 0.8228451534594223
+        }
+      },
+      {
+        "label": "Mirror Front Camera",
+        "frame": {
+          "y": 0.8718535440009937,
+          "x": 0.08955223880597014,
+          "width": 0.38308457711442784,
+          "height": 0.023264683447749724
+        },
+        "identifier": "MIRROR",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.2810945273631841,
+          "y": 0.8834858857248686
+        }
+      },
+      {
+        "label": "View Outside the Frame",
+        "frame": {
+          "y": 0.93249427626644,
+          "x": 0.08955223880597014,
+          "width": 0.4519071310116086,
+          "height": 0.023264683447749724
+        },
+        "identifier": "OVER_CAPTURE_VIEW_OUTSIDE_THE_FRAME_SWITCH",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.31550580431177444,
+          "y": 0.9441266179903148
+        }
+      }
+    ]
+  },
+  "settingsCameraRtl": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "شبكة",
+        "frame": {
+          "y": 0.7498092825952875,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7658275892314431
+        }
+      },
+      {
+        "label": "المستوى",
+        "frame": {
+          "y": 0.8127383443801846,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraLevelSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8287566510163401
+        }
+      },
+      {
+        "label": "محاكاة الكاميرا الأمامية",
+        "frame": {
+          "y": 0.8756674061650815,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "MIRROR",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8916857128012371
+        }
+      },
+      {
+        "label": "عرض خارج الإطار",
+        "frame": {
+          "y": 0.9385964679499785,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "1",
+        "identifier": "OVER_CAPTURE_VIEW_OUTSIDE_THE_FRAME_SWITCH",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9546147745861342
+        }
+      },
+      {
+        "label": "شبكة",
+        "frame": {
+          "y": 0.7528604089895521,
+          "x": 0.8233830845771144,
+          "width": 0.08706467661691543,
+          "height": 0.025553012967200524
+        },
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8669154228855721,
+          "y": 0.7656369154731524
+        }
+      },
+      {
+        "label": "المستوى",
+        "frame": {
+          "y": 0.8157894707744491,
+          "x": 0.7645107794361526,
+          "width": 0.14593698175787734,
+          "height": 0.025553012967200524
+        },
+        "identifier": "CameraLevelSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8374792703150914,
+          "y": 0.8285659772580494
+        }
+      },
+      {
+        "label": "محاكاة الكاميرا الأمامية",
+        "frame": {
+          "y": 0.8787185325593462,
+          "x": 0.5414593698175787,
+          "width": 0.3689883913764511,
+          "height": 0.025553012967200524
+        },
+        "identifier": "MIRROR",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7259535655058043,
+          "y": 0.8914950390429464
+        }
+      },
+      {
+        "label": "عرض خارج الإطار",
+        "frame": {
+          "y": 0.9416475943442432,
+          "x": 0.6334991708126037,
+          "width": 0.2769485903814262,
+          "height": 0.025553012967200524
+        },
+        "identifier": "OVER_CAPTURE_VIEW_OUTSIDE_THE_FRAME_SWITCH",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7719734660033167,
+          "y": 0.9544241008278435
+        }
+      },
+      {
+        "label": "شريط تمرير أفقي, صفحة واحدة",
+        "frame": {
+          "y": 0.9622425629290617,
+          "x": 0.15422885572139303,
+          "width": 0.6915422885572139,
+          "height": 0.034324942791762014
+        },
+        "value": "‏١٠٠٪؜",
+        "traits": ["adjustable"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9794050343249427
+        }
+      }
+    ]
+  },
+  "settingsDisplayLtr": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "Bold Text",
+        "frame": {
+          "y": 0.16742943735362736,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "ENHANCE_TEXT_LEGIBILITY",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.18344774398978297
+        }
+      },
+      {
+        "label": "Show Borders",
+        "frame": {
+          "y": 0.2887109018845198,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036630730879936
+        },
+        "value": "0",
+        "identifier": "BUTTON_SHAPES",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.30472921724995977
+        }
+      },
+      {
+        "label": "On/Off Labels",
+        "frame": {
+          "y": 0.34935165160853476,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "ON_OFF_LABELS",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.3653699582446904
+        }
+      },
+      {
+        "label": "Reduce Transparency",
+        "frame": {
+          "y": 0.45003815046437,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "REDUCE_TRANSPARENCY",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.4660564571005256
+        }
+      },
+      {
+        "label": "Increase Contrast",
+        "frame": {
+          "y": 0.5835240274599542,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "TEXT_COLORS_DARKEN",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.5995423340961098
+        }
+      },
+      {
+        "label": "Differentiate Without Color",
+        "frame": {
+          "y": 0.7170099393726759,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "DIFFERENTIATE_WITHOUT_COLOR",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7330282460088315
+        }
+      },
+      {
+        "label": "Prefer Horizontal Text",
+        "frame": {
+          "y": 0.8504957814511227,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "PREFER_HORIZONTAL_TEXT",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8665140880872784
+        }
+      },
+      {
+        "label": "Smart Invert",
+        "frame": {
+          "y": 0.9839816933638444,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 1
+        }
+      },
+      {
+        "label": "Bold Text",
+        "frame": {
+          "y": 0.1716247132313697,
+          "x": 0.08955223880597014,
+          "width": 0.175787728026534,
+          "height": 0.02326468344774982
+        },
+        "identifier": "ENHANCE_TEXT_LEGIBILITY",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.17744610281923717,
+          "y": 0.1832570549552446
+        }
+      },
+      {
+        "label": "Show Borders",
+        "frame": {
+          "y": 0.2929061777622622,
+          "x": 0.08955223880597014,
+          "width": 0.26451077943615253,
+          "height": 0.02326468344774982
+        },
+        "identifier": "BUTTON_SHAPES",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.22180762852404642,
+          "y": 0.3045385194861371
+        }
+      },
+      {
+        "label": "On/Off Labels",
+        "frame": {
+          "y": 0.3535469100277084,
+          "x": 0.08955223880597014,
+          "width": 0.2620232172470978,
+          "height": 0.023264683447749852
+        },
+        "identifier": "ON_OFF_LABELS",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.22056384742951904,
+          "y": 0.3651792517515833
+        }
+      },
+      {
+        "label": "Reduce Transparency",
+        "frame": {
+          "y": 0.4542334088835436,
+          "x": 0.08955223880597014,
+          "width": 0.41127694859038144,
+          "height": 0.023264683447749852
+        },
+        "identifier": "REDUCE_TRANSPARENCY",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.29519071310116085,
+          "y": 0.4658657506074185
+        }
+      },
+      {
+        "label": "Increase Contrast",
+        "frame": {
+          "y": 0.5877192967907333,
+          "x": 0.08955223880597014,
+          "width": 0.33499170812603646,
+          "height": 0.023264683447749724
+        },
+        "identifier": "TEXT_COLORS_DARKEN",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.2570480928689884,
+          "y": 0.5993516385146083
+        }
+      },
+      {
+        "label": "Differentiate Without Color",
+        "frame": {
+          "y": 0.721205184697923,
+          "x": 0.08955223880597014,
+          "width": 0.5066334991708126,
+          "height": 0.023264683447749724
+        },
+        "identifier": "DIFFERENTIATE_WITHOUT_COLOR",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.3428689883913764,
+          "y": 0.7328375264217979
+        }
+      },
+      {
+        "label": "Prefer Horizontal Text",
+        "frame": {
+          "y": 0.8546910726051127,
+          "x": 0.08955223880597014,
+          "width": 0.40961857379767824,
+          "height": 0.023264683447749724
+        },
+        "identifier": "PREFER_HORIZONTAL_TEXT",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.2943615257048093,
+          "y": 0.8663234143289876
+        }
+      },
+      {
+        "label": "Smart Invert",
+        "frame": {
+          "y": 0.9881769605123024,
+          "x": 0.08955223880597014,
+          "width": 0.23134328358208955,
+          "height": 0.023264683447749724
+        },
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.20522388059701493,
+          "y": 0.9998093022361773
+        }
+      },
+      {
+        "label": "Horizontal scroll bar, 1 page",
+        "frame": {
+          "y": 0.9622425629290617,
+          "x": 0.15422885572139303,
+          "width": 0.6915422885572139,
+          "height": 0.034324942791762014
+        },
+        "value": "0%",
+        "traits": ["adjustable"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9794050343249427
+        }
+      }
+    ]
+  },
+  "settingsDisplayRtl": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "نص غامق",
+        "frame": {
+          "y": 0.16857360211335276,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "ENHANCE_TEXT_LEGIBILITY",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.18459190874950837
+        }
+      },
+      {
+        "label": "إظهار الحدود",
+        "frame": {
+          "y": 0.29443174314171555,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "BUTTON_SHAPES",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.31045004977787116
+        }
+      },
+      {
+        "label": "تشغيل/إيقاف العناوين",
+        "frame": {
+          "y": 0.35736080492661254,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "ON_OFF_LABELS",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.37337911156276815
+        }
+      },
+      {
+        "label": "تقليل الشفافية",
+        "frame": {
+          "y": 0.4603356333018986,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "REDUCE_TRANSPARENCY",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.4763539399380542
+        }
+      },
+      {
+        "label": "زيادة التباين",
+        "frame": {
+          "y": 0.6006864988558352,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "TEXT_COLORS_DARKEN",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.6167048054919908
+        }
+      },
+      {
+        "label": "التمييز دون لون",
+        "frame": {
+          "y": 0.7181541041324013,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "DIFFERENTIATE_WITHOUT_COLOR",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7341724107685569
+        }
+      },
+      {
+        "label": "تفضيل النص الأفقي",
+        "frame": {
+          "y": 0.8585049347692005,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "PREFER_HORIZONTAL_TEXT",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.8745232414053561
+        }
+      },
+      {
+        "label": "عكس ذكي",
+        "frame": {
+          "y": 0.9759725400457666,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9919908466819222
+        }
+      },
+      {
+        "label": "نص غامق",
+        "frame": {
+          "y": 0.1716247132313697,
+          "x": 0.7529021558872305,
+          "width": 0.15754560530679929,
+          "height": 0.025553012967200587
+        },
+        "identifier": "ENHANCE_TEXT_LEGIBILITY",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8316749585406302,
+          "y": 0.18440121971497
+        }
+      },
+      {
+        "label": "إظهار الحدود",
+        "frame": {
+          "y": 0.2974828368011637,
+          "x": 0.6981757877280266,
+          "width": 0.21227197346600327,
+          "height": 0.025553012967200653
+        },
+        "identifier": "BUTTON_SHAPES",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8043117744610283,
+          "y": 0.31025934328476407
+        }
+      },
+      {
+        "label": "تشغيل/إيقاف العناوين",
+        "frame": {
+          "y": 0.36041189858606076,
+          "x": 0.554726368159204,
+          "width": 0.35572139303482586,
+          "height": 0.025553012967200653
+        },
+        "identifier": "ON_OFF_LABELS",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7325870646766169,
+          "y": 0.3731884050696611
+        }
+      },
+      {
+        "label": "تقليل الشفافية",
+        "frame": {
+          "y": 0.4633867269613468,
+          "x": 0.6708126036484245,
+          "width": 0.23963515754560527,
+          "height": 0.025553012967200653
+        },
+        "identifier": "REDUCE_TRANSPARENCY",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7906301824212273,
+          "y": 0.47616323344494715
+        }
+      },
+      {
+        "label": "زيادة التباين",
+        "frame": {
+          "y": 0.6037376012445679,
+          "x": 0.7180762852404644,
+          "width": 0.19237147595356546,
+          "height": 0.025553012967200524
+        },
+        "identifier": "TEXT_COLORS_DARKEN",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8142620232172472,
+          "y": 0.6165141077281682
+        }
+      },
+      {
+        "label": "التمييز دون لون",
+        "frame": {
+          "y": 0.721205182515602,
+          "x": 0.6550580431177447,
+          "width": 0.25538971807628513,
+          "height": 0.025553012967200524
+        },
+        "identifier": "DIFFERENTIATE_WITHOUT_COLOR",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7827529021558873,
+          "y": 0.7339816889992022
+        }
+      },
+      {
+        "label": "تفضيل النص الأفقي",
+        "frame": {
+          "y": 0.861556056798823,
+          "x": 0.5912106135986733,
+          "width": 0.3192371475953566,
+          "height": 0.025553012967200524
+        },
+        "identifier": "PREFER_HORIZONTAL_TEXT",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.7508291873963515,
+          "y": 0.8743325632824233
+        }
+      },
+      {
+        "label": "عكس ذكي",
+        "frame": {
+          "y": 0.979023638069857,
+          "x": 0.7429519071310117,
+          "width": 0.1674958540630182,
+          "height": 0.025553012967200524
+        },
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8266998341625208,
+          "y": 0.9918001445534573
+        }
+      },
+      {
+        "label": "شريط تمرير أفقي, صفحة واحدة",
+        "frame": {
+          "y": 0.9622425629290617,
+          "x": 0.15422885572139303,
+          "width": 0.6915422885572139,
+          "height": 0.034324942791762014
+        },
+        "value": "‏١٠٠٪؜",
+        "traits": ["adjustable"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.9794050343249427
+        }
+      }
+    ]
+  },
+  "calendarEventLtr": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "All-day",
+        "frame": {
+          "y": 0.37147214701846754,
+          "x": 0.12935323383084577,
+          "width": 0.7810945273631841,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "all-day-switch-cell",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5199004975124378,
+          "y": 0.38749045365462315
+        }
+      },
+      {
+        "label": "06:00",
+        "frame": {
+          "y": 0.36384439359267734,
+          "x": 0.1575456053067995,
+          "width": 0.8424543946932006,
+          "height": 0.057208237986270026
+        },
+        "tapPoint": {
+          "x": 0.5787728026533998,
+          "y": 0.39244851258581237
+        }
+      },
+      {
+        "label": "All-day",
+        "frame": {
+          "y": 0.37585812356979403,
+          "x": 0.12935323383084577,
+          "width": 0.13432835820895522,
+          "height": 0.023264683447749786
+        },
+        "traits": ["staticText"],
+        "tapPoint": {
+          "x": 0.19651741293532338,
+          "y": 0.38749046529366893
+        }
+      }
+    ]
+  },
+  "calendarEventRtl": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "طوال اليوم",
+        "frame": {
+          "y": 0.37376047653791833,
+          "x": 0.08955223880597014,
+          "width": 0.7810945273631841,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "all-day-switch-cell",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.48009950248756217,
+          "y": 0.38977878317407394
+        }
+      },
+      {
+        "label": "٦:٠٠ ص",
+        "frame": {
+          "y": 0.36384439359267734,
+          "x": 0,
+          "width": 0.8698175787728027,
+          "height": 0.057208237986270026
+        },
+        "tapPoint": {
+          "x": 0.4349087893864014,
+          "y": 0.39244851258581237
+        }
+      },
+      {
+        "label": "طوال اليوم",
+        "frame": {
+          "y": 0.37700228832951943,
+          "x": 0.6973466003316751,
+          "width": 0.17330016583747918,
+          "height": 0.025553012967200587
+        },
+        "traits": ["staticText"],
+        "tapPoint": {
+          "x": 0.7839966832504146,
+          "y": 0.3897787948131197
+        }
+      }
+    ]
+  },
+  "safariAriaSwitch": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "Check",
+        "frame": {
+          "y": 0.08237986270022883,
+          "x": 0.01990049751243781,
+          "width": 0.16169154228855723,
+          "height": 0.021739130434782608
+        },
+        "value": "0",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.10074626865671642,
+          "y": 0.09324942791762014
+        }
+      },
+      {
+        "label": "Check",
+        "frame": {
+          "y": 0.08237986270022883,
+          "x": 0.06965174129353234,
+          "width": 0.11194029850746269,
+          "height": 0.021739130434782608
+        },
+        "traits": ["staticText"],
+        "tapPoint": {
+          "x": 0.1256218905472637,
+          "y": 0.09324942791762014
+        }
+      },
+      {
+        "label": "Switch",
+        "frame": {
+          "y": 0.10526315789473684,
+          "x": 0.01990049751243781,
+          "width": 0.9601990049751243,
+          "height": 0.02288329519450801
+        },
+        "value": "0",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.11670480549199085
+        }
+      }
+    ]
+  }
+}
