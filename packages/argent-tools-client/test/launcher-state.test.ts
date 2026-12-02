@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   mkdirSync,
 } from "node:fs";
@@ -146,10 +147,10 @@ describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
     vi.restoreAllMocks();
   });
 
-  it("refuses to start a tool-server in a home that other users can write", async () => {
-    chmodSync(STATE_DIR, 0o777);
+  it("refuses to start a tool-server in a home that another user owns", async () => {
+    vi.spyOn(process, "getuid").mockReturnValue(statSync(STATE_DIR).uid + 1);
     const paths = { bundlePath: BUNDLE, simulatorServerDir: "", nativeDevtoolsDir: "" };
-    await expect(launcher.ensureToolsServer(paths)).rejects.toThrow(/writable by other users/);
+    await expect(launcher.ensureToolsServer(paths)).rejects.toThrow(/belongs to another user/);
   });
 
   it.runIf(process.platform === "linux")(
@@ -160,13 +161,26 @@ describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
     }
   );
 
-  it.runIf(process.platform === "darwin")(
-    "refuses a home writable by the shared primary group on macOS",
-    () => {
-      chmodSync(STATE_DIR, 0o775);
-      expect(() => launcher.assertPrivateArgentHome()).toThrow(/writable by other users/);
+  it("makes the user's own home private when other users can write it", () => {
+    chmodSync(STATE_DIR, 0o777);
+    writeFileSync(join(STATE_DIR, "link.json"), "{}");
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    expect(() => launcher.assertPrivateArgentHome()).not.toThrow();
+    expect(statSync(STATE_DIR).mode & 0o777).toBe(0o700);
+    rmSync(join(STATE_DIR, "link.json"));
+  });
+
+  it("keeps refusing an open home whose trusted file is a symlink", () => {
+    chmodSync(STATE_DIR, 0o777);
+    const flags = join(STATE_DIR, "flags.json");
+    symlinkSync(join(TEST_HOME, "elsewhere.json"), flags);
+    try {
+      expect(() => launcher.assertPrivateArgentHome()).toThrow(/flags\.json is a symlink/);
+      expect(statSync(STATE_DIR).mode & 0o777).toBe(0o777);
+    } finally {
+      rmSync(flags);
     }
-  );
+  });
 
   it("creates a missing home as 0700", () => {
     rmSync(STATE_DIR, { recursive: true, force: true });

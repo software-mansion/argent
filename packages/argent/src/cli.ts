@@ -110,6 +110,8 @@ function createPrivateArgentHome(): void {
   }
 }
 
+const LEAVES_HOME_ALONE = new Set(["", "uninstall", "remove", "--help", "-h", "--version", "-v"]);
+
 async function main(): Promise<void> {
   // The installers forward argv to side-effecting functions that ignore
   // `--help` (so `argent uninstall --help` would run the real, destructive
@@ -122,7 +124,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  createPrivateArgentHome();
+  if (!LEAVES_HOME_ALONE.has(command ?? "")) createPrivateArgentHome();
 
   switch (command) {
     case "mcp": {
