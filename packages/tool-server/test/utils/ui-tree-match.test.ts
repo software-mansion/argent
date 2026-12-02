@@ -15,8 +15,12 @@ import {
   treeFingerprint,
   uiTreeMatchInternals,
   underKeyboard,
+  coverName,
+  stampKeyboardCovers,
+  KEYBOARD_COVER,
   type Selector,
 } from "../../src/utils/ui-tree-match";
+import { parseDescribeResult } from "../../src/tools/describe/contract";
 
 function node(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
   return { role: "AXOther", children: [], ...partial };
@@ -2049,5 +2053,123 @@ describe("an element Android reports as hidden from the user", () => {
     });
     const any: Selector = { within: { identifier: "form" } };
     expect(selectorToNode(screenOf(form, ghost, shown), any)).toBe(shown);
+  });
+});
+
+describe("an element another element covers at its center (coveredBy)", () => {
+  const big = { x: 0, y: 0.2, width: 1, height: 0.12 };
+  const small = { x: 0.1, y: 0.5, width: 0.4, height: 0.08 };
+  const screenOf = (...children: DescribeNode[]): DescribeNode =>
+    node({ role: "Screen", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+  const cover = 'dialog "Discard changes?"';
+
+  it("exists, but is not visible, and a hidden check passes on it", () => {
+    const matches = [node({ role: "button", label: "Save", frame: big, coveredBy: cover })];
+    expect(evaluateCondition("exists", undefined, matches)).toBe(true);
+    expect(evaluateCondition("visible", undefined, matches)).toBe(false);
+    expect(evaluateCondition("hidden", undefined, matches)).toBe(true);
+  });
+
+  it("is visible when a free element also matches, and a text check reads the free one", () => {
+    const covered = node({ role: "text", label: "Total 1", frame: big, coveredBy: cover });
+    const free = node({ role: "text", label: "Total 2", frame: small });
+    expect(evaluateCondition("visible", undefined, [covered, free])).toBe(true);
+    expect(evaluateCondition("hidden", undefined, [covered, free])).toBe(false);
+    expect(textCheckTarget([covered, free], false)).toBe(free);
+    expect(textCheckTarget([covered], false)).toBe(covered);
+  });
+
+  it("is still the action's pick: the runner names the cover, not 'no match'", () => {
+    const covered = node({ role: "button", label: "Save", frame: big, coveredBy: cover });
+    expect(selectorToNode(screenOf(covered), { text: "Save" })).toBe(covered);
+    expect(selectorToFrame(screenOf(covered), { text: "Save" })).toEqual(big);
+  });
+
+  it("keeps the Mac front layer: a covered match in a sheet is still picked over the window's", () => {
+    const behind = node({ role: "AXButton", label: "OK", frame: big });
+    const inSheet = node({
+      role: "AXButton",
+      label: "OK",
+      frame: small,
+      layer: 1,
+      coveredBy: cover,
+    });
+    const screen = screenOf(behind, inSheet);
+    expect(selectorToNode(screen, { text: "OK" })).toBe(inSheet);
+    expect(evaluateCondition("visible", undefined, [inSheet])).toBe(false);
+  });
+
+  it("survives the describe contract and refuses an empty name", () => {
+    const tree = (coveredBy: string) => ({
+      role: "html",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [{ role: "button", frame: big, children: [], coveredBy }],
+    });
+    expect(parseDescribeResult(tree(cover)).children[0]!.coveredBy).toBe(cover);
+    expect(() => parseDescribeResult(tree(""))).toThrow();
+  });
+});
+
+describe("coverName", () => {
+  it("writes the role, the quoted label and the id, each when there is one", () => {
+    expect(coverName({ role: "div" })).toBe("div");
+    expect(coverName({ role: "menuitem", label: "Rename" })).toBe('menuitem "Rename"');
+    expect(coverName({ role: "Button", label: "Allow", identifier: "allow_button" })).toBe(
+      'Button "Allow" id=allow_button'
+    );
+    expect(coverName({ role: "dialog", identifier: "dlg" })).toBe("dialog id=dlg");
+  });
+
+  it("writes each run of white space in a label as one space", () => {
+    expect(coverName({ role: "Button", label: "Tab Search\nTab 2 of 2" })).toBe(
+      'Button "Tab Search Tab 2 of 2"'
+    );
+    expect(coverName({ role: "div", label: " \n " })).toBe("div");
+  });
+
+  it("cuts a label past 40 characters, by characters, not UTF-16 units", () => {
+    const forty = "a".repeat(40);
+    expect(coverName({ role: "p", label: forty })).toBe(`p "${forty}"`);
+    expect(coverName({ role: "p", label: `${forty}b` })).toBe(`p "${forty}..."`);
+    const emoji = "\u{1F600}".repeat(41);
+    expect(coverName({ role: "p", label: emoji })).toBe(`p "${"\u{1F600}".repeat(40)}..."`);
+  });
+});
+
+describe("stampKeyboardCovers", () => {
+  const f = (x: number, y: number, w: number, h: number) => ({ x, y, width: w, height: h });
+  const key = (label: string, frame: ReturnType<typeof f>) =>
+    node({ label, keyboard: true, frame });
+
+  it("names the keyboard on an app element centered where the keys draw, also over another cover", () => {
+    const keyQ = key("q", f(0, 0.7, 0.5, 0.1));
+    const keyW = key("w", f(0.5, 0.7, 0.5, 0.1));
+    const space = key("space", f(0.2, 0.85, 0.6, 0.1));
+    const under = node({ label: "Send", frame: f(0.1, 0.72, 0.3, 0.06) });
+    const between = node({ label: "Row", frame: f(0, 0.8, 1, 0.04) });
+    const alsoCovered = node({ label: "Tab", frame: f(0.6, 0.72, 0.3, 0.06), coveredBy: "div" });
+    const above = node({ label: "Title", frame: f(0, 0.1, 1, 0.1), coveredBy: "div" });
+    const offscreen = node({ label: "Gone", frame: f(0, 0.75, 0, 0) });
+    const screen = node({
+      frame: f(0, 0, 1, 1),
+      children: [keyQ, keyW, space, under, between, alsoCovered, above, offscreen],
+    });
+    stampKeyboardCovers(screen);
+    expect(under.coveredBy).toBe(KEYBOARD_COVER);
+    expect(between.coveredBy).toBe(KEYBOARD_COVER);
+    expect(alsoCovered.coveredBy).toBe(KEYBOARD_COVER);
+    expect(above.coveredBy).toBe("div");
+    expect(offscreen.coveredBy).toBeUndefined();
+    for (const k of [keyQ, keyW, space]) expect(k.coveredBy).toBeUndefined();
+    // The same rule refuses a tap there today.
+    expect(underKeyboard(screen, under)).toBe(true);
+    expect(underKeyboard(screen, above)).toBe(false);
+  });
+
+  it("changes nothing on a tree with no key", () => {
+    const leaf = node({ label: "Send", frame: f(0.1, 0.72, 0.3, 0.06) });
+    const screen = node({ frame: f(0, 0, 1, 1), children: [leaf] });
+    stampKeyboardCovers(screen);
+    expect(leaf.coveredBy).toBeUndefined();
   });
 });
