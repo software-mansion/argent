@@ -194,6 +194,17 @@ describe("setFlag / unsetFlag / readFlags", () => {
     expect(fs.existsSync(path.join(tmpHome, ".argent"))).toBe(true);
   });
 
+  it("never writes through a link planted at the temp file path", () => {
+    const victim = path.join(tmpHome, "victim");
+    fs.writeFileSync(victim, "untouched");
+    const flagsPath = getFlagsPath("global");
+    fs.mkdirSync(path.dirname(flagsPath), { recursive: true });
+    fs.symlinkSync(victim, `${flagsPath}.${process.pid}.tmp`);
+    setFlag("alpha", true, "global");
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+    expect(readFlags("global")).toEqual({ alpha: true });
+  });
+
   it("project + global live in separate files", () => {
     setFlag("alpha", true, "global");
     setFlag("alpha", false, "project");

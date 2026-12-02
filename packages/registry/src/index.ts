@@ -4,6 +4,8 @@ export {
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
+  isValidSession,
   ServiceState,
   isLiveServiceState,
 } from "./types";

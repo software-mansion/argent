@@ -7,6 +7,8 @@ import {
   pauseJsCapturesOf,
 } from "../../blueprints/network-inspector";
 import { forgetNativeUnavailableOf, withCaptureSweep } from "../network/network-capture";
+import { forgetSimulatorTarget } from "../../utils/simulator-watcher";
+import { deviceClaims } from "../../utils/device-claims";
 import {
   DEVICE_OWNED_NAMESPACES,
   PORT_KEYED_NAMESPACES,
@@ -118,6 +120,7 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`left_running\` n
           // node in place as IDLE, so a device this session already stopped would
           // otherwise be reported unmatched by the next scoped call.
           if (matchedId !== undefined) matchedIds.add(matchedId.toLowerCase());
+          if (matches) forgetSimulatorTarget(urn);
           if (matches && entry.state !== ServiceState.IDLE) {
             // An ERROR node (e.g. a tvOS SimulatorServer that refused to start)
             // is disposed too, but was never a running server, so it is not
@@ -153,6 +156,7 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`left_running\` n
         // reached no runtime stores one without any service, so it goes by device.
         forgetJsCapturesOf(scoped ? devices : undefined, paused);
         forgetNativeUnavailableOf(scoped ? devices : undefined);
+        deviceClaims.endCaptures(scoped ? devices : undefined);
         if (!scoped) return { stopped };
         // A scoped stop that named an id owning nothing is indistinguishable
         // from a clean machine unless we say so — and when that id is a typo, its

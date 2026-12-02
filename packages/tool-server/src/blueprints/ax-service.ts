@@ -146,7 +146,7 @@ export interface AXServiceApi {
   /** The front app's full hierarchy; while a system alert shows, the system app first and the app under it second. */
   tree(): Promise<AXTreeResponse>;
   /** Which app is in front, without a tree walk. */
-  foregroundApp(): Promise<AXForegroundAppResponse>;
+  foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse>;
   alertCheck(): Promise<boolean>;
   ping(): Promise<boolean>;
   /**
@@ -799,8 +799,8 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
         };
       },
 
-      async foregroundApp(): Promise<AXForegroundAppResponse> {
-        return (await query("foreground_app")) as AXForegroundAppResponse;
+      async foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse> {
+        return (await query("foreground_app", timeoutMs)) as AXForegroundAppResponse;
       },
 
       async orientation(): Promise<AXOrientationResponse> {

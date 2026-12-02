@@ -79,6 +79,15 @@ describe("publishProvider", () => {
     expect(fs.readdirSync(providersDir).filter((name) => name.includes(".tmp"))).toEqual([]);
   });
 
+  it("never writes through a link planted at the temp file path", () => {
+    const victim = path.join(home, "victim");
+    fs.writeFileSync(victim, "untouched");
+    fs.mkdirSync(providersDir, { recursive: true });
+    fs.symlinkSync(victim, path.join(providersDir, `acme-3f2a9c.json.${process.pid}.tmp`));
+    publishProvider(descriptor());
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+  });
+
   it("records the pid the caller supplies, overriding the document's", () => {
     const result = publishProvider(descriptor({ pid: 111 }), { pid: 222 });
     expect(JSON.parse(fs.readFileSync(result.path, "utf8")).pid).toBe(222);
