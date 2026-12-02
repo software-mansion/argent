@@ -1274,6 +1274,24 @@ describe("output references", () => {
   });
 
   it.each([
+    ["a malformed reference", 'steps:\n  - tap: { text: "{{output:a\\x9b\\x7f}}" }\n'],
+    ["a vars name", 'vars:\n  "a\\x9b\\x7f": x\nsteps: []\n'],
+    [
+      "a script env reference",
+      'steps:\n  - script: { path: x.mjs, env: { A: "{{var:a\\x9b\\x7f}}" } }\n',
+    ],
+  ])("spells DEL and C1 in %s that a diagnostic quotes", (_what, yaml) => {
+    let message = "";
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("a\\u009b\\u007f");
+    expect(message).not.toMatch(/[\u007f-\u009f]/);
+  });
+
+  it.each([
     ["a double colon", "{{output::user.id}}"],
     ["brackets", "{{output:items[0]}}"],
     ["an empty path", "{{output:}}"],

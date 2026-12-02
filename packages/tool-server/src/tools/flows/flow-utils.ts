@@ -3498,7 +3498,7 @@ function nameMapProblem(value: unknown, example: string): string | undefined {
   }
   for (const [name, entry] of Object.entries(value)) {
     if (!VAR_NAME_RE.test(name)) {
-      return `has an invalid name ${JSON.stringify(name)}: use letters, digits and _, not starting with a digit`;
+      return `has an invalid name ${escapeInline(JSON.stringify(name))}: use letters, digits and _, not starting with a digit`;
     }
     if (name === "__proto__") return "cannot set __proto__";
     if (typeof entry === "number" || typeof entry === "boolean") {
@@ -3537,7 +3537,7 @@ export function scriptEnvProblem(value: unknown): string | undefined {
   if (problem) return problem;
   for (const [name, entry] of Object.entries(value as FlowEnv)) {
     const referenceProblem = outputReferenceProblem(entry) ?? varReferenceProblem(entry);
-    if (referenceProblem) return `${name} ${referenceProblem}`;
+    if (referenceProblem) return `${name} ${escapeInline(referenceProblem)}`;
   }
   return undefined;
 }
@@ -4050,7 +4050,7 @@ export function stepReferenceProblem(step: FlowStep): string | undefined {
       : `\`${field.where}\``;
     if (field.set) {
       const problem = outputReferenceProblem(field.value) ?? varReferenceProblem(field.value);
-      if (problem) return `${locator} ${problem}`;
+      if (problem) return `${locator} ${escapeInline(problem)}`;
       continue;
     }
     const rendered =
