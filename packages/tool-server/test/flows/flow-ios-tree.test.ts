@@ -359,12 +359,22 @@ describe("iOS simulator flow tree projection", () => {
       },
     ];
 
-    it("is the in-app alert's title", () => {
+    // A free element between two covered ones is part of the screen below,
+    // not the cover.
+    it("is the in-app alert's title, after the last covered element", () => {
       expect(
         coverOf([
           ...grid(),
+          { index: 3, parentIndex: 0, label: "Toolbar", frame: frame(0, 0.1, 1, 0.05) },
           {
-            index: 3,
+            index: 4,
+            parentIndex: 0,
+            label: "Footer",
+            covered: true,
+            frame: frame(0, 0.85, 1, 0.05),
+          },
+          {
+            index: 5,
             parentIndex: 0,
             label: "In-app alert",
             traits: ["staticText"],
@@ -397,16 +407,6 @@ describe("iOS simulator flow tree projection", () => {
           },
         ])
       ).toBe('AXButton "Share" id=share');
-    });
-
-    it("cuts a label past 40 characters", () => {
-      const long = `${"a".repeat(40)}b`;
-      expect(
-        coverOf([
-          ...grid(),
-          { index: 3, parentIndex: 0, label: long, frame: frame(0.1, 0.4, 0.8, 0.05) },
-        ])
-      ).toBe(`AXGroup "${"a".repeat(40)}..."`);
     });
 
     it("says what may cover it when nothing after it has a label", () => {

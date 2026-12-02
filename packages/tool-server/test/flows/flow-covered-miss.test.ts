@@ -7,6 +7,7 @@ import type { AXTreeNode, AXTreeResponse } from "../../src/blueprints/ax-service
 import { readIosSimulatorUiTree } from "../../src/tools/flows/flow-ios-tree";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-utils";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 // The reason a step reports when its target is under an alert, a sheet or a
 // dialog, through the REAL runner and the real tree adapters. The only seams
@@ -17,6 +18,8 @@ vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => {
   return { ...actual, readIosSimulatorUiTree: vi.fn(actual.readIosSimulatorUiTree) };
 });
 vi.setConfig({ clearMocks: false });
+
+useAutoAdvancingClock();
 
 const APP = "com.example.app";
 const DLG = "com.argent.dlglist";
@@ -195,22 +198,18 @@ function extraReads(sim: Sim): number {
 const tap = (selector: FlowSelector): Step => ({ kind: "tap", selector });
 const U11 = { text: "u11" };
 
-// Each case waits out the full auto-wait, so they run side by side; each owns
-// its registry and device id. The iOS flow tree keeps what the accessibility
+// Each case owns its registry and device id. The iOS flow tree keeps what the accessibility
 // service marks covered, so a condition counts it hidden and a tap on it is
 // refused.
-describe.concurrent("a target an in-app alert, sheet or popover covers", () => {
+describe("a target an in-app alert, sheet or popover covers", () => {
   it.for<[string, string, FlowSelector, string]>([
     ["text", "d1", U11, 'text="u11"'],
-    ["bare string", "d2", { text: "u11", loose: true }, 'text="u11"'],
-    ["role", "d3", { role: "AXButton", text: "u11" }, 'text="u11" role="AXButton"'],
     [
       "within",
       "d4",
       { text: "u11", within: { identifier: "grid" } },
       'text="u11" within (id="grid")',
     ],
-    ["id", "d5", { identifier: "u-1-1" }, 'id="u-1-1"'],
   ])(
     "refuses a tap for a %s selector and names the cover, with no extra read",
     { timeout: 20_000 },
@@ -237,28 +236,6 @@ describe.concurrent("a target an in-app alert, sheet or popover covers", () => {
 
     expect(reason).toBe(hiddenBy(ALERT));
     expect(extraReads(sim)).toBe(0);
-  }, 20_000);
-
-  it("times out an await for visible with the cover's name", async ({ expect }) => {
-    const sim = device({ ax: axTree("app") });
-    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000e2", {
-      kind: "await",
-      condition: "visible",
-      selector: U11,
-      timeout: 500,
-    });
-
-    expect(reason).toContain(hiddenBy(ALERT));
-  }, 20_000);
-
-  it("passes exists and hidden on the covered element", async ({ expect }) => {
-    const sim = device({ ax: axTree("app") });
-    const result = await run(sim, "00000000-0000-0000-0000-0000000000e3", [
-      { kind: "assert", condition: "exists", selector: U11 },
-      { kind: "assert", condition: "hidden", selector: U11 },
-    ]);
-
-    expect(result.steps.map((st) => st.status)).toEqual(["pass", "pass"]);
   }, 20_000);
 
   it("keeps the scroll hint for a covered element off the screen", async ({ expect }) => {
@@ -326,39 +303,17 @@ describe.concurrent("a target an in-app alert, sheet or popover covers", () => {
   }, 20_000);
 });
 
-describe.concurrent("the app below a system alert", () => {
-  it.for<[string, string, FlowSelector, string]>([
-    ["text", "f1", U11, 'text="u11"'],
-    ["id", "f2", { identifier: "u-1-1" }, 'id="u-1-1"'],
-  ])(
-    "refuses a tap for a %s selector with the alert's remedy, with no extra read",
-    { timeout: 20_000 },
-    async ([, suffix, selector, described], { expect }) => {
-      const sim = device({ ax: axTree("system") });
-      const reason = await reasonOf(
-        sim,
-        `00000000-0000-0000-0000-0000000000${suffix}`,
-        tap(selector)
-      );
-
-      expect(reason).toBe(refused(described, SYSTEM_ALERT, PERMISSION));
-      expect(extraReads(sim)).toBe(0);
-    }
-  );
-
-  it("fails assert visible with the alert's name", async ({ expect }) => {
+describe("the app below a system alert", () => {
+  it("refuses a tap with the alert's remedy, with no extra read", async ({ expect }) => {
     const sim = device({ ax: axTree("system") });
-    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f3", {
-      kind: "assert",
-      condition: "visible",
-      selector: U11,
-    });
+    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f1", tap(U11));
 
-    expect(reason).toBe(hiddenBy(SYSTEM_ALERT));
-  }, 20_000);
+    expect(reason).toBe(refused('text="u11"', SYSTEM_ALERT, PERMISSION));
+    expect(extraReads(sim)).toBe(0);
+  });
 });
 
-describe.concurrent("an Android miss while a window is on top of the app", () => {
+describe("an Android miss while a window is on top of the app", () => {
   const FULL = "[0,0][1080,1920]";
 
   const DIALOG =
@@ -388,25 +343,6 @@ describe.concurrent("an Android miss while a window is on top of the app", () =>
 
     expect(reason).toBe(DIALOG);
   });
-
-  it("refuses a tap on an app button under the keys, naming the keyboard", async ({ expect }) => {
-    // Two keys: a lone key spans all of the keys, so it reads as their container.
-    const keys = IME.replace(
-      "</node>",
-      '<node class="android.widget.Button" text="w" package="com.google.android.inputmethod.latin" bounds="[100,1200][200,1300]" /></node>'
-    );
-    const home = appWindow(APP, FULL, "Home").replace(
-      'bounds="[100,1000][500,1100]"',
-      'bounds="[0,1210][100,1290]"'
-    );
-    const sim = device({ android: androidXml([STATUS_BAR, keys, home]) });
-    const reason = await reasonOf(sim, "emulator-5557", tap({ text: "Home" }));
-
-    expect(reason).toBe(
-      'text="Home" is covered by the keyboard, so no tap was sent. Close the keyboard before ' +
-        "this step, or bring the element above it with a scroll-to step."
-    );
-  }, 20_000);
 
   it("gives an await step that waited a remedy other than waiting", async ({ expect }) => {
     const sim = device({

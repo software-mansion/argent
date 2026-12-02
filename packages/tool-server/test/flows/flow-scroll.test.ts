@@ -1867,3 +1867,42 @@ describe("scroll-to on a pointer desktop while a cover is over its target", () =
     );
   });
 });
+
+// On a touch device a swipe moves the content under the cover too, so only the
+// keyboard keeps scroll-to going: a target under a tab bar is in view, and the
+// tap after the scroll is what refuses it.
+describe("scroll-to on a touch device while a cover other than the keyboard is over its target", () => {
+  const TAB_BAR = 'AXGroup "Tab Bar"';
+
+  it.each([
+    ["an iOS simulator", DEVICE],
+    ["an Android device", "emulator-5554"],
+  ])("accepts the target in view and leaves the refusal to the tap, on %s", async (_n, device) => {
+    const row = n({
+      identifier: "row",
+      frame: { x: 0.1, y: 0.88, width: 0.8, height: 0.08 },
+      coveredBy: TAB_BAR,
+    });
+    currentTree = () => screen([row]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("under-tab-bar", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "scroll-to", target: { identifier: "row" }, direction: "down" },
+        { kind: "tap", selector: { identifier: "row" } },
+      ],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "under-tab-bar", project_root: tmpDir, device }
+      )
+    );
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual([
+      "scroll-to:pass",
+      "tap:fail",
+    ]);
+    expect(result.steps[1].reason).toContain(`is covered by ${TAB_BAR}, so no tap was sent`);
+    expect(swipes).toHaveLength(0);
+  });
+});

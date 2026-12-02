@@ -2161,6 +2161,19 @@ describe("an element another element covers at its center (coveredBy)", () => {
     expect(selectorToNode(screenOf(free, ghost), { text: "Join" })).toBe(free);
   });
 
+  // A field-less selector names a region, read first in reading order.
+  it("does not give way to a free match for a field-less selector", () => {
+    const card = node({ identifier: "card", frame: { x: 0, y: 0.1, width: 1, height: 0.6 } });
+    const title = node({
+      label: "Title",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.1 },
+      coveredBy: cover,
+    });
+    const body = node({ label: "Body", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } });
+    const anyInCard: Selector = { within: { identifier: "card" } };
+    expect(selectorToNode(screenOf(card, title, body), anyInCard)).toBe(title);
+  });
+
   it("is the pick, an app element under the keyboard, over a free key as exact", () => {
     const send = node({
       role: "button",
