@@ -38,7 +38,7 @@ import {
   unknownOrientationNote,
 } from "../../../../utils/ios-ui-orientation";
 import { isTurned, nativeTreeToUi } from "../../../../utils/ui-orientation";
-import { adaptAXDescribeToDescribeResult } from "./ios-ax-adapter";
+import { adaptAXDescribeToDescribeResult, hasToggle } from "./ios-ax-adapter";
 import { adaptNativeDescribeToDescribeResult } from "./ios-native-adapter";
 
 // The local probe checks the configured preferences. The accessibility read
@@ -393,7 +393,10 @@ async function readIos(
       facts.axAnswered = true;
       facts.uiOrientation = response.interfaceOrientation;
       noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
-      tree = adaptAXDescribeToDescribeResult(response);
+      // Only the tree read shows where a toggle's switch is. Without it, the
+      // toggles go without a tap point.
+      const axTree = hasToggle(response) ? await axApi.tree().catch(() => undefined) : undefined;
+      tree = adaptAXDescribeToDescribeResult(response, axTree);
     } catch (err) {
       crashSignal = axDaemonCrashSignal(err);
       if (crashSignal === undefined) {

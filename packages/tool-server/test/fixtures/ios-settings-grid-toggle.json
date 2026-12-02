@@ -1,0 +1,201 @@
+{
+  "//": "Settings > Camera > Grid on an iPhone 18 Pro simulator (iOS 27.2), read by ax-service in English (ltr) and Arabic (rtl). Only the Grid toggle's elements and nodes are kept.",
+  "ltr": {
+    "describe": {
+      "alertVisible": false,
+      "screenFrame": {
+        "width": 402,
+        "height": 874
+      },
+      "interfaceOrientation": "portrait",
+      "elements": [
+        {
+          "label": "Grid",
+          "frame": {
+            "y": 0.7463767883161113,
+            "x": 0.08955223880597014,
+            "width": 0.8208955223880597,
+            "height": 0.032036613272311214
+          },
+          "value": "0",
+          "identifier": "CameraGridSwitch",
+          "traits": ["button", "staticText", "toggleButton"],
+          "tapPoint": {
+            "x": 0.5,
+            "y": 0.7623950949522669
+          }
+        },
+        {
+          "label": "Grid",
+          "frame": {
+            "y": 0.7505720794701013,
+            "x": 0.08955223880597014,
+            "width": 0.08043117744610281,
+            "height": 0.023264683447749724
+          },
+          "identifier": "CameraGridSwitch",
+          "traits": ["button", "staticText"],
+          "tapPoint": {
+            "x": 0.12976782752902155,
+            "y": 0.7622044211939761
+          }
+        }
+      ]
+    },
+    "tree": {
+      "alertVisible": false,
+      "screenFrame": {
+        "width": 402,
+        "height": 874
+      },
+      "interfaceOrientation": "portrait",
+      "truncated": false,
+      "treeVersion": 3,
+      "nodes": [
+        {
+          "traits": ["button", "staticText", "toggleButton"],
+          "accessible": true,
+          "frame": {
+            "y": 0.7463767883161113,
+            "x": 0.08955223880597014,
+            "width": 0.8208955223880597,
+            "height": 0.032036613272311214
+          },
+          "elementType": 40,
+          "identifier": "CameraGridSwitch",
+          "label": "Grid",
+          "value": "0",
+          "parentIndex": 95,
+          "index": 96
+        },
+        {
+          "traits": ["button", "staticText"],
+          "frame": {
+            "y": 0.7505720794701013,
+            "x": 0.08955223880597014,
+            "width": 0.08043117744610281,
+            "height": 0.023264683447749724
+          },
+          "elementType": 9,
+          "identifier": "CameraGridSwitch",
+          "label": "Grid",
+          "parentIndex": 96,
+          "index": 97
+        },
+        {
+          "traits": ["button", "toggleButton"],
+          "accessible": true,
+          "elementType": 40,
+          "frame": {
+            "y": 0.7463768086844415,
+            "x": 0.7587064676616916,
+            "width": 0.15671641791044777,
+            "height": 0.032036613272311214
+          },
+          "value": "0",
+          "parentIndex": 96,
+          "index": 98
+        }
+      ]
+    }
+  },
+  "rtl": {
+    "describe": {
+      "alertVisible": false,
+      "screenFrame": {
+        "width": 402,
+        "height": 874
+      },
+      "interfaceOrientation": "portrait",
+      "elements": [
+        {
+          "label": "شبكة",
+          "frame": {
+            "y": 0.7498092825952875,
+            "x": 0.08955223880597014,
+            "width": 0.8208955223880597,
+            "height": 0.032036613272311214
+          },
+          "value": "0",
+          "identifier": "CameraGridSwitch",
+          "traits": ["button", "staticText", "toggleButton"],
+          "tapPoint": {
+            "x": 0.5,
+            "y": 0.7658275892314431
+          }
+        },
+        {
+          "label": "شبكة",
+          "frame": {
+            "y": 0.7528604089895521,
+            "x": 0.8233830845771144,
+            "width": 0.08706467661691543,
+            "height": 0.025553012967200524
+          },
+          "identifier": "CameraGridSwitch",
+          "traits": ["button", "staticText"],
+          "tapPoint": {
+            "x": 0.8669154228855721,
+            "y": 0.7656369154731524
+          }
+        }
+      ]
+    },
+    "tree": {
+      "alertVisible": false,
+      "screenFrame": {
+        "width": 402,
+        "height": 874
+      },
+      "interfaceOrientation": "portrait",
+      "truncated": false,
+      "treeVersion": 3,
+      "nodes": [
+        {
+          "traits": ["button", "staticText", "toggleButton"],
+          "accessible": true,
+          "frame": {
+            "y": 0.7498092825952875,
+            "x": 0.08955223880597014,
+            "width": 0.8208955223880597,
+            "height": 0.032036613272311214
+          },
+          "elementType": 40,
+          "identifier": "CameraGridSwitch",
+          "label": "شبكة",
+          "value": "0",
+          "parentIndex": 95,
+          "index": 96
+        },
+        {
+          "traits": ["button", "staticText"],
+          "frame": {
+            "y": 0.7528604089895521,
+            "x": 0.8233830845771144,
+            "width": 0.08706467661691543,
+            "height": 0.025553012967200524
+          },
+          "elementType": 9,
+          "identifier": "CameraGridSwitch",
+          "label": "شبكة",
+          "parentIndex": 96,
+          "index": 97
+        },
+        {
+          "traits": ["button", "toggleButton"],
+          "accessible": true,
+          "elementType": 40,
+          "frame": {
+            "y": 0.7498093029636176,
+            "x": 0.08955223880597014,
+            "width": 0.15671641791044777,
+            "height": 0.032036613272311214
+          },
+          "value": "0",
+          "parentIndex": 96,
+          "index": 98
+        }
+      ]
+    }
+  }
+}

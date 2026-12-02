@@ -4,7 +4,9 @@ import {
   adaptAXDescribeToDescribeResult,
 } from "../src/tools/describe/platforms/ios/ios-ax-adapter";
 import { formatDescribeTree } from "../src/tools/describe/format-tree";
-import type { AXDescribeResponse } from "../src/blueprints/ax-service";
+import type { AXDescribeResponse, AXTreeResponse } from "../src/blueprints/ax-service";
+import { nativeTreeToUi } from "../src/utils/ui-orientation";
+import settingsGrid from "./fixtures/ios-settings-grid-toggle.json";
 
 describe("describe ax-service adapter", () => {
   it("maps button trait to AXButton role", () => {
@@ -343,43 +345,74 @@ describe("describe ax-service adapter", () => {
     expect(rendered).toContain('AXAdjustable "Section index"');
     expect(rendered).toContain('id="customScrollBar"');
   });
-  describe("a toggle that spans its label and its switch", () => {
-    // The Settings app's Camera > Grid toggle on an iPhone 18 Pro (iOS 27.2). The
-    // switch is drawn from x 0.759 to 0.915; a touch at the element's center misses it.
-    const grid = {
-      label: "Grid",
-      value: "0",
-      identifier: "CameraGridSwitch",
-      frame: { x: 0.0896, y: 0.7464, width: 0.8209, height: 0.032 },
-      traits: ["button", "staticText", "toggleButton"],
-    };
-    const screenFrame = { width: 402, height: 874 };
-    const center = (f: { x: number; y: number; width: number; height: number }) => ({
-      x: f.x + f.width / 2,
-      y: f.y + f.height / 2,
+
+  describe("a toggle whose switch is only part of its frame", () => {
+    type Read = { describe: AXDescribeResponse; tree: AXTreeResponse };
+    const grid = (read: Read) =>
+      adaptAXDescribeToDescribeResult(read.describe, read.tree).children.find(
+        (n) => n.value !== undefined
+      )!;
+    const switchOf = (read: Read) => read.tree.nodes.find((n) => n.index === 98)!.frame!;
+    const inside = (
+      p: { x: number; y: number },
+      f: { x: number; y: number; width: number; height: number }
+    ) => p.x > f.x && p.x < f.x + f.width && p.y > f.y && p.y < f.y + f.height;
+
+    for (const [name, read] of [
+      ["a left-to-right", settingsGrid.ltr],
+      ["a mirrored (right-to-left)", settingsGrid.rtl],
+    ] as const) {
+      it(`points at the switch in ${name} Settings row and keeps the frame`, () => {
+        const node = grid(read as Read);
+        const raw = read.describe.elements[0]!.frame;
+        for (const k of ["x", "y", "width", "height"] as const) {
+          expect(node.frame[k]).toBeCloseTo(raw[k], 9);
+        }
+        expect(inside(node.tapPoint!, switchOf(read as Read))).toBe(true);
+      });
+    }
+
+    it("gives a wide custom toggle no tap point and keeps its frame", () => {
+      const frame = { x: 0.05, y: 0.4, width: 0.9, height: 0.06 };
+      const toggle = { label: "Bold", frame, traits: ["button", "toggleButton"] };
+      const root = adaptAXDescribeToDescribeResult(
+        { alertVisible: false, elements: [toggle] },
+        {
+          alertVisible: false,
+          truncated: false,
+          nodes: [
+            { index: 0, ...toggle, elementType: 9 },
+            {
+              index: 1,
+              parentIndex: 0,
+              label: "Bold",
+              traits: ["staticText"],
+              elementType: 48,
+              frame: { x: 0.1, y: 0.41, width: 0.2, height: 0.04 },
+            },
+          ],
+        }
+      );
+      expect(root.children[0]!.frame).toEqual(frame);
+      expect(root.children[0]).not.toHaveProperty("tapPoint");
     });
 
-    it("frames the switch at the trailing edge, so its center is on the switch", () => {
-      const node = adaptAXElement(grid, { screenFrame, interfaceOrientation: "portrait" })!;
-      const tap = center(node.frame);
-      expect(tap.x).toBeGreaterThan(0.759);
-      expect(tap.x).toBeLessThan(0.915);
-      expect(tap.y).toBeCloseTo(center(grid.frame).y);
+    it("prints the tap point after the frame", () => {
+      const root = adaptAXDescribeToDescribeResult(
+        settingsGrid.ltr.describe as AXDescribeResponse,
+        settingsGrid.ltr.tree as AXTreeResponse
+      );
+      expect(formatDescribeTree(root, { source: "ax-service" })).toContain(
+        'AXButton "Grid" value="0" id="CameraGridSwitch" (0.09,0.746,0.821,0.032) tap=(0.837,0.762)'
+      );
     });
 
-    it("finds the trailing edge on a turned UI", () => {
-      // landscapeRight: the UI's right edge is the native bottom edge.
-      const turned = { ...grid, frame: { x: 0.4, y: 0.05, width: 0.07, height: 0.8 } };
-      const node = adaptAXElement(turned, { screenFrame, interfaceOrientation: "landscapeRight" })!;
-      expect(node.frame.x).toBeCloseTo(0.4);
-      expect(node.frame.height).toBeCloseTo(63 / 874);
-      expect(node.frame.y + node.frame.height).toBeCloseTo(0.85);
-    });
-
-    it("leaves a toggle no wider than a switch as it is", () => {
-      const frame = { x: 0.8, y: 0.5, width: 0.15, height: 0.03 };
-      const node = adaptAXElement({ frame, traits: ["button", "toggleButton"] }, { screenFrame })!;
-      expect(node.frame).toEqual(frame);
+    it("turns the tap point with the frame on a turned UI", () => {
+      const node = grid(settingsGrid.ltr as Read);
+      const turned = nativeTreeToUi({ ...node, children: [] }, "landscapeRight");
+      // landscapeRight: native (x, y) is UI (y, 1 - x).
+      expect(turned.tapPoint!.x).toBeCloseTo(node.tapPoint!.y);
+      expect(turned.tapPoint!.y).toBeCloseTo(1 - node.tapPoint!.x);
     });
   });
 });
