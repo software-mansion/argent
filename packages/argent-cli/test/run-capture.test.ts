@@ -7,8 +7,11 @@ import * as path from "node:path";
 import { setFlag, type FlagsPathOptions } from "@argent/configuration-core";
 import {
   AUTO_DESCRIBE_HEADER,
+  CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
+  createToolsClient,
+  getAutoScreenshotDelayMs,
 } from "@argent/tools-client";
 import { captureAfterAction } from "../src/run-capture.js";
 
@@ -100,6 +103,49 @@ describe("captureAfterAction", () => {
     expect(capture.screenshot).toBe(SHOT);
     expect(capture.note).toBeUndefined();
   });
+
+  it.each([false, true])(
+    "declares each capture call's budget to the tool-server (profiling: %s)",
+    async (profiling) => {
+      const declared = new Map<string, number>();
+      const server = http.createServer((req, res) => {
+        const header = req.headers["x-argent-deadline-ms"];
+        if (req.method === "POST") declared.set(req.url!, Number(header));
+        const data = req.url === "/tools/await-screen-idle" ? { settled: true } : null;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(req.method === "GET" ? { tools: [] } : { data }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      const client = createToolsClient({
+        baseUrl: async () => ({ url: `http://127.0.0.1:${port}`, token: undefined, remote: false }),
+      });
+      try {
+        await captureAfterAction({
+          client,
+          toolName: "gesture-tap",
+          payload: tap,
+          profiling,
+          flagsPath,
+        });
+      } finally {
+        server.close();
+      }
+
+      const idleBudget = getAutoScreenshotDelayMs("gesture-tap") + CAPTURE_TIMEOUT_MS;
+      const budgets: Record<string, number> = {
+        "/tools/await-screen-idle": idleBudget,
+        ...(profiling
+          ? {}
+          : { "/tools/screenshot": CAPTURE_TIMEOUT_MS, "/tools/describe": CAPTURE_TIMEOUT_MS }),
+      };
+      expect([...declared.keys()].sort()).toEqual(Object.keys(budgets).sort());
+      for (const [url, ms] of declared) {
+        expect(ms).toBeGreaterThan(budgets[url]! - 1_000);
+        expect(ms).toBeLessThanOrEqual(budgets[url]!);
+      }
+    }
+  );
 
   async function captureLegacyScreenshot(body: Buffer) {
     vi.stubEnv("ARGENT_ARTIFACTS_DIR", path.join(flagsPath.homeDir!, "artifacts"));
