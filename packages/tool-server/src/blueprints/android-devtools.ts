@@ -44,6 +44,12 @@ export interface GetHierarchyOptions {
    * can serve stale text. Defaults to the cheaper cached read.
    */
   clearCache?: boolean;
+  /**
+   * Also write the data that tells what gets a tap: each window's touch area
+   * (`window-region`, API 30+) and each view's `drawing-order` (helper 0.5.0;
+   * an older helper ignores it). Only the e2e runner's read asks for it.
+   */
+  hitData?: boolean;
 }
 
 interface HierarchyResult {
@@ -642,6 +648,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
           maxDepth: getOpts.maxDepth ?? 128,
           maxNodes: getOpts.maxNodes ?? 5000,
           clearCache: getOpts.clearCache ?? false,
+          hitData: getOpts.hitData ?? false,
         });
       },
       getScreenSize() {

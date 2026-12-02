@@ -74,7 +74,7 @@ function serve(socket) {
           bundleId,
           pid: process.pid,
           platform: "macos",
-          protocol: mode === "bad-protocol" ? 2 : 1,
+          protocol: mode === "bad-protocol" ? 3 : 2,
           libraryVersion: "fake",
           // A Mac Catalyst library reports the app's UIDevice.identifierForVendor.
           ...(identifierForVendor ? { identifierForVendor } : {}),

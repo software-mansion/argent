@@ -335,4 +335,32 @@ describe("queryIosDeviceFlowTree: flow-contract adaptation", () => {
     const described = await describeIosDevice(registryFor({ udid: DEVICE_UDID, run }), IOS_DEVICE);
     expect(JSON.stringify(described.tree)).not.toContain('"keyboard"');
   });
+
+  it("covers an app element where the keys draw, and only there", async () => {
+    const nodes = [
+      ...snapshot(),
+      node({
+        index: 9,
+        depth: 1,
+        parentIndex: 0,
+        type: "Keyboard",
+        keyboard: true,
+        rect: { x: 0, y: 740, width: 390, height: 104 },
+      }),
+      node({
+        index: 10,
+        depth: 2,
+        parentIndex: 9,
+        type: "Key",
+        label: "q",
+        keyboard: true,
+        rect: { x: 0, y: 750, width: 390, height: 90 },
+      }),
+    ];
+    const tree = await flowTree(nodes);
+    // "Continue" (y 760 to 812) is under the keys; "Total" (y 130) is not.
+    expect(findAll(tree, { text: "Continue" }).map((n) => n.coveredBy)).toEqual(["the keyboard"]);
+    expect(findAll(tree, { text: "Total" }).map((n) => n.coveredBy)).toEqual([undefined]);
+    expect(findAll(tree, { text: "q" }).map((n) => n.coveredBy)).toEqual([undefined]);
+  });
 });

@@ -361,7 +361,7 @@ export function rectFullyOutside(
  * capped, so a clickable container with no label of its own can borrow its
  * descendants' (the "row-as-tap-target" pattern).
  */
-function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
+export function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const parts: string[] = [];
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {

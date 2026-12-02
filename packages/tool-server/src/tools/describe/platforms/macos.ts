@@ -1,6 +1,7 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import type { MacosAppApi } from "../../../blueprints/macos-app";
 import { resolveMacosApp } from "../../../utils/macos-input";
+import { coverName } from "../../../utils/ui-tree-match";
 import {
   parseDescribeResult,
   type DescribeFrame,
@@ -135,6 +136,8 @@ interface WireWebItem {
   focused: boolean;
   checked: boolean;
   normalizedFrame?: NormRect;
+  /** What takes a click at the item's center, named: a read with `covers` only. */
+  coveredBy?: string;
 }
 
 /** The describe fields of a node; a flag is present only when true. */
@@ -153,6 +156,7 @@ type MacosFields = Pick<
   | "selected"
   | "password"
   | "layer"
+  | "coveredBy"
 >;
 
 /** One element of the app, in the shape both trees project from. */
@@ -248,7 +252,51 @@ function asWebItem(v: unknown): WireWebItem | null {
     focused: v.focused === true,
     checked: v.checked === true,
     normalizedFrame: asRect(v.normalizedFrame),
+    // The library's native cover (a window or a view in front of the web view) wins over the page's.
+    coveredBy: macosCoverName(v.coveredBy) ?? webCoverName(v.cover),
   };
+}
+
+/**
+ * The name of what takes a click at an element's center, from the library's
+ * wire form, as the tree names that element: an accessibility element by
+ * `axNode`'s label rule, an identified view by `extraViewNode`'s, and a window
+ * with no element there by its kind and title.
+ */
+function macosCoverName(c: unknown): string | undefined {
+  if (!isRecord(c)) return undefined;
+  if (isRecord(c.window)) {
+    const kind = str(c.window.kind) ?? "window";
+    if (kind === "menu") return "the open menu";
+    return coverName({
+      role: `the ${kind === "file-panel" ? "file panel" : kind}`,
+      label: str(c.window.title),
+    });
+  }
+  const role = str(c.role);
+  if (role) {
+    return coverName({
+      role,
+      label: str(c.title) ?? str(c.description) ?? str(c.placeholder),
+      identifier: appIdentifier(c.identifier),
+    });
+  }
+  const identifier = appIdentifier(c.identifier);
+  const text = str(c.text);
+  if (!identifier && !text) return undefined;
+  return coverName({ role: text ? "AXStaticText" : "AXGroup", label: text, identifier });
+}
+
+/** The name of a web element that takes a click at an item's center, as its own tree line names it. */
+function webCoverName(c: unknown): string | undefined {
+  if (!isRecord(c)) return undefined;
+  const item = asWebItem(c);
+  if (!item) return undefined;
+  return coverName({
+    role: webRole(item),
+    label: webLabel(item),
+    identifier: item.testid || item.id,
+  });
 }
 
 /**
@@ -408,9 +456,23 @@ function contentName(item: WireWebItem): string {
     : item.ownText;
 }
 
+function isWebControl(item: WireWebItem): boolean {
+  return item.tag === "input" || item.tag === "textarea" || item.tag === "select";
+}
+
+/**
+ * A field is named by its aria-label, else its placeholder, never by its
+ * text: that is the value cut at 80 characters, the options of a select, or
+ * for a password the secret.
+ */
+function webLabel(item: WireWebItem): string | undefined {
+  const field = isWebControl(item) || ARIA_TEXT_ROLES.has(item.role);
+  return cap(field ? item.label || item.placeholder : item.label || contentName(item));
+}
+
 function webNode(item: WireWebItem): MacosNode {
   const role = webRole(item);
-  const control = item.tag === "input" || item.tag === "textarea" || item.tag === "select";
+  const control = isWebControl(item);
   const field = control || ARIA_TEXT_ROLES.has(item.role);
   const password = control && item.type === "password";
   // The default `value` of a checkbox or a radio, whatever its state; `checked` tells that.
@@ -420,10 +482,7 @@ function webNode(item: WireWebItem): MacosNode {
     {
       role,
       identifier: item.testid || item.id,
-      // A field is named by its aria-label, else its placeholder, never by its
-      // text: that is the value cut at 80 characters, the options of a select,
-      // or for a password the secret.
-      label: cap(field ? item.label || item.placeholder : item.label || contentName(item)),
+      label: webLabel(item),
       value: control
         ? noValue
           ? undefined
@@ -438,6 +497,7 @@ function webNode(item: WireWebItem): MacosNode {
       disabled: item.disabled,
       // Set only while the web view has keyboard focus.
       focused: item.focused,
+      coveredBy: item.coveredBy,
     },
     item.normalizedFrame
   );
@@ -500,6 +560,7 @@ function axNode(
       focused: r.focused === true && !UNFOCUSED_ROLES.has(role),
       selected: r.selected === true,
       layer,
+      coveredBy: macosCoverName(r.coveredBy),
     },
     asRect(r.normalizedFrame)
   );
@@ -560,6 +621,7 @@ function extraViewNode(v: Record<string, unknown>): MacosNode | null {
       identifier,
       password: secure,
       label,
+      coveredBy: macosCoverName(v.coveredBy),
     },
     visible
   );
@@ -608,13 +670,24 @@ function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: bo
   }
 }
 
+/** What a read asks the library for besides the tree. */
+export interface MacosReadOptions {
+  /**
+   * Name, as `coveredBy`, what takes a click at the center of each element
+   * (the flow tree's read). Off for `describe` and the await tools: their
+   * output does not change.
+   */
+  covers?: boolean;
+}
+
 async function getTree(
   api: MacosAppApi,
-  limits: MacosReadLimits
+  limits: MacosReadLimits,
+  { covers }: MacosReadOptions
 ): Promise<Record<string, unknown>> {
   const raw = await api.call<unknown>(
     "Accessibility.getTree",
-    { maxNodes: limits.maxNodes },
+    { maxNodes: limits.maxNodes, ...(covers ? { covers: true } : {}) },
     { timeoutMs: TREE_CALL_TIMEOUT_MS }
   );
   if (!isRecord(raw) || !Array.isArray(raw.windows)) {
@@ -631,14 +704,15 @@ async function getTree(
  */
 export async function readMacosTree(
   api: MacosAppApi,
-  limits: MacosReadLimits = MACOS_DESCRIBE_LIMITS
+  limits: MacosReadLimits = MACOS_DESCRIBE_LIMITS,
+  options: MacosReadOptions = {}
 ): Promise<MacosTreeRead> {
-  let raw = await getTree(api, limits);
+  let raw = await getTree(api, limits, options);
   if ((finite(raw.unreachableCount) ?? 0) > 0) {
     await new Promise((resolve) => setTimeout(resolve, MACOS_UNREACHABLE_REREAD_MS));
     // The first read stands when the second one fails: it is complete but for
     // the elements that did not answer.
-    raw = await getTree(api, limits).catch(() => raw);
+    raw = await getTree(api, limits, options).catch(() => raw);
   }
 
   const build: TreeBuild = { webViews: new Map(), menus: [] };
@@ -670,7 +744,7 @@ export async function readMacosTree(
     try {
       const result = await api.call<{ items?: unknown; truncated?: unknown; hidden?: unknown }>(
         "Web.tree",
-        { webView: index, maxItems: limits.maxItems },
+        { webView: index, maxItems: limits.maxItems, ...(options.covers ? { covers: true } : {}) },
         { timeoutMs: WEB_TREE_CALL_TIMEOUT_MS }
       );
       if (result?.truncated === true) webTruncated = true;
