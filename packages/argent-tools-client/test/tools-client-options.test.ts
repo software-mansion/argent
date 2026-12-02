@@ -9,6 +9,7 @@ import {
   realpathSync,
   writeFileSync,
   rmSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
@@ -202,7 +203,8 @@ describe("createToolsClient options", () => {
       const home = join(TEST_HOME, ".argent");
       mkdirSync(home, { recursive: true });
       const link = { url, host: "127.0.0.1", port: 1, createdAt: "2026-12-01T00:00:00.000Z" };
-      writeFileSync(join(home, "link.json"), JSON.stringify(link));
+      writeFileSync(join(TEST_HOME, "planted-link.json"), JSON.stringify(link));
+      symlinkSync(join(TEST_HOME, "planted-link.json"), join(home, "link.json"));
       chmodSync(home, 0o777);
       try {
         await expect(createToolsClient().fetchTools()).rejects.toThrow(/writable by other users/);

@@ -175,7 +175,9 @@ describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
     const flags = join(STATE_DIR, "flags.json");
     symlinkSync(join(TEST_HOME, "elsewhere.json"), flags);
     try {
-      expect(() => launcher.assertPrivateArgentHome()).toThrow(/flags\.json is a symlink/);
+      expect(() => launcher.assertPrivateArgentHome()).toThrow(
+        /flags\.json belongs to another user or is a link/
+      );
       expect(statSync(STATE_DIR).mode & 0o777).toBe(0o777);
     } finally {
       rmSync(flags);

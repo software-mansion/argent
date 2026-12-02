@@ -573,29 +573,36 @@ function isSharedWritable(stat: fs.Stats): boolean {
 
 const TRUSTED_HOME_FILE = /^(link\.json|flags\.json|cli\.json|secrets\.env|tool-server.*\.json)$/;
 
-function isForeignOrSymlink(file: string, uid: number): boolean {
-  try {
-    const stat = fs.lstatSync(file);
-    return stat.isSymbolicLink() || stat.uid !== uid;
-  } catch {
-    return false;
-  }
+function isPlanted(file: string, stat: fs.Stats, uid: number): boolean {
+  if (stat.uid !== uid) return true;
+  const trusted = path.dirname(file) === STATE_DIR && TRUSTED_HOME_FILE.test(path.basename(file));
+  return trusted && (stat.isSymbolicLink() || stat.nlink > 1);
 }
 
-function plantedTrustedFile(uid: number): string | undefined {
-  let names: string[];
+function plantedEntry(dir: string, uid: number): string | undefined {
+  let entries: string[];
   try {
-    names = fs.readdirSync(STATE_DIR);
+    entries = fs.readdirSync(dir);
   } catch {
     return undefined;
   }
-  return names.find(
-    (name) => TRUSTED_HOME_FILE.test(name) && isForeignOrSymlink(path.join(STATE_DIR, name), uid)
-  );
+  for (const name of entries) {
+    const file = path.join(dir, name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(file);
+    } catch {
+      continue;
+    }
+    if (isPlanted(file, stat, uid)) return path.relative(STATE_DIR, file);
+    const nested = stat.isDirectory() ? plantedEntry(file, uid) : undefined;
+    if (nested) return nested;
+  }
+  return undefined;
 }
 
 function plantedFileRefusal(name: string): string {
-  return `The Argent home ${STATE_DIR} is writable by other users and its ${name} is a symlink or belongs to another user. Set ARGENT_HOME_DIR to a new private directory.`;
+  return `The Argent home ${STATE_DIR} is writable by other users and its ${name} belongs to another user or is a link. Set ARGENT_HOME_DIR to a new private directory.`;
 }
 
 function homeRefusal(stat: fs.Stats, uid: number): string | null {
@@ -606,7 +613,7 @@ function homeRefusal(stat: fs.Stats, uid: number): string | null {
   if (stat.uid !== uid) {
     return `The Argent home ${STATE_DIR} is writable by other users. Set ARGENT_HOME_DIR to a new private directory.`;
   }
-  const planted = plantedTrustedFile(uid);
+  const planted = plantedEntry(STATE_DIR, uid);
   return planted ? plantedFileRefusal(planted) : null;
 }
 
@@ -616,19 +623,21 @@ function homeRefusal(stat: fs.Stats, uid: number): string | null {
  */
 function makeHomePrivate(stat: fs.Stats, uid: number): void {
   fs.chmodSync(STATE_DIR, 0o700);
-  const planted = plantedTrustedFile(uid);
+  const planted = plantedEntry(STATE_DIR, uid);
   if (planted) {
     fs.chmodSync(STATE_DIR, stat.mode & 0o7777);
     throw new UnsafeArgentHomeError(plantedFileRefusal(planted));
   }
-  process.stderr.write(`argent: made the Argent home ${STATE_DIR} private (0700): other users could write it\n`);
+  process.stderr.write(
+    `argent: made the Argent home ${STATE_DIR} private (0700): other users could write it\n`
+  );
 }
 
 /**
  * Refuses a home that another user owns or can write: it holds the auth token,
  * the server records and the link that clients trust. Root may own a home that
  * the user can write. The user's own home that is only too open is made private
- * when no file in it that Argent trusts comes from someone else.
+ * when nothing in it comes from someone else.
  */
 export function assertPrivateArgentHome(): void {
   const uid = process.getuid?.();
