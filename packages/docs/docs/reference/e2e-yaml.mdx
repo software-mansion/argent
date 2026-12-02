@@ -381,7 +381,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 `tap`, `type` and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
-An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. When a `visible` check fails on a covered element, the reason names the cover, for example `it is covered by dialog id=dlg`.
+An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. When a `visible` check fails on a covered element, the reason names the cover (for example, `it is covered by dialog id=dlg`).
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 
