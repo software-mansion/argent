@@ -2687,14 +2687,15 @@ async function waitForCondition(
   let fallbackHint: string | undefined;
   let finalPoll = false;
   const macos = env.device.platform === "macos";
-  // The last read's record when it judged nothing for want of the app's library.
+  // The record of the last read that judged nothing for want of the app's
+  // library. Only a judged read clears it: a read that fails or comes back
+  // blind (the app relaunching) says nothing about the library.
   let unjudged: HitCheckMissing | undefined;
   let measured = false;
   let libraryState: string | undefined;
 
   for (;;) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
-    unjudged = undefined;
     try {
       const data = await readFlowTree(env);
       const matches = flowFindAll(data.tree, step.selector);
@@ -2712,6 +2713,8 @@ async function waitForCondition(
       ) {
         unjudged = data.hitCheckMissing;
         blind = true;
+      } else if (!blind) {
+        unjudged = undefined;
       }
       if (!blind) {
         lastMatches = matches;

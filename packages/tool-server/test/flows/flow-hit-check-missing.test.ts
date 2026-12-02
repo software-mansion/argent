@@ -257,6 +257,19 @@ describe("a condition when the app's library cannot say what covers an element",
     expect(r.elapsed).toBeGreaterThanOrEqual(3000);
   });
 
+  it("keeps waiting for the library through reads that fail, as while the app relaunches", async () => {
+    const start = Date.now();
+    nextRead = () => {
+      const t = Date.now() - start;
+      if (t < 2000) return { tree: screen(save()), hitCheckMissing: NOT_CONNECTED };
+      if (t < 4000) throw new Error("the accessibility tree is empty");
+      return { tree: screen(save()) };
+    };
+    const r = await run("  - await: { visible: Save, timeout: 1000 }\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(r.elapsed).toBeGreaterThanOrEqual(4000);
+  });
+
   it.each([
     ["exists, which covers do not change", "  - assert: { exists: Save }\n", save()],
     ["hidden on a gone element", "  - assert: { hidden: Save }\n", node({ label: "Other" })],
