@@ -419,28 +419,6 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
       } as unknown as Registry);
     }
 
-    it("does not retry a service that has given up", async () => {
-      const ensureEnvReady = vi.fn(async () => {});
-      const { ready, stop } = startOn(
-        {
-          envSetup: false,
-          failure: {
-            attempts: MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
-            lastError: "Invalid device",
-            givenUp: true,
-          },
-        },
-        ensureEnvReady
-      );
-      await ready;
-      await vi.advanceTimersByTimeAsync(30_000);
-      stop();
-
-      // Three polls saw it tracked and booted, so leaving it alone was a decision.
-      expect(execSimctlMock).toHaveBeenCalledTimes(4);
-      expect(ensureEnvReady).not.toHaveBeenCalled();
-    });
-
     it("does not call a service that is already set up", async () => {
       const ensureEnvReady = vi.fn(async () => {});
       const { ready, stop } = startOn({ envSetup: true, failure: null }, ensureEnvReady);

@@ -297,9 +297,10 @@ export function startSimulatorWatcher(registry: Registry): {
       /**
        * Not only after a recorded failure: a setup refused while Xcode's install
        * was pending records none, and nothing else arms the simulator for an app
-       * launched outside argent.
+       * launched outside argent. A given-up service is polled too: it resolves at
+       * once and retries in the background at most once per cooldown.
        */
-      if (!service.isEnvSetup() && !service.getInitFailure()?.givenUp) {
+      if (!service.isEnvSetup()) {
         pendingAttempts.push(service.ensureEnvReady().catch(() => {}));
       }
     }

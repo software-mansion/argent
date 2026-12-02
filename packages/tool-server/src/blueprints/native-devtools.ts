@@ -107,8 +107,18 @@ export const NON_INJECTABLE_RECOVERY =
   "or `screenshot` (then interact by coordinate). " +
   NON_INJECTABLE_NATIVE_WARNING;
 
-// Max consecutive init failures per service instance before it stops retrying.
+// Consecutive init failures per service instance before it backs off.
 export const MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS = 3;
+
+/**
+ * How long a service that has given up waits between background retries of
+ * the env setup. Without retries a given-up service stays failed until it is
+ * disposed, so fixing the cause (booting the simulator, restarting
+ * CoreSimulatorService) changes nothing; with no limit at all, a persistently
+ * broken simulator would cost several simctl round-trips on every call and
+ * every watcher poll.
+ */
+export const NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS = 30_000;
 
 /**
  * Why an app has no live devtools connection — and so what, if anything,
@@ -258,6 +268,11 @@ export function buildAppStateMessage(
 export interface NativeDevtoolsInitFailure {
   attempts: number;
   lastError: string;
+  /**
+   * The attempts reached {@link MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS}. Until a
+   * setup succeeds, calls answer at once and the setup runs in the background,
+   * at most once per {@link NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS}.
+   */
   givenUp: boolean;
 }
 
@@ -269,14 +284,22 @@ export interface NativeDevtoolsInitFailedResult {
 
 export function buildInitFailedResult(
   udid: string,
-  failure: NativeDevtoolsInitFailure
+  failure: NativeDevtoolsInitFailure,
+  { afterBoot = false }: { afterBoot?: boolean } = {}
 ): NativeDevtoolsInitFailedResult {
   return {
     status: "init_failed",
     message:
       `Native devtools failed to initialize for ${udid} after ${failure.attempts} attempts. ` +
       `Last error: ${failure.lastError}. ` +
-      `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`,
+      // boot-device has just booted the simulator and retried, so its own
+      // answer must not send the agent back to boot-device: that would loop.
+      (afterBoot
+        ? `boot-device already retried the setup on the booted simulator, so calling it again does not help on its own. Restart CoreSimulatorService, then call boot-device again.`
+        : `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`) +
+      (failure.givenUp
+        ? ` Argent retries the setup in the background at most every ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000} s, and a later call picks up a success.`
+        : ""),
     attempts: failure.attempts,
   };
 }
@@ -386,7 +409,12 @@ export async function precheckNativeDevtools(
   }
 
   const existing = api.getInitFailure();
-  if (existing?.givenUp) return buildInitFailedResult(udid, existing);
+  if (existing?.givenUp) {
+    // Starts the background retry once the cooldown has ended. The call does
+    // not wait for it: on a hung simctl that would take up to 20 s.
+    void api.ensureEnvReady().catch(() => {});
+    return buildInitFailedResult(udid, existing);
+  }
 
   try {
     await api.ensureEnvReady();
@@ -525,6 +553,12 @@ export interface NativeDevtoolsApi {
    * idempotent, so this is a cheap no-op when the env is already correct.
    */
   reverifyEnv(): Promise<void>;
+  /**
+   * Run an `ensureEnv` pass now and wait for it, even while a given-up
+   * service is in its retry cooldown. For boot-device, whose boot is the
+   * remedy `init_failed` prescribes.
+   */
+  retryEnvNow(): Promise<void>;
   /**
    * Whether this service arms the simulator's injection itself. False in attach
    * mode, where a device provider armed it and lends us its agent, so the
@@ -821,6 +855,11 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     let nextRpcId = 1;
     let envSetup = false;
     let initFailure: NativeDevtoolsInitFailure | null = null;
+    /**
+     * When a given-up service may retry the env setup, on the monotonic clock
+     * so a change of the host clock does not stretch or cut the cooldown.
+     */
+    let initRetryAt = 0;
     let inFlight: Promise<void> | null = null;
     /**
      * Set once {@linkcode NativeDevtoolsApi.withdrawEnv} starts, never cleared.
@@ -870,9 +909,10 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       const attempts = (initFailure?.attempts ?? 0) + 1;
       const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
+      if (givenUp) initRetryAt = performance.now() + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS;
 
       const message = givenUp
-        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts: ${lastError}\n`
+        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts, retrying in ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000}s: ${lastError}\n`
         : `[native-devtools] init attempt ${attempts}/${MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS} failed for ${udid}: ${lastError}\n`;
       process.stderr.write(message);
     };
@@ -905,18 +945,29 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       return inFlight;
     };
 
+    /**
+     * A given-up service never makes its caller wait: it starts a background
+     * attempt once the cooldown has ended and resolves at once, so the caller
+     * reads the failure that is still on record. A later call sees the result.
+     */
+    const retryInBackground = (): Promise<void> => {
+      if (!inFlight && performance.now() >= initRetryAt) void runEnsureEnv().catch(() => {});
+      return Promise.resolve();
+    };
+
     // Hot path: skip the simctl round-trips once the env has been applied
-    // successfully (or we've given up).
+    // successfully.
     const ensureEnvReady = (): Promise<void> => {
-      if (envSetup || initFailure?.givenUp) return Promise.resolve();
+      if (envSetup) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
     // Recovery path: re-apply the env even when the latch says it's already
     // set, so a sim reboot that cleared DYLD_INSERT_LIBRARIES is repaired.
-    // Still honours the give-up guard so a hard-failed sim doesn't spin.
+    // Still honours the cooldown so a hard-failed sim doesn't spin.
     const reverifyEnv = (): Promise<void> => {
-      if (initFailure?.givenUp) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
@@ -1640,6 +1691,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       socketPath: lentSocketPath ?? socketPath,
       ensureEnvReady: lentSocketPath ? () => Promise.resolve() : ensureEnvReady,
       reverifyEnv: lentSocketPath ? () => Promise.resolve() : reverifyEnv,
+      retryEnvNow: lentSocketPath ? () => Promise.resolve() : runEnsureEnv,
       armsEnv: !lentSocketPath,
       withdrawEnv: lentSocketPath
         ? () => Promise.resolve()

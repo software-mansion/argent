@@ -55,6 +55,7 @@ vi.mock("../../src/utils/ios-devices", async () => {
 import type { DeviceInfo } from "@argent/registry";
 import {
   MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
+  NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS,
   nativeDevtoolsBlueprint,
 } from "../../src/blueprints/native-devtools";
 import { audioDir } from "../../src/utils/ios-host";
@@ -109,6 +110,58 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
 
     await instance.dispose();
     expect(fs.existsSync(SOCKET_PATH)).toBe(false);
+  });
+
+  it("retries in the background once the cooldown ends, without making the caller wait", async () => {
+    execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
+      if (cmd !== "xcrun") return { stdout: "", stderr: "" };
+      if (args.includes("getenv")) return { stdout: "", stderr: "" };
+      return new Error("simctl spawn failed: Invalid device state");
+    });
+    const instance = await nativeDevtoolsBlueprint.factory({}, device, { device });
+    for (let i = 2; i <= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS; i++) {
+      await instance.api.ensureEnvReady().catch(() => {});
+    }
+    expect(instance.api.getInitFailure()?.givenUp).toBe(true);
+
+    // The monotonic clock: a change of the host clock must not move the cooldown.
+    const start = performance.now();
+    const now = vi.spyOn(performance, "now").mockReturnValue(start);
+    try {
+      const callsDuringCooldown = execFileMock.mock.calls.length;
+      await instance.api.ensureEnvReady();
+      await instance.api.reverifyEnv();
+      expect(execFileMock.mock.calls.length).toBe(callsDuringCooldown);
+
+      // The cause is fixed, but simctl is slow: the first setenv hangs.
+      let setenvCalls = 0;
+      let release: (() => void) | null = null;
+      execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
+        if (cmd !== "xcrun" || !args.includes("setenv")) return { stdout: "", stderr: "" };
+        setenvCalls++;
+        if (release) return { stdout: "", stderr: "" };
+        return new Promise<{ stdout: string; stderr: string }>((resolve) => {
+          release = () => resolve({ stdout: "", stderr: "" });
+        });
+      });
+      now.mockReturnValue(start + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 1);
+
+      // The call answers at once from the failure on record, and the retry runs behind it.
+      await expect(instance.api.ensureEnvReady()).resolves.toBeUndefined();
+      expect(instance.api.getInitFailure()?.givenUp).toBe(true);
+      await new Promise<void>((r) => setImmediate(r));
+      expect(setenvCalls).toBe(1);
+
+      // retryEnvNow joins the attempt in flight rather than starting another.
+      const joined = instance.api.retryEnvNow();
+      release!();
+      await joined;
+      expect(instance.api.getInitFailure()).toBeNull();
+      expect(instance.api.isEnvSetup()).toBe(true);
+    } finally {
+      now.mockRestore();
+      await instance.dispose();
+    }
   });
 
   it("collapses overlapping ensureEnvReady calls onto a single in-flight attempt", async () => {

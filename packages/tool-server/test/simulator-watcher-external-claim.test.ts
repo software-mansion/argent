@@ -120,6 +120,7 @@ function makeApi(): NativeDevtoolsApi {
     socketPath: "/tmp/mock.sock",
     ensureEnvReady: async () => {},
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => null,
