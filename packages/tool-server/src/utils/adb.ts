@@ -7,6 +7,7 @@ import { parse as parseIni } from "ini";
 import {
   FAILURE_CODES,
   FailureError,
+  getFailureSignal,
   subprocessFailureMetadata,
   type FailureSignal,
 } from "@argent/registry";
@@ -800,6 +801,32 @@ const TERMINAL_ADB_ERROR_PATTERNS: RegExp[] = [
  */
 export function isTerminalAdbError(message: string): boolean {
   return TERMINAL_ADB_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// The client-to-daemon leg: `protocol fault ... Connection reset by peer` from
+// the shared adb server restarting mid-command, `cannot connect to daemon` from
+// it being down. Kept out of `isTerminalAdbError` because that predicate also
+// gates `waitForBootCompleted`, where a reconnecting daemon mid-boot is a
+// transient it deliberately swallows and retries.
+const ADB_DAEMON_TRANSPORT_PATTERNS: RegExp[] = [
+  /connection reset by peer/i,
+  /cannot connect to daemon/i,
+  /protocol fault/i,
+];
+
+/**
+ * True when an `adb shell` call failed because adb could not run it (the device
+ * or the daemon is gone, or the call timed out), so the command never ran and
+ * every later one is unreliable. Callers propagate these with adb's own cause
+ * and classify everything else as the device command refusing.
+ */
+export function isAdbTransportFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return (
+    isTerminalAdbError(message) ||
+    ADB_DAEMON_TRANSPORT_PATTERNS.some((pattern) => pattern.test(message)) ||
+    getFailureSignal(err)?.error_kind === "timeout"
+  );
 }
 
 /**
