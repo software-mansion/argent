@@ -163,6 +163,8 @@ export interface SimulatorServerApi {
    * screen 1 as before.
    */
   display?: SimulatorDisplayState;
+  /** Called when the server refuses a command connection: it is gone, and the next call replaces it. */
+  onConnectionRefused?: () => void;
 }
 
 /** Bound on the `GET /api/display` probe a foldable's server gets at attach time. */
@@ -272,8 +274,9 @@ async function buildAttachedInstance(
   /**
    * Read by the caller in this same factory run, which is the whole
    * reconnection story. A restarted simulator-server rebinds an ephemeral port,
-   * the next call gets `ECONNREFUSED`, `recoverable()` disposes, the registry
-   * re-runs this factory and that fresh read picks up the new port.
+   * the next call gets `ECONNREFUSED`, `onConnectionRefused` or `recoverable()`
+   * disposes, the registry re-runs this factory and that fresh read picks up the
+   * new port.
    */
   externalDevice: ExternalDevice
 ): Promise<ServiceInstance<SimulatorServerApi>> {
@@ -287,10 +290,12 @@ async function buildAttachedInstance(
     );
   }
 
+  const events = new TypedEventEmitter<ServiceEvents>();
   const api: SimulatorServerApi = {
     apiUrl: externalDevice.simulatorServer.apiUrl,
     deviceId: device.id,
     external: true,
+    onConnectionRefused: () => events.emit("terminated", connectionRefusedTermination()),
     pressKey: async (direction, code) => {
       await sendCommand(api, { cmd: "key", code, direction }, { ackTimeoutMs: KEY_ACK_TIMEOUT_MS });
     },
@@ -305,8 +310,18 @@ async function buildAttachedInstance(
   return {
     api,
     dispose: async () => {},
-    events: new TypedEventEmitter<ServiceEvents>(),
+    events,
   };
+}
+
+function connectionRefusedTermination(): FailureError {
+  return new FailureError("simulator-server refused the command connection", {
+    error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
+    failure_stage: "simulator_server_connection_refused",
+    failure_area: "tool_server",
+    error_kind: "network",
+    network_failure: "connection_refused",
+  });
 }
 
 // Matches iOS UDIDs and Android serials while rejecting a leading "-" (argv/flag
@@ -753,6 +768,7 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       apiUrl,
       streamUrl,
       deviceId: device.id,
+      onConnectionRefused: () => events.emit("terminated", connectionRefusedTermination()),
       /**
        * Over the WebSocket, not stdin: simulator-server never replies on
        * stdin, so a stdin write resolved at once and a stalled server let keys

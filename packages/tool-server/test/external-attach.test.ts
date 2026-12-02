@@ -4,9 +4,12 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AddressInfo } from "node:net";
-import type { DeviceInfo } from "@argent/registry";
+import { Registry, type DeviceInfo } from "@argent/registry";
 import { WebSocketServer } from "ws";
-import { simulatorServerBlueprint } from "../src/blueprints/simulator-server";
+import {
+  simulatorServerBlueprint,
+  type SimulatorServerApi,
+} from "../src/blueprints/simulator-server";
 import {
   __resetExternalDeviceCacheForTesting,
   __resetProviderWarningsForTesting,
@@ -266,6 +269,28 @@ describe("attaching to a provider's simulator-server", () => {
     const afterRestart = await simulatorServerBlueprint.factory({}, device, { device });
     expect(afterRestart.api.apiUrl).toBe(restartedServer.apiUrl);
     expect(afterRestart.api.apiUrl).not.toBe(originalServer.apiUrl);
+  });
+
+  it("tells the agent to check the provider's server when it refuses, and attaches again next call", async () => {
+    const simulatorServer = await startSimulatorServer();
+    await simulatorServer.close();
+    const device = attachTo({
+      ...simulatorServer,
+      apiUrl: simulatorServer.apiUrl.replace("127.0.0.1", "localhost"),
+    });
+    const registry = new Registry();
+    registry.registerBlueprint(simulatorServerBlueprint);
+    cleanups.push(() => registry.dispose());
+    const resolve = () =>
+      registry.resolveService<SimulatorServerApi>(`SimulatorServer:${device.id}`, { device });
+
+    const first = await resolve();
+    const refused = sendCommand(first, { cmd: "touch", type: "Down", x: 10, y: 20 });
+    await expect(refused).rejects.toThrow(
+      "did not accept the 'touch' command: the connection was refused. The command was NOT " +
+        "delivered to the device. Check that the provider's simulator-server at http://localhost:"
+    );
+    await vi.waitFor(async () => expect(await resolve()).not.toBe(first));
   });
 
   it("sends key presses over the websocket, not stdin", async () => {
