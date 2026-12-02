@@ -246,6 +246,43 @@ describe("Android covers in the runner tree", () => {
     }
   });
 
+  it("names no keyboard on a popup the dump lists above the input method, which takes the tap", () => {
+    const ime = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "package": "com.google.android.inputmethod.latin",
+        "bounds": "[0,1700][1080,2400]",
+        "window-type": "2",
+        "window-bounds": "[0,1700][1080,2400]",
+        "window-region": "[0,1700][1080,2400]",
+      },
+      ...["q", "w", "e"].map((k, i) =>
+        node({
+          "class": "android.widget.FrameLayout",
+          "package": "com.google.android.inputmethod.latin",
+          "content-desc": k,
+          "clickable": "true",
+          "bounds": `[${i * 360},1700][${(i + 1) * 360},2400]`,
+        })
+      )
+    );
+    // A non-focusable PopupWindow of the app (suggestions under a field).
+    const popup = node(
+      {
+        "class": "android.widget.FrameLayout",
+        "bounds": "[0,1750][540,2050]",
+        "window-type": "1",
+        "window-bounds": "[0,1750][540,2050]",
+        "window-region": "[0,1750][540,2050]",
+      },
+      button("Pick", "[0,1800][540,2000]")
+    );
+    const app = appWindow(button("Under", "[540,1800][1080,2000]"));
+    const cut = covers(dump(popup, ime, app));
+    expect(cut.Pick).toBeUndefined();
+    expect(cut.Under).toBe("the keyboard");
+  });
+
   it("puts the sibling drawn last on top by drawing-order, against the dump's order", () => {
     const pair = (first: string, second: string) =>
       dump(

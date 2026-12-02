@@ -18,7 +18,7 @@ import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
 import type { AXTreeNode } from "../../src/blueprints/ax-service";
 import { adaptAxTree } from "../../src/tools/ui-tree/ios";
 import { adaptIosUiTreeForFlows } from "../../src/tools/flows/flow-ios-tree";
-import { selectorToFrame, type Selector } from "../../src/utils/ui-tree-match";
+import { selectorToFrame, stampKeyboardCovers, type Selector } from "../../src/utils/ui-tree-match";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { summarizeStep } from "../../src/tools/flows/flow-step-definitions";
@@ -51,8 +51,13 @@ function screen(children: DescribeNode[]): DescribeNode {
   return n({ role: "AXGroup", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
 }
 
+// Every tree source stamps the keyboard's covers, as the real ones do.
 function setTree(children: DescribeNode[], source: DescribeTreeData["source"] = "ax-service") {
-  currentTreeData = () => ({ tree: screen(children), source });
+  currentTreeData = () => {
+    const tree = screen(children);
+    stampKeyboardCovers(tree);
+    return { tree, source };
+  };
 }
 
 function mockRegistry(): Registry {
@@ -730,6 +735,46 @@ describe("flow-add-step tap selector capture", () => {
     expect(result.message).not.toContain("[AndroidDevtools:");
     expect(result.message).not.toContain("helper is unavailable");
     expect(await recordedSteps()).toEqual([{ kind: "tap", x: 0.5, y: 0.52 }]);
+  });
+
+  describe("under a sheet", () => {
+    // The row's centre (0.5, 0.62) is under the sheet, which covers it there.
+    // The list holding the row is its sibling in the flat runner tree.
+    const SHEET = 'AXOther "Share"';
+    const tree = () => [
+      n({ identifier: "list", frame: { x: 0, y: 0.1, width: 1, height: 0.8 } }),
+      n({ label: "Row 3", frame: { x: 0, y: 0.52, width: 1, height: 0.2 }, coveredBy: SHEET }),
+      n({
+        label: "Star",
+        frame: { x: 0.8, y: 0.6, width: 0.05, height: 0.05 },
+        coveredBy: SHEET,
+      }),
+      n({ label: "Share", frame: { x: 0, y: 0.6, width: 1, height: 0.4 } }),
+      n({
+        role: "AXButton",
+        label: "Done",
+        frame: { x: 0.75, y: 0.62, width: 0.25, height: 0.1 },
+      }),
+    ];
+
+    it("records the sheet's button over a smaller covered element", async () => {
+      setTree(tree());
+
+      await recordTap({ x: 0.82, y: 0.63 });
+
+      expect(await recordedSteps()).toEqual([{ kind: "tap", selector: { text: "Done" } }]);
+    });
+
+    it("keeps coordinates for a tap on the part of a covered element that shows", async () => {
+      setTree(tree());
+
+      const result = await recordTap({ x: 0.5, y: 0.55 });
+
+      expect(result.message).toContain(
+        `${SHEET} covers the centre of text="Row 3", where replay taps; kept coordinates (brittle)`
+      );
+      expect(await recordedSteps()).toEqual([{ kind: "tap", x: 0.5, y: 0.55 }]);
+    });
   });
 
   it("does not persist a raw point that replay would reject", async () => {

@@ -79,7 +79,7 @@ On an iOS simulator, local or remote, the version sets how Argent runs the e2e t
 - A `run:` fragment resolves its selectors on the tree of the e2e test that runs it, with the rules of that e2e test. Only its coordinates follow its own version. An e2e test that a `tool: e2e-execute` step runs uses its own version.
 - When you record `e2e-execute` of a version 1 e2e test on an iOS simulator, the recorder writes a `run:` step. That step replays the e2e test on the accessibility tree. The message of `e2e-add-step` warns about this difference.
 - A selector from `describe` can miss in a version 1 e2e test.
-- On an iOS simulator, the steps of a version 1 e2e test do not get the rules that came with version 2. For example, a run of whitespace does not match one space in `id` and `text`, and a toggle does not have the role `AXSwitch`. The rules for the [on-screen keyboard](#on-screen-keyboard) do not apply either. For text fields, see [Conditions](#conditions). A `tool:` step runs the tool itself: for example, `tool: await-ui-element` reads the `describe` tree in a version 1 e2e test too.
+- On an iOS simulator, the steps of a version 1 e2e test do not get the rules that came with version 2. For example, a run of whitespace does not match one space in `id` and `text`, and a toggle does not have the role `AXSwitch`. The rules for the [on-screen keyboard](#on-screen-keyboard) and for covered elements do not apply either. For text fields, see [Conditions](#conditions). A `tool:` step runs the tool itself: for example, `tool: await-ui-element` reads the `describe` tree in a version 1 e2e test too.
 
 To change a version 1 e2e test:
 
@@ -212,10 +212,10 @@ A bare string, for example `tap: Save`, is a loose selector. It tries `id` first
 
 When several elements match:
 
-| Directive type                                                                | Chosen element                                                                                                                                                                                                                      |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then the smallest frame, then reading order |
-| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                  |
+| Directive type                                                                | Chosen element                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
+| Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                            |
 
 ### Relational scopes
 
@@ -257,7 +257,7 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
 
 - The runner removes the elements that are scrolled or clipped out of view.
 - In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
-- The runner removes the elements under an alert, a sheet, a popover or a system alert. When one of these covers the target of a step, the reason of the failed step says that the target is covered.
+- The runner keeps the elements that an alert, a sheet, or a popover covers, and the app under a system alert. Each of these elements has a mark that names the cover. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 - The runner keeps the unlabeled scrolling containers that `describe` does not show.
 - The runner keeps the unlabeled containers that carry an id. `describe` does not show them.
 - A selector does not match a text field by the text in the field. `describe` shows that text as the field's `value`. After a step types `Paris`, `tap: { text: Paris }` taps the element that shows `Paris`, not the field. Select the field by its id, its label or its role. Select an empty field also by its placeholder. To check the text in the field, use a `text` condition on the field. The `into` of a `type` step can also select the field by the text in it.
@@ -275,6 +275,8 @@ On Android, a view that the user can tap is an element of the runner tree. When 
 Thus a label copied from `describe` can miss in an e2e test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row.
 
 On Android, the runner tree does not hold the elements of the app under a dialog, a sheet or a permission window. A step can then miss its target. The reason of the failed step says that a dialog or a sheet is on top of the app. A dialog of the app can hold a list that scrolls, with the target further down. The reason then also suggests a `scroll-to` step, or `within` on a `scroll-to` step. A full-screen sheet of the app looks like a screen, so the reason does not mention it. The same holds for apps side by side, in split screen or in freeform windows.
+
+On a Mac app, the runner keeps the elements that a sheet, a popover, an alert, or another window of the app covers, with a mark. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 
 #### Cut runner tree
 
@@ -325,7 +327,7 @@ The runner applies these rules to the elements of the keyboard:
 - An action targets a key only when no app element matches.
 - A bare string tries `text` when its `id` finds only keys. Thus on iOS, `tap: Delete` taps the `Delete` button of the app, not the delete key with the id `delete`.
 - A condition (`await`, `assert`, `when:`) does not see the keyboard. Thus `assert: { hidden: { text: Done } }` passes when only the return key shows `done`.
-- An action does not press an app element under the keyboard. An element is under the keyboard when its center is in the area of the keys, gaps included.
+- An action does not press an app element under the keyboard. An element is under the keyboard when its center is in the area of the keys, gaps included. On Android, a popup that draws above the keyboard is not under the keyboard.
 - `tap`, `long-press`, `type`, `pinch`, `rotate` and the `from` end of `swipe` wait until the keyboard does not cover their element. When the keyboard still covers the element at the end of the wait, the step fails. It does not use a different match.
 - `scroll-to` does not stop on a key or on a covered target. It fails when its swipe point, the center of the screen or of `within`, is under the keyboard. It also fails when the scroll ends and the keyboard still covers the target.
 - `any: true` takes an app element before a key.
@@ -387,10 +389,23 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- An iOS simulator in portrait, from the app's own hit test. Argent does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars. In landscape and on a physical iPhone, Argent sees only the keyboard.
-- Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the accessibility data. A view that lets taps through can count as a cover, and a view that takes taps without being clickable does not. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
+- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, and the keyboard. In portrait, Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
+- A physical iPhone: only the keyboard.
+- Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the touch area of each window and the draw order of the views. A view that draws above the element but does not take touches can give a false cover. A view that takes taps without being clickable does not count as a cover. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
-- A Mac app: a view or web element over the element, another window, an open menu, or a sheet. Argent does not see a cover inside SwiftUI content or inside the UIKit content of a Mac Catalyst app.
+- A Mac app: a view or web element over the element, another window, an open menu, a sheet, a popover, or an alert. Argent does not see a cover inside SwiftUI content or inside the UIKit content of a Mac Catalyst app.
+
+A `tap`, `long-press`, `type`, `pinch`, or `rotate` step does not press a covered target. The `from` end of a `swipe` follows the same rule. The step waits for the cover to go away, as it waits for a target that is not on the screen yet. When the target is still covered after 7500 ms, the step fails. The step does not use a different match. The reason names the cover:
+
+```
+id="name" is covered by div id=ovT, so no text was sent. Add a step before this one that dismisses the cover, waits for it to close, or scrolls the target away from it.
+```
+
+When the keyboard is the cover, the reason tells you to close the keyboard or to use `scroll-to`. See [On-screen keyboard](#on-screen-keyboard).
+
+On Chromium, the step also fails when its target is a disabled form control, for example `<button disabled>`. An element with `aria-disabled` does not make the step fail, because the browser still sends it the click. On the other platforms, a disabled target does not make the step fail.
+
+On Chromium and on a Mac app, `scroll-to` does not stop on a covered target. When the scroll ends and the target is still covered, the step fails and names the cover. On an iOS simulator and on Android, only the keyboard makes `scroll-to` go on.
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 

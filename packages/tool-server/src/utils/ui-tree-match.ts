@@ -651,16 +651,19 @@ export const KEYBOARD_COVER = "the keyboard";
 /**
  * Give `coveredBy: "the keyboard"` to each element of `root` with an
  * on-screen frame that is not a part of the keyboard and whose center is where
- * the keyboard draws: the rule {@link underKeyboard} applies to a tap. It
- * replaces a cover the platform found there, since the keyboard is above every
- * app window. Changes the nodes of `root` in place.
+ * the keyboard draws. It replaces a cover the platform found there, since the
+ * keyboard is above every app window. An element in `above` is not covered: a
+ * window drawn over the keyboard holds it (an Android popup can be). Keys that
+ * carry a cover of their own do not draw (see {@link drawnKeyboard}). Changes
+ * the nodes of `root` in place.
  */
-export function stampKeyboardCovers(root: DescribeNode): void {
+export function stampKeyboardCovers(root: DescribeNode, above?: ReadonlySet<DescribeNode>): void {
   const drawn = drawnKeyboard(root);
   if (drawn.length === 0) return;
   const walk = (node: DescribeNode): void => {
     if (
       node.keyboard !== true &&
+      !above?.has(node) &&
       isVisible(node) &&
       drawsAt(drawn, getDescribeTapPoint(node.frame))
     ) {
@@ -844,6 +847,13 @@ function frameArea(frame: DescribeFrame): number {
  * app element behind it (a list row's icon under a key) is smaller than the
  * key: only the keyboard's own elements take part there, not the tall
  * containers of its window. In a gap between them nothing is hit.
+ *
+ * An element with a `coveredBy` (other than the keyboard's) loses to a hit
+ * whose frame does not hold its frame: one drawn over it, such as the button
+ * of the sheet over a row. A hit that holds it is taken for its container (a
+ * flow tree is flat, so the frame is what tells): a list around the row, or a
+ * scrim over all of it. When no other hit is there, the tap was on the part of
+ * the element that shows, and the element is the answer.
  */
 export function nodeAtPoint(
   root: DescribeNode,
@@ -857,19 +867,27 @@ export function nodeAtPoint(
   for (const child of root.children) walk(child);
   const drawn = drawnKeyboard(root);
   const onKeyboard = drawsAt(drawn, point);
-  let best: DescribeNode | undefined;
-  for (const node of hits) {
-    if (onKeyboard && !drawn.includes(node)) continue;
-    const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
-    if (
-      best === undefined ||
-      layerDelta > 0 ||
-      (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
-    ) {
-      best = node;
+  const smallest = (nodes: readonly DescribeNode[]): DescribeNode | undefined => {
+    let best: DescribeNode | undefined;
+    for (const node of nodes) {
+      if (onKeyboard && !drawn.includes(node)) continue;
+      const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
+      if (
+        best === undefined ||
+        layerDelta > 0 ||
+        (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
+      ) {
+        best = node;
+      }
     }
-  }
-  return best;
+    return best;
+  };
+  const best = smallest(hits);
+  if (best?.coveredBy === undefined || best.coveredBy === KEYBOARD_COVER) return best;
+  const over = smallest(
+    hits.filter((node) => node.coveredBy === undefined && !frameWithin(best.frame, node.frame))
+  );
+  return over ?? best;
 }
 
 /**
@@ -879,11 +897,15 @@ export function nodeAtPoint(
  * tap above the keys to the app. With gesture navigation, the window also
  * draws its own navigation bar below these containers, so the containers are
  * found by the other elements only. The navigation bar stays in the keyboard.
+ * A key that something covers does not draw: on iOS, a system alert hides the
+ * keyboard of the app under it, and the alert's buttons are not under keys.
  */
 function drawnKeyboard(root: DescribeNode): DescribeNode[] {
   const keyboard: DescribeNode[] = [];
   const walk = (node: DescribeNode): void => {
-    if (node.keyboard === true && isVisible(node)) keyboard.push(node);
+    if (node.keyboard === true && node.coveredBy === undefined && isVisible(node)) {
+      keyboard.push(node);
+    }
     for (const child of node.children) walk(child);
   };
   for (const child of root.children) walk(child);
@@ -922,15 +944,6 @@ function drawsAt(drawn: readonly DescribeNode[], point: { x: number; y: number }
 /** Whether the on-screen keyboard draws at `point` (see {@link drawsAt}). */
 export function keyboardDrawsAt(root: DescribeNode, point: { x: number; y: number }): boolean {
   return drawsAt(drawnKeyboard(root), point);
-}
-
-/**
- * Whether the on-screen keyboard covers an app element where an action touches
- * it, the centre of its frame: a tap there presses a key, not the element. An
- * element of the keyboard is never covered.
- */
-export function underKeyboard(root: DescribeNode, node: DescribeNode): boolean {
-  return node.keyboard !== true && keyboardDrawsAt(root, getDescribeTapPoint(node.frame));
 }
 
 /** The smallest frame holding every given frame; undefined for none. */
@@ -1043,6 +1056,14 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // The most fields matched exactly, not as a substring: the leaf carrying the
   // text beats the container whose aggregated label contains it.
   (a, b) => b.exact - a.exact,
+  // A match nothing covers before a covered one (`coveredBy`), when both match
+  // as exactly: `tap: { id: likeBtn }` takes the like button a tap reaches, not
+  // its twin under the tab bar. After the exact count, unlike `hidden`: a cover
+  // can go away (a toast, a loading scrim), and the action waits for the
+  // element it names instead of taking a looser match beside it. Not for a
+  // field-less selector, which names a region read in reading order.
+  (a, b, byFields) =>
+    byFields ? Number(a.node.coveredBy !== undefined) - Number(b.node.coveredBy !== undefined) : 0,
   // The smallest frame: a labelled container and the leaf inside it match the
   // same text, and the leaf is the one meant. Not for a field-less selector,
   // where it would degenerate to a hairline spacer.

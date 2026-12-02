@@ -98,7 +98,7 @@ import {
 } from "../describe/contract";
 import {
   nodeAtPoint,
-  underKeyboard,
+  KEYBOARD_COVER,
   deriveSelector,
   deriveUniqueSelector,
   selectorToFrame,
@@ -108,6 +108,7 @@ import {
   type TextMatchMode,
   type WaitCondition,
 } from "../../utils/ui-tree-match";
+import { quotedText } from "../../utils/typed-secrets";
 
 // Replay gates on the platform's full-hierarchy source (`treeSourceGate` in
 // flow-run.ts) and refuses to degrade to the fallback tree, so a selector
@@ -206,14 +207,15 @@ function retargetRemedy(idKind: string, condition: WaitCondition): string {
  * How to read the tree the runner resolves against — or, on Android, Chromium
  * and macOS, that no read-only tool reports it. On iOS `describe` shows it:
  * the runner reads the same accessibility tree, minus what is scrolled or
- * clipped out of view and what a system alert covers.
+ * clipped out of view, plus what an alert, a sheet or a popover covers.
  */
 function runnerSideReadClause(udid: unknown, condition: WaitCondition): string {
   const platform = platformOf(udid);
   if (platform === "ios") {
     return (
       "`describe` shows the tree the runner reads on iOS (the runner also drops elements " +
-      "scrolled or clipped out of view and anything a system alert covers), " +
+      "scrolled or clipped out of view, and keeps what an alert, sheet or popover covers, " +
+      "which `describe` leaves out), " +
       retargetRemedy("an `id` or text", condition)
     );
   }
@@ -311,8 +313,8 @@ function treeDivergenceFor(udid: unknown, condition: WaitCondition): string {
   if (platform === "ios") {
     return (
       "Both read the accessibility tree. The runner drops what is scrolled or clipped out of " +
-      "view and what a system alert covers, and keeps unlabelled scrolling containers " +
-      "`describe` does not print. On an iOS simulator, a runner selector does not match a text " +
+      "view, and keeps what an alert, sheet or popover covers and unlabelled scrolling " +
+      "containers, which `describe` does not print. On an iOS simulator, a runner selector does not match a text " +
       "field by the text in the field: check that text with a `text` condition on the field." +
       KEYBOARD_CLAUSE +
       SCREEN_MAY_HAVE_MOVED
@@ -898,11 +900,16 @@ async function captureTapSelector(
     }
     // The frame replay acts on: the derived selector resolves to it.
     const resolved = selectorToFrame(tree, selector) ?? node.frame;
-    // Replay does not press an element whose centre the on-screen keyboard
-    // covers, so a tap on the part of it above the keys replays as coordinates.
-    if (underKeyboard(tree, node)) {
+    // Replay does not press an element whose centre something covers, so a
+    // tap on the part of it that shows (above the keys, beside a sticky
+    // header) replays as coordinates.
+    if (node.coveredBy !== undefined) {
+      const cover =
+        node.coveredBy === KEYBOARD_COVER
+          ? "the on-screen keyboard"
+          : quotedText(data, device.id, node, (n) => n.coveredBy ?? "");
       return {
-        warning: `the on-screen keyboard covers the centre of ${describeSelector(selector)}, where replay taps; kept coordinates (brittle)`,
+        warning: `${cover} covers the centre of ${describeSelector(selector)}, where replay taps; kept coordinates (brittle)`,
       };
     }
     // Replay taps the centre. A tap between keys finds the container of the

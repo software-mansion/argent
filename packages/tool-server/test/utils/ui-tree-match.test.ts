@@ -14,7 +14,6 @@ import {
   textMatches,
   treeFingerprint,
   uiTreeMatchInternals,
-  underKeyboard,
   coverName,
   stampKeyboardCovers,
   KEYBOARD_COVER,
@@ -81,6 +80,54 @@ describe("ui-tree-match", () => {
     const behind = node({ label: "Behind", frame: { x: 0.1, y: 0.1, width: 0.1, height: 0.1 } });
     const tree = node({ frame: { x: 0, y: 0, width: 1, height: 1 }, children: [sheet, behind] });
     expect(nodeAtPoint(tree, { x: 0.15, y: 0.15 })?.label).toBe("Sheet");
+  });
+
+  describe("nodeAtPoint past a cover", () => {
+    // A sheet over the bottom of a list, as the iOS tree serves it: one layer,
+    // the list's elements whose centre the sheet holds covered by it.
+    const SHEET = 'AXOther "Share"';
+    const sheet = () => node({ label: "Share", frame: { x: 0, y: 0.6, width: 1, height: 0.4 } });
+    const done = () =>
+      node({
+        role: "AXButton",
+        label: "Done",
+        frame: { x: 0.75, y: 0.62, width: 0.25, height: 0.1 },
+      });
+    const list = (rows: DescribeNode[]) =>
+      node({ identifier: "list", frame: { x: 0, y: 0.1, width: 1, height: 0.8 }, children: rows });
+
+    it("returns the button of the sheet, not a smaller covered element behind it", () => {
+      const star = node({
+        label: "Star",
+        frame: { x: 0.8, y: 0.6, width: 0.05, height: 0.05 },
+        coveredBy: SHEET,
+      });
+      const tree = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([star]), sheet(), done()],
+      });
+      expect(nodeAtPoint(tree, { x: 0.82, y: 0.63 })?.label).toBe("Done");
+    });
+
+    it("returns a covered element tapped where it shows, not the container holding it", () => {
+      // The row's centre (0.5, 0.62) is under the sheet; the tap is above it.
+      const row = node({
+        label: "Row 3",
+        frame: { x: 0, y: 0.52, width: 1, height: 0.2 },
+        coveredBy: SHEET,
+      });
+      const nested = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([row]), sheet(), done()],
+      });
+      expect(nodeAtPoint(nested, { x: 0.5, y: 0.55 })).toBe(row);
+      // A flow tree is flat: the list is the row's sibling, not its parent.
+      const flat = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([]), row, sheet(), done()],
+      });
+      expect(nodeAtPoint(flat, { x: 0.5, y: 0.55 })).toBe(row);
+    });
   });
 
   it("nodeAtPoint returns undefined when nothing is under the point", () => {
@@ -1812,7 +1859,22 @@ describe("on-screen keyboard", () => {
     expect(nodeAtPoint(screen, { x: 0.7, y: 0.64 })).toBe(search);
   });
 
-  it("underKeyboard covers an app element centred under a key or between keys, never a key", () => {
+  // The keyboard covers an app element where an action touches it, the centre of its frame.
+  const underKeyboard = (tree: DescribeNode, n: DescribeNode): boolean => {
+    const copy = structuredClone(tree);
+    stampKeyboardCovers(copy);
+    const path: number[] = [];
+    const find = (at: DescribeNode, trail: number[]): boolean => {
+      if (at === n) return path.push(...trail) >= 0;
+      return at.children.some((c, i) => find(c, [...trail, i]));
+    };
+    find(tree, []);
+    let hit = copy;
+    for (const i of path) hit = hit.children[i]!;
+    return hit.coveredBy === KEYBOARD_COVER;
+  };
+
+  it("covers an app element centred under a key or between keys, never a key", () => {
     expect(underKeyboard(screen, icon)).toBe(true);
     expect(underKeyboard(screen, row)).toBe(true);
     expect(underKeyboard(screen, keyQ)).toBe(false);
@@ -2085,6 +2147,54 @@ describe("an element another element covers at its center (coveredBy)", () => {
     expect(selectorToFrame(screenOf(covered), { text: "Save" })).toEqual(big);
   });
 
+  it("gives way in the pick to a free match as exact, in either order, also when it is larger", () => {
+    const covered = node({ role: "button", label: "Like", frame: small, coveredBy: cover });
+    const free = node({ role: "button", label: "Like", frame: big });
+    expect(selectorToNode(screenOf(covered, free), { text: "Like" })).toBe(free);
+    expect(selectorToNode(screenOf(free, covered), { text: "Like" })).toBe(free);
+    const byId = (n: DescribeNode) => ({ ...n, identifier: "likeBtn" });
+    const [c, f] = [byId(covered), byId(free)];
+    expect(selectorToNode(screenOf(c, f), { identifier: "likeBtn" })).toBe(f);
+  });
+
+  // A cover can go away, so the action waits on the element it names; a
+  // hidden element never shows, so a looser match beside it is the one meant.
+  it("is the pick over a free match only as a substring, unlike a hidden one", () => {
+    const covered = node({ role: "button", label: "Join", frame: small, coveredBy: cover });
+    const ghost = node({ role: "button", label: "Join", frame: small, hidden: true });
+    const free = node({ role: "button", label: "Join now", frame: big });
+    expect(selectorToNode(screenOf(free, covered), { text: "Join" })).toBe(covered);
+    expect(selectorToNode(screenOf(free, ghost), { text: "Join" })).toBe(free);
+  });
+
+  // A field-less selector names a region, read first in reading order.
+  it("does not give way to a free match for a field-less selector", () => {
+    const card = node({ identifier: "card", frame: { x: 0, y: 0.1, width: 1, height: 0.6 } });
+    const title = node({
+      label: "Title",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.1 },
+      coveredBy: cover,
+    });
+    const body = node({ label: "Body", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } });
+    const anyInCard: Selector = { within: { identifier: "card" } };
+    expect(selectorToNode(screenOf(card, title, body), anyInCard)).toBe(title);
+  });
+
+  it("is the pick, an app element under the keyboard, over a free key as exact", () => {
+    const send = node({
+      role: "button",
+      label: "Send",
+      frame: { x: 0, y: 0.8, width: 1, height: 0.1 },
+      coveredBy: KEYBOARD_COVER,
+    });
+    const key = node({
+      label: "send",
+      keyboard: true,
+      frame: { x: 0.8, y: 0.9, width: 0.2, height: 0.05 },
+    });
+    expect(selectorToNode(screenOf(key, send), { text: "Send" })).toBe(send);
+  });
+
   it("keeps the Mac front layer: a covered match in a sheet is still picked over the window's", () => {
     const behind = node({ role: "AXButton", label: "OK", frame: big });
     const inSheet = node({
@@ -2161,9 +2271,25 @@ describe("stampKeyboardCovers", () => {
     expect(above.coveredBy).toBe("div");
     expect(offscreen.coveredBy).toBeUndefined();
     for (const k of [keyQ, keyW, space]) expect(k.coveredBy).toBeUndefined();
-    // The same rule refuses a tap there today.
-    expect(underKeyboard(screen, under)).toBe(true);
-    expect(underKeyboard(screen, above)).toBe(false);
+  });
+
+  it("does not draw keys that something covers, so an alert over them is not under the keyboard", () => {
+    // On iOS a system alert covers the app, its keyboard window included.
+    const alert = 'the system alert "Allow"';
+    const keyQ = node({ label: "q", keyboard: true, frame: f(0, 0.7, 0.5, 0.1), coveredBy: alert });
+    const space = node({
+      label: "space",
+      keyboard: true,
+      frame: f(0.2, 0.85, 0.6, 0.1),
+      coveredBy: alert,
+    });
+    const allow = node({ label: "Allow", frame: f(0.1, 0.72, 0.8, 0.06) });
+    const appRow = node({ label: "Row", frame: f(0, 0.86, 1, 0.04), coveredBy: alert });
+    const screen = node({ frame: f(0, 0, 1, 1), children: [keyQ, space, allow, appRow] });
+    stampKeyboardCovers(screen);
+    expect(allow.coveredBy).toBeUndefined();
+    expect(appRow.coveredBy).toBe(alert);
+    expect(keyboardDrawsAt(screen, { x: 0.5, y: 0.75 })).toBe(false);
   });
 
   it("changes nothing on a tree with no key", () => {

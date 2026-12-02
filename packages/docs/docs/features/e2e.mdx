@@ -41,7 +41,7 @@ When the agent has recorded the last step, the agent finishes the recording. Arg
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 
-Argent makes a recorded tap portable. When the tapped element has a stable text or identifier, Argent records the element instead of the coordinates. When the same text appears more than once on the screen, Argent also records a container or a neighbor that makes the element unique. During a replay, Argent finds the element on the screen again. When no text, identifier, container or neighbor identifies the element, Argent records the coordinates and adds a warning.
+Argent makes a recorded tap portable. When the tapped element has a stable text or identifier, Argent records the element instead of the coordinates. When the same text appears more than once on the screen, Argent also records a container or a neighbor that makes the element unique. During a replay, Argent finds the element on the screen again. When no text, identifier, container or neighbor identifies the element, Argent records the coordinates and adds a warning. Argent also records the coordinates when another element, such as a sheet or the on-screen keyboard, covers the center of the tapped element. The warning names the cover, because a replay refuses to tap a covered element.
 
 <a id="the-flow-file" />
 
@@ -77,6 +77,8 @@ The file also states the version of its format. On an iOS simulator, Argent repl
 ## Replaying an e2e test
 
 You ask the agent to run an e2e test by its name. The agent replays each step in order on the connected device. When a step fails, Argent stops the e2e test. Argent reports the later steps as skipped. Argent also adds a screenshot of the device to the failed step. At the end, the agent receives a report with the result of each step.
+
+When another element covers the target of a step, Argent waits for the cover to go away. When the cover stays, the step fails, and the reason names the cover. Argent does not tap the cover.
 
 An e2e test also runs without an agent. The `argent e2e run` command replays an e2e test from the terminal. The command prints the result of each step and exits with a status code. Thus an e2e test runs in a CI job or in a script. The command runs one e2e test, an e2e test file in a different location, or the e2e tests in a directory. When the command runs the e2e tests in a directory, the command prints the failed e2e tests at the end. For each failed e2e test, the command also prints the reason and a command that runs only that e2e test.
 

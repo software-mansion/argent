@@ -19,6 +19,9 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow, parseFlow } from "../../src/tools/flows/flow-utils";
+import { waitForFrame } from "../../src/tools/flows/flow-actions";
+import { resolveDevice } from "../../src/utils/device-info";
+import { KEYBOARD_COVER, stampKeyboardCovers } from "../../src/utils/ui-tree-match";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab"; // iOS UDID shape
@@ -30,6 +33,17 @@ function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): D
 
 function screen(children: DescribeNode[]): DescribeNode {
   return n({ role: "AXWindow", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
+}
+
+/**
+ * A screen with the on-screen keyboard up, as the iOS and Android flow trees
+ * serve it: a new tree per read, each app element where the keys draw covered
+ * by the keyboard.
+ */
+function keyboardScreen(children: DescribeNode[]): DescribeNode {
+  const tree = structuredClone(screen(children));
+  stampKeyboardCovers(tree);
+  return tree;
 }
 
 /** Registry that records every gesture tool invocation's args. */
@@ -63,6 +77,16 @@ async function run(
   const tool = createRunFlowTool(mockRegistry(calls));
   const result = asRun(await tool.execute({}, { name, project_root: tmpDir, device }));
   return Object.assign(result, { calls });
+}
+
+/**
+ * Serve `next()` per read on a fake clock that jumps to the next timer, so the
+ * 7.5s action wait passes at once. The describe restores real timers.
+ */
+function serveReads(next: () => DescribeNode): void {
+  vi.useFakeTimers();
+  vi.setTimerTickMode("nextTimerAsync");
+  currentTree = next;
 }
 
 beforeEach(async () => {
@@ -464,29 +488,21 @@ describe("tap with the on-screen keyboard up", () => {
     await writeFlow("kb", { executionPrerequisite: "", steps });
     return run("kb");
   }
-  /** Serve `next()` per read, 2s of fake Date apart, so the 7.5s action wait ends in a few reads. */
-  function serveReads(next: () => DescribeNode): void {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    currentTree = () => {
-      vi.setSystemTime(Date.now() + 2000);
-      return next();
-    };
-  }
 
   it("taps the app's Done, not a smaller key labelled done", async () => {
-    currentTree = () => screen([top("Done"), ...keys({ label: "done" })]);
+    currentTree = () => keyboardScreen([top("Done"), ...keys({ label: "done" })]);
     const result = await runSteps([{ kind: "tap", selector: { text: "Done" } }]);
     expect(result.calls).toEqual([tapAt(0.25, 0.25)]);
   });
 
   it("goes on past an id lookup that finds only a key: bare `tap: Delete`", async () => {
-    currentTree = () => screen([top("Delete"), ...keys({ identifier: "delete" })]);
+    currentTree = () => keyboardScreen([top("Delete"), ...keys({ identifier: "delete" })]);
     const result = await runSteps([{ kind: "tap", selector: { text: "Delete", loose: true } }]);
     expect(result.calls).toEqual([tapAt(0.25, 0.25)]);
   });
 
   it("a condition does not see keys: hidden passes while only a key says done", async () => {
-    currentTree = () => screen([top("Title"), ...keys({ label: "done" })]);
+    currentTree = () => keyboardScreen([top("Title"), ...keys({ label: "done" })]);
     const result = await runSteps([
       { kind: "assert", condition: "hidden", selector: { text: "done" } },
     ]);
@@ -494,29 +510,61 @@ describe("tap with the on-screen keyboard up", () => {
   });
 
   it("fails a tap on an element under the keys and taps nothing", async () => {
-    serveReads(() => screen([save, ...keys()]));
+    serveReads(() => keyboardScreen([save, ...keys()]));
     const result = await runSteps([{ kind: "tap", selector: { text: "Save" } }]);
-    expect(result.steps[0]!.reason).toContain("under the on-screen keyboard");
+    expect(result.steps[0]!.reason).toBe(
+      'text="Save" is covered by the keyboard, so no tap was sent. Close the keyboard before ' +
+        "this step, or bring the element above it with a scroll-to step."
+    );
     expect(result.calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
   });
 
   it("taps the covered element once the keyboard closes during the wait", async () => {
     let reads = 0;
-    serveReads(() => screen(reads++ < 2 ? [save, ...keys()] : [save]));
+    serveReads(() => keyboardScreen(reads++ < 2 ? [save, ...keys()] : [save]));
     const result = await runSteps([{ kind: "tap", selector: { text: "Save" } }]);
     expect(result.calls).toEqual([tapAt(0.25, 0.8125)]);
     expect(reads).toBeGreaterThan(2);
   });
 
   it("swipes to an element under the keys, but not from one", async () => {
-    serveReads(() => screen([top("Card"), save, ...keys()]));
+    serveReads(() => keyboardScreen([top("Card"), save, ...keys()]));
     const card = { selector: { text: "Card" } };
     const covered = { selector: { text: "Save" } };
     const from = await runSteps([{ kind: "swipe", from: covered, to: card }]);
-    expect(from.steps[0]!.reason).toContain("under the on-screen keyboard");
+    expect(from.steps[0]!.reason).toContain("is covered by the keyboard, so no swipe was sent");
     expect(from.calls.filter((c) => c.tool === "gesture-swipe")).toEqual([]);
     const to = await runSteps([{ kind: "swipe", from: card, to: covered }]);
     expect(to.steps[0]!.status).toBe("pass");
+  });
+
+  it("reports a swipe end that matches nothing before a `from` the keys cover", async () => {
+    serveReads(() => keyboardScreen([save, ...keys()]));
+    const result = await runSteps([
+      {
+        kind: "swipe",
+        from: { selector: { text: "Save" } },
+        to: { selector: { text: "Nowhere" } },
+      },
+    ]);
+    expect(result.steps[0]!.reason).toContain('text="Nowhere"');
+    expect(result.steps[0]!.reason).not.toContain("covered");
+    expect(result.calls.filter((c) => c.tool === "gesture-swipe")).toEqual([]);
+  });
+
+  // The gate reads the cover the tree source stamped: no keys need to be in the tree.
+  it("refuses a tap on a leaf the keyboard covers", async () => {
+    serveReads(() => screen([n({ ...save, coveredBy: KEYBOARD_COVER })]));
+    await writeFlow("kb-cover", {
+      executionPrerequisite: "",
+      steps: [{ kind: "tap", selector: { text: "Save" } }],
+    });
+    const result = await run("kb-cover");
+    expect(result.steps[0]!.reason).toBe(
+      'text="Save" is covered by the keyboard, so no tap was sent. Close the keyboard before ' +
+        "this step, or bring the element above it with a scroll-to step."
+    );
+    expect(result.calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
   });
 });
 
@@ -545,5 +593,130 @@ describe("tap modifiers: execution on a Mac app", () => {
       },
       { tool: "gesture-tap", args: { udid: MAC, x: 0.2, y: 0.2 } },
     ]);
+  });
+});
+
+describe("a target that cannot take the touch", () => {
+  useMacosAppsFlag();
+  afterEach(() => vi.useRealTimers());
+
+  const ANDROID = "emulator-5554";
+  const CHROMIUM = "chromium-cdp-9222";
+  const MAC = "macos-app-com.example.app";
+  const TOAST = 'AXButton "Saved" id=toast';
+  const DISMISS =
+    "Add a step before this one that dismisses the cover, waits for it to close, or scrolls the " +
+    "target away from it.";
+  // Centre (0.25, 0.45).
+  const save = (extra: Partial<DescribeNode> = {}) =>
+    n({
+      role: "AXButton",
+      label: "Save",
+      frame: { x: 0, y: 0.4, width: 0.5, height: 0.1 },
+      ...extra,
+    });
+  const card = n({ label: "Card", frame: { x: 0, y: 0, width: 0.5, height: 0.2 } });
+  const SAVE = { text: "Save" };
+
+  async function runOn(device: string, steps: Parameters<typeof serializeFlow>[0]["steps"]) {
+    await writeFlow("blocked", { executionPrerequisite: "", steps });
+    return run("blocked", device);
+  }
+  /** What the run sent to the device, less the screenshot a failed step attaches. */
+  const sent = (calls: Array<{ tool: string }>) =>
+    calls.map((c) => c.tool).filter((t) => t !== "screenshot");
+
+  it("refuses a tap on a covered element, names the cover and sends nothing", async () => {
+    serveReads(() => screen([save({ coveredBy: TOAST })]));
+    const result = await runOn(DEVICE, [{ kind: "tap", selector: SAVE }]);
+    expect(result.steps[0]!.reason).toBe(
+      `text="Save" is covered by ${TOAST}, so no tap was sent. ${DISMISS}`
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
+  it.each<[string, Parameters<typeof serializeFlow>[0]["steps"][number]]>([
+    ["long-press", { kind: "long-press", selector: SAVE }],
+    ["text", { kind: "type", into: SAVE, text: "abc" }],
+    ["swipe", { kind: "swipe", from: { selector: SAVE }, to: { selector: { text: "Card" } } }],
+    ["pinch", { kind: "pinch", selector: SAVE, scale: 2 }],
+    ["rotate", { kind: "rotate", selector: SAVE, by: 90 }],
+  ])("refuses a %s on a covered element and sends nothing", async (gesture, step) => {
+    serveReads(() => screen([card, save({ coveredBy: TOAST })]));
+    const result = await runOn(DEVICE, [step]);
+    expect(result.steps[0]!.reason).toBe(
+      `text="Save" is covered by ${TOAST}, so no ${gesture} was sent. ${DISMISS}`
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
+  it("names a system alert with the remedy that taps it or grants the permission", async () => {
+    serveReads(() => screen([save({ coveredBy: 'the system alert "Allow Camera?"' })]));
+    const result = await runOn(DEVICE, [{ kind: "tap", selector: SAVE }]);
+    expect(result.steps[0]!.reason).toBe(
+      'text="Save" is covered by the system alert "Allow Camera?", so no tap was sent. Add a ' +
+        "step before this one that taps a button of the alert, such as `tap: { text: Allow }`, " +
+        "or grant the permission before the e2e test with the `settings-permissions` tool."
+    );
+  });
+
+  it("taps a bare string's free text match over a covered id match", async () => {
+    // Centre (0.75, 0.65).
+    const byText = n({
+      role: "AXButton",
+      label: "Save",
+      frame: { x: 0.5, y: 0.6, width: 0.5, height: 0.1 },
+    });
+    serveReads(() =>
+      screen([n({ identifier: "Save", frame: save().frame, coveredBy: TOAST }), byText])
+    );
+    const result = await runOn(DEVICE, [{ kind: "tap", selector: { text: "Save", loose: true } }]);
+    expect(result.steps[0]!.status).toBe("pass");
+    expect(result.calls.filter((c) => c.tool === "gesture-tap")).toEqual([
+      { tool: "gesture-tap", args: { udid: DEVICE, x: 0.75, y: 0.65 } },
+    ]);
+  });
+
+  it("refuses a bare string's covered id match over a text match Android hides", async () => {
+    const hidden = n({
+      label: "Save",
+      hidden: true,
+      frame: { x: 0.5, y: 0.6, width: 0.5, height: 0.1 },
+    });
+    serveReads(() =>
+      screen([n({ identifier: "Save", frame: save().frame, coveredBy: TOAST }), hidden])
+    );
+    const result = await runOn(ANDROID, [{ kind: "tap", selector: { text: "Save", loose: true } }]);
+    expect(result.steps[0]!.reason).toBe(
+      `text="Save" is covered by ${TOAST}, so no tap was sent. ${DISMISS}`
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
+  it("refuses a disabled control on Chromium, which sends it no click", async () => {
+    serveReads(() => screen([save({ disabled: true })]));
+    const result = await runOn(CHROMIUM, [{ kind: "tap", selector: SAVE }]);
+    expect(result.steps[0]!.reason).toBe(
+      'text="Save" is disabled, so no tap was sent. Add a step before this one that waits for ' +
+        "it to be enabled, or remove the step."
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
+  // Elsewhere `disabled` comes from accessibility data, which an app can set on
+  // a control that still acts.
+  it("taps a disabled element on a Mac app", async () => {
+    currentTree = () => screen([save({ disabled: true })]);
+    const result = await runOn(MAC, [{ kind: "tap", selector: SAVE }]);
+    expect(result.steps[0]!.status).toBe("pass");
+    expect(sent(result.calls)).toEqual(["gesture-tap"]);
+  });
+
+  // `snapshot: { cropOn }` resolves its element through waitForFrame: it
+  // presses nothing, so a cover does not refuse it.
+  it("resolves the frame of a covered element for a snapshot crop", async () => {
+    currentTree = () => screen([save({ coveredBy: TOAST })]);
+    const env = { registry: mockRegistry([]), device: resolveDevice(DEVICE) };
+    expect(await waitForFrame(env, SAVE)).toEqual({ frame: save().frame });
   });
 });

@@ -19,7 +19,9 @@ vi.mock("../../src/tools/flows/flow-tree", () => ({
 
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
+import { stampKeyboardCovers } from "../../src/utils/ui-tree-match";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
+import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 
 useAutoAdvancingClock();
 
@@ -1178,6 +1180,55 @@ describe("scroll-to directive", () => {
     expect(swipes[0].fromY).toBeCloseTo(0.45);
   });
 
+  const SHEET = 'AXOther "Share"';
+
+  it("does not swipe at the centre of a `within` container a sheet covers", async () => {
+    // A swipe at the panel's centre (0.5, 0.575) would drag the sheet.
+    const panel = n({
+      identifier: "panel",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.75 },
+      coveredBy: SHEET,
+    });
+    currentTree = () => screen([panel]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("covered-within", {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "scroll-to",
+          target: { text: "Terms" },
+          direction: "down",
+          within: { identifier: "panel" },
+        },
+      ],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "covered-within", project_root: tmpDir, device: DEVICE }
+      )
+    );
+    expect(result.steps[0].status).toBe("fail");
+    expect(result.steps[0].reason).toContain(
+      `scroll-to swipes at the centre of id="panel", which ${SHEET} covers`
+    );
+    expect(swipes).toHaveLength(0);
+  });
+
+  it("scrolls a cut `within` target at the walker's anchor while a sheet covers the container's centre", async () => {
+    const panel = n({
+      identifier: "panel",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.75 },
+      coveredBy: SHEET,
+    });
+    const swipes = await scrollTo("covered-within-cut", (scrolled) => [panel, cutRow(scrolled)], {
+      target: { identifier: "row" },
+      within: { identifier: "panel" },
+    });
+    expect(swipes).toHaveLength(1);
+    expect(swipes[0].fromY).toBeCloseTo(0.45);
+  });
+
   it("scrolls a target the `within` scroller cuts at the walker's anchor, not that scroller's centre", async () => {
     const swipes = await scrollTo("cut-by-within", (scrolled) => [list, cutRow(scrolled)], {
       target: { identifier: "row" },
@@ -1639,6 +1690,13 @@ describe("scroll-to with the on-screen keyboard up", () => {
   const keys = [0, 0.5].map((x) =>
     n({ keyboard: true, frame: { x, y: 0.75, width: 0.5, height: 0.25 } })
   );
+  // As the iOS and Android flow trees serve a read: each app element where the
+  // keys draw covered by the keyboard.
+  const withKeys = (children: DescribeNode[]) => {
+    const tree = structuredClone(screen([...children, ...keys]));
+    stampKeyboardCovers(tree);
+    return tree;
+  };
   async function runScroll(
     step: Parameters<typeof serializeFlow>[0]["steps"][number],
     swipes: SwipeCall[],
@@ -1666,7 +1724,7 @@ describe("scroll-to with the on-screen keyboard up", () => {
   it("keeps scrolling while the keyboard covers its target", async () => {
     let scrolled = false;
     const row = (y: number) => n({ label: "Order #9", frame: { x: 0, y, width: 1, height: 0.1 } });
-    currentTree = () => screen([row(scrolled ? 0.3 : 0.8), ...keys]);
+    currentTree = () => withKeys([row(scrolled ? 0.3 : 0.8)]);
     const swipes: SwipeCall[] = [];
     const step = {
       kind: "scroll-to" as const,
@@ -1681,7 +1739,7 @@ describe("scroll-to with the on-screen keyboard up", () => {
   it("fails when the end of the scroll leaves its target under the keyboard", async () => {
     // The last row: the list cannot scroll it above the keys.
     const row = n({ label: "Order #9", frame: { x: 0, y: 0.8, width: 1, height: 0.1 } });
-    currentTree = () => screen([row, ...keys]);
+    currentTree = () => withKeys([row]);
     const swipes: SwipeCall[] = [];
     const step = {
       kind: "scroll-to" as const,
@@ -1692,5 +1750,159 @@ describe("scroll-to with the on-screen keyboard up", () => {
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toContain("did not bring it above the keyboard");
     expect(swipes).toHaveLength(1);
+  });
+});
+
+describe("scroll-to on a pointer desktop while a cover is over its target", () => {
+  useMacosAppsFlag();
+
+  const COVER = "div id=banner";
+  const DESKTOPS = [
+    ["a Chromium app", "chromium-cdp-9222"],
+    ["a Mac app", "macos-app-com.example.app"],
+  ];
+  const AT_END = `reached the end of the scroll with id="row" covered by ${COVER}: a tap at its center goes to the cover.`;
+
+  /**
+   * Run a `scroll-to` of id `row` down on `device`, the tree `nodes(wheels)`
+   * after `wheels` wheel steps; `onWheel` may throw as gesture-scroll would.
+   */
+  async function scrollOn(
+    device: string,
+    nodes: (wheels: number) => DescribeNode[],
+    onWheel?: () => void
+  ): Promise<{ status: string; reason?: string; wheels: number }> {
+    let wheels = 0;
+    currentTree = () => screen(nodes(wheels));
+    const registry = {
+      invokeTool: vi.fn(async (id: string) => {
+        if (id === "list-devices") return { devices: [] };
+        if (id === "gesture-scroll") {
+          wheels++;
+          onWheel?.();
+        }
+        return { ok: true };
+      }),
+      getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+    } as unknown as Registry;
+    await writeFlow("desk", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", direction: "down", target: { identifier: "row" } }],
+    });
+    const result = asRun(
+      await createRunFlowTool(registry).execute({}, { name: "desk", project_root: tmpDir, device })
+    );
+    return { status: result.steps[0].status, reason: result.steps[0].reason, wheels };
+  }
+
+  const row = (extra: Partial<DescribeNode> = {}) =>
+    n({ identifier: "row", frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.1 }, ...extra });
+
+  it.each(DESKTOPS)(
+    "scrolls on while the target is covered and passes once it is free, on %s",
+    async (_name, device) => {
+      const r = await scrollOn(device, (wheels) => [row(wheels === 0 ? { coveredBy: COVER } : {})]);
+      expect(r).toEqual({ status: "pass", reason: undefined, wheels: 1 });
+    }
+  );
+
+  it.each(DESKTOPS)(
+    "fails at the end of the scroll with the target still covered, on %s",
+    async (_name, device) => {
+      const r = await scrollOn(device, () => [row({ coveredBy: COVER })]);
+      expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 1 });
+    }
+  );
+
+  it("fails where nothing scrolls with the target covered", async () => {
+    const r = await scrollOn(
+      "macos-app-com.example.app",
+      () => [row({ coveredBy: COVER })],
+      () => {
+        throw new Error("No scrollable view at the point");
+      }
+    );
+    expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 1 });
+  });
+
+  // A row cut at the bottom (0.8) of its list's window, which neither the
+  // wheel at the walker's anchor nor the retry moves: the page's bar does.
+  it("fails once the anchor is spent on a cut target that stays covered", async () => {
+    const r = await scrollOn("chromium-cdp-9222", (wheels) => [
+      n({ identifier: "bar", label: String(wheels), frame: { x: 0, y: 0, width: 1, height: 0.1 } }),
+      row({
+        frame: { x: 0.6, y: 0.75, width: 0.3, height: 0.05 },
+        clipBounds: { x: 0, y: 0.4, width: 1, height: 0.4 },
+        clipAnchors: { y: { x: 0.3, y: 0.45 } },
+        coveredBy: COVER,
+      }),
+    ]);
+    expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 2 });
+  });
+
+  // The cut target lies under the centre where the retry would wheel.
+  it("fails on a stuck cut under the retry's centre that stays covered", async () => {
+    const r = await scrollOn("chromium-cdp-9222", () => [
+      n({ identifier: "pane", scrollable: true, frame: { x: 0, y: 0.4, width: 1, height: 0.4 } }),
+      row({
+        scrollable: true,
+        frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.3 },
+        clipBounds: { x: 0, y: 0.4, width: 1, height: 0.4 },
+        clipAnchors: { y: { x: 0.5, y: 0.45 } },
+        coveredBy: COVER,
+      }),
+    ]);
+    expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 1 });
+  });
+
+  it("names the cover after the last attempt when the target never shows free", async () => {
+    // Each wheel changes the screen, so the scroll never reads as ended.
+    const r = await scrollOn("chromium-cdp-9222", (wheels) => [
+      n({ label: `Row ${wheels}`, frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.1 } }),
+      row({ coveredBy: COVER }),
+    ]);
+    expect(r.status).toBe("fail");
+    expect(r.reason).toBe(
+      `id="row" is covered by ${COVER} after 25 scroll attempts: a tap at its center goes to the cover.`
+    );
+  });
+});
+
+// On a touch device a swipe moves the content under the cover too, so only the
+// keyboard keeps scroll-to going: a target under a tab bar is in view, and the
+// tap after the scroll is what refuses it.
+describe("scroll-to on a touch device while a cover other than the keyboard is over its target", () => {
+  const TAB_BAR = 'AXGroup "Tab Bar"';
+
+  it.each([
+    ["an iOS simulator", DEVICE],
+    ["an Android device", "emulator-5554"],
+  ])("accepts the target in view and leaves the refusal to the tap, on %s", async (_n, device) => {
+    const row = n({
+      identifier: "row",
+      frame: { x: 0.1, y: 0.88, width: 0.8, height: 0.08 },
+      coveredBy: TAB_BAR,
+    });
+    currentTree = () => screen([row]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("under-tab-bar", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "scroll-to", target: { identifier: "row" }, direction: "down" },
+        { kind: "tap", selector: { identifier: "row" } },
+      ],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "under-tab-bar", project_root: tmpDir, device }
+      )
+    );
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual([
+      "scroll-to:pass",
+      "tap:fail",
+    ]);
+    expect(result.steps[1].reason).toContain(`is covered by ${TAB_BAR}, so no tap was sent`);
+    expect(swipes).toHaveLength(0);
   });
 });

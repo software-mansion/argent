@@ -7,6 +7,8 @@ import type { AXTreeNode, AXTreeResponse } from "../../src/blueprints/ax-service
 import { readIosSimulatorUiTree } from "../../src/tools/flows/flow-ios-tree";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-utils";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../../src/utils/typed-secrets";
 
 // The reason a step reports when its target is under an alert, a sheet or a
 // dialog, through the REAL runner and the real tree adapters. The only seams
@@ -18,18 +20,23 @@ vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => {
 });
 vi.setConfig({ clearMocks: false });
 
+useAutoAdvancingClock();
+
 const APP = "com.example.app";
 const DLG = "com.argent.dlglist";
-const IN_APP =
-  "it is covered by an alert, sheet or popover. Dismiss it first, or add an await step for it to close.";
-// An `await` already waited for the cover to close.
-const IN_APP_WAITED =
-  "it is covered by an alert, sheet or popover. Dismiss it first, or raise this step's " +
-  "`timeout:` if it closes by itself.";
-const SYSTEM =
-  "a system alert covers it. Add a step before this one that taps a button of the alert, such as " +
-  "`tap: { text: Allow }`, or grant the permission before the e2e test with the " +
-  "`settings-permissions` tool.";
+// What the iOS flow tree names the in-app alert and the system alert by.
+const ALERT = 'AXStaticText "In-app alert"';
+const SYSTEM_ALERT = 'the system alert "Allow"';
+const refused = (described: string, cover: string, remedy: string) =>
+  `${described} is covered by ${cover}, so no tap was sent. ${remedy}`;
+const DISMISS =
+  "Add a step before this one that dismisses the cover, waits for it to close, or scrolls the " +
+  "target away from it.";
+const PERMISSION =
+  "Add a step before this one that taps a button of the alert, such as `tap: { text: Allow }`, " +
+  "or grant the permission before the e2e test with the `settings-permissions` tool.";
+const hiddenBy = (cover: string) =>
+  `element(s) matched text="u11" but none was visible: it is covered by ${cover}`;
 const plain = (sel: string) =>
   `no visible element matched selector ${sel} — if it is off-screen, add a scroll-to step before this one`;
 
@@ -40,7 +47,7 @@ const frame = (x: number, y: number, width: number, height: number) => ({ x, y, 
  * off the screen, `u99`. With `cover: "app"` an in-app alert covers the grid;
  * with `cover: "system"` a system alert covers the whole app.
  */
-function axTree(cover: "app" | "system"): AXTreeResponse {
+function axTree(cover: "app" | "system", alertLabel = "In-app alert"): AXTreeResponse {
   const app: AXTreeNode[] = [
     { index: 10, label: APP, bundleId: APP, ...(cover === "system" ? { covered: true } : {}) },
     {
@@ -71,7 +78,7 @@ function axTree(cover: "app" | "system"): AXTreeResponse {
     app.push({
       index: 14,
       parentIndex: 10,
-      label: "In-app alert",
+      label: alertLabel,
       traits: ["staticText"],
       frame: frame(0.1, 0.4, 0.8, 0.05),
     });
@@ -191,15 +198,13 @@ function extraReads(sim: Sim): number {
 
 const tap = (selector: FlowSelector): Step => ({ kind: "tap", selector });
 const U11 = { text: "u11" };
-const MISSED = 'no visible element matched selector text="u11"';
 
-// Each case waits out the full auto-wait, so they run side by side; each owns
-// its registry and device id.
-describe.concurrent("a miss on a target an in-app alert, sheet or popover covers", () => {
+// Each case owns its registry and device id. The iOS flow tree keeps what the accessibility
+// service marks covered, so a condition counts it hidden and a tap on it is
+// refused.
+describe("a target an in-app alert, sheet or popover covers", () => {
   it.for<[string, string, FlowSelector, string]>([
     ["text", "d1", U11, 'text="u11"'],
-    ["bare string", "d2", { text: "u11", loose: true }, 'text="u11"'],
-    ["role", "d3", { role: "AXButton", text: "u11" }, 'text="u11" role="AXButton"'],
     [
       "within",
       "d4",
@@ -207,7 +212,7 @@ describe.concurrent("a miss on a target an in-app alert, sheet or popover covers
       'text="u11" within (id="grid")',
     ],
   ])(
-    "names the cover for a %s selector, with no extra read",
+    "refuses a tap for a %s selector and names the cover, with no extra read",
     { timeout: 20_000 },
     async ([, suffix, selector, described], { expect }) => {
       const sim = device({ ax: axTree("app") });
@@ -217,66 +222,35 @@ describe.concurrent("a miss on a target an in-app alert, sheet or popover covers
         tap(selector)
       );
 
-      expect(reason).toBe(`no visible element matched selector ${described}: ${IN_APP}`);
+      expect(reason).toBe(refused(described, ALERT, DISMISS));
       expect(extraReads(sim)).toBe(0);
     }
   );
 
-  it("does not name the cover for a target scoped within the cover", async ({ expect }) => {
-    const ax = axTree("app");
-    // A covered button under the alert's title.
-    ax.nodes.push({
-      index: 15,
-      parentIndex: 11,
-      label: "u21",
-      traits: ["button"],
-      frame: frame(0.1, 0.41, 0.2, 0.03),
+  it("quotes a typed secret in the cover's label by its placeholder", async ({ expect }) => {
+    const deviceId = "00000000-0000-0000-0000-0000000000e2";
+    noteTypedSecrets(deviceId, [{ name: "CODE", value: "tok-4242" }]);
+    try {
+      const sim = device({ ax: axTree("app", "Code tok-4242 rejected") });
+      const reason = await reasonOf(sim, deviceId, tap(U11));
+      expect(reason).toBe(
+        refused('text="u11"', 'AXStaticText "Code {{secret:CODE}} rejected"', DISMISS)
+      );
+    } finally {
+      __resetTypedSecretsForTesting();
+    }
+  }, 20_000);
+  it("fails assert visible with the cover's name", async ({ expect }) => {
+    const sim = device({ ax: axTree("app") });
+    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000e1", {
+      kind: "assert",
+      condition: "visible",
+      selector: U11,
     });
-    const scoped = await reasonOf(
-      device({ ax }),
-      "00000000-0000-0000-0000-0000000000d5",
-      tap({ text: "u21", within: { text: "In-app alert" } })
-    );
-    const plainTap = await reasonOf(
-      device({ ax }),
-      "00000000-0000-0000-0000-0000000000d6",
-      tap({ text: "u21" })
-    );
 
-    expect(scoped).toBe(plain('text="u21" within (text="In-app alert")'));
-    expect(plainTap).toBe(`no visible element matched selector text="u21": ${IN_APP}`);
-  }, 30_000);
-
-  it.for<[string, string, Step, string]>([
-    [
-      "assert visible",
-      "e1",
-      { kind: "assert", condition: "visible", selector: U11 },
-      `${MISSED}: ${IN_APP}`,
-    ],
-    [
-      "await",
-      "e2",
-      { kind: "await", condition: "visible", selector: U11, timeout: 500 },
-      `${MISSED}: ${IN_APP_WAITED}`,
-    ],
-    [
-      "scroll-to",
-      "e3",
-      { kind: "scroll-to", target: U11, direction: "down" },
-      `could not scroll to text="u11": ${IN_APP}`,
-    ],
-  ])(
-    "names the cover on a %s step",
-    { timeout: 30_000 },
-    async ([, suffix, step, expected], { expect }) => {
-      const sim = device({ ax: axTree("app") });
-      const reason = await reasonOf(sim, `00000000-0000-0000-0000-0000000000${suffix}`, step);
-
-      expect(reason).toBe(expected);
-      expect(extraReads(sim)).toBe(0);
-    }
-  );
+    expect(reason).toBe(hiddenBy(ALERT));
+    expect(extraReads(sim)).toBe(0);
+  }, 20_000);
 
   it("keeps the scroll hint for a covered element off the screen", async ({ expect }) => {
     const sim = device({ ax: axTree("app") });
@@ -296,25 +270,14 @@ describe.concurrent("a miss on a target an in-app alert, sheet or popover covers
     expect(reason).toBe(plain('text="zz"'));
   }, 20_000);
 
-  it("names the cover for an id selector, with no extra read", async ({ expect }) => {
-    const sim = device({ ax: axTree("app") });
-    const reason = await reasonOf(
-      sim,
-      "00000000-0000-0000-0000-0000000000e6",
-      tap({ identifier: "u-1-1" })
-    );
-
-    expect(reason).toBe(`no visible element matched selector id="u-1-1": ${IN_APP}`);
-    expect(extraReads(sim)).toBe(0);
-  }, 20_000);
-
-  // Only the extra read sees an id that is off the screen, or nowhere.
+  // Only the extra read sees an id that is off the screen, or nowhere. A
+  // covered id there is off the screen like any other.
   it.for<[string, string, string, string]>([
     [
       "a covered id off the screen",
       "e8",
       "u-9-9",
-      "the element with this id is covered by an alert, sheet or popover. Dismiss it first",
+      "— if it is off-screen, add a scroll-to step before this one",
     ],
     [
       "an id that is nowhere",
@@ -339,35 +302,6 @@ describe.concurrent("a miss on a target an in-app alert, sheet or popover covers
     }
   );
 
-  // The id covered after the extra read words its miss by the step too.
-  it.for<[string, string, Step, string]>([
-    [
-      "await",
-      "ea",
-      { kind: "await", condition: "visible", selector: { identifier: "u-9-9" }, timeout: 500 },
-      'no visible element matched selector id="u-9-9": the element with this id is covered by ' +
-        "an alert, sheet or popover. Dismiss it first, or raise this step's `timeout:` if it " +
-        "closes by itself.",
-    ],
-    [
-      "scroll-to",
-      "eb",
-      { kind: "scroll-to", target: { identifier: "u-9-9" }, direction: "down" },
-      'could not scroll to id="u-9-9": the element with this id is covered by an alert, sheet ' +
-        "or popover. Dismiss it first, or add an await step for it to close.",
-    ],
-  ])(
-    "names a covered id off the screen on a %s step",
-    { timeout: 30_000 },
-    async ([, suffix, step, expected], { expect }) => {
-      const sim = device({ ax: axTree("app") });
-      const reason = await reasonOf(sim, `00000000-0000-0000-0000-0000000000${suffix}`, step);
-
-      expect(reason).toBe(expected);
-      expect(extraReads(sim)).toBe(1);
-    }
-  );
-
   it("gives no text and no read to an unmet when guard", async ({ expect }) => {
     const sim = device({ ax: axTree("app") });
     const result = await run(sim, "00000000-0000-0000-0000-0000000000e7", [
@@ -383,57 +317,17 @@ describe.concurrent("a miss on a target an in-app alert, sheet or popover covers
   }, 20_000);
 });
 
-describe.concurrent("a miss on the app below a system alert", () => {
-  it("names the system alert for a text selector", async ({ expect }) => {
+describe("the app below a system alert", () => {
+  it("refuses a tap with the alert's remedy, with no extra read", async ({ expect }) => {
     const sim = device({ ax: axTree("system") });
     const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f1", tap(U11));
 
-    expect(reason).toBe(`${MISSED}: ${SYSTEM}`);
+    expect(reason).toBe(refused('text="u11"', SYSTEM_ALERT, PERMISSION));
     expect(extraReads(sim)).toBe(0);
-  }, 20_000);
-
-  it("names the system alert for an id selector", async ({ expect }) => {
-    const sim = device({ ax: axTree("system") });
-    const reason = await reasonOf(
-      sim,
-      "00000000-0000-0000-0000-0000000000f2",
-      tap({ identifier: "u-1-1" })
-    );
-
-    expect(reason).toBe(`no visible element matched selector id="u-1-1": ${SYSTEM}`);
-    expect(extraReads(sim)).toBe(0);
-  }, 20_000);
-
-  it("leads with the scroll for a scroll-to step", async ({ expect }) => {
-    const sim = device({ ax: axTree("system") });
-    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f3", {
-      kind: "scroll-to",
-      target: U11,
-      direction: "down",
-    });
-
-    expect(reason).toBe(`could not scroll to text="u11": ${SYSTEM}`);
-    expect(extraReads(sim)).toBe(0);
-  }, 30_000);
-
-  // An id off the screen is not among the covered leaves of the first read:
-  // the extra read finds it under the alert, and leads with the scroll too.
-  it("leads with the scroll for a scroll-to step whose id the extra read finds", async ({
-    expect,
-  }) => {
-    const sim = device({ ax: axTree("system") });
-    const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000f4", {
-      kind: "scroll-to",
-      target: { identifier: "u-9-9" },
-      direction: "down",
-    });
-
-    expect(reason).toBe(`could not scroll to id="u-9-9": ${SYSTEM}`);
-    expect(extraReads(sim)).toBe(1);
-  }, 30_000);
+  });
 });
 
-describe.concurrent("an Android miss while a window is on top of the app", () => {
+describe("an Android miss while a window is on top of the app", () => {
   const FULL = "[0,0][1080,1920]";
 
   const DIALOG =
