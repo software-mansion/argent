@@ -575,11 +575,13 @@ const TRUSTED_HOME_FILE = /^(link\.json|flags\.json|cli\.json|secrets\.env|tool-
 
 function isPlanted(file: string, stat: fs.Stats, uid: number): boolean {
   if (stat.uid !== uid) return true;
+  if (!stat.isDirectory() && stat.nlink > 1) return true;
   const trusted = path.dirname(file) === STATE_DIR && TRUSTED_HOME_FILE.test(path.basename(file));
-  return trusted && (stat.isSymbolicLink() || stat.nlink > 1);
+  return trusted && stat.isSymbolicLink();
 }
 
-function plantedEntry(dir: string, uid: number): string | undefined {
+/** With `tighten`, removes group and other write access from each directory before reading it. */
+function plantedEntry(dir: string, uid: number, tighten: boolean): string | undefined {
   let entries: string[];
   try {
     entries = fs.readdirSync(dir);
@@ -595,7 +597,9 @@ function plantedEntry(dir: string, uid: number): string | undefined {
       continue;
     }
     if (isPlanted(file, stat, uid)) return path.relative(STATE_DIR, file);
-    const nested = stat.isDirectory() ? plantedEntry(file, uid) : undefined;
+    if (!stat.isDirectory()) continue;
+    if (tighten) fs.chmodSync(file, stat.mode & 0o7755);
+    const nested = plantedEntry(file, uid, tighten);
     if (nested) return nested;
   }
   return undefined;
@@ -613,17 +617,18 @@ function homeRefusal(stat: fs.Stats, uid: number): string | null {
   if (stat.uid !== uid) {
     return `The Argent home ${STATE_DIR} is writable by other users. Set ARGENT_HOME_DIR to a new private directory.`;
   }
-  const planted = plantedEntry(STATE_DIR, uid);
+  const planted = plantedEntry(STATE_DIR, uid, false);
   return planted ? plantedFileRefusal(planted) : null;
 }
 
 /**
- * Looks for planted files only after the chmod, so none can appear in between,
- * and restores the mode on a refusal so later runs still see the problem.
+ * Looks for planted entries only after closing each directory, so none can be
+ * added in between, and restores the home's mode on a refusal so later runs
+ * still see the problem. A file another user already holds open stays writable.
  */
 function makeHomePrivate(stat: fs.Stats, uid: number): void {
   fs.chmodSync(STATE_DIR, 0o700);
-  const planted = plantedEntry(STATE_DIR, uid);
+  const planted = plantedEntry(STATE_DIR, uid, true);
   if (planted) {
     fs.chmodSync(STATE_DIR, stat.mode & 0o7777);
     throw new UnsafeArgentHomeError(plantedFileRefusal(planted));

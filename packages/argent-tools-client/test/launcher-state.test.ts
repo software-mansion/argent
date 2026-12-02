@@ -184,6 +184,21 @@ describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
     }
   });
 
+  it("keeps refusing an open home with a hard link to a file outside it", () => {
+    chmodSync(STATE_DIR, 0o777);
+    const outside = join(TEST_HOME, "zshrc");
+    writeFileSync(outside, "mine\n");
+    const log = join(STATE_DIR, "tool-server.log");
+    linkSync(outside, log);
+    try {
+      expect(() => launcher.assertPrivateArgentHome()).toThrow(
+        /tool-server\.log belongs to another user or is a link/
+      );
+    } finally {
+      rmSync(log);
+    }
+  });
+
   it("creates a missing home as 0700", () => {
     rmSync(STATE_DIR, { recursive: true, force: true });
     launcher.assertPrivateArgentHome();
