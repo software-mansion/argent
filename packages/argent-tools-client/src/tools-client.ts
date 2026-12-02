@@ -30,7 +30,13 @@ import {
   flowYamlSource,
   toolParamAliases,
 } from "@argent/registry";
-import { ensureToolsServer, type ToolsServerHandle, type ToolsServerPaths } from "./launcher.js";
+import {
+  assertPrivateArgentHome,
+  ensureToolsServer,
+  linkedCloudCredentialNotice,
+  type ToolsServerHandle,
+  type ToolsServerPaths,
+} from "./launcher.js";
 import { getResolvedToolsUrl } from "./link-config.js";
 import {
   callerPath,
@@ -665,6 +671,7 @@ function hasSessionHeader(headers: Record<string, string>): boolean {
 
 export function createToolsClient(options: CreateToolsClientOptions = {}): ToolsClient {
   let cached: ToolsServerHandle | null = null;
+  let linkedNoticeShown = false;
   const doFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const diagnose =
     options.onDiagnostic ?? ((message: string) => void process.stderr.write(`${message}\n`));
@@ -673,11 +680,17 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
+    assertPrivateArgentHome();
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
     const resolved = await getResolvedToolsUrl();
     if (resolved.url) {
+      if (!linkedNoticeShown) {
+        linkedNoticeShown = true;
+        const notice = linkedCloudCredentialNotice();
+        if (notice) diagnose(notice);
+      }
       return { url: resolved.url, token: resolved.token ?? "", remote: true };
     }
     if (!cached) {
@@ -885,13 +898,15 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       throw new Error(
         remote
           ? `This call would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
-              `${encodedSecrets.length} bytes, which takes the request headers past the ` +
-              `${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. Define a ` +
-              `secret this large only on the machine running the tool-server instead.`
+              `${encodedSecrets.length} bytes, which takes the request headers to about ` +
+              `${headBytes()} bytes, past the ${maxHeaderSize} bytes a tool-server accepts, so ` +
+              `the call was not sent. Define a secret this large only on the machine running the ` +
+              `tool-server instead.`
           : `The values of ${names} take the ${CLIENT_SECRETS_HEADER} header to ` +
-              `${encodedSecrets.length} bytes, past the ${maxHeaderSize} bytes of request headers ` +
-              `the tool-server accepts, so the call was not sent. One call can send about 11 KiB ` +
-              `of secret values: split the text across several calls.`
+              `${encodedSecrets.length} bytes and the request headers to about ${headBytes()} ` +
+              `bytes, past the ${maxHeaderSize} bytes the tool-server accepts, so the call was ` +
+              `not sent. One call can send about 11 KiB of secret values: split the text across ` +
+              `several calls.`
       );
     }
     const res = await doFetch(

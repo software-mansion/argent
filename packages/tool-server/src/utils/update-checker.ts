@@ -79,8 +79,8 @@ let state: UpdateState = {
 
 let interval: ReturnType<typeof setInterval> | null = null;
 let lifecycleGeneration = 0;
-// Only an end time the file refused. With a writable ~/.argent the file is the
-// whole state, so every tool-server on the machine honours one dismissal.
+// Only an end time the file refused. With a writable Argent home the file is the
+// whole state, so every tool-server of that home honours one dismissal.
 let unpersistedUntil = 0;
 
 export function getUpdateState(): Readonly<UpdateState> {

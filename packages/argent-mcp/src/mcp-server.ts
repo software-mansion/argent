@@ -7,7 +7,9 @@ import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   SESSION_HEADER,
   canonicalToolId,
+  assertPrivateArgentHome,
   ensureToolsServer,
+  linkedCloudCredentialNotice,
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
   type ToolsServerPaths,
@@ -100,6 +102,7 @@ async function withDeadline<T>(
 }
 
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
+  assertPrivateArgentHome();
   // Once per installation. `argent update` runs the OLD binary, so the editor
   // relaunching `argent mcp` is often the first run of the new code. stdout is
   // the JSON-RPC channel — the notice MUST go to stderr.
@@ -125,7 +128,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
 
   let TOOLS_URL: string;
   let AUTH_TOKEN: string;
-  // Honor a configured remote target (ARGENT_TOOLS_URL env or ~/.argent/link.json)
+  // Honor a configured remote target (ARGENT_TOOLS_URL env or <argent-home>/link.json)
   // before auto-spawning; it carries its own token, while the local auto-spawn
   // path mints one.
   const resolved = await getResolvedToolsUrl();
@@ -136,6 +139,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   if (resolved.url) {
     TOOLS_URL = resolved.url;
     AUTH_TOKEN = resolved.token ?? "";
+    const notice = linkedCloudCredentialNotice();
+    if (notice) process.stderr.write(`${notice}\n`);
   } else {
     try {
       const handle = await ensureToolsServer(options.paths);
