@@ -388,7 +388,9 @@ const CONDITION_DARK_TAIL_TOLERANCE_MS = POLL_INTERVAL_MS * 2;
  * Both callers want exactly that window: the `when:` block guard, where a
  * skipped block must not add a dead wait to every clean run (unknown → error,
  * unmet → skip), and the recorder's cross-tree re-probe, because that is the
- * window an `assert:` conversion would get.
+ * window an `assert:` conversion would get. The guard, like `assert`, waits
+ * longer for the app's library on an iOS simulator; the re-probe, which has a
+ * budget of its own, does not (`waitForLibrary: false`).
  */
 export function probeWhenCondition(
   env: ActionEnv,
@@ -397,9 +399,10 @@ export function probeWhenCondition(
     selector: FlowSelector;
     expectedText?: string;
     textMatch?: TextMatchMode;
-  }
+  },
+  { waitForLibrary = true }: { waitForLibrary?: boolean } = {}
 ): Promise<DirectiveOutcome> {
-  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS);
+  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS, undefined, waitForLibrary);
 }
 
 /**
@@ -846,9 +849,11 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  *
  * A selector given a gesture in `touched` is one the action presses at the
  * centre of its element. While its match is blocked there ({@link touchBlock}:
- * a cover, the keyboard included, or a disabled Chromium control), the press
- * would not reach it, so the selector stays unresolved, and the timeout result
- * carries the block. The step waits for the block to go and never takes
+ * a cover, the keyboard included, a disabled Chromium control, or no answer
+ * from the app's library about covers), the press would not reach it, so the
+ * selector stays unresolved, and the timeout result carries the block. While
+ * the library is not connected, the deadline is the connect budget; a library
+ * that cannot answer ends the wait at once. The step waits for the block to go and never takes
  * another match in its place. A selector with no match at all is the miss
  * reported before a blocked one.
  *
@@ -2649,8 +2654,9 @@ function coversCouldChange(
  * A read with no answer from the app's library about covers
  * (`hitCheckMissing`) judges only a result that covers could not change
  * ({@link coversCouldChange}). Otherwise the poll goes on, to the connect
- * budget while the library is not connected, and the step errors when the
- * last read is still such a read: the app was not judged.
+ * budget while the library is not connected (else to the condition's own
+ * deadline: the element can still go), and the step errors when the last
+ * read is still such a read: the app was not judged.
  */
 async function waitForCondition(
   env: ActionEnv,
@@ -2663,7 +2669,9 @@ async function waitForCondition(
   timeoutMs: number,
   // Word a stale selector's miss (an extra read): `await` and `assert` only,
   // never a `when:` guard, whose unmet condition is a clean skip.
-  explain?: MissContext
+  explain?: MissContext,
+  // Wait to the connect budget for an app's library that is not connected.
+  waitForLibrary = true
 ): Promise<DirectiveOutcome> {
   const explainMiss = explain !== undefined;
   const started = Date.now();
@@ -2743,19 +2751,19 @@ async function waitForCondition(
       // previous trusted read, which must not pass for current evidence.
       lastReadTrusted = false;
     }
-    // No wait brings back a service or updates a library.
-    if (unjudged && unjudged.cause !== "not-connected") break;
     // The library dials seconds after the app shows: a short `timeout` or the
-    // assert grace waits for it, and is then judged on the first read it answers.
-    const waitUntil = unjudged
-      ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
-      : deadline;
+    // assert grace waits for it, and is then judged on the first read it
+    // answers. No wait brings back a service or updates a library.
+    const waitUntil =
+      waitForLibrary && unjudged?.cause === "not-connected"
+        ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
+        : deadline;
     if (Date.now() >= waitUntil) {
       if (!finalPoll) {
         finalPoll = true;
         continue;
       }
-      if (unjudged && !measured) {
+      if (unjudged?.cause === "not-connected" && waitForLibrary && !measured) {
         measured = true;
         const m = await measureLibrary(env, unjudged);
         if (m === undefined) return ABORTED_OUTCOME;

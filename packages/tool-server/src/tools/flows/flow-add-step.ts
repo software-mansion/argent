@@ -653,7 +653,9 @@ async function probeAgainstRunnerTree(
         selector: selector as FlowSelector,
         expectedText: typeof args.expectedText === "string" ? args.expectedText : undefined,
         textMatch: args.textMatch as TextMatchMode | undefined,
-      }
+      },
+      // The probe's budget is shorter than the wait for an app's library.
+      { waitForLibrary: false }
     ),
     PROBE_BUDGET_MS,
     ctx?.signal

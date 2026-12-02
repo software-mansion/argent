@@ -230,6 +230,15 @@ function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitC
   };
 }
 
+/** Whether a service runs; false also for one this tool-server never created. */
+function serviceRunning(registry: Registry, urn: string): boolean {
+  try {
+    return registry.getServiceState(urn) === ServiceState.RUNNING;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The native devtools service of a simulator, only when it is already running
  * and the app is connected: a tree read never starts it, since the last
@@ -246,10 +255,8 @@ async function connectedApi(
   const ref = nativeDevtoolsRef(device);
   // Asked only off the connected path, which every read takes.
   const lent = () => externalClaimForAnyId(device.id) !== undefined;
+  if (!serviceRunning(registry, ref.urn)) return lent() ? undefined : "no-service";
   try {
-    if (registry.getServiceState(ref.urn) !== ServiceState.RUNNING) {
-      return lent() ? undefined : "no-service";
-    }
     const api = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
     if (api.isConnected(bundleId)) return api;
     return lent() ? undefined : "not-connected";
@@ -431,7 +438,7 @@ export async function measureMissingLibrary(
   bundleId: string
 ): Promise<"connected" | { cause: "no-service" } | { state: string }> {
   const ref = nativeDevtoolsRef(device);
-  if (registry.getServiceState(ref.urn) !== ServiceState.RUNNING) return { cause: "no-service" };
+  if (!serviceRunning(registry, ref.urn)) return { cause: "no-service" };
   const state = await registry
     .resolveService<NativeDevtoolsApi>(ref.urn, ref.options)
     .then((api) => api.appConnectionState(bundleId))

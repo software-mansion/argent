@@ -209,6 +209,18 @@ describe("readIosHitCovers", () => {
       if (options?.state) expect(resolveService).not.toHaveBeenCalled();
     });
 
+    it("the service this tool-server never created", async () => {
+      const { window } = tabBarScreen();
+      const { registry } = rig(tabButton);
+      vi.spyOn(registry, "getServiceState").mockImplementation(() => {
+        throw new Error('Service "NativeDevtools:x" not found');
+      });
+      expect(await readHit(registry, SIMULATOR, READ, [window])).toEqual({
+        cause: "no-service",
+        bundleId: APP,
+      });
+    });
+
     it("not on a provider's device, whose lent agent the runner cannot wait for", async () => {
       vi.mocked(externalClaimForAnyId).mockReturnValue({} as never);
       const { window } = tabBarScreen();

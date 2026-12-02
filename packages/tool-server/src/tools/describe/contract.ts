@@ -210,8 +210,8 @@ export interface DescribeTreeData {
   foregroundApp?: string;
   // The iOS simulator flow tree would have asked the app's injected library
   // what covers its elements, and the library could not answer: the read has
-  // the keyboard's covers only. A runner gate waits or fails on it. The
-  // describe tool never sets it.
+  // the keyboard's covers only. A runner gate waits on it, then reports
+  // `error`. The describe tool never sets it.
   hitCheckMissing?: HitCheckMissing;
 }
 

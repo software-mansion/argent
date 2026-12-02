@@ -21,6 +21,8 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 }));
 
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+import { probeWhenCondition } from "../../src/tools/flows/flow-actions";
+import type { DeviceInfo } from "@argent/registry";
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab";
 const APP = "com.example.app";
@@ -270,6 +272,13 @@ describe("a condition when the app's library cannot say what covers an element",
     expect(r.elapsed).toBeGreaterThanOrEqual(4000);
   });
 
+  it("polls hidden to its own deadline with an old library, so the element can still go", async () => {
+    serve(screen(save()), TOO_OLD, 2000, screen(node({ label: "Other" })));
+    const r = await run("  - await: { hidden: Save, timeout: 5000 }\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(r.elapsed).toBeGreaterThanOrEqual(2000);
+  });
+
   it.each([
     ["exists, which covers do not change", "  - assert: { exists: Save }\n", save()],
     ["hidden on a gone element", "  - assert: { hidden: Save }\n", node({ label: "Other" })],
@@ -296,6 +305,21 @@ describe("a condition when the app's library cannot say what covers an element",
     const text = await run('  - assert: { text: { in: Save, equals: "Save" } }\n');
     expect(text.steps[0]).toMatchObject({ status: "error" });
     expect(text.steps[0]!.reason).toContain('cannot judge text on text="Save"');
+  });
+
+  it("does not wait for the library in the recorder's re-probe, which has its own budget", async () => {
+    serve(screen(save()), NOT_CONNECTED);
+    const start = Date.now();
+    const device = { platform: "ios", kind: "simulator", id: DEVICE } as DeviceInfo;
+    const r = await probeWhenCondition(
+      { registry: registry(), device },
+      { condition: "visible", selector: { text: "Save" } },
+      { waitForLibrary: false }
+    );
+    expect(r).toMatchObject({ ok: false, indeterminate: true, error: true });
+    expect(r.reason).toContain("is not connected, so the runner cannot judge visible");
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(measures).toBe(0);
   });
 
   it("errors a when guard rather than skipping its block", async () => {
