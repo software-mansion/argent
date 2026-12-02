@@ -40,6 +40,8 @@ let calls: string[];
 let measures: number;
 /** What `appConnectionState` answers when a wait ends. */
 let measuredState: string;
+/** The native devtools service's state when a wait ends. */
+let serviceState: ServiceState;
 
 function node(partial: Partial<DescribeNode>): DescribeNode {
   return {
@@ -83,7 +85,7 @@ function registry(): Registry {
       return { ok: true };
     }),
     getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
-    getServiceState: () => ServiceState.RUNNING,
+    getServiceState: () => serviceState,
     resolveService: vi.fn(async () => ({
       isConnected: () => false,
       appConnectionState: async () => {
@@ -112,6 +114,7 @@ beforeEach(async () => {
   calls = [];
   measures = 0;
   measuredState = "stale_process";
+  serviceState = ServiceState.RUNNING;
   vi.useFakeTimers();
   vi.setTimerTickMode("nextTimerAsync");
 });
@@ -165,25 +168,35 @@ describe("a gesture on an element when the app's library cannot say what covers 
     expect(Date.now() - start).toBeGreaterThanOrEqual(BUDGET_MS);
   });
 
-  it.each([
-    [
-      "an old library",
-      TOO_OLD,
-      'the Argent library in com.example.app is too old for e2e tests (Unsupported method: ViewHierarchy.hitTestPoints), so the runner cannot check what covers text="Save", and no tap was sent. Relaunch the app with a `launch: com.example.app` step.',
-    ],
-    [
-      "no native devtools service",
-      NO_SERVICE,
-      'the Argent library in com.example.app is not connected: the native devtools service of this tool-server is not running for this simulator, so the runner cannot check what covers text="Save", and no tap was sent. Start the e2e test with `launch: com.example.app`, then run it again.',
-    ],
-  ])("errors at once for %s, which no wait changes", async (_name, missing, reason) => {
-    serve(screen(save()), missing);
+  it("errors at once for an old library, which no wait changes", async () => {
+    serve(screen(save()), TOO_OLD);
     const r = await run("  - tap: Save\n");
     expect(r.steps[0]).toMatchObject({ status: "error" });
-    expect(r.steps[0]!.reason).toContain(reason);
+    expect(r.steps[0]!.reason).toContain(
+      'the Argent library in com.example.app is too old for e2e tests (Unsupported method: ViewHierarchy.hitTestPoints), so the runner cannot check what covers text="Save", and no tap was sent. Relaunch the app with a `launch: com.example.app` step.'
+    );
     expect(calls).not.toContain("gesture-tap");
     expect(measures).toBe(0);
     expect(r.elapsed).toBeLessThan(1000);
+  });
+
+  it("waits for a service that is not running, as on a fresh tool-server", async () => {
+    serviceState = ServiceState.IDLE;
+    serve(screen(save()), NO_SERVICE);
+    const r = await run("  - tap: Save\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toContain(
+      'the Argent library in com.example.app is not connected: the native devtools service of this tool-server is not running for this simulator, so the runner cannot check what covers text="Save", and no tap was sent. Start the e2e test with `launch: com.example.app`, then run it again.'
+    );
+    expect(calls).not.toContain("gesture-tap");
+    expect(r.elapsed).toBeGreaterThanOrEqual(BUDGET_MS);
+  });
+
+  it("taps once a service that was not running starts and the app connects", async () => {
+    serve(screen(save()), NO_SERVICE, 4000);
+    const r = await run("  - tap: Save\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls).toContain("gesture-tap");
   });
 
   it.each([

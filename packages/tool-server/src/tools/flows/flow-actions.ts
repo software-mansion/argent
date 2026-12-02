@@ -852,8 +852,8 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  * a cover, the keyboard included, a disabled Chromium control, or no answer
  * from the app's library about covers), the press would not reach it, so the
  * selector stays unresolved, and the timeout result carries the block. While
- * the library is not connected, the deadline is the connect budget; a library
- * that cannot answer ends the wait at once. The step waits for the block to go and never takes
+ * the library is not connected or the service not running, the deadline is
+ * the connect budget; a library too old to answer ends the wait at once. The step waits for the block to go and never takes
  * another match in its place. A selector with no match at all is the miss
  * reported before a blocked one.
  *
@@ -907,8 +907,9 @@ async function waitForFrames(
       const block = blockOf(missing.i);
       blocked = block && { gesture: touched[missing.i]!, block };
       if (block?.kind === "no-library") {
-        // No wait brings back a service or updates a library.
-        if (block.missing.cause !== "not-connected") return { unresolved, blocked, truncated };
+        // No wait updates a library. A service can still start: a fresh
+        // tool-server answers before its simulator watcher creates one.
+        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated };
         waitUntil = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
       } else {
         waitUntil = deadline;
@@ -2654,8 +2655,9 @@ function coversCouldChange(
  * A read with no answer from the app's library about covers
  * (`hitCheckMissing`) judges only a result that covers could not change
  * ({@link coversCouldChange}). Otherwise the poll goes on, to the connect
- * budget while the library is not connected (else to the condition's own
- * deadline: the element can still go), and the step errors when the last
+ * budget while the library is not connected or the service not running (with
+ * an old library, to the condition's own deadline: the element can still
+ * go), and the step errors when the last
  * read is still such a read: the app was not judged.
  */
 async function waitForCondition(
@@ -2753,9 +2755,9 @@ async function waitForCondition(
     }
     // The library dials seconds after the app shows: a short `timeout` or the
     // assert grace waits for it, and is then judged on the first read it
-    // answers. No wait brings back a service or updates a library.
+    // answers. No wait updates a library; a service can still start.
     const waitUntil =
-      waitForLibrary && unjudged?.cause === "not-connected"
+      waitForLibrary && unjudged !== undefined && unjudged.cause !== "too-old"
         ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
         : deadline;
     if (Date.now() >= waitUntil) {
@@ -2763,7 +2765,7 @@ async function waitForCondition(
         finalPoll = true;
         continue;
       }
-      if (unjudged?.cause === "not-connected" && waitForLibrary && !measured) {
+      if (unjudged !== undefined && unjudged.cause !== "too-old" && waitForLibrary && !measured) {
         measured = true;
         const m = await measureLibrary(env, unjudged);
         if (m === undefined) return ABORTED_OUTCOME;
