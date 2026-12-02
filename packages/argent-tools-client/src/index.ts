@@ -1,6 +1,10 @@
 export {
+  assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
+  clientCloudProfile,
+  linkedCloudCredentialNotice,
+  otherToolServersOfBundle,
   killToolServerForInstallDir,
   readAllToolsServerStates,
   stateFileForBundle,

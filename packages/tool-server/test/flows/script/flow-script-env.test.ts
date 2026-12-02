@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import type { ClientSecrets, Registry, ToolContext } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { parseFlow, serializeFlow } from "../../../src/tools/flows/flow-utils";
+import { resolveSecretPlaceholders } from "../../../src/utils/secrets";
 
 /**
  * Environment values for a `script` step, through a real run: the test file's
@@ -41,12 +42,16 @@ async function write(relative: string, contents: string): Promise<void> {
   await fs.writeFile(file, contents, "utf8");
 }
 
-async function run(name: string, params: Record<string, unknown> = {}): Promise<FlowRunResult> {
-  const result = await createRunFlowTool(registry).execute({}, {
-    project_root: root,
-    name,
-    ...params,
-  } as never);
+async function run(
+  name: string,
+  params: Record<string, unknown> = {},
+  ctx?: Partial<ToolContext>
+): Promise<FlowRunResult> {
+  const result = await createRunFlowTool(registry).execute(
+    {},
+    { project_root: root, name, ...params } as never,
+    ctx as never
+  );
   if (!("steps" in result)) throw new Error(`expected a run result, got: ${result.notice}`);
   return result;
 }
@@ -57,6 +62,16 @@ const PRINT_ENV = (names: string[]) =>
 
 function printed(result: FlowRunResult, step = 0): Record<string, string | null> {
   return JSON.parse(result.steps[step]!.scriptLog!.trim());
+}
+
+/** The error a tool such as `keyboard` throws for `text` when a secret in it is missing. */
+function unknownSecretError(text: string, clientSecrets: ClientSecrets): string {
+  try {
+    resolveSecretPlaceholders(text, { clientSecrets });
+  } catch (err) {
+    return (err as Error).message;
+  }
+  throw new Error(`${text} resolved`);
 }
 
 beforeEach(async () => {
@@ -320,8 +335,53 @@ describe("a secret in a script's environment", () => {
     expect(result.steps[0]).toMatchObject({ status: "error" });
     expect(result.steps[0]!.reason).toContain("NOT_DEFINED_ANYWHERE_42");
     expect(result.steps[0]!.reason).toContain("API_KEY");
+    expect(result.steps[0]!.reason).toContain("\nSources consulted, first match wins:\n  1. ");
     await expect(fs.stat(path.join(root, "ran"))).rejects.toThrow();
   });
+
+  // A client on this machine sends the secrets it found where the run started,
+  // and only those resolve. The script never started, so the reason is the
+  // error a tool step gets for the same name, its sources and advice on lines
+  // of their own, not run together with `\n` between them.
+  it.each([
+    [
+      "the step's env",
+      'steps:\n  - script: { path: ../../scripts/noop.mjs, env: { K: "{{secret:PW}}" } }\n',
+    ],
+    [
+      "a var the step's env names",
+      'vars: { K: "{{secret:PW}}" }\nsteps:\n  - script: { path: ../../scripts/noop.mjs, env: { K: "{{var:K}}" } }\n',
+    ],
+  ])(
+    "errors with the error a tool step gets for a secret the client lacks, in %s",
+    async (_, yaml) => {
+      await write("scripts/noop.mjs", "");
+      await write(".argent/e2e/client.yaml", yaml);
+      const clientSecrets: ClientSecrets = Object.assign(new Map<string, string>(), {
+        exclusive: true,
+        sources: [
+          {
+            label: "environment (ARGENT_SECRET_*)",
+            kind: "env" as const,
+            present: true,
+            names: [],
+          },
+          {
+            label: path.join(root, ".argent", "secrets.env"),
+            kind: "file" as const,
+            present: false,
+            names: [],
+          },
+        ],
+      });
+
+      const step = (await run("client", {}, { clientSecrets })).steps[0]!;
+
+      expect(step.status).toBe("error");
+      expect(step.reason).toBe(unknownSecretError("{{secret:PW}}", clientSecrets));
+      expect(step.reason).toContain("\nSources the client consulted, first match wins:\n  1. ");
+    }
+  );
 
   it("refuses an invalid project root before it looks for a run value's secret", async () => {
     const call = createRunFlowTool(registry).execute({}, {

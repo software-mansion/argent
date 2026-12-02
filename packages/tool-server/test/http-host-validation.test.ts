@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { hostname } from "node:os";
 import supertest from "supertest";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
+import { ARGENT_HOME_HEADER } from "../src/utils/argent-home-id";
 import type { Registry } from "@argent/registry";
 
 vi.mock("../src/utils/update-checker", () => ({
@@ -60,6 +61,7 @@ describe("Host header validation", () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/loopback/i);
     expect(res.body.error).toMatch(/DNS-rebinding/i);
+    expect(res.headers[ARGENT_HOME_HEADER]).toBeUndefined();
   });
 
   it("rejects an IP that is not loopback", async () => {

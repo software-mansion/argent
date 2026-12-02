@@ -10,6 +10,7 @@ import {
   lookupPlaceholderSecret,
   placeholderNames,
   secretSources,
+  secretsFileSource,
   summarizeSecretSources,
   type SecretSource,
   type SecretSourceSummary,
@@ -27,7 +28,13 @@ import {
   flowYamlSource,
   toolParamAliases,
 } from "@argent/registry";
-import { ensureToolsServer, type ToolsServerHandle, type ToolsServerPaths } from "./launcher.js";
+import {
+  assertPrivateArgentHome,
+  ensureToolsServer,
+  linkedCloudCredentialNotice,
+  type ToolsServerHandle,
+  type ToolsServerPaths,
+} from "./launcher.js";
 import { getResolvedToolsUrl } from "./link-config.js";
 import {
   callerPath,
@@ -150,6 +157,13 @@ export interface CreateToolsClientOptions {
    * from there, without any error.
    */
   refuseRelativeProjectPaths?: boolean;
+  /**
+   * A dotenv file named for this client's calls (`argent e2e run
+   * --secrets-file`), looked up ahead of every other source. Over a link its
+   * values are sent even with `forward-secrets` off, since naming the file is
+   * the opt-in; the tool-server there resolves the names it lacks.
+   */
+  secretsFile?: string;
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
@@ -436,8 +450,9 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
  * placeholder against these values alone. The map can be empty, and it is
  * sent anyway, so the tool-server knows to read none of its own.
  *
- * Over a link, only with `forward-secrets` on, and undefined when the call
- * names no secret: the tool-server there resolves the rest itself.
+ * Over a link, only with `forward-secrets` on or a `secretsFile` (then only
+ * that file's values), and undefined when the call names no secret or nothing
+ * is found: the tool-server there resolves the rest itself.
  *
  * `scanned` is the call as read for its placeholders: over a link, the call
  * itself, whose `members` carry the e2e tests it runs; locally, a copy that
@@ -445,16 +460,23 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
  */
 async function callerSecrets(
   scanned: unknown,
-  remote: boolean
+  remote: boolean,
+  secretsFile: string | undefined
 ): Promise<{ values: Map<string, string>; sources?: SecretSourceSummary[] } | undefined> {
-  if (remote && !isFeatureEnabled("forward-secrets")) return undefined;
+  const forward = !remote || isFeatureEnabled("forward-secrets");
+  if (!forward && secretsFile === undefined) return undefined;
   const names = await placeholderNamesIn(scanned);
   if (remote) {
-    return names.size === 0 ? undefined : { values: secretValues(names, secretSources()) };
+    if (names.size === 0) return undefined;
+    if (!forward) {
+      const values = secretValues(names, [secretsFileSource(secretsFile!)]);
+      return values.size === 0 ? undefined : { values };
+    }
+    return { values: secretValues(names, secretSources({ secretsFile })) };
   }
   // Most calls name no secret: they send an empty map, and read no file.
   if (names.size === 0) return { values: new Map() };
-  const sources = secretSources();
+  const sources = secretSources({ secretsFile });
   return { values: secretValues(names, sources), sources: summarizeSecretSources(sources) };
 }
 
@@ -630,6 +652,7 @@ function failedRun(result: unknown): unknown {
 
 export function createToolsClient(options: CreateToolsClientOptions = {}): ToolsClient {
   let cached: ToolsServerHandle | null = null;
+  let linkedNoticeShown = false;
   const doFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const diagnose =
     options.onDiagnostic ?? ((message: string) => void process.stderr.write(`${message}\n`));
@@ -638,11 +661,17 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
   // never sends to one tool-server with the file rules of another.
   async function route(): Promise<ToolsServerHandle & { remote: boolean }> {
     if (options.baseUrl) return options.baseUrl();
+    assertPrivateArgentHome();
     // Precedence lives in getResolvedToolsUrl. An override without a token means
     // the caller owns an unauthenticated server; with no override, auto-spawn a
     // local, token-authenticated one.
     const resolved = await getResolvedToolsUrl();
     if (resolved.url) {
+      if (!linkedNoticeShown) {
+        linkedNoticeShown = true;
+        const notice = linkedCloudCredentialNotice();
+        if (notice) diagnose(notice);
+      }
       return { url: resolved.url, token: resolved.token ?? "", remote: true };
     }
     if (!cached) {
@@ -788,7 +817,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // progress lines keep the connection busy through a proxy's idle timeout.
     const stream = opts?.onProgress !== undefined || carriesMembers(finalArgs);
     const sentOnce = carriesUpload(finalArgs);
-    const sent = await callerSecrets(remote ? finalArgs : scanned, remote);
+    const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
     // Sent even when empty: an unknown-secret error can then say the client
     // was asked and had no value, and a tool-server on this machine knows to
     // read none of its own sources.
@@ -797,7 +826,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     const refusal = clientSecrets ? secretsTransportRefusal(url) : undefined;
     if (refusal !== undefined) {
       throw new Error(
-        `forward-secrets sends secret values only over https:// with the certificate checked, or to ` +
+        `argent sends secret values only over https:// with the certificate checked, or to ` +
           `a loopback address, so the call was not sent (it names ` +
           `${[...clientSecrets!.keys()].join(", ")}): ${refusal}.`
       );
@@ -844,14 +873,16 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       const names = [...clientSecrets.keys()].join(", ");
       throw new Error(
         remote
-          ? `forward-secrets would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
-              `${encodedSecrets.length} bytes, which takes the request headers past the ` +
-              `${maxHeaderSize} bytes a tool-server accepts, so the call was not sent. Define a ` +
-              `secret this large on the machine running the tool-server instead.`
+          ? `This call would send ${names} in an ${CLIENT_SECRETS_HEADER} header of ` +
+              `${encodedSecrets.length} bytes, which takes the request headers to about ` +
+              `${headBytes()} bytes, past the ${maxHeaderSize} bytes a tool-server accepts, so ` +
+              `the call was not sent. Define a secret this large only on the machine running the ` +
+              `tool-server instead.`
           : `The values of ${names} take the ${CLIENT_SECRETS_HEADER} header to ` +
-              `${encodedSecrets.length} bytes, past the ${maxHeaderSize} bytes of request headers ` +
-              `the tool-server accepts, so the call was not sent. One call can send about 11 KiB ` +
-              `of secret values: split the text across several calls.`
+              `${encodedSecrets.length} bytes and the request headers to about ${headBytes()} ` +
+              `bytes, past the ${maxHeaderSize} bytes the tool-server accepts, so the call was ` +
+              `not sent. One call can send about 11 KiB of secret values: split the text across ` +
+              `several calls.`
       );
     }
     const res = await doFetch(
@@ -925,8 +956,9 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     }
     if (clientSecrets && res.status >= 300 && res.status < 400) {
       throw new ToolInvocationError(
-        `The tool-server answered ${res.status} ${res.statusText} to ${name}. forward-secrets does not ` +
-          `follow a redirect, so the call was not sent on; link the URL it points to instead.`
+        `The tool-server answered ${res.status} ${res.statusText} to ${name}. argent does not follow ` +
+          `a redirect with secret values, so the call was not sent on; link the URL it points to ` +
+          `instead.`
       );
     }
     // nginx answers an oversized header with a 400 page, which carries no error body.

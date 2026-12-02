@@ -73,11 +73,12 @@ export function resolveSecretPlaceholders(
     if (value === undefined) {
       if (exclusive) throw unknownCallerSecret(rawName, name, client);
       const names = secretNames(sources);
-      // Only a client that forwards sends `clientSecrets`, an empty map included.
+      // A linked client sends values with `forward-secrets` on, or only those of
+      // its `--secrets-file` with it off; this host cannot tell which.
       const where = client
-        ? `the required secret ${name} was not provided: the argent client forwards its ` +
-          `secrets to this tool-server and has no value for it, and no source on the machine ` +
-          `running the tool-server defines it either`
+        ? `the required secret ${name} was not provided: the argent client sent secret values ` +
+          `with this call but none for ${name}, and no source on the machine running the ` +
+          `tool-server defines it either`
         : `no source on the machine running the tool-server defines ${name}`;
       throw new InvalidToolInputError(
         `Unknown secret "${rawName}" — ${where}. ` +
@@ -116,7 +117,7 @@ function unknownCallerSecret(
   return new InvalidToolInputError(
     `Unknown secret "${rawName}" — the argent client that sent this call (the \`argent\` command, ` +
       `or the MCP server of the agent's session) found no ${name} in its environment, its ` +
-      `project or ~/.argent/secrets.env. The tool-server does not read its own. ` +
+      `project or the secrets.env of its Argent home. The tool-server does not read its own. ` +
       `Available secrets: ${names.length ? names.join(", ") : "(none)"}.\n` +
       listed +
       callerSecretPlacementAdvice(name),

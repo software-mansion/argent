@@ -1,3 +1,4 @@
+import { isForeignCloudAndroidSerial } from "./cloud-android/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -178,7 +179,9 @@ export function adbArgv(args: string[]): string[] {
      */
     assertExternalCapabilitySync("adb", argument, "adb");
 
-    return externalNativeId(argument);
+    const id = externalNativeId(argument);
+    if (isForeignCloudAndroidSerial(id)) throw new Error("Device not found.");
+    return id;
   });
 }
 
@@ -245,6 +248,21 @@ async function runAdbBinary(args: string[], options: { timeoutMs?: number } = {}
   } catch (err) {
     throw describeAdbFailure(argv, err);
   }
+}
+
+/**
+ * `adb disconnect` for an Argent Cloud emulator whose tool-server is gone. The
+ * ownership guard in {@linkcode adbArgv} hides that serial from every
+ * tool-server, so only this cleanup may name it.
+ */
+export async function disconnectOrphanedCloudSerial(serial: string): Promise<void> {
+  const adbPath = await resolveAdbOrThrow();
+  await execFileAsync(adbPath, ["disconnect", serial], {
+    timeout: 5_000,
+    killSignal: ADB_KILL_SIGNAL,
+    encoding: "utf-8",
+    env: envWithoutAdbTrace(),
+  });
 }
 
 /**
@@ -415,7 +433,7 @@ export function parseAdbDevices(stdout: string): Array<{ serial: string; state: 
     if (!match) continue;
     const state = match[2]!;
     if (!ADB_DEVICE_STATES.has(state)) continue;
-    devices.push({ serial: match[1]!, state });
+    if (!isForeignCloudAndroidSerial(match[1]!)) devices.push({ serial: match[1]!, state });
   }
   return devices;
 }

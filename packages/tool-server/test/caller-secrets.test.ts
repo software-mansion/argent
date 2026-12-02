@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
 import { z } from "zod";
@@ -176,6 +178,56 @@ describe("a call with no client secrets, or one over a link", () => {
       [CLIENT_SECRETS_HEADER]: encode({ PASSWORD: "from-the-client" }),
     });
     expect(typed).toEqual(["shop-pass", "from-the-client"]);
+  });
+});
+
+describe("a linked call from the real client with only a --secrets-file", () => {
+  // The client's own source, so the test covers what it sends with
+  // forward-secrets off, not a hand-built header.
+  const clientSrc = path.resolve(__dirname, "../../argent-tools-client/src/tools-client.ts");
+  let server: Server;
+  let client: { callTool(name: string, args: unknown): Promise<unknown> };
+
+  beforeEach(async () => {
+    server = handle.app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const runFile = path.join(bank, "run-42.env");
+    write(runFile, "ARGENT_SECRET_APP_USER=file-user\n");
+    // No project or home of this test enables forward-secrets.
+    const { createToolsClient } = (await import(clientSrc)) as {
+      createToolsClient(options: object): typeof client;
+    };
+    client = createToolsClient({
+      baseUrl: async () => ({ url, token: "", remote: true }),
+      secretsFile: runFile,
+    });
+  });
+
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("types the file's value and the tool-server's own for the rest", async () => {
+    await client.callTool("keyboard", {
+      udid: "chromium-cdp-9222",
+      text: "{{secret:APP_USER}} {{secret:SERVER_ONLY}}",
+    });
+    expect(typed).toEqual(["file-user started-with-it"]);
+  });
+
+  it("does not claim the client forwarded its secrets for a name nobody defines", async () => {
+    const call = client.callTool("keyboard", {
+      udid: "chromium-cdp-9222",
+      text: "{{secret:APP_USER}} {{secret:NOPE}}",
+    });
+    await expect(call).rejects.toThrow(
+      "the argent client sent secret values with this call but none for NOPE"
+    );
+    await expect(call).rejects.not.toThrow(/forwards its secrets/);
+    await expect(call).rejects.not.toThrow(/file-user/);
+    expect(typed).toEqual([]);
   });
 });
 
