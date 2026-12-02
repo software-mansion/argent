@@ -90,6 +90,8 @@ export interface AndroidDevtoolsApi {
    * installed helper predates the RPC.
    */
   setText(text: string, options?: { check?: boolean }): Promise<SetTextResult>;
+  /** Stop the helper as its idle timer does; the next resolve starts it again. */
+  release(): void;
 }
 
 const READY_TIMEOUT_MS = 30_000;
@@ -722,6 +724,7 @@ export const androidDevtoolsBlueprint: ServiceBlueprint<AndroidDevtoolsApi, Devi
       setText(text: string, setOpts: { check?: boolean } = {}) {
         return tracked(() => sendSetText(text, setOpts));
       },
+      release: () => events.emit("terminated"),
     };
 
     const instance: ServiceInstance<AndroidDevtoolsApi> = {

@@ -48,7 +48,7 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 export async function captureAfterAction(
   options: AfterActionCaptureOptions
 ): Promise<AfterActionCapture> {
-  const { client, toolName, payload, profiling } = options;
+  const { client, toolName, payload } = options;
   const udid = getUdidFromArgs(payload);
   const wantScreenshot =
     shouldAutoScreenshot(toolName, payload) && autoScreenshotEnabled(options.flagsPath);
@@ -56,6 +56,19 @@ export async function captureAfterAction(
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
   if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
 
+  try {
+    return await captureScreen(options, udid, wantScreenshot, wantTree);
+  } finally {
+    await releaseUiAutomation(client, udid);
+  }
+}
+
+async function captureScreen(
+  { client, toolName, profiling }: AfterActionCaptureOptions,
+  udid: string,
+  wantScreenshot: boolean,
+  wantTree: boolean
+): Promise<AfterActionCapture> {
   const call: CaptureToolCall = async (name, args, s) =>
     (await client.callTool(name, args, { signal: s })).data;
 
@@ -87,6 +100,21 @@ export async function captureAfterAction(
     lines: parts.map((part) => part.text),
     screenshot: parts.find((part) => part.image)?.image,
   };
+}
+
+async function releaseUiAutomation(
+  client: Pick<ToolsClient, "baseUrl">,
+  udid: string
+): Promise<void> {
+  try {
+    const { url, token } = await client.baseUrl();
+    await fetch(`${url}/devices/${encodeURIComponent(udid)}/release-ui-automation`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch {
+    return;
+  }
 }
 
 async function takeScreenshot(

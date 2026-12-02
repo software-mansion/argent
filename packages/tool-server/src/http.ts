@@ -22,6 +22,7 @@ import {
   canonicalToolArgs,
   describeParamIssues,
   getFailureSignal,
+  ServiceState,
   withFormerParamSpecs,
   type FailureSignal,
   type FileInputSpec,
@@ -57,6 +58,7 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
+import { androidDevtoolsRef, type AndroidDevtoolsApi } from "./blueprints/android-devtools";
 import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
 import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
 import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
@@ -105,6 +107,17 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+function serviceStopped(registry: Registry, urn: string): Promise<void> {
+  return new Promise((resolve) => {
+    const onChange = (changed: string, _from: ServiceState, to: ServiceState) => {
+      if (changed !== urn || (to !== ServiceState.IDLE && to !== ServiceState.ERROR)) return;
+      registry.events.off("serviceStateChange", onChange);
+      resolve();
+    };
+    registry.events.on("serviceStateChange", onChange);
+  });
 }
 
 function extractBearerToken(authHeader: string | undefined): string | null {
@@ -754,6 +767,20 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       namespaces: snapshot.namespaces,
       tools: snapshot.tools,
     });
+  });
+
+  // Android allows one UiAutomation connection per device, and the helper holds it.
+  app.post("/devices/:udid/release-ui-automation", async (req: Request, res: Response) => {
+    const { urn, options } = androidDevtoolsRef(resolveDevice(req.params.udid as string));
+    const state = registry.getSnapshot().services.get(urn)?.state;
+    const released = toolCallsInFlight === 0 && state === ServiceState.RUNNING;
+    if (released) {
+      const helper = await registry.resolveService<AndroidDevtoolsApi>(urn, options);
+      const stopped = serviceStopped(registry, urn);
+      helper.release();
+      await stopped;
+    }
+    res.json({ released });
   });
 
   // The client tars a file or dir and streams it here before the tool call.
