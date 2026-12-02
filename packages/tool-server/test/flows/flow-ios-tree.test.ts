@@ -178,7 +178,6 @@ describe("iOS simulator flow tree projection", () => {
     const tree = adaptIosUiTreeForFlows(
       ax,
       undefined,
-      undefined,
       new Map([[alpha, { role: "AXButton", identifier: "toast" }]])
     );
     expect(tree.children.find((c) => c.identifier === "card")!.subtreeText).toBe("Row Beta");
@@ -206,7 +205,10 @@ describe("iOS simulator flow tree projection", () => {
     expect(leaves(tree)).toEqual(["Fruits"]);
   });
 
-  it("drops covered subtrees and the app under an alert", () => {
+  const covers = (tree: DescribeNode) =>
+    tree.children.map((c) => [c.label ?? c.identifier ?? c.role, c.coveredBy]);
+
+  it("keeps the app under a system alert in place, each leaf covered by the alert", () => {
     const tree = adaptIosUiTreeForFlows(
       adaptAxTree(
         reply(
@@ -228,8 +230,14 @@ describe("iOS simulator flow tree projection", () => {
               frame: frame(0.2, 0.8, 0.6, 0.05),
               covered: true,
             },
-            // A list whose second row is scrolled out of its frame.
-            { index: 4, parentIndex: 2, identifier: "list", frame: frame(0, 0.2, 1, 0.2) },
+            // A list whose second row is scrolled out of it.
+            {
+              index: 4,
+              parentIndex: 2,
+              identifier: "list",
+              elementType: 26,
+              frame: frame(0, 0.2, 1, 0.2),
+            },
             { index: 5, parentIndex: 4, label: "Row 1", frame: frame(0, 0.2, 1, 0.1) },
             { index: 6, parentIndex: 4, label: "Row 2", frame: frame(0, 0.5, 1, 0.1) },
           ],
@@ -237,10 +245,16 @@ describe("iOS simulator flow tree projection", () => {
         )
       )
     );
-    expect(leaves(tree)).toEqual(["Allow"]);
+    const alert = 'the system alert "Allow"';
+    expect(covers(tree)).toEqual([
+      ["Allow", undefined],
+      ["Login", alert],
+      ["Row 1", alert],
+      ["list", alert],
+    ]);
   });
 
-  it("keeps what is covered aside, flattened as in place, without changing the tree", () => {
+  it("keeps covered elements in place, named by the first labelled element after them", () => {
     const ax = adaptAxTree(
       reply([
         app,
@@ -272,19 +286,32 @@ describe("iOS simulator flow tree projection", () => {
         },
         // Covered and off the screen: no leaf.
         { index: 7, parentIndex: 0, label: "Far", covered: true, frame: frame(0, 1.5, 1, 0.1) },
+        // The alert, after every covered element.
+        {
+          index: 8,
+          parentIndex: 0,
+          label: "Delete draft?",
+          traits: ["staticText"],
+          frame: frame(0.1, 0.4, 0.8, 0.05),
+        },
       ])
     );
-    const covered: DescribeNode[] = [];
-    const tree = adaptIosUiTreeForFlows(ax, undefined, covered);
+    const tree = adaptIosUiTreeForFlows(ax);
 
-    expect(tree).toEqual(adaptIosUiTreeForFlows(ax));
-    expect(leaves(tree)).toEqual(["Title", "card", "list"]);
-    expect(tree.children[1]!.subtreeText).toBe("Title");
-    expect(covered.map((c) => c.label)).toEqual(["Hidden", "Row 1"]);
+    const alert = 'AXStaticText "Delete draft?"';
+    expect(covers(tree)).toEqual([
+      ["Title", undefined],
+      ["Hidden", alert],
+      ["card", undefined],
+      ["Row 1", alert],
+      ["list", undefined],
+      ["Delete draft?", undefined],
+    ]);
+    expect(tree.children[2]!.subtreeText).toBe("Title");
+    expect(tree.children[4]!.subtreeText).toBeUndefined();
   });
 
-  it("keeps the app under a system alert aside, its keyboard window marked", () => {
-    const covered: DescribeNode[] = [];
+  it("keeps the app under a system alert, its keyboard window marked", () => {
     const tree = adaptIosUiTreeForFlows(
       adaptAxTree(
         reply(
@@ -298,16 +325,125 @@ describe("iOS simulator flow tree projection", () => {
           ],
           { alertVisible: true }
         )
-      ),
-      undefined,
-      covered
+      )
     );
 
-    expect(leaves(tree)).toEqual(["Allow"]);
-    expect(covered.map((c) => [c.label ?? c.role, c.keyboard === true])).toEqual([
+    expect(tree.children.map((c) => [c.label ?? c.role, c.keyboard === true])).toEqual([
+      ["Allow", false],
       ["Login", false],
       ["q", true],
     ]);
+  });
+
+  describe("the name of what the accessibility service marks covered", () => {
+    /** The `coveredBy` of the covered button `u11` on a screen of `nodes`. */
+    const coverOf = (nodes: AXTreeNode[], extra: Partial<AXTreeResponse> = {}) =>
+      findAll(adaptIosUiTreeForFlows(adaptAxTree(reply(nodes, extra))), { text: "u11" })[0]!
+        .coveredBy;
+    // The app's grid, which the cover marks; `index` 1-3.
+    const grid = (covered = true): AXTreeNode[] => [
+      app,
+      {
+        index: 1,
+        parentIndex: 0,
+        identifier: "grid",
+        frame: frame(0, 0.3, 1, 0.5),
+        ...(covered ? { covered: true } : {}),
+      },
+      {
+        index: 2,
+        parentIndex: 1,
+        label: "u11",
+        traits: ["button"],
+        frame: frame(0.1, 0.3, 0.2, 0.05),
+      },
+    ];
+
+    it("is the in-app alert's title", () => {
+      expect(
+        coverOf([
+          ...grid(),
+          {
+            index: 3,
+            parentIndex: 0,
+            label: "In-app alert",
+            traits: ["staticText"],
+            frame: frame(0.1, 0.4, 0.8, 0.05),
+          },
+        ])
+      ).toBe('AXStaticText "In-app alert"');
+    });
+
+    it("skips UIKit's dismiss region before an action sheet, and a label of white space", () => {
+      expect(
+        coverOf([
+          ...grid(),
+          {
+            index: 3,
+            parentIndex: 0,
+            identifier: "PopoverDismissRegion",
+            label: "dismiss popup",
+            traits: ["button"],
+            frame: frame(0, 0, 1, 1),
+          },
+          { index: 4, parentIndex: 0, label: " ", frame: frame(0, 0.6, 1, 0.4) },
+          {
+            index: 5,
+            parentIndex: 4,
+            label: "Share",
+            identifier: "share",
+            traits: ["button"],
+            frame: frame(0, 0.7, 1, 0.05),
+          },
+        ])
+      ).toBe('AXButton "Share" id=share');
+    });
+
+    it("cuts a label past 40 characters", () => {
+      const long = `${"a".repeat(40)}b`;
+      expect(
+        coverOf([
+          ...grid(),
+          { index: 3, parentIndex: 0, label: long, frame: frame(0.1, 0.4, 0.8, 0.05) },
+        ])
+      ).toBe(`AXGroup "${"a".repeat(40)}..."`);
+    });
+
+    it("says what may cover it when nothing after it has a label", () => {
+      expect(
+        coverOf([...grid(), { index: 3, parentIndex: 0, frame: frame(0.1, 0.4, 0.8, 0.05) }])
+      ).toBe("an alert, sheet or popover");
+    });
+
+    // On iOS 26.5 the first label of SpringBoard is the covered card of the app;
+    // `alertVisible` marks every node of the app covered too.
+    it("is the first label of the system alert outside the covered card", () => {
+      expect(
+        coverOf(
+          [
+            { index: 10, label: "SpringBoard", bundleId: "com.apple.springboard" },
+            { index: 11, parentIndex: 10, frame: frame(0, 0, 1, 1) },
+            {
+              index: 12,
+              parentIndex: 11,
+              label: "Example",
+              covered: true,
+              frame: frame(0, 0, 1, 1),
+            },
+            { index: 13, parentIndex: 11, label: "\n", frame: frame(0.1, 0.3, 0.8, 0.3) },
+            {
+              index: 14,
+              parentIndex: 13,
+              label: "“Example” Would Like to Access Photos",
+              traits: ["staticText"],
+              frame: frame(0.15, 0.35, 0.7, 0.05),
+            },
+            ...grid(false).map((nd) => (nd.index === 0 ? { ...nd, covered: true } : nd)),
+          ],
+          { alertVisible: true }
+        )
+      ).toBe('the system alert "“Example” Would Like to Access Photos"');
+    });
   });
 
   it("clips hidden rows but keeps the rest of the list", () => {
@@ -396,16 +532,17 @@ describe("iOS simulator flow tree projection", () => {
     expect(findAll(tree, { text: "Paragraph 155" })).toHaveLength(1);
   });
 
-  it("keeps covered web content aside, checked as in place", () => {
+  it("keeps covered web content in place, checked as in place", () => {
     const nodes = scrolledPage(58).map((n) =>
       n.index === 7 || n.index === 8 ? { ...n, covered: true } : n
     );
-    const covered: DescribeNode[] = [];
-    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes)), undefined, covered);
+    const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes)));
 
-    expect(covered.map((c) => c.label)).toEqual(["Fixed in block"]);
-    expect(findAll(tree, { text: "Fixed in block" })).toEqual([]);
-    expect(findAll(tree, { text: "Paragraph 155" })).toHaveLength(1);
+    expect(findAll(tree, { text: "Fixed in block" })[0]!.coveredBy).toBe(
+      "an alert, sheet or popover"
+    );
+    expect(findAll(tree, { text: "Top block" })).toEqual([]);
+    expect(findAll(tree, { text: "Paragraph 155" })[0]!.coveredBy).toBeUndefined();
   });
 
   it("hides what an overflow: hidden block above the web view clips, but keeps its fixed child", () => {
@@ -982,7 +1119,7 @@ describe("queryIosSimulatorFlowTree", () => {
     );
   });
 
-  it("is not truncated by a cut of the app under a system alert, which it leaves out", async () => {
+  it("is not truncated by a cut of the app under a system alert, whose every element is covered", async () => {
     const data = await queryIosSimulatorFlowTree(
       registryWith(screen({ alertVisible: true, coveredTruncated: true })),
       device

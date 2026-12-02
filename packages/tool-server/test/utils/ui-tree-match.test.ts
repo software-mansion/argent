@@ -2085,6 +2085,41 @@ describe("an element another element covers at its center (coveredBy)", () => {
     expect(selectorToFrame(screenOf(covered), { text: "Save" })).toEqual(big);
   });
 
+  it("gives way in the pick to a free match as exact, in either order, also when it is larger", () => {
+    const covered = node({ role: "button", label: "Like", frame: small, coveredBy: cover });
+    const free = node({ role: "button", label: "Like", frame: big });
+    expect(selectorToNode(screenOf(covered, free), { text: "Like" })).toBe(free);
+    expect(selectorToNode(screenOf(free, covered), { text: "Like" })).toBe(free);
+    const byId = (n: DescribeNode) => ({ ...n, identifier: "likeBtn" });
+    const [c, f] = [byId(covered), byId(free)];
+    expect(selectorToNode(screenOf(c, f), { identifier: "likeBtn" })).toBe(f);
+  });
+
+  // A cover can go away, so the action waits on the element it names; a
+  // hidden element never shows, so a looser match beside it is the one meant.
+  it("is the pick over a free match only as a substring, unlike a hidden one", () => {
+    const covered = node({ role: "button", label: "Join", frame: small, coveredBy: cover });
+    const ghost = node({ role: "button", label: "Join", frame: small, hidden: true });
+    const free = node({ role: "button", label: "Join now", frame: big });
+    expect(selectorToNode(screenOf(free, covered), { text: "Join" })).toBe(covered);
+    expect(selectorToNode(screenOf(free, ghost), { text: "Join" })).toBe(free);
+  });
+
+  it("is the pick, an app element under the keyboard, over a free key as exact", () => {
+    const send = node({
+      role: "button",
+      label: "Send",
+      frame: { x: 0, y: 0.8, width: 1, height: 0.1 },
+      coveredBy: KEYBOARD_COVER,
+    });
+    const key = node({
+      label: "send",
+      keyboard: true,
+      frame: { x: 0.8, y: 0.9, width: 0.2, height: 0.05 },
+    });
+    expect(selectorToNode(screenOf(key, send), { text: "Send" })).toBe(send);
+  });
+
   it("keeps the Mac front layer: a covered match in a sheet is still picked over the window's", () => {
     const behind = node({ role: "AXButton", label: "OK", frame: big });
     const inSheet = node({
