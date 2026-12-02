@@ -54,7 +54,9 @@ vi.mock("../../src/utils/ios-devices", async () => {
 
 import type { DeviceInfo } from "@argent/registry";
 import {
+  getNativeDevtoolsSocketPath,
   MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
+  NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS,
   nativeDevtoolsBlueprint,
 } from "../../src/blueprints/native-devtools";
 import { audioDir } from "../../src/utils/ios-host";
@@ -64,7 +66,7 @@ const UDID = processScopedUdid("-1111-1111-1111-111111111111");
 // Arming creates the simulator's audio control directory in /tmp: remove what this file's fake simulator left.
 afterAll(() => fs.rmSync(audioDir(UDID), { recursive: true, force: true }));
 const device: DeviceInfo = { id: UDID, platform: "ios", kind: "simulator" };
-const SOCKET_PATH = `/tmp/argent-nd-${UDID.slice(0, 8)}.sock`;
+const SOCKET_PATH = getNativeDevtoolsSocketPath(UDID);
 
 beforeEach(() => {
   execFileMock.mockReset();
@@ -111,6 +113,68 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
     expect(fs.existsSync(SOCKET_PATH)).toBe(false);
   });
 
+  it("retries in the background once the cooldown ends, without making the caller wait", async () => {
+    execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
+      if (cmd !== "xcrun") return { stdout: "", stderr: "" };
+      if (args.includes("getenv")) return { stdout: "", stderr: "" };
+      return new Error("simctl spawn failed: Invalid device state");
+    });
+    const instance = await nativeDevtoolsBlueprint.factory({}, device, { device });
+    for (let i = 2; i <= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS; i++) {
+      await instance.api.ensureEnvReady().catch(() => {});
+    }
+    expect(instance.api.getInitFailure()?.givenUp).toBe(true);
+
+    // The monotonic clock: a change of the host clock must not move the cooldown.
+    const start = performance.now();
+    const now = vi.spyOn(performance, "now").mockReturnValue(start);
+    try {
+      const callsDuringCooldown = execFileMock.mock.calls.length;
+      await instance.api.ensureEnvReady();
+      await instance.api.reverifyEnv();
+      expect(execFileMock.mock.calls.length).toBe(callsDuringCooldown);
+
+      /**
+       * The cause is fixed, but simctl is slow: the setenvs hang until released.
+       * One attempt writes several variables at once and the endpoint exactly
+       * once, so endpoint writes count attempts.
+       */
+      let attempts = 0;
+      let released = false;
+      const hanging: Array<() => void> = [];
+      const release = () => {
+        released = true;
+        for (const resolve of hanging) resolve();
+      };
+      execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
+        if (cmd !== "xcrun" || !args.includes("setenv")) return { stdout: "", stderr: "" };
+        if (args.includes("NATIVE_DEVTOOLS_IOS_CDP_SOCKET")) attempts++;
+        if (released) return { stdout: "", stderr: "" };
+        return new Promise<{ stdout: string; stderr: string }>((resolve) => {
+          hanging.push(() => resolve({ stdout: "", stderr: "" }));
+        });
+      });
+      now.mockReturnValue(start + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 1);
+
+      // The call answers at once from the failure on record, and the retry runs behind it.
+      await expect(instance.api.ensureEnvReady()).resolves.toBeUndefined();
+      expect(instance.api.getInitFailure()?.givenUp).toBe(true);
+      await new Promise<void>((r) => setImmediate(r));
+      expect(attempts).toBe(1);
+
+      // retryEnvNow joins the attempt in flight rather than starting another.
+      const joined = instance.api.retryEnvNow();
+      release();
+      await joined;
+      expect(attempts).toBe(1);
+      expect(instance.api.getInitFailure()).toBeNull();
+      expect(instance.api.isEnvSetup()).toBe(true);
+    } finally {
+      now.mockRestore();
+      await instance.dispose();
+    }
+  });
+
   it("collapses overlapping ensureEnvReady calls onto a single in-flight attempt", async () => {
     // Phase 1: fast failure so the factory completes and the api is available.
     execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
@@ -121,33 +185,33 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
     const instance = await nativeDevtoolsBlueprint.factory({}, device, { device });
     expect(instance.api.getInitFailure()?.attempts).toBe(1);
 
-    // Phase 2: setenv hangs until we reject it — models the simctl-hang case
-    // the in-flight guard exists to handle.
-    let setenvCallCount = 0;
-    let rejectSetenv: ((err: Error) => void) | null = null;
+    // Phase 2: every spawn but getenv hangs until we reject it, which models
+    // the simctl-hang case the in-flight guard exists to handle.
+    const hanging: Array<(err: Error) => void> = [];
     execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
       if (cmd !== "xcrun") return { stdout: "", stderr: "" };
       if (args.includes("getenv")) return { stdout: "", stderr: "" };
-      setenvCallCount++;
       return new Promise<{ stdout: string; stderr: string }>((_resolve, reject) => {
-        rejectSetenv = reject;
+        hanging.push(reject);
       });
     });
 
     const p1 = instance.api.ensureEnvReady();
+    await new Promise<void>((r) => setImmediate(r));
+    const oneAttempt = hanging.length;
+    expect(oneAttempt).toBeGreaterThan(0);
+
     const p2 = instance.api.ensureEnvReady();
     const p3 = instance.api.ensureEnvReady();
-
     await new Promise<void>((r) => setImmediate(r));
-    expect(setenvCallCount).toBe(1);
+    expect(hanging.length).toBe(oneAttempt);
 
-    expect(rejectSetenv).not.toBeNull();
-    rejectSetenv!(new Error("simctl spawn failed: hang-mode timeout"));
+    for (const reject of hanging) reject(new Error("simctl spawn failed: hang-mode timeout"));
     const settled = await Promise.allSettled([p1, p2, p3]);
     expect(settled.every((r) => r.status === "rejected")).toBe(true);
 
     expect(instance.api.getInitFailure()?.attempts).toBe(2);
-    expect(setenvCallCount).toBe(1);
+    expect(hanging.length).toBe(oneAttempt);
 
     await instance.dispose();
   });

@@ -3,6 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { disable, enable, flags as flagsCmd } from "../src/flags.js";
+
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
+  assertPrivateArgentHome: () => {},
+}));
 import {
   findProjectRoot,
   getFlagsPath,
