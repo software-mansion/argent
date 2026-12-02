@@ -1,9 +1,9 @@
 import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
 import {
-  buildAppStateMessage,
   isInjectableBundleId,
   nativeDevtoolsRef,
   type NativeDevtoolsApi,
+  type NativeDevtoolsAppState,
 } from "../../blueprints/native-devtools";
 import { isIosSimulator } from "../../utils/device-info";
 import { externalClaimForAnyId } from "../../utils/external-devices";
@@ -429,19 +429,21 @@ export async function iosTransitionInFlight(
 /**
  * The state of an app whose library was not connected, measured once when a
  * step gives up waiting for it: "connected" when the dial landed meanwhile,
- * else the remedy text of the measured state. The service may have stopped
- * since the read; then the `no-service` cause.
+ * else the measured state. The service may have stopped since the read; then
+ * the `no-service` cause.
  */
 export async function measureMissingLibrary(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string
-): Promise<"connected" | { cause: "no-service" } | { state: string }> {
+): Promise<
+  "connected" | { cause: "no-service" } | { state: Exclude<NativeDevtoolsAppState, "connected"> }
+> {
   const ref = nativeDevtoolsRef(device);
   if (!serviceRunning(registry, ref.urn)) return { cause: "no-service" };
   const state = await registry
     .resolveService<NativeDevtoolsApi>(ref.urn, ref.options)
     .then((api) => api.appConnectionState(bundleId))
     .catch(() => "indeterminate" as const);
-  return state === "connected" ? "connected" : { state: buildAppStateMessage(bundleId, state) };
+  return state === "connected" ? "connected" : { state };
 }

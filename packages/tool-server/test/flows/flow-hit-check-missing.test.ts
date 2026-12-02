@@ -129,7 +129,7 @@ describe("a gesture on an element when the app's library cannot say what covers 
     const r = await run("  - tap: Save\n");
     expect(r.steps[0]).toMatchObject({ status: "error" });
     expect(r.steps[0]!.reason).toMatch(
-      /^the Argent library in com\.example\.app is not connected, so the runner cannot check what covers text="Save", and no tap was sent\. The running com\.example\.app process cannot reach/
+      /^the Argent library in com\.example\.app is not connected, so the runner cannot check what covers text="Save", and no tap was sent\. The running com\.example\.app process was started before this tool-server put the library in place \(outside argent, or by another tool-server\)\. Start the e2e test with `launch: com\.example\.app`, then run it again\.$/
     );
     expect(calls).not.toContain("gesture-tap");
     expect(measures).toBe(1);
@@ -253,6 +253,23 @@ describe("a condition when the app's library cannot say what covers an element",
     expect(r.steps[0]).toMatchObject({ status: "fail" });
     expect(r.steps[0]!.reason).toContain('it is covered by AXButton "Form"');
     expect(r.elapsed).toBeLessThan(5000);
+  });
+
+  it.each([
+    [
+      "unregistered",
+      "Another tool-server may hold this simulator. Stop it, run `argent server stop`",
+    ],
+    ["indeterminate", "could not be inspected. Start the e2e test with `launch: com.example.app`"],
+    ["connecting", "its library is still connecting. Run the e2e test again."],
+    ["not_running", "is not running. Start the e2e test with `launch: com.example.app`"],
+  ])("gives the %s state an e2e remedy, not a tool or coordinates", async (state, remedy) => {
+    measuredState = state;
+    serve(screen(save()), NOT_CONNECTED);
+    const r = await run("  - assert: { visible: Save }\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toContain(remedy);
+    expect(r.steps[0]!.reason).not.toMatch(/restart-app|coordinate|describe/);
   });
 
   it("errors after the connect budget when a pass could be a cover the library would name", async () => {

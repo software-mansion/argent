@@ -42,7 +42,11 @@ import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
-import { NATIVE_DEVTOOLS_CONNECT_BUDGET_MS } from "../../blueprints/native-devtools";
+import {
+  buildAppStateMessage,
+  NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
+  type NativeDevtoolsAppState,
+} from "../../blueprints/native-devtools";
 import { NATIVE_DESCRIBE_ROLES } from "../describe/platforms/ios/ios-native-adapter";
 import type { UiTreeNode } from "../ui-tree";
 import {
@@ -809,7 +813,42 @@ async function measureLibrary(
   if (measured.type !== "value") return undefined;
   const m = measured.value;
   if (m === "connected") return "connected";
-  return "cause" in m ? { missing: { ...missing, cause: m.cause } } : { missing, state: m.state };
+  return "cause" in m
+    ? { missing: { ...missing, cause: m.cause } }
+    : { missing, state: libraryRemedy(missing.bundleId, m.state) };
+}
+
+/**
+ * What to do about the measured state, said for an e2e test: its steps, not
+ * the tools `buildAppStateMessage` names for an agent driving the device. Never
+ * coordinates, which skip the check this error is about.
+ */
+function libraryRemedy(app: string, state: Exclude<NativeDevtoolsAppState, "connected">): string {
+  const relaunch = `Start the e2e test with \`launch: ${app}\`, then run it again.`;
+  switch (state) {
+    case "stale_process":
+      return (
+        `The running ${app} process was started before this tool-server put the library in ` +
+        `place (outside argent, or by another tool-server). ${relaunch}`
+      );
+    case "not_running":
+      return `${app} is not running. ${relaunch}`;
+    case "connecting":
+      return `${app} started moments ago, and its library is still connecting. Run the e2e test again.`;
+    case "unregistered":
+      return (
+        `${app} loaded the library, which never connected to this tool-server. Another ` +
+        `tool-server may hold this simulator. Stop it, run \`argent server stop\`, then run the ` +
+        `e2e test again. If the error stays, the library cannot connect from this app.`
+      );
+    case "indeterminate":
+      return (
+        `The process of ${app} could not be inspected. ${relaunch} If the error stays, run ` +
+        `\`argent server stop\`, then run the e2e test again.`
+      );
+    case "provider_attached":
+      return buildAppStateMessage(app, state);
+  }
 }
 
 /**
