@@ -254,16 +254,17 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       let stableSince = 0;
       let lastReadAt = 0;
 
-      // A showing splash reads as an empty tree, so the poll waits it out.
+      // A showing splash reads as an empty tree, so the poll waits it out. A read
+      // that can settle the wait is checked for one, and once a splash showed,
+      // every read is until one comes back without it.
+      let splashSeen = false;
       const readScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
-        if (device.platform !== "android") {
-          return fetchTree(device, services, tvApi, androidIsTv, budgetMs);
-        }
-        const [data, splash] = await Promise.all([
-          fetchTree(device, services, tvApi, androidIsTv, budgetMs),
-          splashScreenShowing(device.id),
-        ]);
-        return splash ? { ...data, tree: { ...data.tree, children: [] } } : data;
+        const data = await fetchTree(device, services, tvApi, androidIsTv, budgetMs);
+        if (device.platform !== "android" || data.tree.children.length === 0) return data;
+        const canSettle = minStableMs === 0 || treeSignature(data.tree) === stableSignature;
+        if (!splashSeen && !canSettle) return data;
+        splashSeen = await splashScreenShowing(device.id);
+        return splashSeen ? { ...data, tree: { ...data.tree, children: [] } } : data;
       };
 
       const poll = await pollDescribeTree<true>({

@@ -9,23 +9,30 @@ vi.mock("../src/utils/adb", async (importOriginal) => ({
   adbShell: vi.fn(),
 }));
 
+const screen = vi.hoisted(() => ({ changingReads: 0, reads: 0, labels: [] as string[] }));
+
 vi.mock("../src/tools/describe/platforms/android", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/tools/describe/platforms/android")>()),
-  describeAndroid: async () => ({
-    source: "uiautomator",
-    tree: {
-      role: "root",
-      frame: { x: 0, y: 0, width: 1, height: 1 },
-      children: [
-        {
-          role: "StaticText",
-          label: "Phone",
-          frame: { x: 0, y: 0.8, width: 0.2, height: 0.1 },
-          children: [],
-        },
-      ],
-    },
-  }),
+  describeAndroid: async () => {
+    screen.reads++;
+    return {
+      source: "uiautomator",
+      tree: {
+        role: "root",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          {
+            role: "StaticText",
+            label:
+              screen.labels.shift() ??
+              (screen.changingReads > 0 ? `Frame ${screen.changingReads--}` : "Phone"),
+            frame: { x: 0, y: 0.8, width: 0.2, height: 0.1 },
+            children: [],
+          },
+        ],
+      },
+    };
+  },
 }));
 
 const adbShellMock = vi.mocked(adbShell);
@@ -36,6 +43,9 @@ describe("await-screen-idle on Android", () => {
     __resetDepCacheForTests();
     __primeDepCacheForTests(["adb"]);
     adbShellMock.mockReset();
+    screen.changingReads = 0;
+    screen.reads = 0;
+    screen.labels = [];
   });
 
   it("waits while an app's splash screen shows over a still launcher", async () => {
@@ -49,6 +59,30 @@ describe("await-screen-idle on Android", () => {
 
     expect(result.settled).toBe(true);
     expect(result.waitedMs).toBeGreaterThanOrEqual(150);
+  });
+
+  it("checks for a splash only on reads that repeat the previous tree", async () => {
+    adbShellMock.mockResolvedValue("");
+    screen.changingReads = 5;
+    const tool = createAwaitScreenIdleTool({} as never);
+
+    const result = await tool.execute({}, params);
+
+    expect(result.settled).toBe(true);
+    expect(adbShellMock).toHaveBeenCalledTimes(result.polls - 6);
+  });
+
+  it("does not settle on the launcher read while the splash was still showing", async () => {
+    screen.labels = ["Launcher", "Launcher", "Launcher", "Launcher", "Launcher"];
+    adbShellMock.mockImplementation(async () =>
+      screen.reads <= 3 ? "Window{2c0d8e u0 Splash Screen com.google.android.dialer}:" : ""
+    );
+    const tool = createAwaitScreenIdleTool({} as never);
+
+    const result = await tool.execute({}, { ...params, pollIntervalMs: 20, minStableMs: 25 });
+
+    expect(result.settled).toBe(true);
+    expect(result.polls).toBeGreaterThan(5);
   });
 
   it("reports launching when the splash outlasts the wait", async () => {
