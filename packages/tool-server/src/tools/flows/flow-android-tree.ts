@@ -25,6 +25,8 @@ import {
   TYPE_INPUT_METHOD,
 } from "../ui-tree/android";
 import { type ClipRect, flattenHoisting, type FlatNode } from "./flow-tree-flatten";
+import { buildStacking, stampCovers } from "./flow-android-hit";
+import { stampKeyboardCovers } from "../../utils/ui-tree-match";
 import {
   type DescribeFrame,
   type DescribeNode,
@@ -170,7 +172,8 @@ function projectAndroidNode(
   screenW: number,
   screenH: number,
   scrollClip: ClipRect | null,
-  keepSystem: boolean
+  keepSystem: boolean,
+  leaves: Map<DescribeNode, ParsedXmlNode>
 ): FlatNode<ParsedXmlNode> {
   const attrs = node.attrs;
   // System chrome yields false matches (a system "Back"); SVG implementation
@@ -245,6 +248,7 @@ function projectAndroidNode(
       if (isPassword) leaf.password = true;
       if (isFocused) leaf.focused = true;
       if (hidden) leaf.hidden = true;
+      leaves.set(leaf, node);
     }
   }
 
@@ -277,6 +281,10 @@ function projectAndroidNode(
  * keys, the suggestion strip, the emoji and clipboard panels and the accent
  * popup the keyboard draws inside it, and its own navigation bar. A dump with
  * no `window-type` (the `active-window` capture, an older helper) marks none.
+ *
+ * A leaf whose center a tap would send to an unrelated view or window gets
+ * `coveredBy` (see `flow-android-hit.ts`), and an app leaf where the keys draw
+ * gets "the keyboard".
  */
 export function adaptFullAndroidHierarchyToDescribeResult(
   xml: string,
@@ -297,22 +305,77 @@ function adaptParsedHierarchy(
   screenH: number
 ): DescribeNode {
   const children: DescribeNode[] = [];
-  for (const c of root ? childNodes(root) : []) {
+  const windows = root ? childNodes(root) : [];
+  // Every leaf the projection made, emitted or not, with its view.
+  const leaves = new Map<DescribeNode, ParsedXmlNode>();
+  for (const c of windows) {
     const first = children.length;
     const keepSystem = isOpenedSystemWindow(c.attrs);
     flattenHoisting(
       c,
-      (n, clip) => projectAndroidNode(n, screenW, screenH, clip, keepSystem),
+      (n, clip) => projectAndroidNode(n, screenW, screenH, clip, keepSystem, leaves),
       children
     );
     if (Number(c.attrs["window-type"]) === TYPE_INPUT_METHOD) {
       for (let i = first; i < children.length; i++) children[i]!.keyboard = true;
     }
   }
-  return parseDescribeResult({
+  // What a tap at each leaf's center reaches. The system windows the leaves
+  // leave out stay in the stacking: the status bar covers an app leaf under it.
+  const emitted = new Map<DescribeNode, ParsedXmlNode>();
+  for (const leaf of children) emitted.set(leaf, leaves.get(leaf)!);
+  const stack = buildStacking(windows);
+  stampCovers(stack, emitted, screenW, screenH);
+  hoistWithoutCovered(windows, children, leaves, screenW, screenH);
+  const screen: DescribeNode = {
     role: "Screen",
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children,
+  };
+  // The keyboard is above the app's windows, and this is the rule the tap
+  // refusal reads, so a condition agrees with it. A popup Android puts over
+  // the keyboard is refused by that rule too; the refusal moves to `coveredBy`
+  // in its own change, which can then leave such a popup unmarked.
+  stampKeyboardCovers(screen);
+  return parseDescribeResult(screen);
+}
+
+/**
+ * Hoist the text again, without the text of a leaf that something covers: its
+ * own leaf keeps it, so a selector still finds it and names the cover, but a
+ * `text` check on a container must not read it. The covers come after the
+ * flatten, which already hoisted. A second flatten makes the same leaves in the
+ * same order (no leaf depends on the hoisted text), so each leaf takes the
+ * `subtreeText` of its counterpart. Runs only when a leaf is covered.
+ */
+function hoistWithoutCovered(
+  windows: ParsedXmlNode[],
+  leaves: DescribeNode[],
+  views: ReadonlyMap<DescribeNode, ParsedXmlNode>,
+  screenW: number,
+  screenH: number
+): void {
+  const covered = new Set<ParsedXmlNode>();
+  for (const leaf of leaves) if (leaf.coveredBy) covered.add(views.get(leaf)!);
+  if (covered.size === 0) return;
+  const again: DescribeNode[] = [];
+  const scratch = new Map<DescribeNode, ParsedXmlNode>();
+  for (const c of windows) {
+    const keepSystem = isOpenedSystemWindow(c.attrs);
+    flattenHoisting(
+      c,
+      (n, clip) => {
+        const view = projectAndroidNode(n, screenW, screenH, clip, keepSystem, scratch);
+        return covered.has(n) ? { ...view, ownText: "" } : view;
+      },
+      again
+    );
+  }
+  if (again.length !== leaves.length) return;
+  leaves.forEach((leaf, i) => {
+    const text = again[i]?.subtreeText;
+    if (text === undefined) delete leaf.subtreeText;
+    else leaf.subtreeText = text;
   });
 }
 
@@ -412,7 +475,13 @@ export async function queryAndroidFullHierarchy(
   }
   const [{ xml, captureMode, truncated }, size] = await Promise.all([
     // clearCache: await/assert polls must see text changes, not cached reads.
-    devtools.getHierarchy({ maxNodes: FLOW_MAX_NODES, clearCache: true, ...options }),
+    // hitData: the window touch areas and the draw order the cover pass reads.
+    devtools.getHierarchy({
+      maxNodes: FLOW_MAX_NODES,
+      clearCache: true,
+      hitData: true,
+      ...options,
+    }),
     devtools.getScreenSize(),
   ]);
   const root = parseDump(xml, size.width, size.height);

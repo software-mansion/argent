@@ -25,7 +25,7 @@ const LEGACY_UNSUPPORTED_FIELDS = [
 // AccessibilityWindowInfo types, as the helper writes them in `window-type`.
 export const TYPE_APPLICATION = 1;
 export const TYPE_INPUT_METHOD = 2;
-const TYPE_SYSTEM = 3;
+export const TYPE_SYSTEM = 3;
 
 // System apps whose dialogs are application windows above the app: runtime
 // permissions (packageinstaller before API 29) and SystemUI prompts. A
