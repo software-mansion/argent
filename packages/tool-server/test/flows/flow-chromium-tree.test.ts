@@ -7,6 +7,7 @@ import {
 import { resolveDevice } from "../../src/utils/device-info";
 import { assertText, evaluateCondition, findAll } from "../../src/utils/ui-tree-match";
 import type { DescribeNode } from "../../src/tools/describe/contract";
+import { DESCRIBE_DOM_SCRIPT } from "../../src/tools/describe/platforms/chromium";
 
 const FULL = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -140,6 +141,95 @@ describe("adaptChromiumTreeForFlows", () => {
     expect(findAll(tree, { identifier: "log-box" })).toHaveLength(1);
   });
 
+  it("gives no leaf to a zero-area child of an identified container, nor its text", () => {
+    const tree = adaptChromiumTreeForFlows(
+      el({
+        role: "html",
+        children: [
+          el({
+            identifier: "list",
+            frame: { x: 0, y: 0, width: 1, height: 0.5 },
+            children: [
+              el({ value: "Shown row", frame: { x: 0, y: 0.1, width: 1, height: 0.05 } }),
+              // Scrolled out of the list: the walker gives it a zero-area frame.
+              el({
+                identifier: "gone",
+                value: "Clipped row",
+                frame: { x: 0, y: 0.5, width: 1, height: 0 },
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+    expect(findAll(tree, { identifier: "gone" })).toHaveLength(0);
+    const list = findAll(tree, { identifier: "list" })[0]!;
+    expect(list.subtreeText).toBe("Shown row");
+  });
+
+  it("names the walker's cover on the leaf and keeps the raw cover off the tree", () => {
+    const covered = (cover: Record<string, string>) =>
+      el({
+        role: "button",
+        identifier: "under",
+        clickable: true,
+        frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.1 },
+        cover,
+      } as Partial<DescribeNode>);
+    const tree = adaptChromiumTreeForFlows(
+      el({
+        role: "html",
+        children: [
+          covered({ role: "menuitem", label: "Rename" }),
+          el({ identifier: "free", frame: { x: 0.5, y: 0.1, width: 0.2, height: 0.1 } }),
+        ],
+      })
+    );
+    const under = findAll(tree, { identifier: "under" })[0]!;
+    expect(under.coveredBy).toBe('menuitem "Rename"');
+    expect(JSON.stringify(tree)).not.toContain('"cover"');
+    expect(findAll(tree, { identifier: "free" })[0]!.coveredBy).toBeUndefined();
+    expect(evaluateCondition("visible", undefined, [under])).toBe(false);
+    const long = adaptChromiumTreeForFlows(
+      el({
+        role: "html",
+        children: [covered({ role: "dialog", label: "x".repeat(41), identifier: "dlg" })],
+      })
+    );
+    expect(findAll(long, { identifier: "under" })[0]!.coveredBy).toBe(
+      `dialog "${"x".repeat(40)}..." id=dlg`
+    );
+  });
+
+  it("hoists no text of a covered element onto its container, and the element keeps it", () => {
+    const tree = adaptChromiumTreeForFlows(
+      el({
+        role: "html",
+        children: [
+          el({
+            identifier: "card",
+            frame: { x: 0, y: 0, width: 0.5, height: 0.4 },
+            children: [
+              el({
+                role: "span",
+                label: "Row Alpha",
+                frame: { x: 0, y: 0, width: 0.2, height: 0.05 },
+                cover: { role: "status", identifier: "toast" },
+              } as Partial<DescribeNode>),
+              el({
+                role: "span",
+                label: "Row Beta",
+                frame: { x: 0, y: 0.1, width: 0.2, height: 0.05 },
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+    expect(findAll(tree, { identifier: "card" })[0]!.subtreeText).toBe("Row Beta");
+    expect(findAll(tree, { text: "Row Alpha" })[0]!.coveredBy).toBe("status id=toast");
+  });
+
   it("drops pure scaffolding but keeps addressable descendants", () => {
     const tree = adaptChromiumTreeForFlows(screen());
     // Root wrapper: flat leaves under one synthetic Screen node.
@@ -167,6 +257,26 @@ describe("queryChromiumTree", () => {
   ])("flags a walk cut at %s truncated", async (_name, cut) => {
     const data = await queryChromiumTree(registry({ tree: screen(), ...cut }), device);
     expect(data.truncated).toBe(true);
+  });
+
+  it("reads covers and the native disabled state; describe reads neither", async () => {
+    const sent: string[] = [];
+    const reg = {
+      resolveService: async () => ({
+        refreshViewport: async () => ({ width: 1000, height: 1000 }),
+        cdp: {
+          send: async (_method: string, params: { expression?: string }) => {
+            if (params.expression) sent.push(params.expression);
+            return { result: { value: JSON.stringify({ tree: screen() }) } };
+          },
+        },
+      }),
+    } as unknown as Registry;
+    await queryChromiumTree(reg, device);
+    expect(sent.join("\n")).toContain("const HIT_TEST = true;");
+    expect(sent.join("\n")).toContain("const NATIVE_DISABLED_ONLY = true;");
+    expect(DESCRIBE_DOM_SCRIPT).toContain("const HIT_TEST = false;");
+    expect(DESCRIBE_DOM_SCRIPT).toContain("const NATIVE_DISABLED_ONLY = false;");
   });
 
   it("sets no truncated on a whole walk", async () => {

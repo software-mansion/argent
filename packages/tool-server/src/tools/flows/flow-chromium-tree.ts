@@ -1,8 +1,12 @@
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
-import { describeChromium, type ChromiumWalkLimits } from "../describe/platforms/chromium";
+import {
+  describeChromium,
+  type ChromiumCover,
+  type ChromiumWalkLimits,
+} from "../describe/platforms/chromium";
 import { flattenHoisting, type FlatNode } from "./flow-tree-flatten";
-import { nodeText } from "../../utils/ui-tree-match";
+import { coverName, nodeText } from "../../utils/ui-tree-match";
 import {
   parseDescribeResult,
   type DescribeNode,
@@ -26,9 +30,12 @@ import {
  * Emitted as a leaf when it has an on-screen frame and something a selector
  * could address — identifier, label, text, clickable — or input focus, which
  * the type directive's focus wait reads. An identifier or a password shields,
- * scoping hoisted text to the nearest identified ancestor.
+ * scoping hoisted text to the nearest identified ancestor. The walker's
+ * `cover` (the hit test, on these same nodes) becomes the leaf's `coveredBy`.
  */
-function projectChromiumNode(node: DescribeNode): FlatNode<DescribeNode> {
+function projectChromiumNode(
+  node: DescribeNode & { cover?: ChromiumCover }
+): FlatNode<DescribeNode> {
   // The walker already pruned hidden subtrees, and a frame outside the viewport
   // or a clipping ancestor is zero-area: the "no on-screen frame" signal here.
   const onScreen = node.frame.width > 0 && node.frame.height > 0;
@@ -39,8 +46,9 @@ function projectChromiumNode(node: DescribeNode): FlatNode<DescribeNode> {
   let leaf: DescribeNode | null = null;
   if (onScreen && addressable) {
     // The flatten sets `cutInside` on the leaf when the leaf gets the cut text.
-    const { cutInside: _cutInside, ...own } = node;
+    const { cutInside: _cutInside, cover, ...own } = node;
     leaf = { ...own, children: [] };
+    if (cover) leaf.coveredBy = coverName(cover);
     // The walker already withholds a password's value, but a failing text
     // assert echoes a leaf's text verbatim; `[password]` mirrors the Android
     // adapter.
@@ -55,8 +63,9 @@ function projectChromiumNode(node: DescribeNode): FlatNode<DescribeNode> {
     children: node.children,
     // Off-screen text must not hoist, or a text assert against an ancestor
     // would pass on content the screen doesn't show. A password's text never
-    // bubbles up.
-    ownText: onScreen && !node.password ? nodeText(node) : "",
+    // bubbles up, nor the text of an element that something covers: its own
+    // leaf keeps it, so a selector still finds it and names the cover.
+    ownText: onScreen && !node.password && !node.cover ? nodeText(node) : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     ...(node.cutInside ? { cutInside: true } : {}),
@@ -88,7 +97,16 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
 // text node and the flatten collapses wrappers anyway. The elements in the window
 // may take 12000 units (Android's FLOW_MAX_NODES); the fill outside the window
 // stops at describe's 5000 in all, since the flow tree keeps only on-screen leaves.
-const FLOW_WALK_LIMITS: ChromiumWalkLimits = { maxDepth: 96, maxNodes: 12_000, fillNodes: 5_000 };
+// The runner also reads what a tap at each leaf's centre reaches (`coveredBy`), and takes
+// `disabled` from the native state only: the browser still sends a click to an
+// aria-disabled control, and the page can act on it.
+const FLOW_WALK_LIMITS: ChromiumWalkLimits = {
+  maxDepth: 96,
+  maxNodes: 12_000,
+  fillNodes: 5_000,
+  hitTest: true,
+  nativeDisabledOnly: true,
+};
 
 /**
  * Fetch the CDP DOM walker's tree with flow-sized limits and adapt it into the

@@ -423,6 +423,41 @@ describe("scroll-to directive", () => {
       clipAnchors: scrolled ? undefined : { y: { x: 0.3, y: 0.45 } },
     });
 
+  // A row its list clips whole: the walker gives it a zero-area frame (#1753).
+  const clippedRow = (scrolled: boolean) =>
+    n({
+      identifier: "row",
+      frame: scrolled
+        ? { x: 0.1, y: 0.5, width: 0.8, height: 0.1 }
+        : { x: 0.1, y: 0.8, width: 0.8, height: 0 },
+    });
+
+  it("scrolls the `within` box to a target it clips whole, then resolves", async () => {
+    const swipes = await scrollTo("clipped-within", (scrolled) => [list, clippedRow(scrolled)], {
+      target: { identifier: "row" },
+      within: { identifier: "list" },
+    });
+    expect(swipes).toHaveLength(1);
+  });
+
+  it("fails at the end of the scroll on a target clipped whole that no scroll moves", async () => {
+    currentTree = () => screen([list, clippedRow(false)]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("clipped-stuck", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", target: { identifier: "row" }, direction: "down" }],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "clipped-stuck", project_root: tmpDir, device: DEVICE }
+      )
+    );
+    expect(result.steps[0].status).toBe("fail");
+    expect(result.steps[0].reason).toContain("reached the end of the scroll");
+    expect(swipes.length).toBeGreaterThan(0);
+  });
+
   it("scrolls a target its scroller cuts inside that scroller's clip window", async () => {
     // The scroller has no identifier, so the flow tree holds no node for it.
     const swipes = await scrollTo("cut-row", (scrolled) => [cutRow(scrolled)], {

@@ -28,6 +28,20 @@ export interface ChromiumWalkLimits {
    * Default: `maxNodes`.
    */
   fillNodes?: number;
+  /**
+   * The runner read: give each node the runner can address `cover`, the element that a tap
+   * at the node's centre reaches when that is an unrelated element. The host names it.
+   */
+  hitTest?: boolean;
+  /** The runner read: `disabled` from the native state only (`:disabled`), not `aria-disabled`. */
+  nativeDisabledOnly?: boolean;
+}
+
+/** What covers a node of the runner read (`hitTest`), as the page sends it. */
+export interface ChromiumCover {
+  role: string;
+  label?: string;
+  identifier?: string;
 }
 
 const DEFAULT_WALK_LIMITS: ChromiumWalkLimits = { maxDepth: 60, maxNodes: 5000 };
@@ -50,11 +64,15 @@ export const buildDescribeDomScript = ({
   maxDepth,
   maxNodes,
   fillNodes,
+  hitTest,
+  nativeDisabledOnly,
 }: ChromiumWalkLimits) => `(() => {
   const MAX_DEPTH = ${intForScript(maxDepth, DEFAULT_WALK_LIMITS.maxDepth)};
   const MAX_NODES = ${intForScript(maxNodes, DEFAULT_WALK_LIMITS.maxNodes)};
   // The units the fill outside the window may bring the total to.
   const FILL_NODES = Math.min(MAX_NODES, ${intForScript(fillNodes ?? maxNodes, DEFAULT_WALK_LIMITS.maxNodes)});
+  const HIT_TEST = ${hitTest === true};
+  const NATIVE_DISABLED_ONLY = ${nativeDisabledOnly === true};
   // A page that replaced Map gets a linear nodeMap, too slow for a map of every element
   // the selection queues: such a page gets the walk in page order.
   const SELECT = typeof nodeMap().size === "number";
@@ -153,6 +171,7 @@ export const buildDescribeDomScript = ({
   const getAttr = Element.prototype.getAttribute;
   const hasAttr = Element.prototype.hasAttribute;
   const getBCR = Element.prototype.getBoundingClientRect;
+  const getClientRects = Element.prototype.getClientRects;
   const matchesSel = Element.prototype.matches;
   // Document's named getter is [LegacyOverrideBuiltIns] (like a form's): a
   // <form name="activeElement"> shadows document.activeElement, so both focus
@@ -1153,6 +1172,9 @@ export const buildDescribeDomScript = ({
   }
 
   function isDisabled(el) {
+    // A control that matches :disabled (also one in a disabled fieldset) gets no click
+    // event; an aria-disabled one does, and the page can act on it.
+    if (NATIVE_DISABLED_ONLY) return matches(el, ":disabled");
     if (hasAttr.call(el, "disabled")) return true;
     if (getAttr.call(el, "aria-disabled") === "true") return true;
     return false;
@@ -2362,7 +2384,10 @@ export const buildDescribeDomScript = ({
       else if (c.cutInside && !c.identifier && !c.password) lostText = true;
     };
 
-    if (inTopLayer(el, style)) clips = NO_CLIP;
+    const topLayer = inTopLayer(el, style);
+    if (topLayer) clips = NO_CLIP;
+    // A modal's backdrop takes the taps of the whole window.
+    if (HIT_TEST && topLayer) coversWindow = true;
     let clip = ownClip(clips, style);
     if (unseenSlot && clip && paintsOutside(el, clip)) {
       clips = NO_CLIP;
@@ -2524,6 +2549,10 @@ export const buildDescribeDomScript = ({
         // (list, nav, section, listitem, ...) is kept so its role isn't lost —
         // mirroring the role === "div" gate on the boxed structural collapse
         // below.
+        if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
+          coverSources.push(el, childResults[0]);
+          coverBoxes.push(el, selfFrame);
+        }
         return childResults[0];
       }
     } else {
@@ -2570,6 +2599,11 @@ export const buildDescribeDomScript = ({
       !scrollable &&
       role === "div"
     ) {
+      if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
+        // Its own box too: a backdrop around a dialog panel takes the taps around it.
+        coverSources.push(el, childResults[0]);
+        coverBoxes.push(el, selfFrame);
+      }
       return childResults[0];
     }
     const node = {
@@ -2616,6 +2650,11 @@ export const buildDescribeDomScript = ({
         }
       }
     }
+    if (HIT_TEST) {
+      // linearTransform gives a new matrix for an element's own transform, rotate or scale.
+      if (coverSource(selfFrame, childResults, t !== base, style)) coverSources.push(el, node);
+      if (!invisibleSelf && addressable(node)) hitCandidates.push(el, node);
+    }
     return node;
   }
 
@@ -2646,6 +2685,8 @@ export const buildDescribeDomScript = ({
   // by index ([lo, hi), plus out-of-order ones in extra).
   const lazyParents = nodeMap();
   const seeds = nodeMap();
+  // The seed grid is running: each top hit marks its chain.
+  let seeding = false;
   // Each seeded element's parent -> its seeded children (a lazily read parent queues them).
   const seedKids = nodeMap();
   // The distance of an element's box from the window; a box with no area takes pd, its
@@ -2713,11 +2754,371 @@ export const buildDescribeDomScript = ({
       return null;
     }
     if (!e) return null;
-    if (!seeds.has(e)) markChain(e);
+    if (seeding && !seeds.has(e)) markChain(e);
     const sr = getShadowRoot.call(e);
     if (sr && sr !== root) return hitTop(sr, x, y) || e;
     return e;
   }
+  // ---- Covers (HIT_TEST, the runner read) ----
+  // The runner taps a node at its centre, where the browser sends the click to the top hit
+  // (hitTop: stacking, pointer-events, inert, a modal dialog, open shadow roots). A node the
+  // runner can address (a frame with an area, and an id, a name, text, a tap or focus) is
+  // covered when that element, in the flat tree, is not:
+  // - inside the node, or inside the control the node is part of (its nearest interactive
+  //   ancestor: an icon next to the text of a link takes the same click);
+  // - the node's ancestor (a gap in wrapped text, a child with pointer-events: none);
+  // - inside a <label> whose control is the node, or the control of a <label> the node is
+  //   in (the browser sends a label's click to its control).
+  // And no node is covered where unsure:
+  // - a node with pointer-events: none takes no tap at all (unless the whole page has it, as
+  //   a modal sets on the body);
+  // - a wrapped inline node whose centre lies between its line boxes is not at that point;
+  // - a hit that shows nothing there (paintsAt: a stretched link, a transparent file input
+  //   over its button) hides nothing.
+  //
+  // A hit test costs up to 0.2 ms on a long page (the browser looks through the siblings
+  // after the hit), and far more on a pathological one, so only a node whose centre lies
+  // where an element that paints over the flow (paintsOver) paints, and that element is not
+  // the node's ancestor (it paints below its own content), is hit tested, each point once,
+  // within HIT_POINTS and HIT_MS; the nodes past that get no cover. So a cover inside a
+  // positioned element that is no source itself, over that element's other content, is one
+  // the runner misses: a painted ::before or ::after (a later sibling's fixed ::before
+  // included) inside an app root at position: absolute. Content that overflows its box onto
+  // the next element in the flow, and grid items placed in one cell, are covers the runner
+  // does not see either.
+  // Each walked element that can be tested, and its node, in pairs.
+  const hitCandidates = [];
+  // The elements that paint over the flow and their nodes, in pairs, inner ones first.
+  const coverSources = [];
+  // The elements that paint over the flow and gave way to their only child, so the walk
+  // emits no node for them, and their normalized boxes, in pairs.
+  const coverBoxes = [];
+  // A top layer element is open: its backdrop covers the window.
+  let coversWindow = false;
+  // Whether an element is out of the flow or moved off its place in it, so it can paint
+  // over another element: positioned (relative only with an offset), sticky, translated,
+  // floated, or pulled by a negative margin. (A transform, rotate or scale the caller reads
+  // off linearTransform.) Not grid placement: pages lay out by named areas, and two items
+  // in one cell are rare. Each computed style read costs about 0.1 us, so this reads few,
+  // and only for an element on screen.
+  const OFFSETS = ["top", "right", "bottom", "left"];
+  function paintsOver(style) {
+    const p = style.position;
+    if (p === "absolute" || p === "fixed" || p === "sticky") return true;
+    if (p === "relative" && OFFSETS.some((k) => style[k] !== "auto" && style[k] !== "0px")) {
+      return true;
+    }
+    if (isSet(style.translate) || isSet(style.cssFloat)) return true;
+    const margin = style.margin;
+    return Boolean(margin) && margin.indexOf("-") >= 0;
+  }
+  // Whether a walked element that shows on screen (its frame, or a child's) paints over
+  // the flow.
+  function coverSource(frame, kids, transformed, style) {
+    let shown = frame.width > 0 && frame.height > 0;
+    for (let i = 0; !shown && i < kids.length; i++) {
+      shown = kids[i].frame.width > 0 && kids[i].frame.height > 0;
+    }
+    return shown && (transformed || paintsOver(style));
+  }
+  const HIT_POINTS = 300;
+  // A safety net for a pathological page: a time cap makes marks differ between reads
+  // under load, so the point cap is the limit a normal page meets.
+  const HIT_MS = 50;
+  const perf = globalThis.performance;
+  const now = perf && typeof perf.now === "function" ? () => perf.now() : () => Date.now();
+  // Hit tests run so far: one per point, and one per look under a clear hit (paintsAt).
+  let hitPoints = 0;
+  // Looks under a clear hit, capped apart: each reads every element at the point.
+  const STACK_WALKS = 100;
+  let stackWalks = 0;
+  // After the walk: hit test each candidate whose centre lies in the bounding box of an
+  // element that paints over the flow (its node's subtree), in tree order until the budget
+  // runs out.
+  function stampCovers() {
+    if (!hitCandidates.length) return;
+    // Each source element, and the box of its node's subtree.
+    const owners = [];
+    const boxes = [];
+    const isOwner = nodeMap();
+    if (!coversWindow) {
+      const memo = nodeMap();
+      for (let i = 0; i < coverSources.length; i += 2) {
+        const b = subtreeBox(coverSources[i + 1], memo);
+        if (!b) continue;
+        owners.push(coverSources[i]);
+        boxes.push(b);
+        isOwner.set(coverSources[i], true);
+      }
+      for (let i = 0; i < coverBoxes.length; i += 2) {
+        const f = coverBoxes[i + 1];
+        owners.push(coverBoxes[i]);
+        boxes.push({ left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height });
+        isOwner.set(coverBoxes[i], true);
+      }
+    }
+    const until = now() + HIT_MS;
+    for (let i = 0; i < hitCandidates.length; i += 2) {
+      const el = hitCandidates[i];
+      const f = hitCandidates[i + 1].frame;
+      const cx = f.x + f.width / 2;
+      const cy = f.y + f.height / 2;
+      // A point outside the window hits nothing.
+      if (cx < 0 || cx >= 1 || cy < 0 || cy >= 1) continue;
+      let under = coversWindow;
+      let inside = null;
+      for (let k = 0; k < boxes.length && !under; k++) {
+        const b = boxes[k];
+        if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) continue;
+        // The source elements el is in (or is) paint below it.
+        if (!inside) {
+          inside = nodeMap();
+          for (let n = el, d = 0; n && d < 4096; n = flatParent(n), d++) {
+            if (getNodeType.call(n) !== 1) break;
+            if (isOwner.has(n)) inside.set(n, true);
+          }
+        }
+        under = !inside.has(owners[k]);
+      }
+      if (!under) continue;
+      if (hitPoints >= HIT_POINTS || now() > until) return;
+      stampCover(el, hitCandidates[i + 1]);
+    }
+  }
+  // The normalized bounding box of a node's frames and its descendants' frames, or null.
+  function subtreeBox(n, memo) {
+    if (memo.has(n)) return memo.get(n);
+    const f = n.frame;
+    let b = null;
+    if (f.width > 0 && f.height > 0) {
+      b = { left: f.x, top: f.y, right: f.x + f.width, bottom: f.y + f.height };
+    }
+    for (let k = 0; k < n.children.length; k++) {
+      const c = subtreeBox(n.children[k], memo);
+      if (!c) continue;
+      if (!b) {
+        b = { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+        continue;
+      }
+      if (c.left < b.left) b.left = c.left;
+      if (c.top < b.top) b.top = c.top;
+      if (c.right > b.right) b.right = c.right;
+      if (c.bottom > b.bottom) b.bottom = c.bottom;
+    }
+    memo.set(n, b);
+    return b;
+  }
+  const centreHits = Object.create(null);
+  const coverData = nodeMap();
+  const labelControl = protoGetter(made("http://www.w3.org/1999/xhtml", "label").prototype, "control");
+  // A node the runner emits as a leaf: an on-screen frame, and something to select it by.
+  function addressable(node) {
+    const f = node.frame;
+    if (!(f.width > 0 && f.height > 0)) return false;
+    return Boolean(node.identifier || node.label || node.value || node.clickable || node.focused);
+  }
+  function stampCover(el, node) {
+    const f = node.frame;
+    const x = (f.x + f.width / 2) * w;
+    const y = (f.y + f.height / 2) * h;
+    const key = x + "," + y;
+    let at = centreHits[key];
+    if (at === undefined) {
+      hitPoints++;
+      at = centreHits[key] = hitTop(document, x, y);
+    }
+    if (!at || at === el) return;
+    // The control the tap acts on: el, else its nearest interactive ancestor.
+    let control = null;
+    let inert = false;
+    const chain = nodeMap();
+    for (let n = el, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
+      if (n === at) return;
+      if (isHtml(n, "label") && labelControl.call(n) === at) return;
+      if (!control && isInteractive(n)) control = n;
+      if (hasAttr.call(n, "inert")) inert = true;
+      chain.set(n, true);
+    }
+    for (let n = at, i = 0; n && getNodeType.call(n) === 1 && i < 4096; n = flatParent(n), i++) {
+      if (n === el || n === control) return;
+      if (isHtml(n, "label") && labelControl.call(n) === el) return;
+    }
+    if (!takesTaps(el) || !occupies(el, x, y) || !paintsAt(at, el, x, y, chain, inert)) return;
+    node.cover = coverOf(at);
+  }
+  // Whether el takes taps: an element with pointer-events: none (a toast) is no target a
+  // cover hides. Unless it inherits that from the body or the root, as a modal turns the
+  // whole page off under it, and it is in the page's flow: then the modal's layer covers
+  // it. A fixed, sticky or absolute one (a toast over the modal) the hit test skips, so
+  // what it reaches says nothing of what is drawn over it.
+  function takesTaps(el) {
+    let style = window.getComputedStyle(el);
+    if (style.pointerEvents !== "none") return true;
+    let positioned = false;
+    for (let n = el, i = 0; n && i < 4096; i++) {
+      if (isHtml(n, "body") || isHtml(n, "html")) return !positioned;
+      const p = style.position;
+      if (p === "fixed" || p === "sticky" || p === "absolute") positioned = true;
+      n = flatParent(n);
+      if (!n || getNodeType.call(n) !== 1) return false;
+      style = window.getComputedStyle(n);
+      if (style.pointerEvents !== "none") return false;
+    }
+    return false;
+  }
+  // Whether el is at the point: a wrapped inline element's box centre can lie in a gap
+  // between its line boxes, where whatever the tap reaches covers nothing of it.
+  function occupies(el, x, y) {
+    let rects;
+    try {
+      rects = getClientRects.call(el);
+    } catch (err) {
+      return true;
+    }
+    if (!rects || rects.length < 2) return true;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    return false;
+  }
+  // Whether something over el shows at the point. First the hit and its ancestors below the
+  // one it shares with el (chain): from that ancestor down, an element at opacity 0 hides
+  // itself and what is inside it, so only one before it paints (paintsHere), and the hit's
+  // own text counts while the hit shows. Else what lies between the hit and el: a modal's
+  // backdrop is often a sibling under a clear full-window container, the hit. Not for an
+  // inert el: the browser leaves it out of the elements at the point, so the look would go
+  // past it to what lies below it.
+  function paintsAt(at, el, x, y, chain, inert) {
+    const above = [];
+    for (let n = at, i = 0; n && !chain.has(n) && i < 4096; n = flatParent(n), i++) {
+      if (getNodeType.call(n) !== 1) break;
+      above.push(n);
+    }
+    const seen = nodeMap();
+    let invisible = false;
+    for (let i = above.length - 1; i >= 0; i--) {
+      const n = above[i];
+      seen.set(n, true);
+      const style = window.getComputedStyle(n);
+      if (style.opacity === "0") invisible = true;
+      if (!invisible && paintsHere(n, style, x, y)) return true;
+    }
+    if (!invisible && ownTextAt(at, x, y)) return true;
+    if (inert || stackWalks >= STACK_WALKS) return false;
+    stackWalks++;
+    hitPoints++;
+    let stack;
+    try {
+      stack = elementsAt(document, x, y);
+    } catch (err) {
+      return false;
+    }
+    for (let i = 0; i < stack.length && i < 4096; i++) {
+      const e = stack[i];
+      if (chain.has(e)) return false;
+      if (!seen.has(e) && showsAt(e, el, x, y, chain)) return true;
+    }
+    return false;
+  }
+  // Whether an element under the hit paints at the point: not inside el (its own content), and
+  // neither it nor an ancestor below the one it shares with el at opacity 0.
+  function showsAt(e, el, x, y, chain) {
+    for (let n = e, i = 0; n && i < 4096; n = flatParent(n), i++) {
+      if (n === el || getNodeType.call(n) !== 1) return false;
+      if (chain.has(n)) break;
+      if (window.getComputedStyle(n).opacity === "0") return false;
+    }
+    return paintsHere(e, window.getComputedStyle(e), x, y);
+  }
+  // Whether an element paints at the point: a pseudo-element of it paints a box (where, the
+  // script cannot measure), or its border box holds the point and it is replaced content, a
+  // form field, outside HTML (an SVG shape), or its box is not clear.
+  function paintsHere(e, style, x, y) {
+    if (pseudoPaints(e, style)) return true;
+    const r = getBCR.call(e);
+    if (!(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    return (
+      getNamespaceURI.call(e) !== "http://www.w3.org/1999/xhtml" ||
+      REPLACED.test(getLocalName.call(e)) ||
+      isHtml(e, "select") ||
+      isHtml(e, "textarea") ||
+      !clearBox(style, r, x, y)
+    );
+  }
+  // A ::before or ::after with a box that is not clear, or a top layer element's ::backdrop
+  // (it spans the window).
+  const pseudoPainted = nodeMap();
+  function pseudoPaints(e, style) {
+    if (pseudoPainted.has(e)) return pseudoPainted.get(e);
+    let paints = false;
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = window.getComputedStyle(e, pseudo);
+      if (isSet(ps.content) && ps.content !== "normal" && !clearBox(ps)) paints = true;
+    }
+    if (!paints && inTopLayer(e, style)) {
+      paints = !clearBox(window.getComputedStyle(e, "::backdrop"));
+    }
+    pseudoPainted.set(e, paints);
+    return paints;
+  }
+  // A box with no background, shadow, backdrop filter or drawn border. With the border box r,
+  // a border counts only where it holds the point (x, y): a frame paints nothing inside it.
+  function clearBox(s, r, x, y) {
+    if (!clearColor(s.backgroundColor)) return false;
+    if (isSet(s.backgroundImage) || isSet(s.boxShadow) || isSet(s.backdropFilter)) return false;
+    for (const side of ["Top", "Right", "Bottom", "Left"]) {
+      const width = parseFloat(s["border" + side + "Width"]);
+      if (!(width > 0) || /^(none|hidden)$/.test(s["border" + side + "Style"])) continue;
+      if (clearColor(s["border" + side + "Color"])) continue;
+      if (
+        !r ||
+        (side === "Top" && y <= r.top + width) ||
+        (side === "Bottom" && y >= r.bottom - width) ||
+        (side === "Left" && x <= r.left + width) ||
+        (side === "Right" && x >= r.right - width)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function clearColor(c) {
+    return !c || c === "transparent" || /^rgba\\(.*,\\s*0\\)$|\\/\\s*0\\)$/.test(c);
+  }
+  // Whether a text node of el's own is at the point.
+  function ownTextAt(el, x, y) {
+    try {
+      for (const child of getChildNodes.call(el)) {
+        if (getNodeType.call(child) !== 3 || !String(getNodeValue.call(child)).trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; i++) {
+          const r = rects[i];
+          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+        }
+      }
+    } catch (err) {
+      return false;
+    }
+    return false;
+  }
+  // The cover's role, name (else its own text) and id, as the walk reads them for a node.
+  function coverOf(el) {
+    if (coverData.has(el)) return coverData.get(el);
+    const cover = { role: nodeRole(el) };
+    const label = accessibleName(el) || ownText(el, window.getComputedStyle(el)).slice(0, NAME_MAX);
+    if (label) cover.label = label;
+    const id =
+      getAttr.call(el, "id") ||
+      getAttr.call(el, "data-testid") ||
+      getAttr.call(el, "data-test-id");
+    if (id) cover.identifier = id;
+    coverData.set(el, cover);
+    return cover;
+  }
+
   // Whether el or a composed ancestor is an overlay: fixed, sticky, transformed, or in the
   // top layer. Under one, the topmost hit can hide elements whose ancestors lie far away.
   const overlayMemo = nodeMap();
@@ -3205,7 +3606,9 @@ export const buildDescribeDomScript = ({
   }
 
   if (SELECT) {
+    seeding = true;
     seedGrid();
+    seeding = false;
     select();
   }
 
@@ -3214,6 +3617,7 @@ export const buildDescribeDomScript = ({
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children: [],
   };
+  if (HIT_TEST) stampCovers();
   for (const { node, r, scs, win, cutsX, cutsY } of cuts) {
     node.clipAnchors = {};
     if (cutsX.length) node.clipAnchors.x = wheelAnchor(r, scs, cutsX, win, "sx");
@@ -3258,7 +3662,13 @@ const CALL_PAGE_FUNCTION = `function (token) {
 }`;
 
 function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } {
-  const key = `${limits.maxDepth}/${limits.maxNodes}/${limits.fillNodes ?? limits.maxNodes}`;
+  const key = [
+    limits.maxDepth,
+    limits.maxNodes,
+    limits.fillNodes ?? limits.maxNodes,
+    limits.hitTest === true,
+    limits.nativeDisabledOnly === true,
+  ].join("/");
   let script = scripts.get(key);
   if (script === undefined) scripts.set(key, (script = buildDescribeDomScript(limits)));
   return { key, script };
