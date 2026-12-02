@@ -86,7 +86,7 @@ interface Claim {
   lastUsedAt: number;
   activeCalls: number;
   boot: Promise<string | null>;
-  /** When each running capture's hold ends: at its stop, or after at most {@link CAPTURE_HOLD_MS}. */
+  /** When each capture's hold ends: at its stop, or at its limit (at most {@link CAPTURE_HOLD_MS}), after which the idle window starts again. */
   captures: Map<string, number>;
   /** Released while a call was in flight: the claim ends when the last call does. */
   released?: boolean;
@@ -223,12 +223,8 @@ export class DeviceClaims {
   private liveClaim(device: string): Claim | undefined {
     const claim = this.claims.get(foldCase(device));
     if (!claim) return undefined;
-    const capturing = [...claim.captures.values()].some((holdEndsAt) => this.now() <= holdEndsAt);
-    if (
-      claim.activeCalls === 0 &&
-      !capturing &&
-      this.now() - claim.lastUsedAt > this.idleTimeoutMs
-    ) {
+    const idleSince = Math.max(claim.lastUsedAt, ...claim.captures.values());
+    if (claim.activeCalls === 0 && this.now() - idleSince > this.idleTimeoutMs) {
       this.claims.delete(foldCase(device));
       return undefined;
     }

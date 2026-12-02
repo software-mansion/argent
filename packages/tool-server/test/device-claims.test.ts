@@ -142,7 +142,7 @@ describe("DeviceClaims", () => {
     if (owner.ok) owner.done();
   });
 
-  it("holds a capturing session's claim past the idle window for at most 30 minutes", async () => {
+  it("holds a capturing session's claim for at most 30 minutes and one idle window after", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
     const failed = await claims.claim("a", [EMU], "screen-recording-start");
@@ -153,7 +153,7 @@ describe("DeviceClaims", () => {
 
     const start = await claims.claim("a", [SIM], "screen-recording-start");
     if (start.ok) start.done(true);
-    time.advance(30 * 60_000);
+    time.advance(30 * 60_000 + 1_000);
     expect((await claims.claim("b", [SIM])).ok).toBe(false);
     time.advance(1);
     expect((await claims.claim("b", [SIM])).ok).toBe(true);
@@ -176,7 +176,7 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [EMU])).ok).toBe(true);
   });
 
-  it("ends a capture hold at a recording's time limit, and holds nothing for an already running profiler", async () => {
+  it("gives the owner a full idle window after a recording's time limit, and holds nothing for an already running profiler", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
     const recording = await claims.claim("a", [SIM], "screen-recording-start");
@@ -184,8 +184,9 @@ describe("DeviceClaims", () => {
     const profiler = await claims.claim("a", [EMU], "react-profiler-start");
     if (profiler.ok) profiler.done(true, { already_running: true, mine: false });
     time.advance(5_000);
-    expect((await claims.claim("b", [SIM])).ok).toBe(false);
     expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    time.advance(1_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
     time.advance(1);
     expect((await claims.claim("b", [SIM])).ok).toBe(true);
   });
