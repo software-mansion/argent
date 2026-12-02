@@ -295,6 +295,7 @@ By default, `describe` omits bare structural wrapper containers and redundant ch
 | `gesture-swipe`          | Smooth swipe or drag between two points                                                      |
 | `gesture-scroll`         | Scroll a Chromium app (mouse wheel) or the scroll view under a point in a Mac app            |
 | `gesture-drag`           | Press, move, and release the mouse in a Chromium app or a Mac app                            |
+| `gesture-hover`          | [Check hover effects in a Mac app](#hover)                                                   |
 | `gesture-pinch`          | Pinch to zoom around a center point                                                          |
 | `gesture-rotate`         | Two-finger circular arc that rotates on-screen content                                       |
 | `gesture-custom`         | Send an arbitrary sequence of touch events for complex gestures                              |
@@ -784,9 +785,10 @@ Coordinates use the app window, including its title bar, with the origin at the 
 | `gesture-tap`                           | Click, double-click (`clickCount: 2`), open a context menu (`button: "right"`), or [hold keys](#clicks-with-modifier-keys). |
 | `gesture-drag`                          | Drags with the left button. Equal start and end points produce a long press.                                                |
 | `gesture-scroll`                        | Scrolls the content under the point, like a mouse wheel. `durationMs` has no effect.                                        |
+| `gesture-hover`                         | [Moves the pointer without clicking](#hover).                                                                               |
 | `keyboard`                              | Types Unicode text or sends keys and shortcuts, such as `command+a` or `shift+tab`.                                         |
 | `paste`                                 | Inserts text into the focused editable control. Leaves the clipboard unchanged and does not invoke app paste handlers.      |
-| `run-sequence`                          | Runs tap, scroll, drag, keyboard, paste, and await steps.                                                                   |
+| `run-sequence`                          | Runs tap, scroll, drag, hover, keyboard, paste, and await steps.                                                            |
 | Native view tools                       | Require the device’s `bundleId`. Their `x` and `y` use points, rather than fractions of the window.                         |
 | `native-network-logs`                   | Lists native HTTP requests. See [native capture on iOS and Mac apps](#native-network-capture-on-ios-and-mac-apps).          |
 
@@ -795,6 +797,26 @@ Coordinates use the app window, including its title bar, with the origin at the 
 On a Mac app, pass `modifiers` to `gesture-tap` as a list of keys from `control`, `option`, `shift`, and `command`. For example, `["command"]` can toggle a row in a selection. The effect depends on the control. The keys are held for the entire gesture, including both clicks of a double-click. An empty list leaves the click unmodified. Other targets reject nonempty lists.
 
 `MACOS_APP_LIBRARY_OUTDATED` means the app’s loaded Argent library lacks modifier-click support. The tool stops before clicking. Run `restart-app` to reload the library, then retry. If the error persists, use an Argent build that includes modifier-click support.
+
+#### Hover
+
+`gesture-hover` checks hover effects in Mac apps, including Mac Catalyst. Standard macOS tooltips do not appear.
+
+| Parameter    | Description                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `udid`       | Mac app device ID from `list-devices`.                                                                             |
+| `x`, `y`     | Target coordinates as fractions from 0 to 1 of the area reported by `describe`. Required unless `leave` is `true`. |
+| `durationMs` | Move duration in whole milliseconds, from 0 to 2,000. The default is 150. Set `0` to move directly to the target.  |
+| `leave`      | Set `true` to move the pointer out of the window and clear the hover. Omit `x`, `y`, and `durationMs`.             |
+
+The app can respond to the pointer as it moves through intermediate points. The pointer moves directly to the target when Argent has no starting position, such as immediately after `leave`.
+
+The pointer stays where Argent puts it until another pointer action or [the user takes control](/docs/features/mac-apps#hover-and-your-pointer). Tap, drag, and scroll also move the pointer. Use `gesture-tap` directly to click a visible control. After `leave`, the app continues to ignore the user’s mouse movement until the user takes control.
+
+The MCP response normally includes a screenshot and the element tree. Use `screenshot` or `describe` if automatic capture is unavailable.
+
+- `MACOS_APP_POINTER_TAKEN_OVER` means user input interrupted the move. The element tree can also report that the user ended a hover. Retry after the user finishes interacting with the app.
+- `MACOS_APP_LIBRARY_OUTDATED` means the app’s loaded Argent library cannot hover. Run `restart-app` to reload it, then retry.
 
 #### Screenshots and scrolling
 
@@ -1049,7 +1071,7 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 | Menus                     | Context and pop-up menus can bring the window forward temporarily. Only one menu can stay open on the Mac; another click can close it.                                                                                         |
 | Title-bar document menu   | Unavailable while the app runs in the background.                                                                                                                                                                              |
 | Drag and drop             | Cannot cross app boundaries or transfer file promises.                                                                                                                                                                         |
-| Gestures                  | Use `gesture-drag` and `gesture-scroll`. Hover, `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                              |
+| Gestures                  | Use `gesture-drag`, `gesture-scroll`, and [hover](#hover). `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                   |
 | Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                   |
 | SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                 |
 | SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                            |
