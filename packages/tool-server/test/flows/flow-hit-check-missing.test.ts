@@ -192,6 +192,22 @@ describe("a gesture on an element when the app's library cannot say what covers 
     expect(r.elapsed).toBeGreaterThanOrEqual(BUDGET_MS);
   });
 
+  it.each([
+    ["a tap", "  - tap: Save\n", 'cannot check what covers text="Save", and no tap was sent.'],
+    ["a condition", "  - assert: { visible: Save }\n", 'cannot judge visible on text="Save".'],
+  ])(
+    "gives %s the measured state when the service starts after the last read",
+    async (_name, step, cannot) => {
+      measuredState = "unregistered";
+      serve(screen(save()), NO_SERVICE);
+      const r = await run(step);
+      expect(r.steps[0]).toMatchObject({ status: "error" });
+      expect(r.steps[0]!.reason).toContain(`is not connected, so the runner ${cannot}`);
+      expect(r.steps[0]!.reason).toContain("Another tool-server may hold this simulator.");
+      expect(r.steps[0]!.reason).not.toContain("service of this tool-server is not running");
+    }
+  );
+
   it("taps once a service that was not running starts and the app connects", async () => {
     serve(screen(save()), NO_SERVICE, 4000);
     const r = await run("  - tap: Save\n");

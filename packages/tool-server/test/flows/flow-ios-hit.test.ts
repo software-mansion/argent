@@ -224,7 +224,7 @@ describe("readIosHitCovers", () => {
     it("not on a provider's device, whose lent agent the runner cannot wait for", async () => {
       vi.mocked(externalClaimForAnyId).mockReturnValue({} as never);
       const { window } = tabBarScreen();
-      for (const options of [{ state: ServiceState.IDLE }, { connected: false }]) {
+      for (const options of [{ state: ServiceState.IDLE }, { connected: false }, { fails: true }]) {
         const { registry } = rig(tabButton, options);
         expect(await readHit(registry, SIMULATOR, READ, [window])).toBeUndefined();
       }

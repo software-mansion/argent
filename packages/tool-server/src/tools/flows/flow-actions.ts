@@ -815,7 +815,11 @@ async function measureLibrary(
   if (m === "connected") return "connected";
   return "cause" in m
     ? { missing: { ...missing, cause: m.cause } }
-    : { missing, state: libraryRemedy(missing.bundleId, m.state) };
+    : // The service may have started since the read said it did not run.
+      {
+        missing: { ...missing, cause: "not-connected" },
+        state: libraryRemedy(missing.bundleId, m.state),
+      };
 }
 
 /**

@@ -376,9 +376,10 @@ export async function readIosHitCovers(
     results = (answer as { results?: unknown } | null)?.results;
   } catch (err) {
     // The library's own refusal of a method it does not have. A wait cannot
-    // change it.
+    // change it. A provider's lent agent is not Argent's to update.
     const message = err instanceof Error ? err.message : String(err);
     if (message.startsWith("Unsupported method:")) {
+      if (externalClaimForAnyId(device.id) !== undefined) return undefined;
       return { cause: "too-old", bundleId: app, error: message };
     }
     // An app that stopped answering, or the 1 s limit: the next read asks again.
