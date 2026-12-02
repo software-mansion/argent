@@ -1,6 +1,7 @@
 import {
   CALLER_DEADLINE_HEADER,
   createToolsClient,
+  signalDeadline,
   type ToolMeta,
   type ToolsServerHandle,
 } from "@argent/tools-client";
@@ -8,35 +9,6 @@ import {
 const MAX_RETRIES = 4;
 const EXP_BACKOFF_BASE = 250;
 const FETCH_TIMEOUT_MS = 30_000;
-
-const deadlines = new WeakMap<AbortSignal, number>();
-
-/**
- * Runs `work` with a signal that aborts at `signal` or after `ms`, a deadline
- * {@link fetchWithReconnect} declares to the tool-server, so a hang-up at it
- * counts as a timeout, not a cancel. Node 20 and 22 can collect an
- * `AbortSignal.timeout()` that only `AbortSignal.any()` references, which then
- * never fires; the timer here keeps its controller alive.
- */
-export async function withDeadline<T>(
-  signal: AbortSignal,
-  ms: number,
-  work: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  const deadline = new AbortController();
-  const timer = setTimeout(
-    () =>
-      deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-    ms
-  );
-  const bounded = AbortSignal.any([signal, deadline.signal]);
-  deadlines.set(bounded, performance.now() + ms);
-  try {
-    return await work(bounded);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export async function fetchWithReconnect(
   getUrl: () => string,
@@ -73,7 +45,7 @@ export async function fetchWithReconnect(
       // The tools client declares fetch's own idle timeout; a nearer limit of
       // this attempt replaces it.
       const declared = Number(headers.get(CALLER_DEADLINE_HEADER));
-      const callerDeadline = callerSignal ? deadlines.get(callerSignal) : undefined;
+      const callerDeadline = callerSignal ? signalDeadline(callerSignal) : undefined;
       const waitMs = Math.min(
         Number.isSafeInteger(declared) && declared > 0 ? declared : Infinity,
         fetchTimeoutMs ?? Infinity,
@@ -206,6 +178,7 @@ export function createToolCaller(deps: ToolCallerDeps): ToolCaller {
   const client = createToolsClient({
     baseUrl: async () => ({ ...deps.getHandle(), remote: deps.remote }),
     headers: deps.extraHeaders,
+    ignoreEnvSession: true,
     refuseRelativeProjectPaths: true,
     fetchImpl: async (url, init, meta) => {
       // A retry cannot fix a URL that does not parse, so fail at once.

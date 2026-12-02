@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SECRET_ENV_PREFIX, secretSources } from "@argent/configuration-core";
 import { createKeyboardTool } from "../src/tools/keyboard";
 import { createPasteTool } from "../src/tools/paste";
 import {
@@ -216,8 +217,8 @@ describe("secrets the argent client sent", () => {
     }
     expect(caught!.message).toContain(
       'Unknown secret "NOPE" — the required secret NOPE was not provided: the argent client ' +
-        "forwards its secrets to this tool-server and has no value for it, and no source on the " +
-        "machine running the tool-server defines it either."
+        "sent secret values with this call but none for NOPE, and no source on the machine " +
+        "running the tool-server defines it either."
     );
     expect(caught!.message).toContain(
       "1. secrets the argent client sent with this call — 1 secret"
@@ -241,7 +242,7 @@ describe("secrets the argent client sent", () => {
       "1. secrets the argent client sent with this call — 0 secrets"
     );
     expect(caught!.message).toContain(
-      "ask the user to add `NOPE=…` to ~/.argent/secrets.env on the client's machine"
+      "ask the user to add `NOPE=…` to secrets.env in the Argent home on the client's machine"
     );
     expect(caught!.message).not.toContain("in the tool-server's environment");
   });
@@ -437,6 +438,24 @@ describe("keyboard tool with secret placeholders", () => {
     expect(caught!.message).toContain("{{secret:APP_PASSWORD}}");
     expect(caught!.message).not.toContain("hunter2");
     expect(caught!.stack ?? "").not.toContain("hunter2");
+  });
+
+  it("names every source the lookup reads in `text`, in lookup order", () => {
+    // Before a call fails, this text is the only place an agent learns where
+    // to ask the user to define a secret; `paste` points here too. A source
+    // added to the chain, or a trim of this text, must show up here.
+    const description = createKeyboardTool(registryWith({})).zodSchema!.shape.text.description!;
+    const spellings = secretSources(sandbox.options).map((source) => {
+      if (source.kind === "env") return `\`${SECRET_ENV_PREFIX}NAME\``;
+      const inProject = path.relative(sandbox.project, source.label).replaceAll("\\", "/");
+      return inProject.startsWith("..")
+        ? `\`~/${path.relative(sandbox.home, source.label).replaceAll("\\", "/")}\``
+        : `\`${inProject}\``;
+    });
+
+    for (const spelling of spellings) expect(description).toContain(spelling);
+    const positions = spellings.map((spelling) => description.indexOf(spelling));
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 });
 

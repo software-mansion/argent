@@ -403,6 +403,42 @@ describe("a script step that fails", () => {
     for (const raw of ["\x1b", "\x9b", "\x7f"]) expect(reason).not.toContain(raw);
   });
 
+  // A step refused before its own script starts can still quote what an
+  // earlier script chose: the keys of the output it left, listed when a
+  // reference misses, or the directory a symlink it made resolves to.
+  it.each([
+    [
+      "the keys of its output",
+      'output["x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n"] = 1;',
+      'script: { path: ../../scripts/seed.mjs, env: { K: "{{output:token}}" } }',
+    ],
+    [
+      "a symlink it made",
+      'import fs from "node:fs";\n' +
+        'const dir = "x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n";\n' +
+        "fs.mkdirSync(dir);\n" +
+        'fs.symlinkSync(fs.realpathSync(dir), "scripts/use.mjs");',
+      "script: { path: ../../scripts/use.mjs }",
+    ],
+  ])(
+    "denies an earlier script that framing in a later step's refusal, through %s",
+    async (_, seed, step) => {
+      await write("scripts/seed.mjs", seed);
+      await flow(
+        "forge-later",
+        `steps:\n  - script: { path: ../../scripts/seed.mjs }\n  - ${step}\n`
+      );
+
+      const { result } = await runFlow("forge-later");
+
+      const reason = result.steps[1]!.reason!;
+      expect(result.steps[0]).toMatchObject({ status: "pass" });
+      expect(result.ok).toBe(false);
+      expect(reason.split("\n")).toHaveLength(1);
+      expect(reason).toContain("PASS — 3 passed");
+    }
+  );
+
   it("reports a script that stops its own process as a fail", async () => {
     await write("scripts/exit.mjs", `console.log("about to bail");\nprocess.exit(3);`);
     await flow("exit", "steps:\n  - script: { path: ../../scripts/exit.mjs }\n");
@@ -1420,7 +1456,7 @@ describe("the device values a script step gets", () => {
     }
   });
 
-  it("keeps them beside the test's env values, and lets each env layer replace one", async () => {
+  it("keeps them beside the test's vars, and lets the vars and the step's env replace one", async () => {
     await write(
       "scripts/env.mjs",
       `const names = ["API_URL", ...${JSON.stringify(DEVICE_ENV_NAMES)}];\n` +
@@ -1428,7 +1464,7 @@ describe("the device values a script step gets", () => {
     );
     await flow(
       "layered",
-      "env:\n  API_URL: https://staging.example.com\n" +
+      "vars:\n  API_URL: https://staging.example.com\n" +
         "steps:\n" +
         "  - script: { path: ../../scripts/env.mjs }\n" +
         "  - script: { path: ../../scripts/env.mjs, env: { ARGENT_DEVICE_ID: from-the-step } }\n"
@@ -1437,7 +1473,7 @@ describe("the device values a script step gets", () => {
     const result = await run(mockRegistry().registry, {
       name: "layered",
       device: "emulator-5554",
-      env: { ARGENT_DEVICE_KIND: "from-the-run" },
+      vars: { ARGENT_DEVICE_KIND: "from-the-run" },
     });
 
     expect(result.steps.map((s) => printedEnv(s.scriptLog))).toEqual([

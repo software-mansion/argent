@@ -40,15 +40,14 @@ import {
   E2E_FILE_TEMPLATES,
   PROJECT_ROOT_INPUT,
   escapeInline,
-  flowEnvProblem,
+  flowVarsProblem,
   flowNameCasingError,
   flowPathCasingError,
   isBlockStep,
   parseFlow,
   flowFormatVersion,
-  resolveStepOutputs,
+  resolveStepReferences,
   type BlockStep,
-  type FlowEnv,
   type FlowFile,
   type FlowStep,
   type Launch,
@@ -75,6 +74,7 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { runFlowScriptStep } from "./flow-script-step";
 import {
   fragmentLoadRefusal,
+  fragmentUnsetVarProblem,
   guardRunHop,
   leadingLaunch,
   leadingLaunchRefusal,
@@ -84,13 +84,15 @@ import {
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
+  unsetVarRefusal,
   walkSteps,
   type PreflightRefusal,
   type RunStackEntry,
   type ToolSchemaLookup,
 } from "./flow-preflight";
 import { describeWhenCondition, stepTarget } from "./flow-step-definitions";
-import { evaluateOutputCheck, OutputReferenceError, type FlowOutput } from "./flow-output";
+import { evaluateOutputCheck, StepReferenceError, type FlowOutput } from "./flow-output";
+import type { FlowVars } from "./flow-vars";
 import { sleepOrAbort } from "../../utils/timing";
 import { invokeSubTool, describeNestedParamError } from "../../utils/sub-invoke";
 import { supportsFlowTree } from "./flow-tree";
@@ -156,6 +158,7 @@ import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
 import { pinStatusBar, restoreStatusBar } from "../../utils/status-bar";
+import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
 // exactly-one rule, not by whether either unused file happens to exist:
@@ -912,7 +915,7 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   if (retiring !== -1) {
     const [prev] = state.owned.splice(retiring, 1);
     retiredId = prev!.deviceId;
-    await teardownBootedChromium(registry, prev!);
+    await retireOwned(state, prev!);
   }
 
   let booted: BootedChromium;
@@ -923,6 +926,10 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   }
   // Recorded before the next await so a cancelled run still reclaims it.
   state.owned.push(booted);
+  state.endClaims.set(
+    booted.deviceId,
+    await claimPickedDevice(state.ctx?.session, booted.deviceId)
+  );
   state.device = resolveDevice(booted.deviceId);
 
   await frontChromiumPage(registry, state.device);
@@ -1154,6 +1161,8 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * {@link resolveRunDevice}, so that one is here before step 1.
    */
   owned: BootedChromium[];
+  /** Ends the session's claim on each device this run picked or booted, by device id. */
+  endClaims: Map<string, () => void>;
   /**
    * Time the hoisted boot took before step 1. The first `launch` step settles
    * that instance, so it adds this time to its own.
@@ -1191,12 +1200,11 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   attachedAppPath?: string;
   projectRoot: string;
   /**
-   * The run's own environment values (`argent e2e run --env`, `e2e-execute`'s
-   * `env`). They replace the same names from every other layer, in every
-   * fragment. A `tool: e2e-execute` step is a separate run and gets only what
-   * its own args pass.
+   * The run's own vars (`argent e2e run --var`, `e2e-execute`'s `vars`). They
+   * replace the same names from the test files, in every fragment. A `tool:
+   * e2e-execute` step is a separate run and gets only what its own args pass.
    */
-  runEnv: FlowEnv;
+  runVars: FlowVars;
   /**
    * What the run's script steps returned: each gets it as `output`, and what
    * it leaves there replaces it. `run:` fragments share it; a `tool:
@@ -1492,15 +1500,17 @@ const zodSchema = z
       .describe(
         "Set true to confirm a fragment's `executionPrerequisite` is met; otherwise returns the prerequisite text without running. Not a dry run: a test with no prerequisite runs in full (read `executionPrerequisite` in the YAML to inspect without running)."
       ),
-    env: z
+    vars: z
       .record(z.string(), z.string())
       .optional()
-      .describe("Script env overrides (also for `run:` fragments). Supports `{{secret:NAME}}`."),
+      .describe(
+        "Overrides for the test's `vars:` defaults, including `run:` fragments. Values can contain `{{secret:NAME}}` placeholders."
+      ),
   })
   .superRefine((params, ctx) => {
-    const envProblem = params.env === undefined ? undefined : flowEnvProblem(params.env);
-    if (envProblem) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: envProblem, path: ["env"] });
+    const varsProblem = params.vars === undefined ? undefined : flowVarsProblem(params.vars);
+    if (varsProblem) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: varsProblem, path: ["vars"] });
     }
     if ((params.name === undefined) === (params.e2e_test_path === undefined)) {
       ctx.addIssue({
@@ -1588,11 +1598,15 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       if (unrunnableScript) throw preflightFailure(unrunnableScript);
       // Before any step, and after the checks above, so a project_root they
       // refuse is never searched for secret sources: a missing secret in the
-      // run's own values would fail every script step of the run the same way.
+      // run's own vars would fail the step that uses it, later, the same way.
       // Merged first, as every step merges them: on Windows a name given twice
       // in different casings reaches the script once.
-      const runEnv = mergeScriptEnv(params.env);
-      resolveScriptEnv(runEnv, params.project_root, ctx?.clientSecrets);
+      const runVars = mergeScriptEnv(params.vars);
+      resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
+      // Every var is known now, so a reference to one nobody sets is an
+      // authoring mistake, refused before step 1 rather than halfway through.
+      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -1679,6 +1693,14 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
+      let endClaim: (() => void) | undefined;
+      try {
+        endClaim =
+          device && !params.device ? await claimPickedDevice(ctx?.session, device.id) : undefined;
+      } catch (error) {
+        if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
+        throw error;
+      }
 
       // Normalize the status bar (clock/battery/signal) for the whole run so it
       // never drives a snapshot diff. Pinned before step 1 — it's a device-level
@@ -1737,12 +1759,13 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         stopped: false,
         pinned: statusBarPinned,
         owned: resolved.booted ? [resolved.booted] : [],
+        endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : []),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
         chromiumLaunched: false,
         snapshotApps: new Map(),
         secret: ctx?.flowSecret ?? {},
         projectRoot: params.project_root,
-        runEnv,
+        runVars,
         output: ctx?.flowOutput ?? { doc: {} },
         scriptLogBudget: createScriptLogBudget(),
         networkCaptureNoted: new Map(),
@@ -1758,7 +1781,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       try {
         const rootScope: StepScope = {
           runStack: seed,
-          fileEnv: flow.env ?? {},
+          fileVars: flow.vars ?? {},
           rootDisplay: rootEntry.display,
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
@@ -1798,10 +1821,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         // Restored on the device the pin was applied to — `state.device` may
         // have moved on since.
         if (state.pinned && device) await restoreStatusBar(device);
-        // Reverse order: a nested flow's instance goes before the parent's.
-        for (let i = state.owned.length - 1; i >= 0; i--) {
-          await teardownBootedChromium(registry, state.owned[i]!);
-        }
+        await teardownOwned(state);
       }
 
       // The starting device: a run that switched says so on the launch step.
@@ -2299,17 +2319,22 @@ interface StepScope {
   rootDisplay: string;
   depth: number;
   /**
-   * The test files' `env:` defaults in effect here. A fragment's own `env:`
+   * The test files' `vars:` defaults in effect here. A fragment's own `vars:`
    * fills only the names its callers did not set, the way a default argument
    * does, so a test can override what a shared fragment assumes.
    */
-  fileEnv: FlowEnv;
+  fileVars: FlowVars;
   /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
    * Set per file: a fragment of either version can run from the other.
    */
   legacyPoints: boolean;
+}
+
+/** The vars in effect in `scope`: the test files' defaults, under the run's own. */
+function scopeVars(state: ExecState, scope: StepScope): FlowVars {
+  return mergeScriptEnv(scope.fileVars, state.runVars);
 }
 
 /** The e2e test steps in this scope are attributed to (StepReport.e2eTest). */
@@ -2476,15 +2501,18 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       startedAt -= state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
-    // A script's secret goes to its environment, not to the screen.
-    if (step.kind !== "script" && JSON.stringify(step).includes(SECRET_PLACEHOLDER_MARKER)) {
-      state.secret.typed = true;
-    }
+    // A script's secret goes to its environment, not to the screen. A var
+    // holding a placeholder counts as one the step spells, so the check reads
+    // the step as it is about to run as well as the file's spelling.
+    const typesSecret = (s: FlowStep) =>
+      s.kind !== "script" && JSON.stringify(s).includes(SECRET_PLACEHOLDER_MARKER);
+    if (typesSecret(step)) state.secret.typed = true;
     let leaf: typeof step;
     try {
-      leaf = resolveStepOutputs(step, state.output.doc);
+      leaf = resolveStepReferences(step, state.output.doc, scopeVars(state, scope));
+      if (typesSecret(leaf)) state.secret.typed = true;
     } catch (err) {
-      if (!(err instanceof OutputReferenceError)) throw err;
+      if (!(err instanceof StepReferenceError)) throw err;
       pushReport(state, {
         index,
         kind: step.kind,
@@ -2572,6 +2600,7 @@ function deferShutdown(
       stopped: false,
       pinned: false,
       owned: [],
+      endClaims: new Map(),
       output,
       scriptLogBudget: createScriptLogBudget(),
       ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
@@ -2582,11 +2611,24 @@ function deferShutdown(
       await execShutdown(later);
     } finally {
       // A launch in shutdown may boot an instance of its own.
-      for (let i = later.owned.length - 1; i >= 0; i--) {
-        await teardownBootedChromium(state.registry, later.owned[i]!);
-      }
+      await teardownOwned(later);
     }
   };
+}
+
+/** Kills the instances the run booted, newest first, then ends the run's claims. */
+async function teardownOwned(state: ExecState): Promise<void> {
+  for (let i = state.owned.length - 1; i >= 0; i--) await retireOwned(state, state.owned[i]!);
+  for (const end of state.endClaims.values()) end();
+  state.endClaims.clear();
+}
+
+async function retireOwned(state: ExecState, booted: BootedChromium): Promise<void> {
+  await teardownBootedChromium(state.registry, booted);
+  const session = state.ctx?.session;
+  if (session) deviceClaims.release(session, claimKey(booted.deviceId));
+  state.endClaims.get(booted.deviceId)?.();
+  state.endClaims.delete(booted.deviceId);
 }
 
 /**
@@ -2710,9 +2752,9 @@ async function execWhenStep(
   const inner = childScope(scope);
   let step: typeof authored;
   try {
-    step = resolveStepOutputs(authored, state.output.doc);
+    step = resolveStepReferences(authored, state.output.doc, scopeVars(state, scope));
   } catch (err) {
-    if (!(err instanceof OutputReferenceError)) throw err;
+    if (!(err instanceof StepReferenceError)) throw err;
     pushReport(state, { ...unresolved, status: "error", reason: escapeInline(err.message) });
     state.stopped = true;
     reportBlockSkipped(state, authored.steps, inner, "when guard errored");
@@ -2827,6 +2869,14 @@ async function execRunStep(
     }
   }
 
+  const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
+  const unsetVar = fragmentUnsetVarProblem(
+    fragment,
+    target,
+    mergeScriptEnv(fileVars, state.runVars)
+  );
+  if (unsetVar) return fail(unsetVar);
+
   // Marker for the composition point, then expand the fragment's steps inline,
   // one level deeper, attributed to the fragment. The fragment's own directory
   // becomes the anchor for `run:` paths inside it; baselines stay anchored to
@@ -2843,7 +2893,7 @@ async function execRunStep(
   });
   const fragmentScope = childScope(scope, {
     runStack: [...scope.runStack, { canonical, display }],
-    fileEnv: mergeScriptEnv(fragment.env, scope.fileEnv),
+    fileVars,
     legacyPoints: flowFormatVersion(fragment) < 2,
   });
   // Queued once the fragment loads, so it runs even when one of its steps
@@ -2873,6 +2923,14 @@ type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "s
  * the same measure for the same reason (`format-tree.ts`), on labels read off a
  * device — a less hostile source than a local process's uncaught throw.
  *
+ * One reason is left as written: a step whose `env:` names a `{{secret:NAME}}`
+ * that no source defines gets the error a `tool:` step gets for that name,
+ * which lists the sources it consulted one per line, and no script writes any
+ * part of it. Every other reason is escaped, a refusal made before the script
+ * started included: it can quote what an earlier script left, the keys of its
+ * output when an `{{output:...}}` reference misses, or the path a symlink it
+ * made resolves to.
+ *
  * Length is left to the executor's own `SCRIPT_MAX_FAILURE_MESSAGE_CHARS`: it
  * is the budget that decides what a failed script may say about itself, and a
  * second ceiling here would cut the step's only diagnostic without moving that
@@ -2888,20 +2946,19 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const env = mergeScriptEnv(scope.fileEnv, step.env, state.runEnv);
-  const { outcome, result } = await runFlowScriptStep({
+  const { outcome, result, unknownSecret } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
     device: state.device,
-    env,
+    vars: scopeVars(state, scope),
     output: state.output.doc,
     ...(state.ctx?.clientSecrets ? { clientSecrets: state.ctx.clientSecrets } : {}),
     logBudget: state.scriptLogBudget,
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined
+  return outcome.reason === undefined || unknownSecret
     ? outcome
     : { ...outcome, reason: oneLineReason(outcome.reason) };
 }

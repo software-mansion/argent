@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 // HOME is redirected before the import, so no case can reach the developer's
 // real link or tool-server state.
 let createToolCaller: typeof import("../src/tool-caller.js").createToolCaller;
-let withDeadline: typeof import("../src/tool-caller.js").withDeadline;
+let withDeadline: typeof import("@argent/tools-client").withDeadline;
 let fetchWithReconnect: typeof import("../src/tool-caller.js").fetchWithReconnect;
 let TEST_HOME: string;
 const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -20,7 +20,8 @@ beforeAll(async () => {
   process.env.HOME = TEST_HOME;
   process.env.USERPROFILE = TEST_HOME;
   vi.resetModules();
-  ({ createToolCaller, withDeadline, fetchWithReconnect } = await import("../src/tool-caller.js"));
+  ({ createToolCaller, fetchWithReconnect } = await import("../src/tool-caller.js"));
+  ({ withDeadline } = await import("@argent/tools-client"));
 });
 
 afterAll(() => {
@@ -235,6 +236,15 @@ describe("createToolCaller", () => {
     expect(sent.appPath.path).toBe(appPath);
     expect(sent.appPath).not.toHaveProperty("uploadId");
     expect(sent.appPath).not.toHaveProperty("content");
+  });
+
+  it("never sends ARGENT_SESSION, also when its headers name no session", async () => {
+    vi.stubEnv("ARGENT_SESSION", "host-job");
+    const { callTool } = caller();
+
+    await callTool("reinstall-app", { udid: "u", bundleId: "x", appPath });
+
+    expect(postsTo("/tools/reinstall-app")[0]!.headers["x-argent-session"]).toBeUndefined();
   });
 
   it("refuses a relative project_root, since its cwd is where the editor started it", async () => {

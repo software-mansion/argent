@@ -221,7 +221,7 @@ function delayLabel(step: Extract<FlowStep, { kind: "tool" }>): string {
  * `type` text is a whole payload rather than an expectation — a pasted form
  * body, a credential written literally into the .yaml — and this target is
  * emitted on EVERY replay: stdout, `--json`, the MCP blocks handed to the
- * agent, and the appended `~/.argent/mcp-calls.log`, which keeps up to
+ * agent, and the appended `<argent-home>/mcp-calls.log`, which keeps up to
  * 20 MiB. Same ceiling `parseFlow` puts on the entry it echoes
  * (`MAX_ENTRY_RENDER_CHARS`); it still shows a real field entry whole.
  *

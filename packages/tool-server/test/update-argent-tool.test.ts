@@ -28,6 +28,9 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, existsSync: vi.fn(actual.existsSync) };
 });
 
+const { held } = vi.hoisted(() => ({ held: vi.fn(() => false) }));
+vi.mock("../src/utils/cloud-android/leases", () => ({ hasHeldLease: held }));
+
 const mockSpawn = vi.mocked(spawn);
 const mockGetUpdateState = vi.mocked(getUpdateState);
 
@@ -54,7 +57,7 @@ function stateWithUpdate(latestVersion = "99.0.0") {
 const TEN_MINUTES_MS = 10 * 60_000;
 
 function idleServer() {
-  return { lastActivityAt: () => Date.now() - TEN_MINUTES_MS, toolCallsInFlight: () => 0 };
+  return { lastToolCallAt: () => Date.now() - TEN_MINUTES_MS, toolCallsInFlight: () => 0 };
 }
 
 function stateHeldByPolicy(latestVersion = "99.0.0") {
@@ -183,15 +186,15 @@ describe("update-argent tool", () => {
 
   it("waits for the server to be idle before installing automatically", () => {
     vi.mocked(fs.existsSync).mockReturnValueOnce(true);
-    let lastActivityAt = Date.now();
+    let lastToolCallAt = Date.now();
     let toolCallsInFlight = 0;
     scheduleAutomaticUpdate("99.0.0", {
-      lastActivityAt: () => lastActivityAt,
+      lastToolCallAt: () => lastToolCallAt,
       toolCallsInFlight: () => toolCallsInFlight,
     });
 
     vi.advanceTimersByTime(TEN_MINUTES_MS / 2);
-    lastActivityAt = Date.now();
+    lastToolCallAt = Date.now();
     vi.advanceTimersByTime(TEN_MINUTES_MS / 2 + 2000);
     expect(mockSpawn).not.toHaveBeenCalled();
 
@@ -254,6 +257,19 @@ describe("update-argent tool", () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it("holds an automatic update while a cloud emulator is leased", () => {
+    vi.mocked(fs.existsSync).mockReturnValueOnce(true);
+    held.mockReturnValue(true);
+    scheduleAutomaticUpdate("99.0.0", idleServer());
+
+    vi.advanceTimersByTime(3 * TEN_MINUTES_MS);
+    expect(mockSpawn).not.toHaveBeenCalled();
+
+    held.mockReturnValue(false);
+    vi.advanceTimersByTime(TEN_MINUTES_MS + 2000);
+    expect(mockSpawn).toHaveBeenCalledOnce();
+  });
+
   it("holds an automatic update while the user has postponed the update", () => {
     vi.mocked(fs.existsSync).mockReturnValueOnce(true);
     vi.mocked(isUpdateNoteSuppressed).mockReturnValue(true);
@@ -270,7 +286,7 @@ describe("update-argent tool", () => {
   it("drops a pending automatic update when the user updates manually", async () => {
     vi.mocked(fs.existsSync).mockReturnValueOnce(true);
     scheduleAutomaticUpdate("99.0.0", {
-      lastActivityAt: () => Date.now(),
+      lastToolCallAt: () => Date.now(),
       toolCallsInFlight: () => 0,
     });
 

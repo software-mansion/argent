@@ -96,7 +96,8 @@ export async function typeWithReadback<T>(
   registry: Registry,
   device: DeviceInfo,
   text: string,
-  type: () => Promise<T>
+  type: () => Promise<T>,
+  mismatchWarning = READBACK_MISMATCH_WARNING
 ): Promise<{ result: T; readback?: ReadbackOutcome }> {
   if (!text || FOCUS_MOVING.test(text)) return { result: await type() };
 
@@ -140,7 +141,7 @@ export async function typeWithReadback<T>(
   // a tree read that gave up, as when the app is busy re-filtering a list,
   // leaves the field unjudged rather than mismatched.
   if (late === "moved" || late === "unread") return { result };
-  return { result, readback: { verified: false, warning: READBACK_MISMATCH_WARNING } };
+  return { result, readback: { verified: false, warning: mismatchWarning } };
 }
 
 /**

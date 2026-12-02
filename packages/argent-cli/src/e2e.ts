@@ -22,7 +22,11 @@ import {
   type ToolsClient,
   type ToolsServerPaths,
 } from "@argent/tools-client";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import {
+  isFeatureEnabled,
+  SECRET_PLACEHOLDER_RE,
+  secretsFileSource,
+} from "@argent/configuration-core";
 import { FlagParseException } from "./flag-parser.js";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import {
@@ -234,14 +238,15 @@ Subcommands:
                              path and an optional warning and suite per entry,
                              plus name, legacy and shadowedBy when no dir is
                              given
-  check <test|test.yaml> [--json]
+  check <test|test.yaml> [--var NAME=value ...] [--json]
                              Check an e2e test without a device and without
                              running a step: parse it, apply the checks \`run\`
                              makes before the first step, and check tool names,
-                             tool arguments and script files, also in the run:
-                             fragments and e2e-execute tests its steps reach.
-                             Reports every step that does not parse; a file
-                             with such a step gets no other check.
+                             tool arguments, script files and var references,
+                             also in the run: fragments and e2e-execute tests
+                             its steps reach. --var sets the vars \`run\` would
+                             get. Reports every step that does not parse; a
+                             file with such a step gets no other check.
                              Prints each problem on stderr and exits 1 when it
                              finds one.
                              --json prints { "ok", "e2eTests": [...] } instead,
@@ -255,8 +260,14 @@ Options (run):
   --update-baselines     Write/refresh screenshot baselines instead of diffing,
                          also those of tests that tool: e2e-execute steps run,
                          unless such a step sets updateBaselines
-  --env NAME=value       Override a script environment value for this run.
-                         Repeatable. Values may contain {{secret:NAME}}
+  --var NAME=value       Set a test input for this run. Repeat for more names.
+                         Use {{secret:NAME}} for credentials.
+  --secrets-file <path>  Read {{secret:NAME}} values from this dotenv file
+                         first, ahead of ARGENT_SECRET_* and the default
+                         secrets files, which still supply the other names.
+                         Only ARGENT_SECRET_<NAME> keys count. Over
+                         argent link its values are sent even without
+                         forward-secrets
   --output <dir>         Also write failed snapshot images (baseline/current/diff)
                          and failed-step screenshots (step-<n>-screen.png)
                          under <dir>/<test>/ — a stable path for CI artifact
@@ -279,8 +290,11 @@ Examples:
   argent e2e run .argent/e2e/checkout.yaml --output e2e-artifacts --json
   argent e2e run ~/shared-e2e/checkout.yaml --device <UDID> --update-baselines
   argent e2e run .argent/e2e --recursive
-  argent e2e run checkout --env API_URL=https://staging.example.com
+  argent e2e run checkout --var API_URL=https://staging.example.com
+  argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
+  argent e2e run login --secrets-file /tmp/run-42.env
   argent e2e check checkout
+  argent e2e check checkout --var API_URL=https://staging.example.com
 `);
 }
 
@@ -295,7 +309,8 @@ const RUN_OPTIONS = {
   // run it would stop the whole batch.
   "platform": { kind: "value", choices: SELECTABLE_PLATFORMS },
   "output": { kind: "value" },
-  "env": { kind: "value", repeatable: true },
+  "var": { kind: "value", repeatable: true },
+  "secrets-file": { kind: "value" },
 } as const satisfies OptionSpecs;
 
 const LIST_OPTIONS = {
@@ -305,6 +320,7 @@ const LIST_OPTIONS = {
 
 const CHECK_OPTIONS = {
   json: { kind: "boolean" },
+  var: { kind: "value", repeatable: true },
 } as const satisfies OptionSpecs;
 
 export function parseRunArgs(argv: string[]): {
@@ -317,8 +333,10 @@ export function parseRunArgs(argv: string[]): {
   device?: string;
   platform?: string;
   output?: string;
-  /** `--env NAME=value`, in order; a later value for a name wins. */
-  env?: Record<string, string>;
+  /** `--var NAME=value`, in order; a later value for a name wins. */
+  vars?: Record<string, string>;
+  /** `--secrets-file`, as an absolute path. */
+  secretsFile?: string;
   updateBaselines: boolean;
   recursive: boolean;
   json: boolean;
@@ -349,43 +367,54 @@ export function parseRunArgs(argv: string[]): {
     jsonStream: options["json-stream"] === true,
   };
   // Their reads are truthy-guarded, so "" would be silently dropped.
-  for (const name of ["device", "output"] as const) {
+  for (const name of ["device", "output", "secrets-file"] as const) {
     if (options[name] === "") throw new FlagParseException(`--${name} requires a value`);
   }
   if (positionals[0] !== undefined) out.flowRef = positionals[0];
   if (options.device !== undefined) out.device = options.device as string;
   if (options.platform !== undefined) out.platform = options.platform as string;
   if (options.output !== undefined) out.output = options.output as string;
-  if (options.env !== undefined) out.env = parseEnvFlags(options.env as string[]);
+  if (options.var !== undefined) out.vars = parseVarFlags(options.var as string[]);
+  if (options["secrets-file"] !== undefined) {
+    out.secretsFile = path.resolve(options["secrets-file"] as string);
+  }
   if (out.json && out.jsonStream) {
     throw new FlagParseException("--json and --json-stream cannot be combined");
   }
   return out;
 }
 
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Checked here rather than left to the tool-server, which would refuse the
  * same input once per test of a directory run.
  */
-function parseEnvFlags(values: readonly string[]): Record<string, string> {
-  const env: Record<string, string> = {};
+function parseVarFlags(values: readonly string[]): Record<string, string> {
+  const vars: Record<string, string> = {};
   for (const entry of values) {
     const eq = entry.indexOf("=");
     const name = eq === -1 ? entry : entry.slice(0, eq);
-    if (eq === -1 || !ENV_NAME_RE.test(name) || name === "__proto__") {
+    if (eq === -1 || !VAR_NAME_RE.test(name) || name === "__proto__") {
       throw new FlagParseException(
-        `--env takes NAME=value with a name of letters, digits and _, not starting with a digit; got ${JSON.stringify(entry)}`
+        `--var takes NAME=value with a name of letters, digits and _, not starting with a digit; got ${JSON.stringify(entry)}`
+      );
+    }
+    const value = entry.slice(eq + 1);
+    // The tool-server's rule (flowVarsProblem), checked once rather than once
+    // per test of a directory run.
+    if (value.replace(SECRET_PLACEHOLDER_RE, "").includes("{{")) {
+      throw new FlagParseException(
+        `--var ${name} takes only literal text and {{secret:NAME}} placeholders, not another reference; got ${JSON.stringify(value)}`
       );
     }
     // Deleted first, so a repeated flag moves to the end: on Windows the server
-    // folds names case-insensitively in map order, and `--env MODE=a --env
-    // mode=b --env MODE=c` must end on the last flag given.
-    delete env[name];
-    env[name] = entry.slice(eq + 1);
+    // folds names case-insensitively in map order, and `--var MODE=a --var
+    // mode=b --var MODE=c` must end on the last flag given.
+    delete vars[name];
+    vars[name] = value;
   }
-  return env;
+  return vars;
 }
 
 /**
@@ -662,8 +691,8 @@ function optionSafePath(p: string): string {
 
 /**
  * The command that runs one flow of a directory run alone, from the same
- * working directory, with the same --device, --platform, --update-baselines and --env,
- * and an --output that exports to the directory the batch exported that flow
+ * working directory, with the same --device, --platform, --update-baselines, --var and
+ * --secrets-file, and an --output that exports to the directory the batch exported that flow
  * to. A flow outside that directory keeps its absolute path, since `run`
  * refuses ".." segments, and a path with a leading "-" gets "./" so the parser
  * does not read it as an option.
@@ -674,7 +703,7 @@ function rerunCommand(
   projectRoot: string,
   args: Pick<
     ReturnType<typeof parseRunArgs>,
-    "device" | "platform" | "output" | "updateBaselines" | "env"
+    "device" | "platform" | "output" | "updateBaselines" | "vars" | "secretsFile"
   >
 ): string {
   const pathArg = (p: string) => shellQuoteArg(optionSafePath(p));
@@ -690,9 +719,10 @@ function rerunCommand(
   if (args.platform) parts.push("--platform", shellQuoteArg(args.platform));
   if (args.updateBaselines) parts.push("--update-baselines");
   if (args.output) parts.push("--output", pathArg(path.join(args.output, path.dirname(rel))));
-  for (const [name, value] of Object.entries(args.env ?? {})) {
-    parts.push("--env", shellQuoteArg(`${name}=${value}`));
+  for (const [name, value] of Object.entries(args.vars ?? {})) {
+    parts.push("--var", shellQuoteArg(`${name}=${value}`));
   }
+  if (args.secretsFile) parts.push("--secrets-file", pathArg(args.secretsFile));
   return parts.join(" ");
 }
 
@@ -1528,7 +1558,7 @@ function buildRunPayload(
   if (args.device) payload.device = args.device;
   if (args.platform) payload.platform = args.platform;
   if (args.updateBaselines) payload.updateBaselines = true;
-  if (args.env) payload.env = args.env;
+  if (args.vars) payload.vars = args.vars;
   return payload;
 }
 
@@ -1638,6 +1668,7 @@ function runToolsClient(
 ): ToolsClient {
   return createToolsClient({
     paths: options.paths,
+    ...(args.secretsFile !== undefined ? { secretsFile: args.secretsFile } : {}),
     ...(args.json
       ? {
           onDiagnostic: (message: string) =>
@@ -2030,6 +2061,7 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
   }
   let ref: string;
   let json: boolean;
+  let vars: Record<string, string> | undefined;
   try {
     const parsed = parseCommandArgs(argv, CHECK_OPTIONS);
     if (parsed.positionals.length > 1) {
@@ -2044,8 +2076,9 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
     }
     ref = parsed.positionals[0];
     json = parsed.options.json === true;
+    if (parsed.options.var !== undefined) vars = parseVarFlags(parsed.options.var as string[]);
   } catch (err) {
-    if (!(err instanceof UsageError)) throw err;
+    if (!(err instanceof UsageError) && !(err instanceof FlagParseException)) throw err;
     console.error(
       argv.some((tok) => tok === "--json" || tok.startsWith("--json="))
         ? JSON.stringify(errorRecord(err.message))
@@ -2096,6 +2129,7 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
     const resp = await client.callTool(CHECK_TOOL_ID, {
       e2e_test_path: target.path,
       project_root: projectRoot,
+      ...(vars !== undefined && { vars }),
     });
     const found = (resp.data as { problems: Omit<CheckProblem, "file">[] }).problems;
     problems = found.map((problem) => ({ file: suppliedPath, ...problem }));
@@ -2384,6 +2418,16 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
     console.error(args.json ? JSON.stringify(errorRecord(err, message)) : message);
     return exitAfterFlush(code);
   };
+
+  // Read once up front, so a typo stops the run before any device work; each
+  // call reads the file again, as it does the default sources.
+  if (args.secretsFile !== undefined) {
+    try {
+      secretsFileSource(args.secretsFile);
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err), 2, err);
+    }
+  }
 
   const projectRoot = process.cwd();
   // From here a name is indistinguishable from a path the user typed: one set

@@ -26,6 +26,7 @@ vi.mock("node:child_process", async () => {
 });
 
 import {
+  getNativeDevtoolsSocketPath,
   nativeDevtoolsBlueprint,
   type NativeDevtoolsApi,
   type NetworkThrottle,
@@ -33,7 +34,7 @@ import {
 import { processScopedUdid } from "./helpers/process-scoped-udid";
 
 const UDID = processScopedUdid("-5555-6666-7777-888888888888");
-const SOCKET = `/tmp/argent-nd-${UDID.slice(0, 8)}.sock`;
+const SOCKET = getNativeDevtoolsSocketPath(UDID);
 const BUNDLE = "com.example.app";
 const device: DeviceInfo = { id: UDID, platform: "ios", kind: "simulator" };
 

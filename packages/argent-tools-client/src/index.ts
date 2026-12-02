@@ -1,6 +1,11 @@
 export {
+  argentHomeRefusal,
+  assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
+  clientCloudProfile,
+  linkedCloudCredentialNotice,
+  otherToolServersOfBundle,
   killToolServerForInstallDir,
   readAllToolsServerStates,
   stateFileForBundle,
@@ -40,7 +45,7 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { CALLER_DEADLINE_HEADER, canonicalToolId } from "@argent/registry";
+export { CALLER_DEADLINE_HEADER, SESSION_HEADER, canonicalToolId } from "@argent/registry";
 
 export {
   readLinkConfig,
@@ -64,6 +69,7 @@ export {
   isArtifactHandle,
   getDeviceIdFromArgs,
   artifactsRoot,
+  artifactDir,
   ARTIFACT_MARKER,
   type ArtifactHandle,
   type ArtifactKind,
@@ -74,6 +80,7 @@ export {
 export {
   prepareFileInputs,
   applyClientFileDirectives,
+  raiseSignal,
   FILE_INPUT_MARKER,
   CLIENT_FILE_MARKER,
   type FileInputSpec,
@@ -83,3 +90,25 @@ export {
   type PrepareFileInputsOptions,
   type AppliedClientFiles,
 } from "./file-inputs.js";
+
+export {
+  AUTO_DESCRIBE_HEADER,
+  CAPTURE_TIMEOUT_MS,
+  PROFILING_CAPTURE_SKIPPED_NOTE,
+  SECRET_CAPTURE_SKIPPED_NOTE,
+  autoScreenshotEnabled,
+  autoDescribeEnabled,
+  shouldAutoScreenshot,
+  shouldAutoDescribe,
+  containsSecretPlaceholder,
+  getUdidFromArgs,
+  normalizeToolName,
+  getAutoScreenshotDelayMs,
+  describedTree,
+  awaitScreenSettled,
+  captureSettledScreen,
+  withDeadline,
+  signalDeadline,
+  type CaptureToolCall,
+  type ScreenSettledResult,
+} from "./auto-capture.js";

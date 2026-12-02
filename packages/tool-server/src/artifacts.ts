@@ -126,6 +126,7 @@ function streamDirectoryAsArchive(
   // tar's "file changed as we read it" on a live trace) and deadlock the child.
   const child = spawn("tar", createTarArgs(entry.path), {
     stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
   });
   child.on("error", (err) => {
     if (!res.headersSent) {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { EventEmitter } from "node:events";
-import { getFailureSignal, type Registry } from "@argent/registry";
+import { getFailureSignal, type Registry, type ToolContext } from "@argent/registry";
 
 // `readOnly` and `port` on an Android boot: the emulator args they add, which
 // running emulator a boot may reuse, and the conflicts it refuses before a
@@ -81,6 +81,7 @@ import {
   createBootDeviceTool,
 } from "../src/tools/devices/boot-device";
 import { __restartReadOnlyBootsForTesting } from "../src/utils/android-read-only-boots";
+import { deviceClaims, type ClaimResult } from "../src/utils/device-claims";
 
 const registry: Registry = { resolveService: async () => ({}) } as unknown as Registry;
 const AVD = "Pixel_7_API_34";
@@ -286,6 +287,94 @@ beforeEach(() => {
 afterAll(() => __resetInFlightBootsForTesting());
 
 describe("boot-device Android — readOnly and port", () => {
+  it("keeps a force-restarted emulator claimed for its session during the boot", async () => {
+    world = [emulator("emulator-5554")];
+    const spawnEmulator = spawnMock.getMockImplementation()!;
+    let midBoot: Promise<ClaimResult> | undefined;
+    spawnMock.mockImplementation((...args: unknown[]) => {
+      midBoot = deviceClaims.claim("b", ["emulator-5554"]);
+      return spawnEmulator(...args);
+    });
+
+    await createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+      session: "a",
+    } as ToolContext);
+
+    expect((await midBoot)?.ok).toBe(false);
+    deviceClaims.release("a");
+    deviceClaims.release("b");
+  });
+
+  it("boots an emulator for its owner while another session's boot of it is refused", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+    const tool = createBootDeviceTool(registry);
+
+    try {
+      const other = tool.execute!({}, { avdName: AVD }, { session: "a" } as ToolContext);
+      const owner = tool.execute!({}, { avdName: AVD }, { session: "b" } as ToolContext);
+      expect(await failureCode(other)).toBe("DEVICE_IN_USE");
+      expect(await owner).toMatchObject({ serial: "emulator-5554" });
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("refuses to restart an emulator another session holds, before shutting it down", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+
+    try {
+      expect(
+        await failureCode(
+          createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+            session: "a",
+          } as ToolContext)
+        )
+      ).toBe("DEVICE_IN_USE");
+      expect(world.map((e) => e.serial)).toEqual(["emulator-5554"]);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("boots a read-only instance next to one another session holds on its own port", async () => {
+    world = [emulator("emulator-5584", { readOnly: true, portArg: true })];
+    const held = await deviceClaims.claim("b", ["emulator-5584"]);
+    if (held.ok) held.done();
+
+    try {
+      const result = await createBootDeviceTool(registry).execute!(
+        {},
+        { avdName: AVD, readOnly: true, port: 5582 },
+        { session: "a" } as ToolContext
+      );
+      expect(result).toMatchObject({ serial: "emulator-5582" });
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
+  it("boots its own read-only instance next to one another session holds, without a port", async () => {
+    const tool = createBootDeviceTool(registry);
+    const params = { avdName: AVD, readOnly: true };
+
+    try {
+      const first = await tool.execute!({}, params, { session: "a" } as ToolContext);
+      const second = await tool.execute!({}, params, { session: "b" } as ToolContext);
+
+      expect(second).not.toMatchObject({ serial: (first as { serial: string }).serial });
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
   it("passes -read-only and -port to the snapshot probe and the hot-boot spawn", async () => {
     const result = await boot({ readOnly: true, port: 5584 });
 
