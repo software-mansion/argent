@@ -11,15 +11,15 @@ Argent Cloud is a platform from Software Mansion that hosts isolated iOS simulat
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
 1. Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
-2. Set the key in the terminal where you start your agent. Run the command below, paste the key, and press Enter. `read -s` shows no prompt and hides the key, so the terminal looks idle while it waits. The key stays out of the shell history.
+2. Add the key to your shell profile. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
    ```bash
-   read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+   export SIM_REMOTE_API_KEY="paste-your-key-here"
    ```
 
-   An agent in an IDE or a desktop app does not see variables exported in a separate terminal. For those agents, set the key in your shell profile, a `.envrc` file, or a secret manager, as described in [Authentication](/docs/cloud/fundamentals/installation#authentication).
+   Then open a new terminal so the key loads.
 
-3. Start your agent in that terminal and paste the prompt below. The agent installs `sim-remote`, logs in, and boots a simulator.
+3. Start your agent and paste the prompt below. The agent installs `sim-remote`, logs in, and boots a simulator.
 
 <Prompt label="Paste this prompt into your agent">
 {`
@@ -53,13 +53,15 @@ If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PA
 
 ### Step 2: Log in
 
-Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Run the command below, paste the key, and press Enter. `read -s` shows no prompt and hides the key.
+Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
-read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+export SIM_REMOTE_API_KEY="paste-your-key-here"
 ```
 
-Then log in. `sim-remote login` reserves a session and prints its ID.
+Then open a new terminal so the key loads.
+
+Log in. `sim-remote login` reserves a session and prints its ID.
 
 ```bash
 sim-remote login

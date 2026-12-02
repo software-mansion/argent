@@ -12,7 +12,6 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 
 - **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
 - An **API key**. Generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
-- No Xcode. `sim-remote` does not use a local Xcode installation.
 
 ## Install `sim-remote`
 
@@ -42,16 +41,18 @@ sim-remote --help
 
 ## Authentication
 
-`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable with `read -s`, so that the key does not show on the screen or go into the shell history. Run the command, paste the key, and press Enter. `read -s` shows no prompt while it waits.
+`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
-read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+export SIM_REMOTE_API_KEY="paste-your-key-here"
 ```
 
-Then log in:
+Then open a new terminal so the key loads.
+
+Log in:
 
 ```bash
 sim-remote login
 ```
 
-To keep the key across shells, load it from a secret manager or a `.envrc` file. Do not put the key in a committed script. In CI, supply it as a secret.
+Do not commit the key to a repository. In CI, supply it as a secret.
