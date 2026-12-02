@@ -524,7 +524,7 @@ describe.skipIf(process.platform === "win32")("automatic global updates", () => 
     );
     vi.stubEnv("ARGENT_HOME_DIR", movedHome);
     await update(["--yes", "--global", "--version", "99.0.0"]);
-    expect(npmCalls().some(([, args]) => args.includes("install"))).toBe(false);
+    expect(npmInstallCalls()).toHaveLength(0);
   });
 
   it("refreshes the global skills and leaves the project's skills alone", async () => {
