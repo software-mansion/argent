@@ -171,7 +171,10 @@ function projectAxNode(
     skip: false,
     children: scrollable ? node.children.filter((c) => !isScrollIndicator(c)) : node.children,
     // Off-screen text must not hoist: a `text` assert guards what the screen shows.
-    ownText: leaf ? nodeText(isToggleState(node) ? { ...leaf, value: undefined } : leaf) : "",
+    // Neither does the text of an element that something covers: its own leaf
+    // keeps it, so a selector still finds it and names the cover.
+    ownText:
+      leaf && !cover ? nodeText(isToggleState(node) ? { ...leaf, value: undefined } : leaf) : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     // Scroll-clip inputs, unclamped and in the tree's normalized space.

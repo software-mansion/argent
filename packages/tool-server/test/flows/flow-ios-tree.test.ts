@@ -164,6 +164,27 @@ describe("iOS simulator flow tree projection", () => {
     expect(tree.children[1]).toMatchObject({ role: "AXButton", label: "Edit" });
   });
 
+  it("hoists no text of a covered element onto its container, and the element keeps it", () => {
+    const ax = adaptAxTree(
+      reply([
+        app,
+        { index: 1, parentIndex: 0, identifier: "card", frame: frame(0, 0.1, 1, 0.2) },
+        { index: 2, parentIndex: 1, label: "Row Alpha", frame: frame(0.05, 0.12, 0.3, 0.05) },
+        { index: 3, parentIndex: 1, label: "Row Beta", frame: frame(0.05, 0.2, 0.3, 0.05) },
+      ])
+    );
+    const alpha = ax.roots[0]!.children[0]!.children[0]!;
+    expect(alpha.label).toBe("Row Alpha");
+    const tree = adaptIosUiTreeForFlows(
+      ax,
+      undefined,
+      undefined,
+      new Map([[alpha, { role: "AXButton", identifier: "toast" }]])
+    );
+    expect(tree.children.find((c) => c.identifier === "card")!.subtreeText).toBe("Row Beta");
+    expect(findAll(tree, { text: "Row Alpha" })[0]!.coveredBy).toBe("AXButton id=toast");
+  });
+
   it("keeps a button hanging outside a non-scrolling container's frame", () => {
     // A UIKit stack view reports a frame smaller than its children.
     const tree = adaptIosUiTreeForFlows(
