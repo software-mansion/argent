@@ -9,7 +9,6 @@ import {
   readdirSync,
   writeFileSync,
   rmSync,
-  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -679,8 +678,7 @@ describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent
     const home = join(TEST_HOME, ".argent");
     mkdirSync(home, { recursive: true });
     const link = { url: stub.url, host: "127.0.0.1", port: stub.port, createdAt: "2026-12-01" };
-    writeFileSync(join(TEST_HOME, "planted-link.json"), JSON.stringify(link));
-    symlinkSync(join(TEST_HOME, "planted-link.json"), join(home, "link.json"));
+    writeFileSync(join(home, "link.json"), JSON.stringify(link));
     chmodSync(home, 0o777);
     try {
       await expect(

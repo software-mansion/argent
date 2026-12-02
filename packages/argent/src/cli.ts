@@ -110,7 +110,16 @@ function createPrivateArgentHome(): void {
   }
 }
 
-const LEAVES_HOME_ALONE = new Set(["", "uninstall", "remove", "--help", "-h", "--version", "-v"]);
+const LEAVES_HOME_ALONE = new Set([
+  "",
+  "doctor",
+  "uninstall",
+  "remove",
+  "--help",
+  "-h",
+  "--version",
+  "-v",
+]);
 
 async function main(): Promise<void> {
   // The installers forward argv to side-effecting functions that ignore

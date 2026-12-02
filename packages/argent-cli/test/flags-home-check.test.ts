@@ -8,7 +8,6 @@ const sharedHome = await vi.hoisted(async () => {
   const path = await import("node:path");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "argent-shared-home-"));
   fs.chmodSync(home, 0o777);
-  fs.symlinkSync(path.join(home, "elsewhere"), path.join(home, "secrets.env"));
   process.env.ARGENT_HOME_DIR = home;
   return home;
 });

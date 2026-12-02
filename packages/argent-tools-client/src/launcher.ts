@@ -563,98 +563,35 @@ function isWritable(dir: string): boolean {
   }
 }
 
-function isSharedWritable(stat: fs.Stats): boolean {
-  // A home made under umask 002 is group-writable on Linux systems that give
-  // each user a private primary group. On macOS every user shares `staff`.
-  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
-  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
-  return (stat.mode & 0o002) !== 0 || groupCanWrite;
-}
-
-const TRUSTED_HOME_FILE = /^(link\.json|flags\.json|cli\.json|secrets\.env|tool-server.*\.json)$/;
-
-function isPlanted(file: string, stat: fs.Stats, uid: number): boolean {
-  if (stat.uid !== uid) return true;
-  if (!stat.isDirectory() && stat.nlink > 1) return true;
-  const trusted = path.dirname(file) === STATE_DIR && TRUSTED_HOME_FILE.test(path.basename(file));
-  return trusted && stat.isSymbolicLink();
-}
-
-/** With `tighten`, removes group and other write access from each directory before reading it. */
-function plantedEntry(dir: string, uid: number, tighten: boolean): string | undefined {
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(dir);
-  } catch {
-    return undefined;
-  }
-  for (const name of entries) {
-    const file = path.join(dir, name);
-    let stat: fs.Stats;
-    try {
-      stat = fs.lstatSync(file);
-    } catch {
-      continue;
-    }
-    if (isPlanted(file, stat, uid)) return path.relative(STATE_DIR, file);
-    if (!stat.isDirectory()) continue;
-    if (tighten) fs.chmodSync(file, stat.mode & 0o7755);
-    const nested = plantedEntry(file, uid, tighten);
-    if (nested) return nested;
-  }
-  return undefined;
-}
-
-function plantedFileRefusal(name: string): string {
-  return `The Argent home ${STATE_DIR} is writable by other users and its ${name} belongs to another user or is a link. Set ARGENT_HOME_DIR to a new private directory.`;
-}
-
 function homeRefusal(stat: fs.Stats, uid: number): string | null {
   if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
     return `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
   }
-  if (!isSharedWritable(stat)) return null;
-  if (stat.uid !== uid) {
-    return `The Argent home ${STATE_DIR} is writable by other users. Set ARGENT_HOME_DIR to a new private directory.`;
+  // A home made under umask 002 is group-writable on Linux systems that give
+  // each user a private primary group. On macOS every user shares `staff`.
+  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
+  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
+    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
   }
-  const planted = plantedEntry(STATE_DIR, uid, false);
-  return planted ? plantedFileRefusal(planted) : null;
-}
-
-/**
- * Looks for planted entries only after closing each directory, so none can be
- * added in between, and restores the home's mode on a refusal so later runs
- * still see the problem. A file another user already holds open stays writable.
- */
-function makeHomePrivate(stat: fs.Stats, uid: number): void {
-  fs.chmodSync(STATE_DIR, 0o700);
-  const planted = plantedEntry(STATE_DIR, uid, true);
-  if (planted) {
-    fs.chmodSync(STATE_DIR, stat.mode & 0o7777);
-    throw new UnsafeArgentHomeError(plantedFileRefusal(planted));
-  }
-  process.stderr.write(
-    `argent: made the Argent home ${STATE_DIR} private (0700): other users could write it\n`
-  );
+  return null;
 }
 
 /**
  * Refuses a home that another user owns or can write: it holds the auth token,
  * the server records and the link that clients trust. Root may own a home that
- * the user can write. The user's own home that is only too open is made private
- * when nothing in it comes from someone else.
+ * the user can write.
  */
 export function assertPrivateArgentHome(): void {
   const uid = process.getuid?.();
   if (uid === undefined) return;
   const stat = statHome();
   if (!stat) return;
-  if (stat.uid === uid && isSharedWritable(stat)) return makeHomePrivate(stat, uid);
   const refusal = homeRefusal(stat, uid);
   if (refusal) throw new UnsafeArgentHomeError(refusal);
 }
 
-/** The refusal `assertPrivateArgentHome` would raise, without creating or repairing the home. */
+/** The refusal `assertPrivateArgentHome` would raise, without creating the home. */
 export function argentHomeRefusal(): string | null {
   const uid = process.getuid?.();
   if (uid === undefined) return null;

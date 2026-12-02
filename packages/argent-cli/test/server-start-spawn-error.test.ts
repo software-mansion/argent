@@ -81,7 +81,6 @@ describe.skipIf(process.platform === "win32")("argent server start in a shared A
     const argentHome = path.join(home, ".argent");
     fs.mkdirSync(argentHome, { recursive: true });
     fs.chmodSync(argentHome, 0o777);
-    fs.symlinkSync(path.join(home, "elsewhere"), path.join(argentHome, "secrets.env"));
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       throw new Error(`exit ${code}`);
@@ -90,7 +89,6 @@ describe.skipIf(process.platform === "win32")("argent server start in a shared A
       await expect(server(["start", "--port", "39872"], { paths })).rejects.toThrow("exit 1");
     } finally {
       fs.chmodSync(argentHome, 0o700);
-      fs.rmSync(path.join(argentHome, "secrets.env"));
     }
 
     expect(spawn).not.toHaveBeenCalled();
