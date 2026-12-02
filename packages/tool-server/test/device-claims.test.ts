@@ -1,0 +1,282 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  DeviceClaims,
+  claimPickedDevice,
+  claimTargets,
+  deviceClaims,
+  parseSession,
+} from "../src/utils/device-claims";
+
+const SIM = "11111111-2222-3333-4444-555555555555";
+const EMU = "emulator-5554";
+const OTHER_EMU = "emulator-5556";
+
+function clock(start = 0): { now: () => number; advance: (ms: number) => void } {
+  let time = start;
+  return { now: () => time, advance: (ms) => (time += ms) };
+}
+
+const noBoot = async () => null;
+
+describe("DeviceClaims", () => {
+  it("lets the claiming session call again and refuses another session", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const first = await claims.claim("a", [SIM]);
+    expect(first.ok).toBe(true);
+    if (first.ok) first.done();
+
+    const again = await claims.claim("a", [SIM]);
+    expect(again.ok).toBe(true);
+    expect(await claims.claim("b", [SIM])).toEqual({ ok: false, device: SIM });
+    expect(await claims.ownerOf(SIM, "a")).toBe("this session");
+    expect(await claims.ownerOf(SIM, "b")).toBe("another session");
+    expect(await claims.ownerOf(SIM, undefined)).toBe("another session");
+  });
+
+  it("claims nothing when one of several devices is held by another session", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    await claims.claim("a", [SIM]);
+    expect(await claims.claim("b", [EMU, SIM])).toEqual({ ok: false, device: SIM });
+    expect(await claims.ownerOf(EMU, "b")).toBeUndefined();
+  });
+
+  it("frees an idle claim after the timeout, but never during a call", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    time.advance(5_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+
+    if (call.ok) call.done();
+    time.advance(1_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("releases one device or all of a session, idempotently, and never another session's", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const call = await claims.claim("a", [SIM, EMU]);
+    if (call.ok) call.done();
+    expect(claims.release("b")).toEqual([]);
+    expect(claims.release("a", SIM)).toEqual([SIM]);
+    expect(claims.release("a", SIM)).toEqual([]);
+    expect(await claims.ownerOf(EMU, "a")).toBe("this session");
+    expect(claims.release("a")).toEqual([EMU]);
+    expect(claims.release("a")).toEqual([]);
+    expect((await claims.claim("b", [SIM, EMU])).ok).toBe(true);
+  });
+
+  it("keeps a released device claimed until the call in flight ends", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    expect(claims.release("a")).toEqual([SIM]);
+    expect(claims.release("a")).toEqual([]);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    if (call.ok) call.done();
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("does not report a claim that already expired as released", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [SIM]);
+    if (call.ok) call.done();
+    time.advance(1_001);
+    expect(claims.release("a")).toEqual([]);
+  });
+
+  it("keeps a claim when the session calls again after releasing during a call", async () => {
+    const claims = new DeviceClaims(1_000, Date.now, noBoot);
+    const stale = await claims.claim("a", [SIM]);
+    claims.release("a");
+    const fresh = await claims.claim("a", [SIM]);
+    if (stale.ok) stale.done();
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    if (fresh.ok) fresh.done();
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+  });
+
+  it("ends a claim once another emulator boots on the same serial", async () => {
+    let boot: string | null = "pixel-5-boot";
+    const claims = new DeviceClaims(60_000, Date.now, async () => boot);
+    const call = await claims.claim("a", [EMU]);
+    if (call.ok) call.done();
+
+    boot = null;
+    expect(await claims.claim("b", [EMU])).toEqual({ ok: false, device: EMU });
+    boot = "pixel-3a-boot";
+    expect(await claims.ownerOf(EMU, "b")).toBeUndefined();
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    expect(await claims.claim("a", [EMU])).toEqual({ ok: false, device: EMU });
+  });
+
+  it("ends a claim on a new boot after its session called while the device was down", async () => {
+    let boot: string | null = "chrome-1";
+    const claims = new DeviceClaims(60_000, Date.now, async () => boot);
+    const first = await claims.claim("a", [EMU]);
+    if (first.ok) first.done();
+    boot = null;
+    const retry = await claims.claim("a", [EMU]);
+    if (retry.ok) retry.done();
+
+    boot = "chrome-2";
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
+  it("keeps a claim when its session calls while a contest probes the device", async () => {
+    const probes: Array<(boot: string) => void> = [];
+    const claims = new DeviceClaims(
+      60_000,
+      Date.now,
+      () => new Promise((resolve) => probes.push(resolve))
+    );
+    const first = await claims.claim("a", [EMU]);
+    if (first.ok) first.done();
+    probes.forEach((resolve) => resolve("boot-1"));
+
+    const contest = claims.claim("b", [EMU]);
+    const owner = await claims.claim("a", [EMU]);
+    probes.at(-1)!("boot-2");
+    expect((await contest).ok).toBe(false);
+    if (owner.ok) owner.done();
+  });
+
+  it("holds a capturing session's claim for at most 30 minutes and one idle window after", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const failed = await claims.claim("a", [EMU], "screen-recording-start");
+    if (failed.ok) failed.done(false);
+    time.advance(1_001);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    claims.release("b");
+
+    const start = await claims.claim("a", [SIM], "screen-recording-start");
+    if (start.ok) start.done(true);
+    time.advance(30 * 60_000 + 1_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("holds a capture started or stopped through e2e-add-step like a direct one", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const step = (command: string) => ({ command, args: JSON.stringify({ udid: SIM }) });
+    const recorded = await claims.claim("a", [SIM], "e2e-add-step", step("network-capture-start"));
+    if (recorded.ok) recorded.done(true, { toolResult: { status: "ok" } });
+    const direct = await claims.claim("a", [EMU], "network-capture-start");
+    if (direct.ok) direct.done(true, { status: "ok" });
+    time.advance(1_001);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+
+    const stop = await claims.claim("a", [EMU], "e2e-add-step", step("network-capture-stop"));
+    if (stop.ok) stop.done(true, { toolResult: { status: "ok" } });
+    time.advance(1_001);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
+  it("gives the owner a full idle window after a recording's time limit, and holds nothing for an already running profiler", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const recording = await claims.claim("a", [SIM], "screen-recording-start");
+    if (recording.ok) recording.done(true, { status: "recording", timeLimitSeconds: 5 });
+    const profiler = await claims.claim("a", [EMU], "react-profiler-start");
+    if (profiler.ok) profiler.done(true, { already_running: true, mine: false });
+    time.advance(5_000);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    time.advance(1_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("ends the capture holds on the devices whose captures were stopped", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    for (const device of [SIM, EMU, OTHER_EMU]) {
+      const start = await claims.claim("a", [device], "network-capture-start");
+      if (start.ok) start.done(true, {});
+    }
+    time.advance(1_001);
+    claims.endCaptures([SIM.toLowerCase()]);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    claims.endCaptures();
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    expect((await claims.claim("b", [OTHER_EMU])).ok).toBe(true);
+  });
+
+  it("answers who holds a device within a deadline while its boot id read hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      let hang = false;
+      const claims = new DeviceClaims(60_000, Date.now, async (): Promise<string | null> =>
+        hang ? new Promise(() => {}) : "boot-1"
+      );
+      const call = await claims.claim("a", [EMU]);
+      if (call.ok) call.done();
+      await vi.advanceTimersByTimeAsync(0);
+      hang = true;
+
+      const owner = claims.ownerOf(EMU, "b");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await owner).toBe("another session");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a claim whose own session restarted the device, and during a call", async () => {
+    let boot = "boot-1";
+    const claims = new DeviceClaims(60_000, Date.now, async () => boot);
+    const call = await claims.claim("a", [EMU]);
+    boot = "boot-2";
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    if (call.ok) call.done();
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+  });
+});
+
+describe("claimTargets", () => {
+  it("reads every device spelling once and maps an ext: id to its native id", () => {
+    expect(claimTargets({ udid: SIM })).toEqual([SIM]);
+    expect(claimTargets({ device_id: EMU })).toEqual([EMU]);
+    expect(claimTargets({ device: EMU, project_root: "/p" })).toEqual([EMU]);
+    expect(claimTargets({ devices: [SIM, EMU, SIM] })).toEqual([SIM, EMU]);
+    expect(claimTargets({ udid: `ext:acme-1:${SIM}` })).toEqual([SIM]);
+    expect(
+      claimTargets({ command: "gesture-tap", args: `{"udid":"${SIM.toLowerCase()}"}` })
+    ).toEqual([SIM]);
+    expect(
+      claimTargets({ command: "gesture-tap", shutdown: true, args: `{"udid":"${SIM}"}` })
+    ).toEqual([SIM]);
+    expect(claimTargets({ command: "gesture-tap", args: "not json" })).toEqual([]);
+    expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
+    expect(claimTargets({})).toEqual([]);
+    expect(claimTargets(undefined)).toEqual([]);
+  });
+});
+
+describe("claimPickedDevice", () => {
+  it("claims a device a tool picked, refuses another session's, and skips a caller without one", async () => {
+    const done = await claimPickedDevice("a", SIM);
+    try {
+      await expect(claimPickedDevice("b", SIM)).rejects.toThrow(/in use by another Argent session/);
+      (await claimPickedDevice(undefined, SIM))();
+    } finally {
+      done();
+      deviceClaims.release("a");
+    }
+  });
+});
+
+describe("parseSession", () => {
+  it("accepts a printable id and refuses an empty, spaced or long one", () => {
+    expect(parseSession(undefined)).toBeUndefined();
+    expect(parseSession(" ci-job-42 ")).toBe("ci-job-42");
+    expect(parseSession("")).toBeNull();
+    expect(parseSession("two words")).toBeNull();
+    expect(parseSession("x".repeat(129))).toBeNull();
+  });
+});

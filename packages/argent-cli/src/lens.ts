@@ -92,6 +92,10 @@ const DEATH_CONFIRMATIONS = 3;
 // briefly restarting).
 const SSE_RECONNECT_MS = 1_000;
 
+// Bearer header for the tool-server, set once the CLI resolves it. Empty when
+// the server runs without auth.
+let authHeaders: Record<string, string> = {};
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -413,12 +417,15 @@ export async function lens(argv: string[], options: LensCommandOptions): Promise
   const plan = planAgent(agentId);
   const choices = "choose" in plan ? plan.choose : [];
 
-  // Resolve (spawning if needed) the shared tool-server. `/preview/*` is
-  // token-exempt, so the handle's token isn't needed below.
+  // Resolve (spawning if needed) the shared tool-server. `/preview/*` skips the
+  // token only for a client on the server's own machine, so the token is sent
+  // too: a linked remote server needs it.
   const client = createToolsClient({ paths: options.paths });
   let baseUrl: string;
   try {
-    baseUrl = (await client.baseUrl()).url;
+    const handle = await client.baseUrl();
+    baseUrl = handle.url;
+    if (handle.token) authHeaders = { Authorization: `Bearer ${handle.token}` };
   } catch (err) {
     process.stderr.write(`lens: could not reach the tool-server: ${errMsg(err)}\n`);
     process.exit(1);
@@ -431,13 +438,13 @@ export async function lens(argv: string[], options: LensCommandOptions): Promise
   try {
     const res = await fetch(`${baseUrl}/preview/cli-session`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         active: true,
         agents: choices.map((a) => ({ id: a.id, name: a.displayName })),
       }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await httpErrorMessage(res));
   } catch (err) {
     process.stderr.write(`lens: failed to start the Lens session: ${errMsg(err)}\n`);
     process.exit(1);
@@ -579,7 +586,7 @@ async function awaitAgentChoiceViaStream(
   try {
     while (!ac.signal.aborted && reconnects <= AGENT_CHOICE_MAX_RECONNECTS) {
       try {
-        for await (const ev of lensEvents(baseUrl, ac.signal)) {
+        for await (const ev of lensEvents(baseUrl, ac.signal, authHeaders)) {
           reconnects = 0; // a live stream — refill the transient-failure budget
           if (ev.event === "session-end") return null;
           if (ev.event === "agent-choice") {
@@ -668,7 +675,7 @@ export async function runRelaySession(
 
   while (alive && !ac.signal.aborted) {
     try {
-      for await (const ev of lensEvents(baseUrl, ac.signal)) {
+      for await (const ev of lensEvents(baseUrl, ac.signal, authHeaders)) {
         if (!alive) break;
         if (ev.event === "session-end") return;
         if (ev.event !== "outcome") continue;
@@ -697,8 +704,22 @@ export async function runRelaySession(
   }
 }
 
+// The tool-server's reason (e.g. why a remote client was refused), not just the status.
+async function httpErrorMessage(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    if (typeof body.error === "string") return `HTTP ${res.status}: ${body.error}`;
+  } catch {
+    /* not JSON */
+  }
+  return `HTTP ${res.status}`;
+}
+
 async function fetchOutcomeOnce(baseUrl: string): Promise<LensOutcome | null> {
-  const res = await fetch(`${baseUrl}/preview/outcome`, { cache: "no-store" });
+  const res = await fetch(`${baseUrl}/preview/outcome`, {
+    cache: "no-store",
+    headers: authHeaders,
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = (await res.json()) as { outcome: LensOutcome | null };
   return body.outcome && body.outcome.status === "completed" ? body.outcome : null;
@@ -708,7 +729,7 @@ async function endSession(baseUrl: string): Promise<void> {
   try {
     await fetch(`${baseUrl}/preview/cli-session`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ active: false }),
     });
   } catch {

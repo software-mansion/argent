@@ -14,6 +14,7 @@
  */
 
 import * as fs from "node:fs";
+import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import { PROVIDER_ID_SHAPE, type ProviderRecord, providerRecordSchema } from "./contract.js";
 import { descriptorFiles, providersDirectory, readProviderFile } from "./read.js";
@@ -158,13 +159,13 @@ export function publishProvider(record: unknown, options: PublishOptions = {}): 
 
   /**
    * tmp + rename: Argent reads this directory concurrently with no locking, so
-   * a half-written document must never be observable. The pid keeps two
-   * publishers from colliding on the temporary name.
+   * a half-written document must never be observable. A fresh name created
+   * with `wx` is never an existing file or link.
    */
-  const temporary = `${file}.${process.pid}.tmp`;
+  const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
 
   try {
-    fs.writeFileSync(temporary, body);
+    fs.writeFileSync(temporary, body, { flag: "wx" });
     fs.renameSync(temporary, file);
   } catch (error) {
     try {

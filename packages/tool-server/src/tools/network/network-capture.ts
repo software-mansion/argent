@@ -192,6 +192,18 @@ export function nativeUnavailableReason(udid: string, bundleId: string): string 
 export interface CaptureStart {
   layers: ReadonlySet<CaptureLayer>;
   nativeFloor: number;
+  /**
+   * The layers seen armed since the start: by the start or a wait's read. A stop keeps a layer
+   * here only if it was armed at the stop. A stopped layer is armed no more, so only this tells
+   * whether it recorded the window.
+   */
+  armed: Set<CaptureLayer>;
+  /**
+   * Why a native layer may have missed requests since the start: the start or a wait's read found
+   * it not armed. Armed later, it still did not record the time before, and a stop does not change
+   * that. Only a start that names the layer clears it.
+   */
+  missed: Map<CaptureLayer, string>;
 }
 
 const lastStarts = new Map<string, CaptureStart>();
@@ -202,10 +214,56 @@ export function noteCaptureStart(
   layers: readonly StartedLayer[],
   nativeFloor: number
 ): void {
+  const named = new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer));
+  // A layer the start left as it was keeps what earlier reads saw of it.
+  const previous = lastStarts.get(appKey(udid, bundleId));
+  const kept = [...(previous?.armed ?? [])].filter((layer) => !named.has(layer));
+  const missed = new Map([...(previous?.missed ?? [])].filter(([layer]) => !named.has(layer)));
+  for (const entry of layers) {
+    // The JS layer keeps what it missed in its own capture entry.
+    if (entry.unavailable || entry.armed || entry.layer === "js") continue;
+    missed.set(
+      entry.layer,
+      `it was not armed at network-capture-start${entry.reason ? ` (${entry.reason})` : ""}, so it may have missed requests until it armed; call network-capture-start again once it is armed`
+    );
+  }
   lastStarts.set(appKey(udid, bundleId), {
-    layers: new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer)),
+    layers: named,
     nativeFloor,
+    armed: new Set([...kept, ...layers.filter((entry) => entry.armed).map((entry) => entry.layer)]),
+    missed,
   });
+}
+
+/** Notes that a layer of the app's last start was seen armed. */
+export function noteLayerArmed(udid: string, bundleId: string, layer: CaptureLayer): void {
+  lastStarts.get(appKey(udid, bundleId))?.armed.add(layer);
+}
+
+/** Notes that a wait's read found a started native layer of the app's last start not armed. */
+export function noteLayerUnarmed(udid: string, bundleId: string, layer: CaptureLayer): void {
+  const missed = lastStarts.get(appKey(udid, bundleId))?.missed;
+  if (missed && !missed.has(layer)) {
+    missed.set(
+      layer,
+      "a read since network-capture-start found it not armed, so it may have missed requests; call network-capture-start again once it is armed"
+    );
+  }
+}
+
+/**
+ * Notes whether a native layer was armed when network-capture-stop stopped it. A layer that was
+ * not may have missed requests before the stop, also after argent saw it armed.
+ */
+export function noteArmedAtStop(
+  udid: string,
+  bundleId: string,
+  layer: CaptureLayer,
+  armed: boolean
+): void {
+  const start = lastStarts.get(appKey(udid, bundleId));
+  if (armed) start?.armed.add(layer);
+  else start?.armed.delete(layer);
 }
 
 /** What the last start of the app marked, or undefined before its first start. */

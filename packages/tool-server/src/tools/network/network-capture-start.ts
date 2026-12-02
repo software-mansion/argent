@@ -412,7 +412,15 @@ async function startJsLayer(
   try {
     const api = await registry.resolveService<NetworkInspectorApi>(`NetworkInspector:${payload}`);
     const install = await installNetworkInterceptor(api.cdp, payload, dbg.runtimeApp);
-    if (install.installed) return { layer: "js", armed: true };
+    if (install.installed) {
+      // A mark read before this install names none, so a later reload would leave no trace in
+      // it. The install's own token does, and every request it records is from this start on.
+      if (capture.mark?.install === null) {
+        const installed = await readMark(dbg).catch(() => undefined);
+        if (installed?.install) capture.mark = { install: installed.install, lastId: 0 };
+      }
+      return { layer: "js", armed: true };
+    }
     if (install.reason === NO_XHR_YET) {
       return {
         layer: "js",
