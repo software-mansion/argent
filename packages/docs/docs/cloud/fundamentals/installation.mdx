@@ -15,23 +15,23 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 
 ## Install `sim-remote`
 
-Run the command for your platform. It downloads the latest `sim-remote` binary to `~/.local/bin` and makes it executable.
+Run the command for your platform. It downloads the latest `sim-remote` binary to `~/.local/bin`.
 
 <InstallCommand />
 
-If your shell does not find `sim-remote`, add this line to your shell profile:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Confirm the installation:
+Check the installation. The command prints the usage of `sim-remote`.
 
 ```bash
 sim-remote --help
 ```
 
-`sim-remote` is a command-line binary with no installer. The [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest) lists one asset per platform:
+If your shell does not find `sim-remote`, add this line to your shell profile and open a new terminal:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+To download the binary yourself, get the asset for your platform from the [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest) and make it executable:
 
 | Asset                                  | Platform             |
 | -------------------------------------- | -------------------- |
@@ -47,12 +47,16 @@ sim-remote --help
 export SIM_REMOTE_API_KEY="paste-your-key-here"
 ```
 
-Then open a new terminal so the key loads.
-
-Log in:
+Open a new terminal so the key loads, and log in:
 
 ```bash
 sim-remote login
 ```
 
-Do not commit the key to a repository. In CI, supply it as a secret.
+The command prints `Logged in. Acquired machine <MACHINE_ID>.` when it reserves a session for you.
+
+Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+
+## Next step
+
+Boot a simulator and run your app. See [Getting started](/docs/cloud/fundamentals/getting-started#step-3-boot-a-simulator).
