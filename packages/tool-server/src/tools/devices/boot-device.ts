@@ -84,6 +84,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
+import { claimPickedDevice, heldByAnotherSession } from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -160,6 +161,37 @@ type BootDeviceResult =
   | ElectronBootResult
   | MacosBootResult
   | NativeDevtoolsInitFailedResult;
+
+function bootedDeviceId(result: BootDeviceResult): string | undefined {
+  if ("serial" in result) return result.serial;
+  if ("udid" in result) return result.udid;
+  if ("id" in result) return result.id;
+  return undefined;
+}
+
+/** A boot that names no device id still hands what it booted to the caller's session. */
+async function claimBooted<T extends BootDeviceResult>(
+  session: string | undefined,
+  result: T
+): Promise<T> {
+  const id = bootedDeviceId(result);
+  if (id) (await claimPickedDevice(session, id))();
+  return result;
+}
+
+/** Claims the running emulator a boot reuses or replaces for the caller's session, until `end`. */
+function runningEmulatorHold(session: string | undefined): {
+  hold: (serial: string) => Promise<void>;
+  end: () => void;
+} {
+  let end = () => {};
+  return {
+    hold: async (serial) => {
+      end = await claimPickedDevice(session, serial);
+    },
+    end: () => end(),
+  };
+}
 
 function bootTarget(params: BootDeviceParams): string {
   return (
@@ -1290,10 +1322,22 @@ type AndroidBootParams = {
   guestVulkan: boolean;
   readOnly: boolean;
   port?: number;
+  /** Boots of different sessions never share one in-flight boot, since each holds what it reuses. */
+  session?: string;
+  holdRunning?: (serial: string) => Promise<void>;
 };
 
+/** A read-only boot without a port starts its own instance rather than take another session's. */
+async function withoutOthersClaims(
+  devices: AndroidDevice[],
+  session: string | undefined
+): Promise<AndroidDevice[]> {
+  const held = await Promise.all(devices.map((d) => heldByAnotherSession(session, d.serial)));
+  return devices.filter((_, i) => !held[i]);
+}
+
 function inFlightBootKey(params: AndroidBootParams): string {
-  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}`;
+  return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}\u0000${params.session ?? ""}`;
 }
 
 // Read-only emulators argent booted are recorded by serial and pid, also across
@@ -1669,7 +1713,7 @@ async function bootAndroidImpl(
     params.avdName,
     listed ? new Set(existingDevices.map((d) => d.serial)) : undefined
   );
-  const candidates = existingDevices.filter(
+  const matching = existingDevices.filter(
     (d) =>
       isRunningAvd(d, params.avdName) &&
       (portSerial !== null
@@ -1677,6 +1721,10 @@ async function bootAndroidImpl(
         : !instances.pinned.has(d.serial) ||
           (!params.readOnly && !instances.readOnly.has(d.serial)))
   );
+  const candidates =
+    params.readOnly && portSerial === null
+      ? await withoutOthersClaims(matching, params.session)
+      : matching;
   // The instances that keep this boot from spawning: for a read-only boot a
   // writable one, for a writable boot any.
   const blocks = (p: EmulatorProcess) => !params.readOnly || !p.readOnly;
@@ -1712,6 +1760,7 @@ async function bootAndroidImpl(
   }
   let killedRunning = false;
   if (alreadyRunning) {
+    await params.holdRunning?.(alreadyRunning.serial);
     if (params.force) {
       // Shutting it down only helps when nothing else blocks the boot: another
       // instance would leave the call failing with this emulator gone, though
@@ -3019,12 +3068,15 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         );
       }
       if (hasMacos || (hasUdid && classifyDevice(params.udid!) === "macos")) {
-        return bootMacosApp(registry, {
-          appPath: params.macosAppPath,
-          deviceId: hasUdid ? params.udid : undefined,
-          args: params.macosAppArgs,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootMacosApp(registry, {
+            appPath: params.macosAppPath,
+            deviceId: hasUdid ? params.udid : undefined,
+            args: params.macosAppArgs,
+            force: params.force,
+          })
+        );
       }
       if (hasUdid && params.udid === CLOUD_ANDROID_DEVICE_ID) {
         // Without an Android grant this id is answered like any other unknown one below.
@@ -3076,11 +3128,14 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
         }
         // The capability gate admits only HarmonyOS emulator instances here.
         if (platform === "harmony") {
-          return bootHarmony({
-            instanceName: harmonyInstanceName(params.udid!),
-            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-            force: params.force,
-          });
+          return claimBooted(
+            ctx?.session,
+            await bootHarmony({
+              instanceName: harmonyInstanceName(params.udid!),
+              bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+              force: params.force,
+            })
+          );
         }
         // A Mac app id never gets here: bootMacosApp took it above.
         const hint =
@@ -3109,38 +3164,57 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
             });
           }
         }
-        return bootAndroid({
-          avdName: params.avdName!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
-          force: params.force,
-          // An explicit argument always wins; the `boot-sound` flag only moves
-          // the default when the caller left `sound` unset. Read live per call
-          // so `argent enable/disable boot-sound` applies without a restart.
-          sound: params.sound ?? isFlagEnabled("boot-sound"),
-          guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
-          readOnly: params.readOnly ?? false,
-          port: params.port,
-        });
+        const running = runningEmulatorHold(ctx?.session);
+        try {
+          return await claimBooted(
+            ctx?.session,
+            await bootAndroid({
+              avdName: params.avdName!,
+              bootTimeoutMs: params.bootTimeoutMs ?? 480_000,
+              force: params.force,
+              // An explicit argument always wins; the `boot-sound` flag only moves
+              // the default when the caller left `sound` unset. Read live per call
+              // so `argent enable/disable boot-sound` applies without a restart.
+              sound: params.sound ?? isFlagEnabled("boot-sound"),
+              guestVulkan: params.guestVulkan ?? androidGuestVulkanFromEnv(),
+              readOnly: params.readOnly ?? false,
+              port: params.port,
+              session: ctx?.session,
+              holdRunning: running.hold,
+            })
+          );
+        } finally {
+          running.end();
+        }
       }
       if (hasVega) {
-        return bootVega({
-          vvdImage: params.vvdImage!,
-          bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootVega({
+            vvdImage: params.vvdImage!,
+            bootTimeoutMs: params.bootTimeoutMs ?? 120_000,
+            force: params.force,
+          })
+        );
       }
       if (hasHarmony) {
-        return bootHarmony({
-          instanceName: harmonyInstanceName(params.harmonyInstance!),
-          bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
-          force: params.force,
-        });
+        return claimBooted(
+          ctx?.session,
+          await bootHarmony({
+            instanceName: harmonyInstanceName(params.harmonyInstance!),
+            bootTimeoutMs: params.bootTimeoutMs ?? HARMONY_BOOT_TIMEOUT_MS,
+            force: params.force,
+          })
+        );
       }
-      return bootElectronApp({
-        appPath: params.electronAppPath!,
-        port: params.electronPort,
-        extraArgs: params.electronArgs,
-      });
+      return claimBooted(
+        ctx?.session,
+        await bootElectronApp({
+          appPath: params.electronAppPath!,
+          port: params.electronPort,
+          extraArgs: params.electronArgs,
+        })
+      );
     },
   };
 }
