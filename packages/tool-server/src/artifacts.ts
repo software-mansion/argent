@@ -65,6 +65,8 @@ export function makeArtifactRoute(registry: Registry) {
         .json({ error: `Artifact "${id}" file no longer exists on the tool-server host` });
       return;
     }
+    // "close" has fired already for a client gone during the await.
+    if (res.destroyed) return;
 
     // Archive a directory bundle (e.g. a `.trace`) on demand: only a remote
     // download pays for zipping, since local clients use the directory in place

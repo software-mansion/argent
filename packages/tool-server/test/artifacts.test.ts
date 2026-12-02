@@ -18,6 +18,11 @@ const isFlagEnabledMock = vi.hoisted(() => vi.fn(() => false));
 const readStreams = vi.hoisted(() => [] as ReadStream[]);
 const compressors = vi.hoisted(() => [] as Transform[]);
 const tarChildren = vi.hoisted(() => [] as ChildProcess[]);
+const accessGate = vi.hoisted(() => ({
+  hold: Promise.resolve(),
+  entered: () => {},
+  last: Promise.resolve() as Promise<unknown>,
+}));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -63,6 +68,17 @@ vi.mock("@argent/configuration-core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@argent/configuration-core")>()),
   isFlagEnabled: isFlagEnabledMock,
 }));
+
+// Lets a test hang up while the route awaits the file check.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const access = (...args: Parameters<typeof actual.access>) => {
+    accessGate.entered();
+    accessGate.last = accessGate.hold.then(() => actual.access(...args));
+    return accessGate.last;
+  };
+  return { ...actual, access };
+});
 
 // Records each file stream the route opens, so a test can see whether it was released.
 vi.mock("node:fs", async () => {
@@ -602,6 +618,59 @@ describe("GET /artifacts/:id", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.each(["file", "directory"])(
+    "opens no %s for a client that left during the file check",
+    async (kind) => {
+      const dir = await mkdtemp(join(tmpdir(), "artifact-left-"));
+      const server = createServer();
+      let release = () => {};
+      try {
+        const target = join(dir, kind === "file" ? "img.png" : "b.trace");
+        if (kind === "file") {
+          await writeFile(target, "png");
+        } else {
+          await mkdir(target);
+          await writeFile(join(target, "blob"), "x");
+        }
+        const registry = stubRegistry();
+        const artifact = await registry.artifacts.register({
+          hostPath: target,
+          kind: kind === "file" ? "screenshot" : "native-profile-trace",
+        });
+        handle = createHttpApp(registry);
+        const closed = new Promise<void>((resolve) =>
+          server.on("request", (_req, res) => res.on("close", resolve))
+        );
+        server.on("request", handle.app);
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        readStreams.length = 0;
+        tarChildren.length = 0;
+        const entered = new Promise<void>((resolve) => (accessGate.entered = resolve));
+        accessGate.hold = new Promise<void>((resolve) => (release = resolve));
+
+        const req = get(`http://127.0.0.1:${port}/artifacts/${artifact.id}`);
+        req.on("error", () => {});
+        await entered;
+        req.destroy();
+        await closed;
+        release();
+        await accessGate.last;
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(readStreams).toHaveLength(0);
+        expect(tarChildren).toHaveLength(0);
+      } finally {
+        release();
+        accessGate.hold = Promise.resolve();
+        accessGate.entered = () => {};
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it("404s an unknown artifact id", async () => {
     handle = createHttpApp(stubRegistry());
