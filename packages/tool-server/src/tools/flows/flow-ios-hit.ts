@@ -369,3 +369,29 @@ export async function readIosHitCovers(
   }
   return covers;
 }
+
+/**
+ * Whether the app is presenting, dismissing, pushing or popping a view
+ * controller. While a presentation or a dismissal runs, UIKit drops a touch
+ * before the app sees it, yet the accessibility tree already reports the final
+ * frames, so a tree that stopped changing is not yet a screen that takes a
+ * tap. Asks the injected library (`ViewHierarchy.transitionInFlight`). False
+ * whenever it cannot answer: a device that is not an iOS simulator, an app
+ * that is not injectable or not connected, an older library, or a call that
+ * fails or takes over 1 s. The runner then acts as it did without the check.
+ */
+export async function iosTransitionInFlight(
+  registry: Registry,
+  device: DeviceInfo,
+  app: string | undefined
+): Promise<boolean> {
+  if (!isIosSimulator(device) || !app || !isInjectableBundleId(app)) return false;
+  const api = await connectedApi(registry, device, app);
+  if (!api) return false;
+  try {
+    const answer = await api.queryViewHierarchy(app, "ViewHierarchy.transitionInFlight");
+    return (answer as { inFlight?: unknown } | null)?.inFlight === true;
+  } catch {
+    return false;
+  }
+}

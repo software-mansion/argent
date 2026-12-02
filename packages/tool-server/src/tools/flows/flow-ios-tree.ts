@@ -576,6 +576,7 @@ export async function queryIosSimulatorFlowTree(
     ...(quotableTree ? { quotableTree } : {}),
     source: "ax-service",
     screen: tree.screen,
+    ...(tree.foregroundApp ? { foregroundApp: tree.foregroundApp } : {}),
     ...(tree.flowTruncated ? { truncated: true } : {}),
   };
 }
