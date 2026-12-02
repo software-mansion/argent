@@ -5,6 +5,7 @@ import {
   projectMacosDescribeTree,
   readMacosTree,
   type MacosNode,
+  type MacosReadOptions,
   type MacosTreeRead,
 } from "../describe/platforms/macos";
 import { flattenHoisting, type FlatNode } from "./flow-tree-flatten";
@@ -31,9 +32,11 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   const { d } = node;
   const shows = node.visible !== null && node.leafEligible;
   // Off-screen text must not hoist, or a text check on a container would pass
-  // on content the screen does not show. Neither does a password's text, nor a
-  // scroll bar's position.
-  const ownText = shows && !d.password ? [d.label, d.value].filter(Boolean).join(" ") : "";
+  // on content the screen does not show. Neither does a password's text, a
+  // scroll bar's position, nor the text of an element that something covers:
+  // its own leaf keeps it, so a selector still finds it and names the cover.
+  const text = [d.label, d.value].filter(Boolean).join(" ");
+  const ownText = shows && !d.password && !d.coveredBy ? text : "";
   let leaf: DescribeNode | null = null;
   if (shows && (d.identifier || d.label || d.value || d.clickable || d.focused)) {
     leaf = { ...d, frame: node.visible!, children: [] };
@@ -42,7 +45,7 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
     if (d.password) leaf.label = "[password]";
     // Text the library collected below a web container or an identified view:
     // its descendants are not nodes here, so the flatten cannot hoist it.
-    else if (node.subtreeText && node.subtreeText !== ownText) {
+    else if (node.subtreeText && node.subtreeText !== text) {
       leaf.subtreeText = node.subtreeText;
     }
   }
@@ -91,10 +94,11 @@ export function adaptMacosTreeForFlows(read: MacosTreeRead): DescribeNode {
 async function readForJudging(
   registry: Registry,
   device: DeviceInfo,
-  toolId: string
+  toolId: string,
+  options: MacosReadOptions = {}
 ): Promise<MacosTreeRead> {
   const api = await resolveMacosApp(registry, device, toolId);
-  const read = await readMacosTree(api, MACOS_JUDGING_LIMITS);
+  const read = await readMacosTree(api, MACOS_JUDGING_LIMITS, options);
   if (read.webErrors.length > 0) {
     throw new Error(
       `could not read the web content of ${read.bundleId}: ${read.webErrors.join("; ")}`
@@ -124,12 +128,12 @@ export async function describeMacosForJudging(
   return projectMacosDescribeTree(read);
 }
 
-/** Read a Mac app's tree for a flow. */
+/** Read a Mac app's tree for a flow, with what covers each element (`coveredBy`). */
 export async function queryMacosTree(
   registry: Registry,
   device: DeviceInfo
 ): Promise<DescribeTreeData> {
-  const read = await readForJudging(registry, device, "flow-execute");
+  const read = await readForJudging(registry, device, "flow-execute", { covers: true });
   const data = macosTreeData(read, adaptMacosTreeForFlows(read));
   // The library cut the tree or a web view's items at its limit; the hints say which.
   if (read.truncated || read.webTruncated) data.truncated = true;
