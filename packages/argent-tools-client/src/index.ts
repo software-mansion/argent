@@ -1,4 +1,5 @@
 export {
+  argentHomeRefusal,
   assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
