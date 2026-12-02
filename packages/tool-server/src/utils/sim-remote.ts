@@ -33,14 +33,20 @@ interface SimRemoteOptions {
 async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout: string }> {
   const bin = await argentCloudBin();
   try {
-    const { stdout } = await execFileAsync(bin, args, {
+    const pending = execFileAsync(bin, args, {
       timeout: options?.timeoutMs ?? SIM_REMOTE_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
-      input: options?.stdin,
       signal: options?.signal,
-    } as Parameters<typeof execFileAsync>[2]);
-    return { stdout: typeof stdout === "string" ? stdout : stdout.toString("utf8") };
+    });
+    if (options?.stdin !== undefined) {
+      // The async execFile takes no `input`. A CLI that exited early breaks
+      // the pipe; its exit status already reports that.
+      pending.child.stdin?.on("error", () => {});
+      pending.child.stdin?.end(options.stdin);
+    }
+    const { stdout } = await pending;
+    return { stdout };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
     if (e.code === "ENOENT") forgetArgentCloudBin();
