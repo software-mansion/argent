@@ -30,6 +30,18 @@ If the binary is not installed or you are not logged in, Argent shows no hosted 
 - When `sim-remote` is installed but you are not logged in, the note tells the agent to ask you to run `sim-remote login`.
 - When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. `sim-remote` 1.0 does not report a version and gets no note.
 
+## The QUIC module
+
+Argent talks to a hosted simulator over QUIC. For that it uses the package `@fails-components/webtransport-transport-http3-quiche`, which Argent installs as a dependency. The package has a native module, and its install script downloads the module for your platform.
+
+Some package managers do not run the install scripts of dependencies. The module is then missing, and the agent cannot see or control a hosted simulator. Local devices are not affected. Allow the install script for this package, then install again:
+
+- **pnpm**: run `pnpm approve-builds @fails-components/webtransport-transport-http3-quiche`, or set the package to `true` under `allowBuilds` in `pnpm-workspace.yaml`.
+- **bun**: add the package to `trustedDependencies` in your `package.json`.
+- **npm and yarn**: install without `--ignore-scripts`.
+
+A running tool server does not load the module after the installation. Run `argent server stop`; Argent starts the tool server again on the next tool call.
+
 ## What the agent does on a hosted simulator
 
 In the device list, each hosted simulator’s UDID starts with `remote:`. On a hosted simulator, the agent can:
