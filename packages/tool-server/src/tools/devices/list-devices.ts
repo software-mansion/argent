@@ -23,6 +23,7 @@ import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
 import {
+  ARGENT_CLOUD_INSTALL_DOCS_URL,
   argentCloudCommand,
   argentCloudVersion,
   isArgentCloudOutdated,
@@ -224,8 +225,6 @@ type ListDevicesResult = {
 type CloudState = "absent" | "logged-out" | "logged-in" | "unknown";
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
-const ARGENT_CLOUD_INSTALL_DOCS_URL =
-  "https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation";
 
 const ARGENT_CLOUD_OFFER =
   `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
@@ -271,7 +270,7 @@ function outdatedCloudCliNote(version: string | null): string | null {
   if (!version || !isArgentCloudOutdated(version)) return null;
   return (
     `iOS: ${argentCloudCommand()} ${version} is older than ${MIN_ARGENT_CLOUD_VERSION}, the version Argent expects. ` +
-    `Argent Cloud simulators still work. The user can update it to the latest release as described at ${ARGENT_CLOUD_INSTALL_DOCS_URL}.`
+    `Argent Cloud simulators still work. The user can update it to the latest release: ${ARGENT_CLOUD_INSTALL_DOCS_URL}`
   );
 }
 

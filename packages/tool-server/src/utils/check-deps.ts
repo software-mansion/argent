@@ -4,7 +4,7 @@ import { resolveVegaBinary } from "./vega-cli";
 import { resolveHarmonyEmulator } from "./harmony-cli";
 import { resolveHdc } from "./harmony-hdc";
 import { commandOnPath } from "./command-on-path";
-import { findArgentCloudBin } from "./argent-cloud-bin";
+import { ARGENT_CLOUD_INSTALL_DOCS_URL, findArgentCloudBin } from "./argent-cloud-bin";
 import { DependencyMissingError } from "./dependency-errors";
 
 export { DependencyMissingError };
@@ -26,8 +26,7 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
     "Android SDK Platform Tools not found. Install `platform-tools` via Android Studio → SDK Manager or `sdkmanager 'platform-tools'` (`brew install --cask android-platform-tools` on macOS). If installed, ensure `adb` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/platform-tools/adb`). Only required for Android devices and emulators.",
   "emulator":
     "Android Emulator not found. Install via Android Studio → SDK Manager → Emulator, or `sdkmanager 'emulator'`. If installed, ensure `emulator` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/emulator/emulator`). Only required to launch new Android emulators via `boot-device`.",
-  "sim-remote":
-    "Argent Cloud CLI not found: `ARGENT_CLOUD_BIN` is unset or not executable, and no `argent-cloud` or `sim-remote` is on PATH or in `~/.local/bin`. Install it as described at https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation, then run its `login` command (`sim-remote login`) before invoking any ios-remote tool. Only required for remote iOS simulators.",
+  "sim-remote": `Argent Cloud CLI not found: \`ARGENT_CLOUD_BIN\` is unset or not executable, and no \`argent-cloud\` or \`sim-remote\` is on PATH or in \`~/.local/bin\`. Install it as described at ${ARGENT_CLOUD_INSTALL_DOCS_URL}, then run its \`login\` command (\`sim-remote login\`) before invoking any ios-remote tool. Only required for remote iOS simulators.`,
   "vega":
     "Vega SDK CLI not found. Install the Amazon Vega SDK and run `source ~/vega/env` so `vega` (or its `kepler` alias) is on PATH; the resolver also checks `~/vega/bin/vega`. Only required for Vega (Fire TV) devices.",
   "harmony-emulator":
