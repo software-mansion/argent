@@ -379,6 +379,19 @@ export function nonInjectableError(bundleId: string): FailureError {
   );
 }
 
+/** Past the dylib's 3 s redial ceiling, so one redial lands inside it. */
+const CONNECT_PENDING_WAIT_MS = 4_000;
+const CONNECT_PENDING_POLL_MS = 100;
+
+async function waitForAppConnection(api: NativeDevtoolsApi, bundleId: string): Promise<boolean> {
+  const deadline = Date.now() + CONNECT_PENDING_WAIT_MS;
+  while (!api.isConnected(bundleId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, CONNECT_PENDING_POLL_MS));
+  }
+  return true;
+}
+
 export async function precheckNativeDevtools(
   api: NativeDevtoolsApi,
   udid: string
@@ -454,6 +467,7 @@ export async function precheckNativeDevtools(
   // so let the call through and leave the tool's own not-connected error — the
   // one that names the bundle id — to say what is wrong.
   if (state === "provider_attached") return null;
+  if (state === "connecting" && (await waitForAppConnection(api, bundleId))) return null;
   return {
     // Neither `unregistered` (a relaunch provably cannot fix it) nor
     // `connecting` (a relaunch aborts the handshake and resets the age the
@@ -507,6 +521,11 @@ const WAITING_FOR_ENABLE = "waiting for the agent to acknowledge Network.enable"
 const WAITING_FOR_CAPTURE_STATE = "waiting for the agent to say whether capture is on";
 export const PROVIDER_CAPTURE_OFF =
   "the device provider has capture off for the app; argent does not turn it on, because that resets the provider's network settings: turn capture on in the provider";
+
+/** simctl's refusal to spawn into a simulator that is shut down or still booting. */
+function simulatorNotBooted(message: string): boolean {
+  return /device is not booted|current state:\s*(shutdown|booting)/i.test(message);
+}
 
 /** How the requester rejects a request on a connection that closed. */
 function closedBeforeRequest(bundleId: string, method: string): FailureError {
@@ -906,7 +925,10 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
        */
       if (err instanceof XcodeFirstLaunchPendingError) return;
       const lastError = err instanceof Error ? err.message : String(err);
-      const attempts = (initFailure?.attempts ?? 0) + 1;
+      // A tool call can target a simulator before it boots, and booting it ends this refusal.
+      const counted =
+        initFailure && !simulatorNotBooted(initFailure.lastError) ? initFailure.attempts : 0;
+      const attempts = simulatorNotBooted(lastError) ? 1 : counted + 1;
       const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
       if (givenUp) initRetryAt = performance.now() + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS;
