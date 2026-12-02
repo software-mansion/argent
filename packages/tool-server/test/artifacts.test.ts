@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import supertest from "supertest";
+import type { ReadStream } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import type { Transform } from "node:stream";
 import { ARCHIVE_CONTENT_TYPES, ARCHIVE_FORMATS, safeExtractArchive } from "@argent/archive";
@@ -14,8 +15,14 @@ import { ArtifactStore } from "@argent/registry";
 import type { Registry } from "@argent/registry";
 
 const isFlagEnabledMock = vi.hoisted(() => vi.fn(() => false));
+const readStreams = vi.hoisted(() => [] as ReadStream[]);
 const compressors = vi.hoisted(() => [] as Transform[]);
 const tarChildren = vi.hoisted(() => [] as ChildProcess[]);
+const accessGate = vi.hoisted(() => ({
+  hold: Promise.resolve(),
+  entered: () => {},
+  last: Promise.resolve() as Promise<unknown>,
+}));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -61,6 +68,30 @@ vi.mock("@argent/configuration-core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@argent/configuration-core")>()),
   isFlagEnabled: isFlagEnabledMock,
 }));
+
+// Lets a test hang up while the route awaits the file check.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const access = (...args: Parameters<typeof actual.access>) => {
+    accessGate.entered();
+    accessGate.last = accessGate.hold.then(() => actual.access(...args));
+    return accessGate.last;
+  };
+  return { ...actual, access };
+});
+
+// Records each file stream the route opens, so a test can see whether it was released.
+vi.mock("node:fs", async () => {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  return {
+    ...actual,
+    createReadStream: ((...args: Parameters<typeof actual.createReadStream>) => {
+      const stream = actual.createReadStream(...args);
+      readStreams.push(stream);
+      return stream;
+    }) as typeof actual.createReadStream,
+  };
+});
 
 // A minimal Registry carrying a real ArtifactStore — the `/artifacts/:id` route
 // resolves files from `registry.artifacts`, so the test registers into the same
@@ -513,7 +544,7 @@ describe("GET /artifacts/:id", () => {
 
       expect(res.status).toBe(500);
       // An error, so not labelled as the archive download it replaces.
-      expect(res.headers["content-type"]).toMatch(/^application\/json/);
+      expect(res.headers["content-type"]).toBe("application/json; charset=utf-8");
       expect(res.headers["content-disposition"]).toBeUndefined();
       expect(res.body.error).toContain(`Failed to archive artifact "${artifact.id}"`);
       // The child closes after the answer went out.
@@ -523,6 +554,123 @@ describe("GET /artifacts/:id", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  // Mode bits do not bite on Windows, nor for uid 0.
+  const enforcesMode = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  it.skipIf(!enforcesMode)("answers a plain JSON 500 when the file cannot be read", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "artifact-unreadable-"));
+    try {
+      const filePath = join(dir, "img.png");
+      await writeFile(filePath, "png");
+      await chmod(filePath, 0o000);
+      const registry = stubRegistry();
+      const artifact = await registry.artifacts.register({
+        hostPath: filePath,
+        kind: "screenshot",
+        mimeType: "image/png",
+      });
+      handle = createHttpApp(registry);
+      const res = await supertest(handle.app).get(`/artifacts/${artifact.id}`);
+
+      expect(res.status).toBe(500);
+      expect(res.headers["content-type"]).toBe("application/json; charset=utf-8");
+      expect(res.headers["content-disposition"]).toBeUndefined();
+      expect(res.body).toEqual({ error: `Failed to read artifact "${artifact.id}"` });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes the file when the client aborts mid-download", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "artifact-abort-"));
+    const server = createServer();
+    try {
+      const filePath = join(dir, "big.bin");
+      // Far more than the socket buffers hold, so the route is still reading when the client leaves.
+      await writeFile(filePath, "");
+      await truncate(filePath, 64 * 1024 * 1024);
+      const registry = stubRegistry();
+      const artifact = await registry.artifacts.register({
+        hostPath: filePath,
+        kind: "screenshot",
+      });
+      handle = createHttpApp(registry);
+      server.on("request", handle.app);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      readStreams.length = 0;
+
+      await new Promise<void>((resolve) => {
+        const req = get(`http://127.0.0.1:${port}/artifacts/${artifact.id}`, (res) => {
+          res.on("error", () => {});
+          res.once("data", () => req.destroy());
+        });
+        req.on("error", () => {});
+        req.on("close", resolve);
+      });
+
+      expect(readStreams).toHaveLength(1);
+      await vi.waitFor(() => expect(readStreams[0]!.closed).toBe(true), { timeout: 2_000 });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["file", "directory"])(
+    "opens no %s for a client that left during the file check",
+    async (kind) => {
+      const dir = await mkdtemp(join(tmpdir(), "artifact-left-"));
+      const server = createServer();
+      let release = () => {};
+      try {
+        const target = join(dir, kind === "file" ? "img.png" : "b.trace");
+        if (kind === "file") {
+          await writeFile(target, "png");
+        } else {
+          await mkdir(target);
+          await writeFile(join(target, "blob"), "x");
+        }
+        const registry = stubRegistry();
+        const artifact = await registry.artifacts.register({
+          hostPath: target,
+          kind: kind === "file" ? "screenshot" : "native-profile-trace",
+        });
+        handle = createHttpApp(registry);
+        const closed = new Promise<void>((resolve) =>
+          server.on("request", (_req, res) => res.on("close", resolve))
+        );
+        server.on("request", handle.app);
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        readStreams.length = 0;
+        tarChildren.length = 0;
+        const entered = new Promise<void>((resolve) => (accessGate.entered = resolve));
+        accessGate.hold = new Promise<void>((resolve) => (release = resolve));
+
+        const req = get(`http://127.0.0.1:${port}/artifacts/${artifact.id}`);
+        req.on("error", () => {});
+        await entered;
+        req.destroy();
+        await closed;
+        release();
+        await accessGate.last;
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(readStreams).toHaveLength(0);
+        expect(tarChildren).toHaveLength(0);
+      } finally {
+        release();
+        accessGate.hold = Promise.resolve();
+        accessGate.entered = () => {};
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it("404s an unknown artifact id", async () => {
     handle = createHttpApp(stubRegistry());
