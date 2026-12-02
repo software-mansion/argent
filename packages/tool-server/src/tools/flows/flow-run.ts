@@ -47,7 +47,6 @@ import {
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
-  unsetVarProblem,
   type BlockStep,
   type FlowFile,
   type FlowStep,
@@ -75,6 +74,7 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { runFlowScriptStep } from "./flow-script-step";
 import {
   fragmentLoadRefusal,
+  fragmentUnsetVarProblem,
   guardRunHop,
   leadingLaunch,
   leadingLaunchRefusal,
@@ -84,6 +84,7 @@ import {
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
+  unsetVarRefusal,
   walkSteps,
   type PreflightRefusal,
   type RunStackEntry,
@@ -1604,18 +1605,8 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarProblem(
-        [...flow.steps, ...(flow.shutdown ?? [])],
-        mergeScriptEnv(flow.vars, runVars)
-      );
-      if (unsetVar) {
-        throw new FailureError(`E2E test "${flowName}" was not run. ${unsetVar}`, {
-          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-          failure_stage: "flow_run_validate",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      }
+      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -2866,10 +2857,10 @@ async function execRunStep(
   }
 
   const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
-  const unsetVar = unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
-    mergeScriptEnv(fileVars, state.runVars),
-    `Fragment "${shown}" step`
+  const unsetVar = fragmentUnsetVarProblem(
+    fragment,
+    target,
+    mergeScriptEnv(fileVars, state.runVars)
   );
   if (unsetVar) return fail(unsetVar);
 

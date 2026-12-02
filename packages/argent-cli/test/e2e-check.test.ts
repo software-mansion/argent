@@ -83,6 +83,27 @@ describe("argent e2e check", () => {
     expect(errs).toEqual([]);
   });
 
+  it("passes the vars of --var to the tool-server, the last value of a name winning", async () => {
+    await expect(
+      e2e(["check", "good.yaml", "--var", "A=1", "--var", "B={{secret:PW}}", "--var", "A=2"], opts)
+    ).rejects.toThrow("process.exit:0");
+
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("e2e-check", {
+      e2e_test_path: path.join(root, "good.yaml"),
+      project_root: root,
+      vars: { B: "{{secret:PW}}", A: "2" },
+    });
+  });
+
+  it("exits 2 for a --var that e2e run refuses, without asking the tool-server", async () => {
+    await expect(e2e(["check", "good.yaml", "--var", "1A=x"], opts)).rejects.toThrow(
+      "process.exit:2"
+    );
+
+    expect(errs).toEqual([expect.stringContaining("--var takes NAME=value")]);
+    expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+  });
+
   it("exits 1 and prints each problem under the path of its test", async () => {
     await expect(e2e(["check", "bad.yaml"], opts)).rejects.toThrow("process.exit:1");
 

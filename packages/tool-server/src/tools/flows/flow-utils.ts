@@ -3994,13 +3994,7 @@ export function resolveStepReferences<S extends FlowStep>(
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
-      if (secret !== undefined) {
-        throw new VarReferenceError(
-          `\`${field.where}\` takes {{var:${secret}}}, whose value is a {{secret:...}} placeholder. ` +
-            "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
-            "here it would be compared as literal text that is never on screen"
-        );
-      }
+      if (secret !== undefined) throw new VarReferenceError(secretVarReason(field.where, secret));
       value = field.typed ? resolveVarValue(field.value, vars) : resolveVarText(field.value, vars);
     }
     if (typeof value === "string" && holdsOutputMarker(value)) {
@@ -4017,6 +4011,28 @@ export function resolveStepReferences<S extends FlowStep>(
     field.set(value);
   }
   return copy;
+}
+
+function secretVarReason(where: string, name: string): string {
+  return (
+    `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
+    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "here it would be compared as literal text that is never on screen"
+  );
+}
+
+/**
+ * Why a field of the step's own body takes a var of `vars` whose value is a
+ * `{{secret:NAME}}` placeholder where a secret cannot go, or undefined: the
+ * refusal {@link resolveStepReferences} gives when the step runs.
+ */
+export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undefined {
+  for (const field of outputReferenceFields(step)) {
+    if (!field.set || field.secretOk) continue;
+    const secret = secretVarNames(field.value, vars)[0];
+    if (secret !== undefined) return secretVarReason(field.where, secret);
+  }
+  return undefined;
 }
 
 /**
