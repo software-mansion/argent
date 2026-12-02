@@ -43,10 +43,11 @@ The TypeScript side (build orchestration, transport, command client) lives in
 
 1. The tool-server builds this project lazily with `xcodebuild
 build-for-testing` (signed with the user's team; see the environment
-   variables below) into `~/.argent/ios-device-runner/derived/<team>`, one
-   directory per team, stamped with a fingerprint of sources + Xcode + signing;
-   a stamp mismatch (an Argent or Xcode update) rebuilds in place. Switching to
-   a team reuses that team's build when it is still current. The build passes
+   variables below) into `ios-device-runner/derived/<team>` in the Argent home
+   (`~/.argent` unless `ARGENT_HOME_DIR` moves it), one directory per team,
+   stamped with a fingerprint of sources + Xcode + signing; a stamp mismatch
+   (an Argent or Xcode update) rebuilds in place. Switching to a team reuses
+   that team's build when it is still current. The build passes
    `SYMROOT`, `OBJROOT` and `SHARED_PRECOMPS_DIR`, so the Build Location in
    Xcode's settings cannot move the products out of that directory.
 2. Per session it launches `xcodebuild test-without-building` detached;
@@ -89,7 +90,7 @@ Management.
 The Xcode project itself needs no locating either: it always sits next to the
 bundled tool-server. An npm install of `@swmansion/argent` ships these Swift
 sources there (the build step copies `ArgentRunner/` next to the bundle), and
-in the argent repo `npm run build` in `packages/argent` produces the same
+in the argent repo `bun run build` in `packages/argent` produces the same
 layout.
 `ARGENT_IOS_RUNNER_PROJECT` overrides the location for tool-server runs
 outside the bundle (ts-node, tests) or unusual layouts.

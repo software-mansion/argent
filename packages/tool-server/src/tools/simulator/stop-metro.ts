@@ -135,6 +135,7 @@ function listeningPids(port: number): number[] {
       // `netstat -ano` dumps every socket on the host; Node's default 1 MiB
       // can overflow and fail the probe.
       maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
     });
     return parseNetstatListeningPids(output, port);
   }

@@ -20,6 +20,11 @@ describe("identity", () => {
     expect(stats.mode & 0o777).toBe(0o600);
   });
 
+  it("creates a missing Argent home as 0700", () => {
+    readOrCreateAnonId();
+    expect(fs.statSync(tmp() + "/.argent").mode & 0o777).toBe(0o700);
+  });
+
   it("survives a half-written tmpfile", () => {
     readOrCreateAnonId();
     // Plant a leftover tmpfile to simulate a crash mid-create. The next

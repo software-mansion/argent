@@ -14,8 +14,8 @@
 #   - restart-app / reinstall-app
 #                        → the `vega`/`kepler` CLI
 #
-# Prereq: the package bundle is already built (`npm run build -w
-# @swmansion/argent` on the runner, bind-mounted in at /workspace), so
+# Prereq: the package bundle is already built (`bun run --filter
+# @swmansion/argent build` on the runner, bind-mounted in at /workspace), so
 # `packages/argent/dist/tool-server.cjs` exists. It is the tool-server that ships.
 #
 # NOT `set -e`: gated checks are captured for a per-tool summary, then we exit
@@ -247,9 +247,10 @@ for attempt in 1 2 3 4 5; do
   src="$(jget "$resp" source)"
   desc="$(jget "$resp" description)"
   # An unreachable toolkit still returns source:"vega-automation" and a non-empty
-  # description (format-tree always emits the Source/Mode/ROOT header + hint), so
-  # only element lines beyond the ROOT header prove a real tree.
-  elems="$(printf '%s\n' "$desc" | awk '/^ROOT /{seen=1; next} seen && NF {c++} END{print c+0}')"
+  # description (format-tree always emits the header + hint), so only element
+  # lines prove a real tree. Header lines start at column 0 and element lines
+  # are indented; ROOT is printed only for a non-default root.
+  elems="$(printf '%s\n' "$desc" | awk '/^[[:space:]]+[^[:space:]]/{c++} END{print c+0}')"
   if [ "$src" = "vega-automation" ] && [ "${elems:-0}" -ge 1 ] 2>/dev/null; then desc_ok=1; break; fi
   echo "attempt ${attempt}: describe empty/not ready (element lines beyond header: ${elems:-0}); relaunch + retry..."
   echo "  response: ${resp:0:200}"

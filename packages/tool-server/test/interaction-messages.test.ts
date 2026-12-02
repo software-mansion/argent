@@ -250,6 +250,7 @@ describe("tool interaction messages", () => {
         savedTo: "project",
       },
       "e2e-add-echo": { message: "", stepCount: 1, savedTo: "project" },
+      "e2e-set-vars": { message: "", vars: {}, savedTo: "project" },
       "e2e-add-script": {
         message: "",
         status: "pass",
@@ -272,6 +273,7 @@ describe("tool interaction messages", () => {
       "e2e-start-recording",
       "e2e-add-step",
       "e2e-add-echo",
+      "e2e-set-vars",
       "e2e-add-script",
       "e2e-finish-recording",
     ]) {

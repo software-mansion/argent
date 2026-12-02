@@ -6,7 +6,7 @@ sidebar_custom_props:
   icon: brand-argent
 ---
 
-Argent, the toolkit for AI agents, uses `sim-remote` to drive the hosted simulators. You install Argent as usual, log in with `sim-remote`, and the agent sees the hosted simulators next to your local devices.
+Argent, the toolkit for AI agents, drives the hosted simulators through `sim-remote`. The agent sees the hosted simulators next to your local devices.
 
 ## Setup
 
@@ -14,39 +14,44 @@ Argent, the toolkit for AI agents, uses `sim-remote` to drive the hosted simulat
 2. Run `sim-remote login`.
 3. Ask the agent to list the devices.
 
-Argent finds the `sim-remote` binary on your `PATH` and reuses your session. If `sim-remote` is not installed or you are not logged in, Argent shows no hosted simulators. In these cases, `list-devices` gives the agent a note:
+Argent reuses your `sim-remote` login and your session. Argent finds the binary in this order:
+
+1. The path in the `ARGENT_CLOUD_BIN` environment variable. If this file is missing or not executable, Argent finds no binary and does not look further.
+2. `argent-cloud` on your `PATH`, then in `~/.local/bin`.
+3. `sim-remote` on your `PATH`, then in `~/.local/bin`.
+
+Argent checks `~/.local/bin` because an editor can start Argent with a shorter `PATH` than your terminal. Argent looks again when the binary disappears, so a new installation works without a restart.
+
+If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
+
+`list-devices` gives the agent a note in these cases:
 
 - On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. The agent can then tell you about it when your task needs iOS.
 - When `sim-remote` is installed but you are not logged in, the note tells the agent to ask you to run `sim-remote login`.
+- When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. `sim-remote` 1.0 does not report a version and gets no note.
 
 ## What the agent does on a hosted simulator
 
-The agent lists a hosted simulator with the `remote:` prefix before its UDID. On this device, the agent can:
+In the device list, each hosted simulator’s UDID starts with `remote:`. On a hosted simulator, the agent can:
 
-- boot the simulator, launch, restart and reinstall the app, and open a URL,
+- boot the simulator,
+- launch, restart, and reinstall the app,
+- open a URL,
 - press the hardware buttons,
-- see the screen, tap, swipe and type,
+- fold and unfold a foldable simulator,
+- see the screen, tap, swipe, and type,
 - wait for a screen to settle or for an element to appear,
 - inspect the native view hierarchy and the native network log,
 - record and replay e2e tests.
 
-The screen and the input go through a live video stream between Argent and the machine. The agent does not need a window for the simulator.
-
 ## Metro and the debugger
 
-When the agent connects the debugger or starts Metro, Argent opens a reverse tunnel for the port on its own. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
-
-## Example instructions
-
-- "List the devices and boot the hosted iPhone."
-- "Install `./build/MyApp.app` on the remote simulator and open the login screen."
-- "Tap the Sign in button on the remote simulator and take a screenshot."
-- "Run the checkout e2e test on the remote simulator."
+When the agent connects the debugger or starts Metro, Argent automatically opens a reverse tunnel for the port. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
 
 ## Limits
 
-- Argent supports iOS simulators on Argent Cloud. There are no hosted Android devices at this moment.
-- The idle release of the machine also applies to the agent. See [Manage machines](/docs/cloud/guides/machines).
-- Argent does not mock audio on hosted simulators. The audio tools fail on a remote simulator.
+- Argent Cloud hosts iOS simulators only. There are no hosted Android devices.
+- The idle release of the session also applies to the agent. See [Manage sessions](/docs/cloud/guides/sessions).
+- Argent mocks the microphone of hosted simulators with `audio-input`. A helper process in the simulator feeds the input. After the tool server stops, an app hears silence for a few seconds, until that helper gives the input back. The helper decodes audio files in the simulator, so a tool server on Linux can also play files. The dedicated simulator host has no microphone, so `source: "microphone"` gives silence.
 
 The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `sim-remote` commands.

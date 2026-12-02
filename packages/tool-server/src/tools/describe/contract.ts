@@ -19,6 +19,9 @@ type DescribePoint = z.infer<typeof describePointSchema>;
 export interface DescribeNode {
   role: string;
   frame: DescribeFrame;
+  // Where to tap when it is not the center of `frame`: an iOS simulator toggle
+  // whose switch is only part of its frame.
+  tapPoint?: DescribePoint;
   children: DescribeNode[];
   label?: string;
   // The element's VoiceOver hint (iOS simulator). Not the same thing as the
@@ -66,6 +69,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
     .object({
       role: z.string().min(1),
       frame: describeFrameSchema,
+      tapPoint: describePointSchema.optional(),
       children: z.array(describeNodeSchema),
       label: z.string().optional(),
       hint: z.string().optional(),
@@ -93,7 +97,8 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
 );
 
 // Where the tree came from. "ax-service" / "native-devtools": iOS.
-// "uiautomator" / "android-devtools": Android. "cdp-dom": the Chromium DOM walk
+// "uiautomator" / "android-devtools": Android; with "+cdp", a Chrome tab's page
+// came from the DOM walk over Chrome DevTools. "cdp-dom": the Chromium DOM walk
 // over Chrome DevTools Protocol. "vega-automation": the Vega on-device
 // automation toolkit. "harmony-uitest": the HarmonyOS device's own `uitest
 // dumpLayout`. "tv-focus": the focus-driven view for a TV target (Apple TV /
@@ -104,6 +109,8 @@ export type DescribeSource =
   | "native-devtools"
   | "uiautomator"
   | "android-devtools"
+  | "uiautomator+cdp"
+  | "android-devtools+cdp"
   | "cdp-dom"
   | "vega-automation"
   | "harmony-uitest"
@@ -126,9 +133,12 @@ export interface DescribeTreeData {
   hint?: string;
   // Possibly not the live screen (a suspended HarmonyOS panel); `hint` says why.
   stale?: boolean;
-  // Part of the screen was not read (an Apple TV hierarchy cut at its node cap),
+  // Part of the screen was not read (e.g. system dialogs outside the iOS app),
   // so an element's absence proves nothing; `hint` says why.
   partial?: boolean;
+  // Apple TV: the focused element is one the screen has left, as while the
+  // keyboard opens or closes. The cursor has not landed on this screen yet.
+  cursorNotLanded?: boolean;
   // Size the frames were normalized against, in the source's native units
   // (Android px, iOS pt), so only the aspect ratio compares across sources —
   // which is what the rotate directive's circle geometry reads it for. Set

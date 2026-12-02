@@ -27,10 +27,16 @@ vi.mock("@argent/native-devtools-ios", async (importOriginal) => ({
 const spawned = vi.hoisted(
   () => [] as { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd?: unknown }[]
 );
+// The user's cache directory of macOS, where the listening sockets go.
+const userCache = vi.hoisted(() => ({ dir: "" }));
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
+    execFileSync: (command: string, args: string[], options: object) =>
+      args?.[0] === "DARWIN_USER_CACHE_DIR"
+        ? `${userCache.dir}\n`
+        : actual.execFileSync(command, args, options),
     spawn: (command: string, args: string[], options: SpawnOptions) => {
       spawned.push({ command, args, env: { ...(options?.env ?? {}) }, cwd: options?.cwd });
       if (args.includes("--spawn-emfile")) return failedSpawn();
@@ -112,6 +118,7 @@ import { openUrlTool } from "../src/tools/open-url";
 import { createNativeNetworkLogsTool } from "../src/tools/native-devtools/native-network-logs";
 import { createNetworkCaptureStartTool } from "../src/tools/network/network-capture-start";
 import { createNetworkCaptureStopTool } from "../src/tools/network/network-capture-stop";
+import { createAwaitNetworkRequestTool } from "../src/tools/await-network-request";
 import { networkRequestTool } from "../src/tools/network/network-request";
 import { createStopSimulatorServerTool } from "../src/tools/simulator/stop-simulator-server";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
@@ -121,8 +128,12 @@ import { resolveDevice } from "../src/utils/device-info";
 import { createHttpApp } from "../src/http";
 import { pollPidsUntilGone } from "../src/utils/process-kill";
 import { PROCESS_ENDED } from "../src/utils/native-network-record";
-import { MACOS_CONNECTION_DROPPED } from "../src/blueprints/ios-network-records";
-import { MACOS_NO_JS } from "../src/tools/network/network-capture";
+import {
+  MACOS_CONNECTION_DROPPED,
+  lastIosRecordNumber,
+} from "../src/blueprints/ios-network-records";
+import { forgetNativeUnavailableOf } from "../src/tools/network/network-capture";
+import { forgetJsCapturesOf, jsCapturesOn } from "../src/blueprints/network-inspector";
 import {
   chromiumRefusal,
   findMacosAppByBundleId,
@@ -145,7 +156,7 @@ import {
 
 const BUNDLE_ID = `com.argent.fake${process.pid}`;
 const STAGED_BOOTSTRAP =
-  /\/\.argent\/macos\/lib\/[0-9a-f]{16}\/libArgentInjectionBootstrap\.dylib$/;
+  /\/Library\/Caches\/com\.swmansion\.argent\/macos-lib\/[0-9a-f]{16}\/libArgentInjectionBootstrap\.dylib$/;
 const DEVICE_ID = `macos-app-${BUNDLE_ID}`;
 const FIXTURES = path.join(__dirname, "fixtures", "macos-fake-library");
 
@@ -289,7 +300,7 @@ function codeOf(err: unknown): string | undefined {
 
 describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)", () => {
   beforeAll(() => {
-    // A short HOME: the listening socket lives under it, and sun_path holds 103 bytes.
+    // A short cache directory: the listening socket lives under it, and sun_path holds 103 bytes.
     root = fs.realpathSync(fs.mkdtempSync("/tmp/amf-"));
     native.dir = path.join(root, "native");
     fs.mkdirSync(native.dir);
@@ -313,6 +324,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
 
   beforeEach(() => {
     vi.stubEnv("HOME", path.join(root, `home-${Math.random().toString(36).slice(2, 8)}`));
+    userCache.dir = root;
     fs.mkdirSync(process.env.HOME!);
     setFlag("macos-apps", true, "global");
     native.missing = false;
@@ -330,6 +342,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       "native-network-logs": createNativeNetworkLogsTool(registry),
       "network-capture-start": createNetworkCaptureStartTool(registry),
       "network-capture-stop": createNetworkCaptureStopTool(registry),
+      "await-network-request": createAwaitNetworkRequestTool(registry),
       "view-network-request-details": networkRequestTool,
       "stop-simulator-server": createStopSimulatorServerTool(registry),
       "stop-all-simulator-servers": createStopAllSimulatorServersTool(registry),
@@ -455,10 +468,13 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       pid: booted.pid,
       sandboxed: false,
       userSelectedReadOnly: false,
-      listenSocket: path.join(process.env.HOME!, ".argent", "macos", `${BUNDLE_ID}.sock`),
+      listenSocket: expect.stringMatching(
+        new RegExp(`^${root}/argent-[0-9a-f]{12}/${BUNDLE_ID}\\.sock$`)
+      ),
       args: [],
     });
-    expect(fs.statSync(path.join(process.env.HOME!, ".argent", "macos")).mode & 0o777).toBe(0o700);
+    const socketDir = path.dirname(getTrackedMacosApp(BUNDLE_ID)!.listenSocket!);
+    expect(fs.statSync(socketDir).mode & 0o777).toBe(0o700);
     expect(fs.readFileSync(booted.logPath, "utf8")).toContain(`fake app ${BUNDLE_ID}`);
 
     // A second boot hands back the running app instead of a second copy.
@@ -493,11 +509,9 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     const flag = args.indexOf("--insert-library");
     expect(flag).toBeGreaterThan(0);
     expect(flag).toBeLessThan(args.indexOf("--"));
-    // The copy in ~/.argent, never the shipped file, which may sit in a
-    // privacy-protected folder such as ~/Desktop.
-    expect(
-      args[flag + 1]!.startsWith(path.join(process.env.HOME!, ".argent", "macos", "lib"))
-    ).toBe(true);
+    // A copy, never the shipped file, which may sit in a privacy-protected
+    // folder such as ~/Desktop.
+    expect(args[flag + 1]!.startsWith(process.env.HOME!)).toBe(true);
     expect(args[flag + 1]).toMatch(STAGED_BOOTSTRAP);
     expect(Object.keys(env).filter((k) => /^(dyld_|argent_)/i.test(k))).toEqual([
       "ARGENT_INJECT_BUNDLE_ID",
@@ -505,12 +519,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(env).toMatchObject({
       ARGENT_INJECT_BUNDLE_ID: BUNDLE_ID,
       NATIVE_DEVTOOLS_FD: "3",
-      NATIVE_DEVTOOLS_LISTEN_SOCKET: path.join(
-        process.env.HOME!,
-        ".argent",
-        "macos",
-        `${BUNDLE_ID}.sock`
-      ),
+      NATIVE_DEVTOOLS_LISTEN_SOCKET: getTrackedMacosApp(BUNDLE_ID)!.listenSocket,
       PATH: process.env.PATH,
     });
   });
@@ -733,10 +742,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
   });
 
   it("says when an app has no listening socket, and a restart after the connection is gone quits and starts it again", async () => {
-    // No socket path under so long a HOME fits sun_path.
-    vi.stubEnv("HOME", path.join(root, "h".repeat(90)));
-    fs.mkdirSync(process.env.HOME!);
-    setFlag("macos-apps", true, "global");
+    // No socket path in so long a cache directory fits sun_path.
+    userCache.dir = path.join(root, "c".repeat(90));
     const booted = await run("boot-device", { macosAppPath: appPath });
     expect(booted.note).toContain("too long for a listening socket");
     expect((await macosEntries())[0].note).toContain("too long for a listening socket");
@@ -957,10 +964,12 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     }
     const readLog = (extra: Record<string, unknown> = {}): Promise<Listing> =>
       run("native-network-logs", { udid: DEVICE_ID, bundleId: BUNDLE_ID, ...extra });
+    // These tests are about the native layer, so their start and stop name it: without
+    // layer, a call also runs the JS layer, which this harness reaches no Metro for.
     const start = (): Promise<Capture> =>
-      run("network-capture-start", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+      run("network-capture-start", { udid: DEVICE_ID, bundleId: BUNDLE_ID, layer: "native" });
     const stop = (): Promise<Capture> =>
-      run("network-capture-stop", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+      run("network-capture-stop", { udid: DEVICE_ID, bundleId: BUNDLE_ID, layer: "native" });
     const details = (requestId: string): Promise<any> =>
       run("view-network-request-details", { device_id: DEVICE_ID, requestId });
     const request = async (url: string, extra: Record<string, unknown> = {}) =>
@@ -989,6 +998,15 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     const SERVICES_STOPPED =
       "the app's services stopped during this start, which ended the capture; call network-capture-start again";
     const NOT_RUNNING = `${BUNDLE_ID} is not running; capture arms when boot-device, launch-app or restart-app starts it`;
+    /** What a call with layer "native" adds to a reason that names a capture tool to call again. */
+    const NATIVE_RETRY =
+      '; pass layer "native" to that call, so it leaves the other layer as it is';
+
+    // A start keeps the JS layer's intent and a layer's refusal outside the services.
+    afterEach(() => {
+      forgetJsCapturesOf();
+      forgetNativeUnavailableOf();
+    });
     /** No copy that argent started runs, and neither a launch record nor Spotlight names a build. */
     const BUILD_UNKNOWN = `no copy of ${BUNDLE_ID} that argent started is running, and argent cannot find the app's build to look for another copy; capture arms when boot-device with macosAppPath starts it`;
 
@@ -1073,8 +1091,10 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       expect(await details("macos-0000-999999")).toBe(
         "Request macos-0000-999999 not found. Use native-network-logs to list the requests the Mac app native layer recorded."
       );
-      // A JS ID is read from the app's JS runtime through Metro, which this fake has none of.
-      await expect(details("rn-net-1")).rejects.toThrow(/NetworkInspector:8081:macos-app-/);
+      // A JS ID is read from the app's JS runtime, which only a start of the JS layer reaches.
+      expect(await details("rn-net-1")).toBe(
+        "Request rn-net-1 not found. Network capture is not started for this app, so no requests are recorded. Call network-capture-start with udid and bundleId, repeat the action, then list the requests with view-network-logs."
+      );
     });
 
     it("keeps a request body read open while the app sends the body, past the default wait of a CDP request", async () => {
@@ -1226,10 +1246,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       }, 15_000);
 
       it("when the app has no listening socket to reconnect to", async () => {
-        // No socket path under so long a HOME fits sun_path.
-        vi.stubEnv("HOME", path.join(root, "h".repeat(90)));
-        fs.mkdirSync(process.env.HOME!, { recursive: true });
-        setFlag("macos-apps", true, "global");
+        // No socket path in so long a cache directory fits sun_path.
+        userCache.dir = path.join(root, "c".repeat(90));
         const booted = await run("boot-device", { macosAppPath: appPath });
         expect(booted.note).toContain("too long for a listening socket");
         await start();
@@ -1530,50 +1548,89 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       ]);
     });
 
-    it("acts only on the native layer: layer js starts nothing and stops nothing, and layer native acts as without layer", async () => {
-      await run("boot-device", { macosAppPath: appPath });
-      const capture = (tool: string, layer: "js" | "native"): Promise<Capture> =>
-        run(tool, { udid: DEVICE_ID, bundleId: BUNDLE_ID, layer });
+    describe("the layer option", () => {
+      /** Why the JS layer is not reached: this harness serves no Metro and no JS debugger. */
+      const JS_NOT_REACHED = `the JS debugger could not connect: Service "JsRuntimeDebugger:8081:${DEVICE_ID}" not found`;
+      const JS_STOPPED = `${JS_NOT_REACHED}; while capture is stopped, the app's JS runtime gets no interceptor`;
+      const capture = (tool: string, layer?: "js" | "native"): Promise<Capture> =>
+        run(tool, { udid: DEVICE_ID, bundleId: BUNDLE_ID, ...(layer ? { layer } : {}) });
 
-      const err = await capture("network-capture-start", "js").catch((e: unknown) => e);
-      expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
-      expect((err as Error).message).toContain(`js: ${MACOS_NO_JS}`);
-      expect(await request("https://example.com/before")).toEqual({
-        active: false,
-        activations: 0,
+      it("runs the JS and the native layer without layer: the JS layer says why it is not armed, and the native layer arms and stops", async () => {
+        await run("boot-device", { macosAppPath: appPath });
+
+        expect(await capture("network-capture-start")).toEqual({
+          status: "ok",
+          layers: [
+            {
+              layer: "js",
+              armed: false,
+              reason: `${JS_NOT_REACHED}; call network-capture-start again once the app runs`,
+            },
+            { layer: "macos-native", armed: true },
+          ],
+        });
+        // The JS start keeps its intent, so a JS read goes to the app's JS runtime.
+        expect(jsCapturesOn(DEVICE_ID)).toEqual([
+          expect.objectContaining({ bundleId: BUNDLE_ID, intent: "started", port: 8081 }),
+        ]);
+        expect(await request("https://example.com/a")).toEqual({ active: true, activations: 1 });
+
+        expect(await capture("network-capture-stop")).toEqual({
+          status: "ok",
+          layers: [
+            { layer: "js", armed: false, total: 0, reason: JS_STOPPED },
+            { layer: "macos-native", armed: false, total: 1 },
+          ],
+        });
+        expect(jsCapturesOn(DEVICE_ID)).toEqual([
+          expect.objectContaining({ bundleId: BUNDLE_ID, intent: "stopped" }),
+        ]);
+        expect(await request("https://example.com/after-stop")).toEqual({
+          active: false,
+          activations: 1,
+        });
       });
 
-      expect(await capture("network-capture-start", "native")).toEqual({
-        status: "ok",
-        layers: [{ layer: "macos-native", armed: true }],
-      });
-      await request("https://example.com/during");
+      it("layer native and layer js each act on their own layer alone", async () => {
+        await run("boot-device", { macosAppPath: appPath });
 
-      // A JS-only stop leaves the native capture running.
-      expect(await capture("network-capture-stop", "js")).toEqual({
-        status: "ok",
-        layers: [
-          {
-            layer: "js",
-            armed: false,
-            total: 0,
-            reason: `${MACOS_NO_JS}; its native capture stays as it is`,
-          },
-        ],
-      });
-      expect(await request("https://example.com/after-js-stop")).toEqual({
-        active: true,
-        activations: 1,
-      });
-      expect(await readUntil((log) => log.total === 2)).toMatchObject({ armed: true, total: 2 });
+        // A native start and stop store no JS capture.
+        expect(await capture("network-capture-start", "native")).toEqual({
+          status: "ok",
+          layers: [{ layer: "macos-native", armed: true }],
+        });
+        expect(await capture("network-capture-stop", "native")).toEqual({
+          status: "ok",
+          layers: [{ layer: "macos-native", armed: false, total: 0 }],
+        });
+        expect(jsCapturesOn(DEVICE_ID)).toEqual([]);
 
-      expect(await capture("network-capture-stop", "native")).toEqual({
-        status: "ok",
-        layers: [{ layer: "macos-native", armed: false, total: 2 }],
-      });
-      expect(await request("https://example.com/after-stop")).toEqual({
-        active: false,
-        activations: 1,
+        // A JS start arms no native capture. It succeeds: the app's JS runtime may answer later.
+        expect(await capture("network-capture-start", "js")).toEqual({
+          status: "ok",
+          layers: [
+            {
+              layer: "js",
+              armed: false,
+              reason: `${JS_NOT_REACHED}; call network-capture-start again once the app runs; pass layer "js" to that call, so it leaves the other layer as it is`,
+            },
+          ],
+        });
+        expect(await request("https://example.com/after-js-start")).toEqual({
+          active: false,
+          activations: 1,
+        });
+
+        // A JS stop leaves the native capture running.
+        await capture("network-capture-start", "native");
+        expect(await capture("network-capture-stop", "js")).toEqual({
+          status: "ok",
+          layers: [{ layer: "js", armed: false, total: 0, reason: JS_STOPPED }],
+        });
+        expect(await request("https://example.com/after-js-stop")).toEqual({
+          active: true,
+          activations: 2,
+        });
       });
     });
 
@@ -1667,7 +1724,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       await run("stop-simulator-server", { udid: DEVICE_ID });
       await booting;
       expect((await starting).layers).toEqual([
-        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED },
+        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED + NATIVE_RETRY },
       ]);
       expect(await readLog()).toMatchObject({ started: false });
       // The next service starts with capture off.
@@ -1680,7 +1737,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       await new Promise((r) => setTimeout(r, 300));
       await run("stop-simulator-server", { udid: DEVICE_ID });
       expect((await starting).layers).toEqual([
-        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED },
+        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED + NATIVE_RETRY },
       ]);
       expect(await readLog()).toMatchObject({ started: false });
     }, 15_000);
@@ -1814,13 +1871,15 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       expect(await readLog()).toMatchObject({ armed: true, total: 1 });
     });
 
-    it("fails with NETWORK_CAPTURE_UNAVAILABLE for an Apple app, which no launch arms", async () => {
+    it("fails with NETWORK_CAPTURE_UNAVAILABLE for an Apple app, which no launch arms and which runs no React Native JS", async () => {
       const err = await run("network-capture-start", {
         udid: "macos-app-com.apple.TextEdit",
         bundleId: "com.apple.TextEdit",
       }).catch((e: unknown) => e);
       expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
-      expect((err as Error).message).toContain("macos-native: com.apple.TextEdit is an Apple app");
+      expect((err as Error).message).toContain(
+        "js: com.apple.TextEdit is an Apple app, which runs no React Native JS; macos-native: com.apple.TextEdit is an Apple app"
+      );
     });
 
     it("fails with NETWORK_CAPTURE_UNAVAILABLE for an Electron app, which argent never starts", async () => {
@@ -1830,9 +1889,11 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         recursive: true,
       });
       searched.spotlight = { [electronId]: electron };
+      // Only the native layer: the JS layer may still reach an Electron app through Metro.
       const err = await run("network-capture-start", {
         udid: `macos-app-${electronId}`,
         bundleId: electronId,
+        layer: "native",
       }).catch((e: unknown) => e);
       expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
       expect((err as Error).message).toContain(`macos-native: ${electronId} is an Electron app`);
@@ -1856,13 +1917,15 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         return res.body.data;
       };
       const app = { udid: DEVICE_ID, bundleId: BUNDLE_ID };
+      // The native layer: this harness serves no Metro for the JS layer.
+      const native = { ...app, layer: "native" };
       const { pid } = await post("boot-device", { macosAppPath: catalyst });
       expect(resolveDevice(DEVICE_ID).kind).toBe("catalyst");
       // The read names network-capture-start, which takes the app.
       expect((await post("native-network-logs", app)).header).toContain(
         "call network-capture-start for it"
       );
-      expect(await post("network-capture-start", app)).toEqual({
+      expect(await post("network-capture-start", native)).toEqual({
         status: "ok",
         layers: [{ layer: "macos-native", armed: true }],
       });
@@ -1882,7 +1945,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         response: { status: 200 },
       });
 
-      expect(await post("network-capture-stop", app)).toEqual({
+      expect(await post("network-capture-stop", native)).toEqual({
         status: "ok",
         layers: [{ layer: "macos-native", armed: false, total: 1 }],
       });
@@ -1894,7 +1957,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
 
       // A start while the app does not run waits for its next launch, as for an AppKit app.
       await quit(pid);
-      expect((await post("network-capture-start", app)).layers).toEqual([
+      expect((await post("network-capture-start", native)).layers).toEqual([
         { layer: "macos-native", armed: false, reason: NOT_RUNNING },
       ]);
     });
@@ -1912,7 +1975,9 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       await run("boot-device", { macosAppPath: appPath, macosAppArgs: ["--mode=network-silent"] });
       const reason =
         "the app did not acknowledge Network.enable within 5 s; network-capture-start asks again";
-      expect((await start()).layers).toEqual([{ layer: "macos-native", armed: false, reason }]);
+      expect((await start()).layers).toEqual([
+        { layer: "macos-native", armed: false, reason: reason + NATIVE_RETRY },
+      ]);
       expect((await readLog()).header).toMatch(`macos-native: not armed, 0 requests (pid `);
       expect((await readLog()).header).toContain(reason);
       expect((await stop()).layers).toEqual([
@@ -1936,7 +2001,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
             layer: "macos-native",
             armed: false,
             reason:
-              "the app did not acknowledge Network.enable within 5 s; network-capture-start asks again",
+              "the app did not acknowledge Network.enable within 5 s; network-capture-start asks again" +
+              NATIVE_RETRY,
           },
         ]);
       } finally {
@@ -1964,7 +2030,8 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
           layer: "macos-native",
           armed: false,
           reason:
-            "the app did not acknowledge Network.enable within 5 s; network-capture-start asks again",
+            "the app did not acknowledge Network.enable within 5 s; network-capture-start asks again" +
+            NATIVE_RETRY,
         },
       ]);
       expect((await start()).layers).toEqual([{ layer: "macos-native", armed: true }]);
@@ -2076,6 +2143,120 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         `${otherBuild} (pid ${outside.pid}) without the argent library`
       );
       expect(layer!.reason).toContain("Quit that copy if it is yours");
+    });
+
+    /** A Release build with the hardened runtime, which argent refuses to start. */
+    const hardenedRelease = (name: string): string => {
+      const release = writeBundle(path.join(root, `${name}-${Date.now()}`), BUNDLE_ID);
+      execFileSync("codesign", ["--force", "--sign", "-", "--options", "runtime", release], {
+        stdio: "ignore",
+      });
+      return release;
+    };
+    const executableOf = (app: string) => path.join(app, "Contents", "MacOS", "FakeApp");
+
+    // In these tests argent has started no build of the app, so the copy that runs is the build to judge.
+    it("reports the layer unavailable, not to quit first, when the copy that argent did not start is a hardened Release build", async () => {
+      const release = hardenedRelease("release");
+      searched.spotlight[BUNDLE_ID] = release;
+      await startOutsideCopyOf(executableOf(release));
+      const refusal = hardenedRuntimeRefusal(await inspectMacosApp(release));
+      expect(refusal).toContain("release build with the hardened runtime");
+
+      // The JS layer still starts, so a start without layer succeeds.
+      const all = await run("network-capture-start", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+      expect(all.layers).toContainEqual({
+        layer: "macos-native",
+        armed: false,
+        reason: refusal,
+        unavailable: true,
+      });
+      expect((await readLog()).header).toBe(`macos-native: unavailable, 0 requests (${refusal})`);
+      // With the native layer alone, no layer can capture the app.
+      const err = await start().catch((e: unknown) => e);
+      expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
+      expect((err as Error).message).toContain(`macos-native: ${refusal}`);
+    });
+
+    it("turns off the capture of an earlier start when a later start finds a hardened copy", async () => {
+      const release = hardenedRelease("release");
+      searched.spotlight[BUNDLE_ID] = release;
+      // No copy runs, so this start arms the next copy that argent starts.
+      expect((await start()).layers).toEqual([
+        { layer: "macos-native", armed: false, reason: NOT_RUNNING },
+      ]);
+      await startOutsideCopyOf(executableOf(release));
+      const refusal = hardenedRuntimeRefusal(await inspectMacosApp(release));
+      const err = await start().catch((e: unknown) => e);
+      expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
+      // The read and the stop agree with that start.
+      expect((await readLog()).header).toBe(`macos-native: unavailable, 0 requests (${refusal})`);
+      expect((await stop()).layers).toEqual([
+        {
+          layer: "macos-native",
+          armed: false,
+          total: 0,
+          reason: "capture was not started for this app",
+        },
+      ]);
+    });
+
+    /** A wait that no request matches, for the native layer of the app. */
+    const waitForNone = () =>
+      run("await-network-request", {
+        udid: DEVICE_ID,
+        bundleId: BUNDLE_ID,
+        url: "/never",
+        timeoutMs: 3_000,
+      });
+
+    it("leaves await-network-request no native layer to read after a start finds a hardened copy", async () => {
+      const release = hardenedRelease("release");
+      searched.spotlight[BUNDLE_ID] = release;
+      await start();
+      await startOutsideCopyOf(executableOf(release));
+      expect(codeOf(await start().catch((e: unknown) => e))).toBe(
+        FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE
+      );
+      // The layer's capture is off, so the wait does not block on it.
+      expect(codeOf(await waitForNone().catch((e: unknown) => e))).toBe(
+        FAILURE_CODES.NETWORK_CAPTURE_NOT_STARTED
+      );
+    });
+
+    it("keeps the native layer of a stop for await-network-request after a start finds a hardened copy", async () => {
+      const release = hardenedRelease("release");
+      searched.spotlight[BUNDLE_ID] = release;
+      await start();
+      await stop();
+      await startOutsideCopyOf(executableOf(release));
+      expect(codeOf(await start().catch((e: unknown) => e))).toBe(
+        FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE
+      );
+      // The wait reads the requests up to the stop, and nothing is in flight.
+      const result = await waitForNone();
+      expect(result).toMatchObject({ success: false, cause: "unmet" });
+      expect(result.elapsed).toBeLessThan(2_000);
+    });
+
+    it("judges the build of a copy from another path than Spotlight's", async () => {
+      searched.spotlight[BUNDLE_ID] = appPath;
+      const release = hardenedRelease("installed");
+      await startOutsideCopyOf(executableOf(release));
+      const err = await start().catch((e: unknown) => e);
+      expect(codeOf(err)).toBe(FAILURE_CODES.NETWORK_CAPTURE_UNAVAILABLE);
+      expect((err as Error).message).toContain(
+        `macos-native: ${hardenedRuntimeRefusal(await inspectMacosApp(release))}`
+      );
+    });
+
+    it("says to quit a Debug copy that argent did not start while Spotlight's build is a hardened Release build", async () => {
+      searched.spotlight[BUNDLE_ID] = hardenedRelease("release");
+      const outside = await startOutsideCopy();
+      const [layer] = (await start()).layers;
+      expect(layer).toMatchObject({ layer: "macos-native", armed: false });
+      expect(layer).not.toHaveProperty("unavailable");
+      expect(layer!.reason).toContain(`${appPath} (pid ${outside.pid}) without the argent library`);
     });
 
     it("does not say that the app is not running when argent cannot find its build to look for a copy", async () => {
@@ -2192,7 +2373,7 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
         process.kill(pid, "SIGCONT");
       }
       expect((await starting).layers).toEqual([
-        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED },
+        { layer: "macos-native", armed: false, reason: SERVICES_STOPPED + NATIVE_RETRY },
       ]);
       expect(await readLog()).toMatchObject({ started: false });
     }, 20_000);
@@ -2276,6 +2457,33 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
       for (const tool of ["native-network-logs", "network-capture-start", "network-capture-stop"]) {
         expect(await refusal(tool)).toBe(FAILURE_CODES.MACOS_APP_BUNDLE_ID_MISMATCH);
       }
+      // The bundle id is checked before any layer runs, so no layer stored or armed a capture.
+      expect(jsCapturesOn(DEVICE_ID)).toEqual([]);
+      expect((await macosApp()).isNetworkCaptureStarted()).toBe(false);
+    });
+
+    it("marks where a native start begins, with the call's Metro port; a stop keeps the mark and the next start moves it", async () => {
+      await run("boot-device", { macosAppPath: appPath });
+      const app = await macosApp();
+      expect(app.networkCaptureMark()).toBeUndefined();
+
+      const before = lastIosRecordNumber();
+      await run("network-capture-start", {
+        udid: DEVICE_ID,
+        bundleId: BUNDLE_ID,
+        layer: "native",
+        port: 8095,
+      });
+      expect(app.networkCaptureMark()).toEqual({ lastRecord: before, metroPort: 8095 });
+      await request("https://example.com/a");
+      await stop();
+      expect(app.networkCaptureMark()).toEqual({ lastRecord: before, metroPort: 8095 });
+
+      // The next start marks again, after the requests recorded so far.
+      const next = lastIosRecordNumber();
+      expect(next).toBeGreaterThan(before);
+      await start();
+      expect(app.networkCaptureMark()).toEqual({ lastRecord: next, metroPort: 8081 });
     });
   });
 
@@ -2584,6 +2792,19 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(codeOf(err)).toBe(FAILURE_CODES.MACOS_APP_HARDENED_RUNTIME);
     expect(pidAlive(own.pid)).toBe(true);
     await expect((await macosApp()).call("Echo")).resolves.toMatchObject({ pid: own.pid });
+  });
+
+  it("refuses a forced boot into a socket directory that others can open before it quits any copy", async () => {
+    const own = await run("boot-device", { macosAppPath: appPath });
+    const outside = await startOutsideCopy();
+    fs.chmodSync(path.dirname(getTrackedMacosApp(BUNDLE_ID)!.listenSocket!), 0o755);
+    const err = await run("boot-device", { macosAppPath: appPath, force: true }).catch(
+      (e: unknown) => e
+    );
+    expect((err as Error).message).toContain("others can open it");
+    expect(outside.signals()).toEqual([]);
+    expect(pidAlive(own.pid)).toBe(true);
+    expect(helperRuns()).toBe(1);
   });
 
   it("boot-device with force quits argent's copy and the copies argent did not start, each alone, with SIGTERM then SIGKILL", async () => {
@@ -3032,7 +3253,8 @@ describe("stageMacosLibraries", () => {
     fs.writeFileSync(library, `library ${version}`);
     return [bootstrap, library] as const;
   };
-  const libRoot = () => path.join(process.env.HOME!, ".argent", "macos", "lib");
+  const libRoot = () =>
+    path.join(process.env.HOME!, "Library", "Caches", "com.swmansion.argent", "macos-lib");
   const libraryBeside = (bootstrap: string) =>
     path.join(path.dirname(bootstrap), "libNativeDevtoolsMacos.dylib");
 
@@ -3042,7 +3264,7 @@ describe("stageMacosLibraries", () => {
     expect(staged).toMatch(STAGED_BOOTSTRAP);
     expect(fs.readFileSync(staged, "utf8")).toBe("bootstrap 1");
     expect(fs.readFileSync(libraryBeside(staged), "utf8")).toBe("library 1");
-    expect(fs.statSync(path.join(process.env.HOME!, ".argent", "macos")).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(libRoot()).mode & 0o777).toBe(0o700);
     // The same contents reuse the same files.
     const inode = fs.statSync(staged).ino;
     expect(stageMacosLibraries(...files)).toBe(staged);
@@ -3063,7 +3285,7 @@ describe("stageMacosLibraries", () => {
     expect(path.dirname(third)).not.toBe(path.dirname(next));
   });
 
-  it("ignores half-written temporary directories and moves an incomplete one aside", () => {
+  it("ignores half-written temporary directories and leaves an incomplete one in place", () => {
     const files = shipped("1");
     const hash = path.basename(path.dirname(stageMacosLibraries(...files)));
     fs.rmSync(libRoot(), { recursive: true });
@@ -3078,28 +3300,84 @@ describe("stageMacosLibraries", () => {
     fs.writeFileSync(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"), "stale");
 
     const staged = stageMacosLibraries(...files);
-    expect(staged).toBe(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"));
+    expect(staged).toBe(path.join(libRoot(), `${hash}.2`, "libArgentInjectionBootstrap.dylib"));
     expect(fs.readFileSync(staged, "utf8")).toBe("bootstrap 1");
-    const entries = fs.readdirSync(libRoot()).sort();
-    expect(entries.filter((e) => !e.startsWith("."))).toEqual([hash]);
-    expect(entries.some((e) => e.startsWith(`.damaged-${hash}-`))).toBe(true);
-    expect(entries).toContain(`.tmp-${hash}-abc123`);
+    // Another tool-server may have handed out that path: it is never moved.
+    expect(stageMacosLibraries(...files)).toBe(staged);
+    expect(
+      fs.readFileSync(path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib"), "utf8")
+    ).toBe("stale");
+    expect(fs.readdirSync(libRoot()).sort()).toEqual(
+      [hash, `${hash}.2`, `.tmp-${hash}-abc123`].sort()
+    );
+  });
+
+  it("removes incomplete copies of the current build so staging recovers", async () => {
+    const files = shipped("1");
+    const stageAndDamage = () => {
+      const dir = path.dirname(stageMacosLibraries(...files));
+      fs.rmSync(path.join(dir, "libNativeDevtoolsMacos.dylib"));
+      return path.basename(dir);
+    };
+    const hash = stageAndDamage();
+    stageAndDamage();
+    stageAndDamage();
+    await removeUnusedLibraries(libRoot(), hash);
+    expect(stageMacosLibraries(...files)).toBe(
+      path.join(libRoot(), hash, "libArgentInjectionBootstrap.dylib")
+    );
+    expect(fs.readdirSync(libRoot())).toEqual([hash]);
   });
 
   it("removes the directories of other builds that no process maps", async () => {
     const make = (name: string) => {
       fs.mkdirSync(path.join(libRoot(), name), { recursive: true });
+      fs.writeFileSync(path.join(libRoot(), name, "libArgentInjectionBootstrap.dylib"), name);
       fs.writeFileSync(path.join(libRoot(), name, "libNativeDevtoolsMacos.dylib"), name);
     };
-    for (const name of ["aaaa", "aaaa-ABCDE12345", "bbbb", ".tmp-bbbb-x1", "dddd"]) make(name);
+    for (const name of [
+      "aaaa",
+      "aaaa-ABCDE12345",
+      "bbbb",
+      ".tmp-bbbb-x1",
+      ".tmp-cccc-x2",
+      "dddd",
+    ]) {
+      make(name);
+    }
+    // Another tool-server may still write a recent temporary directory.
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(path.join(libRoot(), ".tmp-bbbb-x1"), hourAgo, hourAgo);
     const mapped = fs.openSync(path.join(libRoot(), "dddd", "libNativeDevtoolsMacos.dylib"), "r");
     try {
       await removeUnusedLibraries(libRoot(), "aaaa");
     } finally {
       fs.closeSync(mapped);
     }
-    expect(fs.readdirSync(libRoot()).sort()).toEqual(["aaaa", "aaaa-ABCDE12345", "dddd"]);
+    expect(fs.readdirSync(libRoot()).sort()).toEqual([
+      ".tmp-cccc-x2",
+      "aaaa",
+      "aaaa-ABCDE12345",
+      "dddd",
+    ]);
   });
+
+  it("removes the copies that older versions staged in the Argent home", async () => {
+    const files = shipped("1");
+    const hash = path.basename(path.dirname(stageMacosLibraries(...files)));
+    // An older version staged the same files from this install there.
+    const legacy = path.join(process.env.HOME!, ".argent", "macos", "lib", hash);
+    fs.cpSync(path.join(libRoot(), hash), legacy, { recursive: true });
+    // Another installed version still stages there.
+    const home = process.env.HOME!;
+    vi.stubEnv("HOME", path.join(dir, "other-home"));
+    const other = path.dirname(stageMacosLibraries(...shipped("2")));
+    vi.stubEnv("HOME", home);
+    fs.cpSync(other, path.join(path.dirname(legacy), path.basename(other)), { recursive: true });
+    stageMacosLibraries(...files);
+    await vi.waitFor(() => expect(fs.existsSync(legacy)).toBe(false), { timeout: 10_000 });
+    expect(fs.readdirSync(path.dirname(legacy))).toEqual([path.basename(other)]);
+  }, 15_000);
 
   it("keeps the directories of another installed version, also a team's, until that install is gone or changed", async () => {
     const [bootstrap1, library1] = shipped("1");

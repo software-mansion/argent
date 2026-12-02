@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // Compile src/fatal-handlers.ts to a tmp .mjs once before all tests so the
 // spawned child node processes can `import` it without depending on a prior
-// `npm run build` step. Self-contained: no dist/ build dependency.
+// `bun run build` step. Self-contained: no dist/ build dependency.
 let handlerUrl = "";
 let tmpDir = "";
 
@@ -102,6 +102,7 @@ describe("installFatalHandlers", () => {
     const fatalLog = fs.readFileSync(path.join(tmpDir, ".argent", "mcp-fatal.log"), "utf8");
     expect(fatalLog).toMatch(/Broken (stdout|stderr)|synthetic EPIPE|initial boom/);
     expect(fatalLog).toContain("pid=");
+    expect(fs.statSync(path.join(tmpDir, ".argent")).mode & 0o777).toBe(0o700);
   });
 
   it("exits with code 1 in non-mcp mode on uncaught exception", async () => {

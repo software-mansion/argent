@@ -44,13 +44,17 @@ interface CreateChromiumServerOpts {
    * step would otherwise wait out its own timeout.
    */
   answerTimeoutMs?: number;
+  /** With every tab closed, open a blank one instead of failing. */
+  openTabIfNone?: boolean;
 }
 
 /** Compose the per-device ChromiumServer; every subsystem shares one CDP session. */
 export async function createChromiumServer(
   opts: CreateChromiumServerOpts
 ): Promise<ChromiumServer> {
-  const { cdp, wsUrl, target } = await connectCdp(opts.port);
+  const { cdp, wsUrl, target } = await connectCdp(opts.port, {
+    openTabIfNone: opts.openTabIfNone,
+  });
   let viewport: ViewportSize;
   try {
     if (opts.answerTimeoutMs !== undefined) {
