@@ -201,6 +201,35 @@ describe("adaptChromiumTreeForFlows", () => {
     );
   });
 
+  it("hoists no text of a covered element onto its container, and the element keeps it", () => {
+    const tree = adaptChromiumTreeForFlows(
+      el({
+        role: "html",
+        children: [
+          el({
+            identifier: "card",
+            frame: { x: 0, y: 0, width: 0.5, height: 0.4 },
+            children: [
+              el({
+                role: "span",
+                label: "Row Alpha",
+                frame: { x: 0, y: 0, width: 0.2, height: 0.05 },
+                cover: { role: "status", identifier: "toast" },
+              } as Partial<DescribeNode>),
+              el({
+                role: "span",
+                label: "Row Beta",
+                frame: { x: 0, y: 0.1, width: 0.2, height: 0.05 },
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+    expect(findAll(tree, { identifier: "card" })[0]!.subtreeText).toBe("Row Beta");
+    expect(findAll(tree, { text: "Row Alpha" })[0]!.coveredBy).toBe("status id=toast");
+  });
+
   it("drops pure scaffolding but keeps addressable descendants", () => {
     const tree = adaptChromiumTreeForFlows(screen());
     // Root wrapper: flat leaves under one synthetic Screen node.

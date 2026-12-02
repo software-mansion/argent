@@ -63,8 +63,9 @@ function projectChromiumNode(
     children: node.children,
     // Off-screen text must not hoist, or a text assert against an ancestor
     // would pass on content the screen doesn't show. A password's text never
-    // bubbles up.
-    ownText: onScreen && !node.password ? nodeText(node) : "",
+    // bubbles up, nor the text of an element that something covers: its own
+    // leaf keeps it, so a selector still finds it and names the cover.
+    ownText: onScreen && !node.password && !node.cover ? nodeText(node) : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     ...(node.cutInside ? { cutInside: true } : {}),
