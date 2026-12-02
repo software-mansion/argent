@@ -101,32 +101,6 @@ describe("captureAfterAction", () => {
     expect(capture.note).toBeUndefined();
   });
 
-  it("frees the device's UiAutomation connection once the capture is done", async () => {
-    const released: string[] = [];
-    const server = http.createServer((req, res) => {
-      released.push(`${req.method} ${req.url} ${req.headers.authorization}`);
-      res.end("{}");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const { client, callTool } = fakeClient({ idle: { settled: true } });
-    client.baseUrl.mockResolvedValue({ url: `http://127.0.0.1:${port}`, token: "t" });
-    try {
-      await captureAfterAction({
-        client,
-        toolName: "gesture-tap",
-        payload: tap,
-        profiling: false,
-        flagsPath,
-      });
-    } finally {
-      server.close();
-    }
-
-    expect(toolNames(callTool)).toContain("describe");
-    expect(released).toEqual(["POST /devices/SIM-1/release-ui-automation Bearer t"]);
-  });
-
   async function captureLegacyScreenshot(body: Buffer) {
     vi.stubEnv("ARGENT_ARTIFACTS_DIR", path.join(flagsPath.homeDir!, "artifacts"));
     const server = http.createServer((_req, res) => res.end(body));

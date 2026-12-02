@@ -51,8 +51,6 @@ After an interaction tool, `argent run` waits until the screen stops changing, a
 
 After `describe`, `argent run` prints only the screenshot path, since the result already holds the tree.
 
-On Android, `argent run` stops the Argent helper after it captures the screen, unless another tool call is running. Then `uiautomator dump`, instrumented tests, and other UiAutomation tools work right after `argent run`. The next call that uses the helper starts it again, which takes approximately 1 second.
-
 Stdout holds only the result of the tool, so a script can parse it, for example with `jq`.
 
 The `disable-auto-screenshot` and `disable-auto-describe` flags stop these parts (see [Feature flags](/docs/reference/configuration#feature-flags)). With `--json`, `argent run` prints only the result of the tool, does not wait and does not save the screen after the action to the `--out` file. When Argent captures no screenshot, `argent run` leaves the `--out` file unchanged and exits with code `1`.
