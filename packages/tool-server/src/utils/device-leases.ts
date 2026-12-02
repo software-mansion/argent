@@ -6,6 +6,7 @@ import * as path from "node:path";
 import * as readline from "node:readline";
 import { promisify } from "node:util";
 import { darwinUserDir } from "./darwin-user-dir";
+import { settleWithin } from "./timing";
 import { PS_BIN } from "./vega-process";
 
 const execFileAsync = promisify(execFile);
@@ -30,13 +31,20 @@ export interface LeaseHolder {
   holdOf(device: string): Hold | undefined;
 }
 
-type Op = "take" | "peek";
-interface Request {
-  op: Op;
+interface Take {
+  op: "take";
   device: string;
   nonce: string;
 }
-type Answer = { held: false } | { held: true; hold: Hold } | { releasing: true };
+interface Peek {
+  op: "peek";
+  devices: string[];
+}
+type Answer =
+  | { held: false }
+  | { held: true; hold: Hold }
+  | { releasing: true }
+  | { holds: Record<string, Hold> };
 
 const FREE: Answer = { held: false };
 
@@ -52,7 +60,7 @@ interface Releasing {
 type DeviceState = Pending | Releasing | { kind: "held" };
 
 type Reply =
-  { kind: "answer"; hold: Hold | undefined } | { kind: "missing" | "gone" | "silent" | "failed" };
+  { kind: "answer"; value: Record<string, unknown> } | { kind: "missing" | "gone" | "unanswered" };
 
 /**
  * Device claims shared by the tool-servers of one OS user. Each one that
@@ -69,6 +77,7 @@ export class DeviceLeases {
   private listening?: Promise<boolean>;
   private server?: net.Server;
   private touchTimer?: NodeJS.Timeout;
+  private peekBatch?: { devices: Set<string>; holds: Promise<Map<string, Hold>> };
 
   constructor(
     private readonly dir: string,
@@ -78,6 +87,7 @@ export class DeviceLeases {
 
   /** Takes `devices` for this tool-server, or names the first one another tool-server holds. */
   async take(devices: readonly string[]): Promise<{ device: string; hold: Hold } | undefined> {
+    this.listenAgainIfRemoved();
     for (const device of [...devices].sort()) {
       const hold = await this.takeOne(device);
       if (hold) return { device, hold };
@@ -85,19 +95,21 @@ export class DeviceLeases {
     return undefined;
   }
 
-  /** How another tool-server holds `device`, without asking it to hand the device over. */
-  async peek(device: string): Promise<Hold | undefined> {
-    if (this.states.get(device)?.kind === "held") return undefined;
-    const holds = await Promise.all(this.peers().map((peer) => this.ask(peer, "peek", device)));
-    return holds.find((hold) => hold !== undefined && hold.until !== "unknown");
+  /**
+   * How another tool-server holds `device`, without asking it to hand the
+   * device over. Peeks made in one turn of the event loop share one request
+   * per tool-server, so listing many devices stays within each one's queue.
+   */
+  peek(device: string): Promise<Hold | undefined> {
+    if (this.states.get(device)?.kind === "held") return Promise.resolve(undefined);
+    this.peekBatch ??= this.nextPeekBatch();
+    this.peekBatch.devices.add(device);
+    return this.peekBatch.holds.then((holds) => holds.get(device));
   }
 
   /** Removes this tool-server's entry; it holds no device afterwards. */
   close(): void {
-    clearInterval(this.touchTimer);
-    if (this.server) fs.rmSync(path.join(this.dir, this.entryName), { force: true });
-    this.server?.close();
-    this.server = undefined;
+    this.stopListening();
     this.states.clear();
   }
 
@@ -120,7 +132,8 @@ export class DeviceLeases {
       this.states.delete(device);
       return undefined;
     }
-    const holds = await Promise.all(this.peers().map((peer) => this.ask(peer, "take", device)));
+    const request: Take = { op: "take", device, nonce: this.nonce };
+    const holds = await Promise.all(this.peers().map((peer) => this.askToTake(peer, request)));
     const refusal =
       holds.find((hold) => hold !== undefined) ??
       (pending.yielded ? ({ until: "call" } as const) : undefined);
@@ -129,6 +142,30 @@ export class DeviceLeases {
       else this.states.set(device, { kind: "held" });
     }
     return refusal;
+  }
+
+  private nextPeekBatch(): NonNullable<DeviceLeases["peekBatch"]> {
+    const devices = new Set<string>();
+    const holds = new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
+      this.peekBatch = undefined;
+      return this.peekAll([...devices]);
+    });
+    return { devices, holds };
+  }
+
+  private async peekAll(devices: string[]): Promise<Map<string, Hold>> {
+    const request: Peek = { op: "peek", devices };
+    const answers = await Promise.all(this.peers().map((peer) => this.ask(peer, request)));
+    const holds = new Map<string, Hold>();
+    for (const answer of answers) {
+      const held = answer?.holds;
+      if (!held || typeof held !== "object") continue;
+      for (const [device, value] of Object.entries(held)) {
+        const hold = parseHold(value);
+        if (hold.until !== "unknown" && !holds.has(device)) holds.set(device, hold);
+      }
+    }
+    return holds;
   }
 
   /** False when this tool-server cannot listen: its claims then stay its own. */
@@ -147,6 +184,9 @@ export class DeviceLeases {
 
   /** Listens under a name no one lists, then renames, so a listed entry always accepts. */
   private async bind(): Promise<void> {
+    if (!preparePrivateDir(this.dir)) {
+      throw new Error(`${this.dir} is not a private folder of this user`);
+    }
     const temp = path.join(this.dir, `.${this.entryName}.tmp`);
     fs.rmSync(temp, { force: true });
     const server = net.createServer((socket) => this.serve(socket));
@@ -164,6 +204,23 @@ export class DeviceLeases {
     this.server = server;
     this.touchTimer = setInterval(() => this.touch(), TOUCH_INTERVAL_MS);
     this.touchTimer.unref();
+  }
+
+  /** A temp cleaner can remove the entry; the others then no longer see the devices this one took. */
+  private listenAgainIfRemoved(): void {
+    if (!this.server || fs.existsSync(path.join(this.dir, this.entryName))) return;
+    this.stopListening();
+    for (const [device, state] of this.states) {
+      if (state.kind === "held") this.states.delete(device);
+    }
+  }
+
+  private stopListening(): void {
+    clearInterval(this.touchTimer);
+    if (this.server) fs.rmSync(path.join(this.dir, this.entryName), { force: true });
+    this.server?.close();
+    this.server = undefined;
+    this.listening = undefined;
   }
 
   /** Temp cleaners remove what has not changed for days; the mtime also dates the entry for {@link isStaleEntry}. */
@@ -184,12 +241,23 @@ export class DeviceLeases {
     }
   }
 
-  private async ask(peer: string, op: Op, device: string): Promise<Hold | undefined> {
+  private async askToTake(peer: string, request: Take): Promise<Hold | undefined> {
+    const answer = await this.ask(peer, request);
+    if (answer === undefined) return undefined;
+    if (answer === null) return UNKNOWN;
+    return answer.held === false ? undefined : parseHold(answer.hold);
+  }
+
+  /** The peer's answer; undefined when the peer is gone, null when it did not answer. */
+  private async ask(
+    peer: string,
+    request: Take | Peek
+  ): Promise<Record<string, unknown> | undefined | null> {
     const file = path.join(this.dir, peer);
-    const reply = await exchange(file, { op, device, nonce: this.nonce });
-    if (reply.kind === "answer") return reply.hold;
+    const reply = await exchange(file, request);
+    if (reply.kind === "answer") return reply.value;
     if (reply.kind === "missing") return undefined;
-    if (reply.kind !== "gone" || !(await isStaleEntry(file))) return UNKNOWN;
+    if (reply.kind !== "gone" || !(await isStaleEntry(file))) return null;
     fs.rmSync(file, { force: true });
     return undefined;
   }
@@ -202,14 +270,18 @@ export class DeviceLeases {
       const send = (answer: Answer) => {
         if (socket.writable) socket.write(`${JSON.stringify(answer)}\n`);
       };
-      const request = parseRequest(line);
-      const answered = request ? this.answer(request, send) : send({ held: true, hold: UNKNOWN });
-      void Promise.resolve(answered).finally(() => socket.end());
+      void this.respond(parseRequest(line), send).finally(() => socket.end());
     });
   }
 
-  private async answer(request: Request, send: (answer: Answer) => void): Promise<void> {
-    const { op, device } = request;
+  private async respond(request: Take | Peek | undefined, send: (answer: Answer) => void) {
+    if (request?.op === "take") return this.answerTake(request, send);
+    if (request?.op === "peek") return send(await this.answerPeek(request.devices));
+    send({ held: true, hold: UNKNOWN });
+  }
+
+  private async answerTake(request: Take, send: (answer: Answer) => void): Promise<void> {
+    const { device } = request;
     if (this.states.get(device)?.kind === "held") await this.holder.dropStaleBoot(device);
     const state = this.states.get(device);
     if (state === undefined) return send(FREE);
@@ -217,19 +289,27 @@ export class DeviceLeases {
     if (state.kind === "held") {
       const hold = this.holder.holdOf(device);
       if (hold) return send({ held: true, hold });
-      if (op === "peek") return send(FREE);
       this.release(device);
-      return this.answer(request, send);
+      return this.answerTake(request, send);
     }
-    if (op === "peek") return send(FREE);
     send({ releasing: true });
     await state.done;
     send(FREE);
   }
 
+  private async answerPeek(devices: string[]): Promise<Answer> {
+    const held = devices.filter((device) => this.states.get(device)?.kind === "held");
+    await Promise.all(held.map((device) => this.holder.dropStaleBoot(device)));
+    const holds: Record<string, Hold> = {};
+    for (const device of held) {
+      const hold = this.holder.holdOf(device);
+      if (hold) holds[device] = hold;
+    }
+    return { holds };
+  }
+
   /** Two tool-servers taking one device at once: the lower nonce gets it, as both reckon it. */
-  private contend(pending: Pending, request: Request): Answer {
-    if (request.op === "peek") return FREE;
+  private contend(pending: Pending, request: Take): Answer {
     if (request.nonce < this.nonce) {
       pending.yielded = true;
       return FREE;
@@ -240,7 +320,7 @@ export class DeviceLeases {
   private release(device: string): void {
     const releasing = { kind: "releasing" } as Releasing;
     this.states.set(device, releasing);
-    releasing.done = settleWithin(this.free(device), TEARDOWN_DEADLINE_MS).finally(() => {
+    releasing.done = settleWithin(this.free(device), TEARDOWN_DEADLINE_MS).then(() => {
       if (this.states.get(device) === releasing) this.states.delete(device);
     });
   }
@@ -253,20 +333,12 @@ function lineReader(socket: net.Socket): readline.Interface {
   return lines;
 }
 
-function settleWithin(work: Promise<void>, ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  return Promise.race([work.catch(() => {}), deadline]).finally(() => clearTimeout(timer));
-}
-
 /** Sends one request and reads the answer, after a `releasing` line when the holder stops its services first. */
-function exchange(file: string, request: Request): Promise<Reply> {
+function exchange(file: string, request: Take | Peek): Promise<Reply> {
   return new Promise((resolve) => {
     const socket = net.connect(file);
     const lines = lineReader(socket);
-    let timer = setTimeout(() => settle({ kind: "silent" }), FIRST_ANSWER_MS);
+    let timer = setTimeout(() => settle({ kind: "unanswered" }), FIRST_ANSWER_MS);
     const settle = (reply: Reply) => {
       clearTimeout(timer);
       resolve(reply);
@@ -277,18 +349,18 @@ function exchange(file: string, request: Request): Promise<Reply> {
     socket.on("error", (err: NodeJS.ErrnoException) => settle({ kind: connectFailure(err.code) }));
     socket.on("close", () => settle({ kind: "gone" }));
     lines.on("line", (line) => {
-      const answer = parseAnswer(line);
-      if (answer !== "releasing") return settle({ kind: "answer", hold: answer });
+      const value = parseJson(line) ?? {};
+      if (value.releasing !== true) return settle({ kind: "answer", value });
       clearTimeout(timer);
-      timer = setTimeout(() => settle({ kind: "silent" }), RELEASE_ANSWER_MS);
+      timer = setTimeout(() => settle({ kind: "unanswered" }), RELEASE_ANSWER_MS);
     });
   });
 }
 
-function connectFailure(code: string | undefined): "missing" | "gone" | "failed" {
+function connectFailure(code: string | undefined): "missing" | "gone" | "unanswered" {
   if (code === "ENOENT") return "missing";
   if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE") return "gone";
-  return "failed";
+  return "unanswered";
 }
 
 function parseJson(line: string): Record<string, unknown> | undefined {
@@ -300,18 +372,25 @@ function parseJson(line: string): Record<string, unknown> | undefined {
   }
 }
 
-function parseRequest(line: string): Request | undefined {
+function parseRequest(line: string): Take | Peek | undefined {
   const value = parseJson(line);
-  if (value?.v !== 1 || (value.op !== "take" && value.op !== "peek")) return undefined;
-  if (typeof value.device !== "string" || typeof value.nonce !== "string") return undefined;
-  return { op: value.op, device: value.device, nonce: value.nonce };
+  if (value?.v !== 1) return undefined;
+  if (value.op === "take" && typeof value.device === "string" && typeof value.nonce === "string") {
+    return { op: "take", device: value.device, nonce: value.nonce };
+  }
+  const devices = value.devices;
+  if (
+    value.op === "peek" &&
+    Array.isArray(devices) &&
+    devices.every((d) => typeof d === "string")
+  ) {
+    return { op: "peek", devices };
+  }
+  return undefined;
 }
 
-function parseAnswer(line: string): Hold | undefined | "releasing" {
-  const value = parseJson(line);
-  if (value?.releasing === true) return "releasing";
-  if (value?.held === false) return undefined;
-  const hold = value?.hold as Record<string, unknown> | undefined;
+function parseHold(value: unknown): Hold {
+  const hold = value as Record<string, unknown> | undefined;
   if (hold?.until === "call") return { until: "call" };
   if ((hold?.until === "idle" || hold?.until === "capture") && typeof hold.inMs === "number") {
     return { until: hold.until, inMs: hold.inMs };
@@ -355,6 +434,24 @@ async function processStartTime(pid: number): Promise<number | undefined> {
   }
 }
 
+/** Creates `dir` for this user only. False when it is a link or another user owns it. */
+function preparePrivateDir(dir: string): boolean {
+  const uid = process.getuid?.();
+  try {
+    fs.mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+  }
+  try {
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.uid !== uid) return false;
+    if ((stat.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The directory every tool-server of this OS user shares: in the user's temp
  * directory on macOS (agent sandboxes let a tool-server write there), and
@@ -366,21 +463,7 @@ export function deviceLeaseDir(): string | null {
   if (uid === undefined) return null;
   const base = process.platform === "darwin" ? darwinUserDir("DARWIN_USER_TEMP_DIR") : "/tmp";
   if (!base) return null;
-  const dir = path.join(
-    base,
-    process.platform === "darwin" ? "argent-leases" : `argent-leases-${uid}`
-  );
-  try {
-    fs.mkdirSync(dir, { mode: 0o700 });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") return null;
-  }
-  try {
-    const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.uid !== uid) return null;
-    if ((stat.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
-    return dir;
-  } catch {
-    return null;
-  }
+  const name = process.platform === "darwin" ? "argent-leases" : `argent-leases-${uid}`;
+  const dir = path.join(base, name);
+  return preparePrivateDir(dir) ? dir : null;
 }

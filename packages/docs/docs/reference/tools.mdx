@@ -246,7 +246,11 @@ The claims are in the memory of the tool-server. A restart of the tool-server re
 
 When a claim of a different tool-server ends, the next call takes the device. Before that call runs, the other tool-server stops its services on the device, for example the Android helper and the simulator-server. Until then, the other tool-server keeps these services, so its own next call to the device does not start them again. A tool-server that stops or is killed frees its devices at once.
 
-The tool-servers find each other in a private folder of the user: `argent-leases` in the user temp folder of macOS, and `/tmp/argent-leases-<uid>` on Linux. On Windows, and when this folder belongs to a different user or is a link, each tool-server keeps its own claims.
+The tool-servers find each other in a private folder of the user: `argent-leases` in the user temp folder of macOS, and `/tmp/argent-leases-<uid>` on Linux. Each tool-server keeps its own claims in these cases:
+
+- On Windows.
+- The folder belongs to a different user or is a link.
+- The tool-server cannot listen on a socket in the folder, for example in a sandbox that blocks Unix sockets. The tool-server writes a message about this to its log.
 
 ## Inspecting the screen
 

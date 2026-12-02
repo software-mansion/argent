@@ -129,6 +129,32 @@ describe("device claims across tool-servers", () => {
     expect((await taking).ok).toBe(true);
   });
 
+  it("answers a peek at an idle device without handing it over", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+
+    expect(await b.claims.ownerOf(EMU, "b")).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(a.freed).toEqual([]);
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("is seen again after a temp cleaner removed the folder", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    const first = await a.claims.claim("a", [EMU]);
+    fs.rmSync(dir, { recursive: true, force: true });
+
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    expect(await claimAndEnd(b, "b")).toBe(false);
+    if (first.ok) first.done(true);
+  });
+
   it("removes the entry of a killed tool-server", async () => {
     const dir = leaseDir();
     const file = await deadEntry(dir, "self");

@@ -388,7 +388,7 @@ export function deviceInUseMessage(device: string, hold?: Hold): string {
   }
   return (
     `Device ${device} is in use by another Argent tool-server (a different install or Argent home). ` +
-    `${holdEnd(hold)} Pick another device from list-devices, retry then, or ask the user.`
+    `${holdEnd(hold)} Pick another device from list-devices, retry later, or ask the user.`
   );
 }
 
