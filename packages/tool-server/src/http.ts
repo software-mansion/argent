@@ -18,6 +18,7 @@ import {
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
   ToolParamAliasError,
   canonicalToolArgs,
   describeParamIssues,
@@ -57,6 +58,9 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
+import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
+import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
+import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -67,6 +71,14 @@ import { canonicalDeviceId, isLogicalKeyedDevice } from "./utils/debugger/device
 import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
+import {
+  DeviceInUseError,
+  RELEASE_DEVICE_TOOL_ID,
+  claimTargets,
+  deviceClaims,
+  deviceInUseMessage,
+  parseSession,
+} from "./utils/device-claims";
 import type { Server as HttpServer } from "node:http";
 import {
   CHROMIUM_CDP_NAMESPACE,
@@ -942,6 +954,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         return;
       }
 
+      const session = parseSession(firstHeader(req.headers[SESSION_HEADER]));
+      if (session === null) {
+        res.status(400).json({
+          error: `The ${SESSION_HEADER} header (ARGENT_SESSION for the CLI and the SDK) must be 1 to 128 printable ASCII characters without spaces.`,
+        });
+        return;
+      }
+
       let clientSecrets: ClientSecrets | undefined;
       const clientSecretsHeader = firstHeader(req.headers[CLIENT_SECRETS_HEADER]);
       if (clientSecretsHeader !== undefined) {
@@ -1056,6 +1076,25 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `device_id` reach this gate today — `stop-all-simulator-servers`, the one
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
+      const toolId = def.id ?? name;
+      const cloudTargets = cloudCallTargets(toolId, parsedData);
+      // Another tool-server's leased emulator (another credential's, or the
+      // shared server asked about one) is not a device here.
+      if (cloudTargets.some(isForeignCloudAndroidSerial)) {
+        res.status(404).json({ error: "Device not found." });
+        return;
+      }
+      // One of this server's own emulators that ended (another client's
+      // `force`, the idle release): say why, not just that it is gone.
+      const endedTarget = cloudTargets.find((id) => endedCloudAndroidReason(id) !== undefined);
+      if (endedTarget) {
+        res.status(404).json({
+          error:
+            `${endedTarget} was an Argent Cloud emulator of this tool server; it was released: ` +
+            `${endedCloudAndroidReason(endedTarget)}. Call list-devices for the current one.`,
+        });
+        return;
+      }
       if (def.capability && deviceArg) {
         try {
           const device = resolveDevice(deviceArg);
@@ -1161,6 +1200,38 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
+      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
+      if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
+        const claim = await deviceClaims.claim(
+          session,
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
+        if (!claim.ok) {
+          emitHttpFailure(
+            {
+              error_code: FAILURE_CODES.DEVICE_IN_USE,
+              failure_stage: "http_device_claim",
+              failure_area: "http",
+              error_kind: "validation",
+            },
+            parsedData
+          );
+          res.status(409).json({
+            error: deviceInUseMessage(claim.device),
+            error_code: FAILURE_CODES.DEVICE_IN_USE,
+            error_kind: "validation",
+          });
+          return;
+        }
+        endClaim = claim.done;
+        if (callerGone) {
+          endClaim(false, undefined);
+          return;
+        }
+      }
+
       const controller = new AbortController();
       res.on("close", () => {
         if (!res.writableFinished) controller.abort();
@@ -1218,6 +1289,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
+      const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
+      let succeeded = false;
+      let result: unknown;
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1232,12 +1306,15 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ? {}
             : { legacyE2eDir: true }),
           ...(clientSecrets ? { clientSecrets } : {}),
+          ...(session ? { session } : {}),
           toolInvocationId,
           ...(recordChildInvocation ? { recordChildInvocation } : {}),
           ...(wantsStream
             ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
             : {}),
         });
+        succeeded = true;
+        result = data;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
         // version the resolver would install: both honour the release-age policy.
         const { updateInstallable, currentVersion, installableVersion } = getUpdateState();
@@ -1351,6 +1428,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             .json({ error: attribute(unsupportedErr.message), ...errorSignalFields(err) });
           return;
         }
+        const deviceInUseErr = findErrorInCauseChain(err, DeviceInUseError);
+        if (deviceInUseErr) {
+          res
+            .status(409)
+            .json({ error: attribute(deviceInUseErr.message), ...errorSignalFields(err) });
+          return;
+        }
         // A tool rejecting its arguments is a client input error, not an internal
         // fault — 400, matching the zod-validation path, instead of a misleading 500.
         //
@@ -1387,10 +1471,12 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         toolCallsInFlight--;
+        endCloudCall();
         lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
+        endClaim?.(succeeded, result);
       }
     }
   );

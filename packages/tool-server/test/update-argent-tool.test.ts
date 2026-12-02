@@ -28,6 +28,9 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, existsSync: vi.fn(actual.existsSync) };
 });
 
+const { held } = vi.hoisted(() => ({ held: vi.fn(() => false) }));
+vi.mock("../src/utils/cloud-android/leases", () => ({ hasHeldLease: held }));
+
 const mockSpawn = vi.mocked(spawn);
 const mockGetUpdateState = vi.mocked(getUpdateState);
 
@@ -252,6 +255,19 @@ describe("update-argent tool", () => {
 
     vi.advanceTimersByTime(3 * TEN_MINUTES_MS);
     expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it("holds an automatic update while a cloud emulator is leased", () => {
+    vi.mocked(fs.existsSync).mockReturnValueOnce(true);
+    held.mockReturnValue(true);
+    scheduleAutomaticUpdate("99.0.0", idleServer());
+
+    vi.advanceTimersByTime(3 * TEN_MINUTES_MS);
+    expect(mockSpawn).not.toHaveBeenCalled();
+
+    held.mockReturnValue(false);
+    vi.advanceTimersByTime(TEN_MINUTES_MS + 2000);
+    expect(mockSpawn).toHaveBeenCalledOnce();
   });
 
   it("holds an automatic update while the user has postponed the update", () => {

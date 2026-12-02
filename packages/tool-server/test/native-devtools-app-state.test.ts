@@ -110,6 +110,7 @@ vi.mock("node:child_process", async () => {
 });
 
 import {
+  getNativeDevtoolsSocketPath,
   nativeDevtoolsBlueprint,
   NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
   type NativeDevtoolsApi,
@@ -121,7 +122,7 @@ import { processScopedUdid } from "./helpers/process-scoped-udid";
 const UDID = processScopedUdid("-1111-2222-3333-444444444444");
 // Arming creates the simulator's audio control directory in /tmp: remove what this file's fake simulator left.
 afterAll(() => fs.rmSync(audioDir(UDID), { recursive: true, force: true }));
-const SOCKET = `/tmp/argent-nd-${UDID.slice(0, 8)}.sock`;
+const SOCKET = getNativeDevtoolsSocketPath(UDID);
 const BUNDLE = "com.example.app";
 const PID = 4242;
 
