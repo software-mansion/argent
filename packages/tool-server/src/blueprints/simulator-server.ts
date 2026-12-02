@@ -35,6 +35,7 @@ import {
 import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
 import { firstSimulatorPoll } from "../utils/simulator-watcher";
+import { discardHeldTouch } from "../utils/held-touch";
 import {
   detectAgentSocket,
   listAgentReverseSockets,
@@ -609,6 +610,27 @@ function withCaptureOnDemand(
   };
 }
 
+/**
+ * Before the server goes, lift a finger a gesture-custom train left down
+ * through it, and drop that record either way (utils/held-touch.ts): the next
+ * server for the device cannot lift it, so a record kept past this would make
+ * every later Down on the device fail. Covers stop-simulator-server, a server
+ * that exited, and the registry recovering a dead server before it retries the
+ * tool.
+ */
+function withHeldTouchTeardown(
+  deviceId: string,
+  instance: ServiceInstance<SimulatorServerApi>
+): ServiceInstance<SimulatorServerApi> {
+  return {
+    ...instance,
+    dispose: async () => {
+      await discardHeldTouch(deviceId, instance.api);
+      await instance.dispose();
+    },
+  };
+}
+
 export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, DeviceInfo> = {
   namespace: SIMULATOR_SERVER_NAMESPACE,
   getURN(device: DeviceInfo) {
@@ -666,11 +688,14 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     const claim = externalClaimForAnyId(device.id);
 
     if (claim) {
-      return withCaptureOnDemand(device.id, await buildAttachedInstance(device, claim));
+      return withHeldTouchTeardown(
+        device.id,
+        withCaptureOnDemand(device.id, await buildAttachedInstance(device, claim))
+      );
     }
 
     if (device.platform === "ios-remote") {
-      return buildRemoteInstance(device);
+      return withHeldTouchTeardown(device.id, await buildRemoteInstance(device));
     }
 
     if (device.platform === "ios") {
@@ -771,6 +796,6 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     // The first command a foldable gets must already name its live panel, so
     // the probe runs before the instance is handed out.
     await attachFoldableDisplay(instance.api, device);
-    return withCaptureOnDemand(device.id, instance);
+    return withHeldTouchTeardown(device.id, withCaptureOnDemand(device.id, instance));
   },
 };

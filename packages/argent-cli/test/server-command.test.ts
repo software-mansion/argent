@@ -14,6 +14,7 @@ const client = vi.hoisted(() => ({
   spawnToolsServer: vi.fn(async () => ({ port: 51234, pid: 777 })),
   writeToolsServerState: vi.fn(async () => {}),
   writeToolsServerStateSync: vi.fn(),
+  otherToolServersOfBundle: vi.fn(async () => [] as unknown[]),
 }));
 
 vi.mock("@argent/tools-client", async (importOriginal) => ({
@@ -258,5 +259,73 @@ describe("argent server start --json", () => {
     expect(exits).toEqual([1]);
     expect(output()).toBe("");
     expect(errors()).toContain("exited before it was listening");
+  });
+});
+
+// A client with Argent Cloud Android credentials gets a tool-server of its own.
+// `stop` and `status` reach the one their environment names, and point at the rest.
+describe("server stop and status with another client's server", () => {
+  const paths = {
+    bundlePath: "/bundle/tool-server.cjs",
+    simulatorServerDir: "/sim",
+    nativeDevtoolsDir: "/dylibs",
+  };
+  const invited = { ARGENT_CLOUD_URL: "https://cloud.example.test", ARGENT_CLOUD_API_KEY: "k" };
+  let savedCloud: Record<string, string | undefined>;
+  beforeEach(() => {
+    savedCloud = { url: process.env.ARGENT_CLOUD_URL, key: process.env.ARGENT_CLOUD_API_KEY };
+  });
+  afterEach(() => {
+    for (const [name, value] of [
+      ["ARGENT_CLOUD_URL", savedCloud.url],
+      ["ARGENT_CLOUD_API_KEY", savedCloud.key],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it("stops the server of a client with the same credentials", async () => {
+    Object.assign(process.env, invited);
+    const { clientCloudProfile } = await import("@argent/tools-client");
+    const profile = clientCloudProfile(invited);
+
+    await server(["stop"], { paths });
+
+    expect(client.readToolsServerState).toHaveBeenCalledWith(paths.bundlePath, profile);
+    expect(client.killToolServer).toHaveBeenCalledWith(paths.bundlePath, profile);
+    expect(output()).toContain("tool-server stopped (pid 4242)");
+  });
+
+  it("names the other servers when this environment's is not running", async () => {
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    client.readToolsServerState.mockResolvedValue(null);
+    client.otherToolServersOfBundle.mockResolvedValue([
+      { port: 4100, pid: 5151, host: "127.0.0.1", bundlePath: paths.bundlePath },
+    ]);
+
+    await server(["stop"], { paths });
+    await server(["status"], { paths });
+
+    expect(client.killToolServer).not.toHaveBeenCalled();
+    expect(output()).toContain("tool-server(s) for clients with another environment: pid 5151");
+    expect(output()).not.toMatch(/cloud/i);
+  });
+
+  it("replaces only the shared server with start --force", async () => {
+    client.otherToolServersOfBundle.mockResolvedValue([]);
+    await server(["start", "--force", "--detach"], { paths }).catch(() => {});
+
+    for (const call of client.killToolServer.mock.calls as unknown[][]) {
+      expect(call[1]).toBeUndefined();
+    }
+  });
+
+  it("says that start does not pass the credentials on", async () => {
+    Object.assign(process.env, invited);
+    await server(["start", "--detach"], { paths }).catch(() => {});
+
+    expect(errors()).toContain("are not passed to this server");
   });
 });

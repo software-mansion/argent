@@ -74,7 +74,8 @@ Returns \`{ opened, url, note? }\`. Fails if no handler is registered<flag:harmo
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.udid);
     if (device.platform === "chromium") {
-      return { chromium: chromiumCdpRef(device) };
+      const ref = chromiumCdpRef(device);
+      return { chromium: { ...ref, options: { ...ref.options, openTabIfNone: true } } };
     }
     if (device.platform === "macos") return { macosApp: macosAppRef(device) };
     return {};
