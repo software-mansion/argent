@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -295,5 +295,21 @@ describe("cli dispatcher: non-installer commands and top-level arms", () => {
     expect(exitCode).toBe(1);
     expect(stdout).toContain("Usage: argent <command> [options]");
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () => {
+  it("creates a missing home as 0700 under umask 002", () => {
+    const home = path.join(stageRoot, "umask-home", "argent");
+    const result = spawnSync(
+      "/bin/sh",
+      ["-c", 'umask 002 && exec "$0" "$@"', process.execPath, cliEntry, "telemetry"],
+      {
+        cwd: stageRoot,
+        env: { ...process.env, ARGENT_HOME_DIR: home, ARGENT_E2E_MARKER: freshMarker() },
+      }
+    );
+    expect(result.status).toBe(0);
+    expect(fs.statSync(home).mode & 0o777).toBe(0o700);
   });
 });

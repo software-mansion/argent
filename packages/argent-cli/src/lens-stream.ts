@@ -55,10 +55,14 @@ export function parseSseBuffer(buffer: string): { events: SseEvent[]; rest: stri
  * non-OK response or a mid-stream network error — the caller decides whether to
  * reconnect.
  */
-export async function* lensEvents(baseUrl: string, signal: AbortSignal): AsyncGenerator<SseEvent> {
+export async function* lensEvents(
+  baseUrl: string,
+  signal: AbortSignal,
+  authHeaders: Record<string, string> = {}
+): AsyncGenerator<SseEvent> {
   const res = await fetch(`${baseUrl}/preview/lens-stream`, {
     signal,
-    headers: { Accept: "text/event-stream" },
+    headers: { Accept: "text/event-stream", ...authHeaders },
   });
   if (!res.ok || !res.body) {
     throw new Error(`lens-stream: HTTP ${res.status}`);

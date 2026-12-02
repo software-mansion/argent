@@ -19,6 +19,9 @@ type DescribePoint = z.infer<typeof describePointSchema>;
 export interface DescribeNode {
   role: string;
   frame: DescribeFrame;
+  // Where to tap when it is not the center of `frame`: an iOS simulator toggle
+  // whose switch is only part of its frame.
+  tapPoint?: DescribePoint;
   children: DescribeNode[];
   label?: string;
   // The element's VoiceOver hint (iOS simulator). Not the same thing as the
@@ -66,6 +69,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
     .object({
       role: z.string().min(1),
       frame: describeFrameSchema,
+      tapPoint: describePointSchema.optional(),
       children: z.array(describeNodeSchema),
       label: z.string().optional(),
       hint: z.string().optional(),

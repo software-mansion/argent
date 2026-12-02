@@ -40,6 +40,7 @@ import {
   isLiveService,
   jsNotReached,
   macosAppOfCall,
+  noteArmedAtStop,
   resolveJsRuntime,
   otherPortHint,
   requestedLayers,
@@ -60,8 +61,9 @@ export function createNetworkCaptureStopTool(
 ): ToolDefinition<CaptureParams, CaptureResult<StoppedLayer>> {
   return {
     id: "network-capture-stop",
-    description: `Stop capture and keep the recorded requests. Call this after collecting the requests you need or before profiling. Read any Android native bodies you need before stopping. On Chromium, this closes the window for await-network-request. The tab log keeps recording while Argent is attached.
-Returns a result for each layer. Check armed and reason. The reason can explain an unconfirmed stop or say that capture never started. If Argent fails to reach the JS runtime, retry after it reconnects to Metro.`,
+    description: `Stop HTTP capture while keeping recorded requests (closes the \`await-network-request\` window on Chromium; read Android native bodies before stopping).
+Use when done collecting traffic or before profiling.
+Returns \`{ status: "ok", layers }\` with \`armed\` and any \`reason\`. Fails on invalid targets.`,
     zodSchema: captureSchema,
     capability: CAPTURE_CAPABILITY,
     interaction: {
@@ -119,7 +121,7 @@ Returns a result for each layer. Check armed and reason. The reason can explain 
           ...(run.native
             ? [
                 app
-                  ? stopMacosLayer(app, port)
+                  ? stopMacosLayer(app, device.id, params.bundleId, port)
                   : device.platform === "android"
                     ? stopAndroidLayer(registry, device, params.bundleId, port)
                     : stopIosLayer(registry, device, params.bundleId, port),
@@ -359,6 +361,10 @@ async function stopIosLayer(
   if (!api.isNetworkCaptureStarted(bundleId) && !api.isNetworkCaptureStopped(bundleId)) {
     return { layer: "ios-native", armed: false, total: 0, reason: NOT_STARTED };
   }
+  if (!api.isNetworkCaptureStopped(bundleId)) {
+    const armed = api.networkRecords(bundleId)?.state().armed === true;
+    noteArmedAtStop(device.id, bundleId, "ios-native", armed);
+  }
   const { confirmed, reason } = await api.stopNetworkCapture(bundleId);
   return {
     layer: "ios-native",
@@ -369,9 +375,17 @@ async function stopIosLayer(
 }
 
 /** A Mac app's native layer, in the app's own service. */
-async function stopMacosLayer(app: MacosAppApi, port: number): Promise<StoppedLayer> {
+async function stopMacosLayer(
+  app: MacosAppApi,
+  udid: string,
+  bundleId: string,
+  port: number
+): Promise<StoppedLayer> {
   if (!app.isNetworkCaptureStarted() && !app.isNetworkCaptureStopped()) {
     return { layer: "macos-native", armed: false, total: 0, reason: NOT_STARTED };
+  }
+  if (!app.isNetworkCaptureStopped()) {
+    noteArmedAtStop(udid, bundleId, "macos-native", app.networkRecords().state().armed);
   }
   const { confirmed, reason } = await app.stopNetworkCapture();
   return {
@@ -420,6 +434,11 @@ async function stopAndroidLayer(
   // A start that found the app unavailable leaves nothing to stop.
   if (!api.isStarted() && !api.isStopped()) {
     return { layer: "android-native", armed: false, total: 0, reason: NOT_STARTED };
+  }
+  if (!api.isStopped()) {
+    const state = api.state();
+    const armed = state.armed && state.capture?.state !== "unavailable";
+    noteArmedAtStop(device.id, bundleId, "android-native", armed);
   }
   const { confirmed, reason } = await api.stopCapture();
   return {

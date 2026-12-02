@@ -22,29 +22,27 @@ export const captureSchema = z.object({
   udid: z
     .string()
     .describe(
-      "Device ID from list-devices<flag:macos-apps>. For Mac builds started outside Argent, use macos-app-<bundle id></flag:macos-apps>."
+      "Device ID from `list-devices`<flag:macos-apps> (external Mac builds: `macos-app-<bundle id>`)</flag:macos-apps>."
     ),
   bundleId: z
     .string()
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .describe(
-      "App bundle ID on iOS or package name on Android<flag:macos-apps>. On Mac, omit the macos-app- prefix</flag:macos-apps>. On Chromium, use a valid placeholder such as argent.capture."
+      "Bundle ID (iOS) / package (Android)<flag:macos-apps> / Mac bundle ID</flag:macos-apps> / placeholder on Chromium (e.g. `argent.capture`)."
     ),
   port: metroPortField.describe(
-    "The app's Metro port for JS capture and native log filtering. Omit it only when the app uses the device's port (usually 8081); otherwise check the project's Metro start script. Chromium uses the CDP port in udid."
+    "Metro port for JS capture and native filtering (omit for device default, usually 8081; ignored on Chromium)."
   ),
   layer: z
     .enum(["js", "native"])
     .optional()
-    .describe(
-      "Omit to control both layers. Selecting one leaves the other alone. Chromium ignores this setting."
-    ),
+    .describe("Control one layer only (default: both; ignored on Chromium)."),
   logicalDeviceId: z
     .string()
     .min(1)
     .optional()
     .describe(
-      "For iOS simulators and Android on shared Metro, use the logical ID for the intended device if requested. Reuse it for start and stop, and as device_id for JS reads.<flag:macos-apps> For Mac apps, omit logicalDeviceId and keep the Mac app id even on shared Metro.</flag:macos-apps>"
+      "Shared-Metro logical ID for iOS/Android if requested (reuse for start/stop/JS reads)<flag:macos-apps>; omit on Mac apps</flag:macos-apps>."
     ),
 });
 
@@ -194,6 +192,18 @@ export function nativeUnavailableReason(udid: string, bundleId: string): string 
 export interface CaptureStart {
   layers: ReadonlySet<CaptureLayer>;
   nativeFloor: number;
+  /**
+   * The layers seen armed since the start: by the start or a wait's read. A stop keeps a layer
+   * here only if it was armed at the stop. A stopped layer is armed no more, so only this tells
+   * whether it recorded the window.
+   */
+  armed: Set<CaptureLayer>;
+  /**
+   * Why a native layer may have missed requests since the start: the start or a wait's read found
+   * it not armed. Armed later, it still did not record the time before, and a stop does not change
+   * that. Only a start that names the layer clears it.
+   */
+  missed: Map<CaptureLayer, string>;
 }
 
 const lastStarts = new Map<string, CaptureStart>();
@@ -204,10 +214,56 @@ export function noteCaptureStart(
   layers: readonly StartedLayer[],
   nativeFloor: number
 ): void {
+  const named = new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer));
+  // A layer the start left as it was keeps what earlier reads saw of it.
+  const previous = lastStarts.get(appKey(udid, bundleId));
+  const kept = [...(previous?.armed ?? [])].filter((layer) => !named.has(layer));
+  const missed = new Map([...(previous?.missed ?? [])].filter(([layer]) => !named.has(layer)));
+  for (const entry of layers) {
+    // The JS layer keeps what it missed in its own capture entry.
+    if (entry.unavailable || entry.armed || entry.layer === "js") continue;
+    missed.set(
+      entry.layer,
+      `it was not armed at network-capture-start${entry.reason ? ` (${entry.reason})` : ""}, so it may have missed requests until it armed; call network-capture-start again once it is armed`
+    );
+  }
   lastStarts.set(appKey(udid, bundleId), {
-    layers: new Set(layers.filter((entry) => !entry.unavailable).map((entry) => entry.layer)),
+    layers: named,
     nativeFloor,
+    armed: new Set([...kept, ...layers.filter((entry) => entry.armed).map((entry) => entry.layer)]),
+    missed,
   });
+}
+
+/** Notes that a layer of the app's last start was seen armed. */
+export function noteLayerArmed(udid: string, bundleId: string, layer: CaptureLayer): void {
+  lastStarts.get(appKey(udid, bundleId))?.armed.add(layer);
+}
+
+/** Notes that a wait's read found a started native layer of the app's last start not armed. */
+export function noteLayerUnarmed(udid: string, bundleId: string, layer: CaptureLayer): void {
+  const missed = lastStarts.get(appKey(udid, bundleId))?.missed;
+  if (missed && !missed.has(layer)) {
+    missed.set(
+      layer,
+      "a read since network-capture-start found it not armed, so it may have missed requests; call network-capture-start again once it is armed"
+    );
+  }
+}
+
+/**
+ * Notes whether a native layer was armed when network-capture-stop stopped it. A layer that was
+ * not may have missed requests before the stop, also after argent saw it armed.
+ */
+export function noteArmedAtStop(
+  udid: string,
+  bundleId: string,
+  layer: CaptureLayer,
+  armed: boolean
+): void {
+  const start = lastStarts.get(appKey(udid, bundleId));
+  if (armed) start?.armed.add(layer);
+  else start?.armed.delete(layer);
 }
 
 /** What the last start of the app marked, or undefined before its first start. */

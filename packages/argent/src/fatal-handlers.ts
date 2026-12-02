@@ -14,7 +14,7 @@
 // the production trace pointed at.
 //
 // With stdio unusable we cannot report to the parent, so we leave a
-// breadcrumb at `~/.argent/mcp-fatal.log`, next to the other persistent
+// breadcrumb at `<argent-home>/mcp-fatal.log`, next to the other persistent
 // argent logs.
 
 import * as fs from "node:fs";
@@ -23,7 +23,14 @@ import * as path from "node:path";
 
 let installed = false;
 
-const FATAL_LOG_PATH = path.join(os.homedir(), ".argent", "mcp-fatal.log");
+// A copy of `@argent/configuration-core`'s `argentHomeDir`: the dispatcher's
+// runtime files import only node builtins.
+export function argentHomeDir(): string {
+  const override = process.env.ARGENT_HOME_DIR?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), ".argent");
+}
+
+const FATAL_LOG_PATH = path.join(argentHomeDir(), "mcp-fatal.log");
 
 function appendFatalLog(label: string, detail: string): void {
   try {
