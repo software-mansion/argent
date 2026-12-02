@@ -107,6 +107,15 @@ describe("probeGlobalInstallTarget", () => {
     expect(probeGlobalInstallTarget("npm")?.blocked).toBe(true);
   });
 
+  it("treats any other error from the write probe as inconclusive", () => {
+    mockExecFileSync.mockReturnValue(`${tmpRoot}\n`);
+    mockAccessSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    });
+
+    expect(probeGlobalInstallTarget("npm")).toBeNull();
+  });
+
   it("declines to answer on Windows", () => {
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
