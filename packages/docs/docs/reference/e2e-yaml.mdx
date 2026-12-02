@@ -257,7 +257,7 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
 
 - The runner removes the elements that are scrolled or clipped out of view.
 - In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
-- The runner keeps the elements that an alert, a sheet or a popover covers, and the app under a system alert. Each of these elements has a mark that names the cover. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
+- The runner keeps the elements that an alert, a sheet, or a popover covers, and the app under a system alert. Each of these elements has a mark that names the cover. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 - The runner keeps the unlabeled scrolling containers that `describe` does not show.
 - The runner keeps the unlabeled containers that carry an id. `describe` does not show them.
 - A selector does not match a text field by the text in the field. `describe` shows that text as the field's `value`. After a step types `Paris`, `tap: { text: Paris }` taps the element that shows `Paris`, not the field. Select the field by its id, its label or its role. Select an empty field also by its placeholder. To check the text in the field, use a `text` condition on the field. The `into` of a `type` step can also select the field by the text in it.
@@ -276,7 +276,7 @@ Thus a label copied from `describe` can miss in an e2e test. A `text` selector m
 
 On Android, the runner tree does not hold the elements of the app under a dialog, a sheet or a permission window. A step can then miss its target. The reason of the failed step says that a dialog or a sheet is on top of the app. A dialog of the app can hold a list that scrolls, with the target further down. The reason then also suggests a `scroll-to` step, or `within` on a `scroll-to` step. A full-screen sheet of the app looks like a screen, so the reason does not mention it. The same holds for apps side by side, in split screen or in freeform windows.
 
-On a Mac app, the runner keeps the elements that a sheet, a popover, an alert or another window of the app covers, with a mark. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
+On a Mac app, the runner keeps the elements that a sheet, a popover, an alert, or another window of the app covers, with a mark. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 
 #### Cut runner tree
 
@@ -387,13 +387,13 @@ An element that another element covers at its center, where a tap there would go
 
 Argent finds such covers on:
 
-- An iOS simulator: an alert, a sheet or a popover over the element, a system alert over the app, and the keyboard. In portrait, Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
+- An iOS simulator: an alert, a sheet, or a popover over the element, a system alert over the app, and the keyboard. In portrait, Argent also finds covers with the hit test of the app, from the Argent library in the app. The hit test does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars.
 - A physical iPhone: only the keyboard.
 - Android: a view drawn over the element, a window above it, a system bar, and the keyboard. Argent calculates the cover from the touch area of each window and the draw order of the views. A view that draws above the element but does not take touches can give a false cover. A view that takes taps without being clickable does not count as a cover. Argent does not see a cover inside web content. In Flutter, which does not report the order it draws in, Argent does not mark one element over another; it still marks a window or a system bar over them.
 - Chromium, from the browser's own hit test. Argent does not see a cover inside a cross-origin frame or a closed shadow root. An element that shows nothing at that point, such as a transparent click target, is not a cover. Each read checks a bounded number of points, so on a crowded page some covers go unseen.
 - A Mac app: a view or web element over the element, another window, an open menu, a sheet, a popover, or an alert. Argent does not see a cover inside SwiftUI content or inside the UIKit content of a Mac Catalyst app.
 
-A `tap`, `long-press`, `type`, `pinch` or `rotate` step does not press a covered target. The `from` end of a `swipe` follows the same rule. The step waits for the cover to go away, as it waits for a target that is not on the screen yet. When the target is still covered after 7500 ms, the step fails. The step does not use a different match. The reason names the cover:
+A `tap`, `long-press`, `type`, `pinch`, or `rotate` step does not press a covered target. The `from` end of a `swipe` follows the same rule. The step waits for the cover to go away, as it waits for a target that is not on the screen yet. When the target is still covered after 7500 ms, the step fails. The step does not use a different match. The reason names the cover:
 
 ```
 id="name" is covered by div id=ovT, so no text was sent. Add a step before this one that dismisses the cover, waits for it to close, or scrolls the target away from it.
