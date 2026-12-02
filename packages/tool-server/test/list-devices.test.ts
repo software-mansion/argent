@@ -1613,7 +1613,7 @@ describe("list-devices — platform reach notes", () => {
 
     vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
     expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it with `argent cloud install`.",
+      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation",
     ]);
 
     vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
