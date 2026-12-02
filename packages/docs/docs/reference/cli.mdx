@@ -51,7 +51,7 @@ After an interaction tool, `argent run` waits until the screen stops changing, a
 
 After `describe`, `argent run` prints only the screenshot path, since the result already holds the tree.
 
-On Android, `argent run` without `--json` uses the Argent helper, which holds the UiAutomation connection of the device until it has been idle for 3 minutes. A script that mixes `argent run` with its own `uiautomator dump`, instrumented tests, Maestro or Appium should pass `--json`, which does not start the helper.
+On Android, the capture after an action uses the Argent helper, which holds the UiAutomation connection of the device until 3 minutes pass without a call that uses it. A script that mixes interaction tools such as `gesture-tap` with its own `uiautomator dump`, instrumented tests, Maestro or Appium should pass `--json`, so these tools do not start the helper.
 
 Stdout holds only the result of the tool, so a script can parse it, for example with `jq`.
 
