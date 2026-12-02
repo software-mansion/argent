@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@argent/registry";
 import { getUpdateState, isUpdateNoteSuppressed } from "../../utils/update-checker";
 import { isUpdateCheckDisabled } from "../../utils/update-check-env";
 import { isReleaseBuild } from "../../utils/release-build";
+import { hasHeldLease } from "../../utils/cloud-android/leases";
 import { getActiveScreenRecordings } from "../../utils/screen-recording-reminder";
 import { listActiveRecordings } from "../flows/flow-utils";
 
@@ -147,6 +148,7 @@ function msUntilInstall(activity: ServerActivity): number {
   if (
     postponedByUser ||
     busy ||
+    hasHeldLease() ||
     getActiveScreenRecordings().length ||
     listActiveRecordings().length
   )

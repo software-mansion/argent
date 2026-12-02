@@ -51,6 +51,13 @@ import {
   type VegaDevice,
 } from "../../utils/vega-devices";
 import { listExternalDevices, type ExternalDevice } from "../../utils/external-devices";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  CLOUD_ANDROID_LIFETIME_NOTE,
+  CLOUD_ANDROID_SHELL_HINT,
+  cloudAndroidListing,
+  endedCloudAndroidSerials,
+} from "../../utils/cloud-android/leases";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -104,6 +111,22 @@ type AndroidDevice = {
   runtimeKind?: "mobile" | "tv";
   /** Present, and true, for an emulator whose AVD profile has a hinge. */
   foldable?: true;
+  /** Present, and true, for an Argent Cloud emulator this tool-server leased. */
+  cloud?: true;
+  instanceId?: string;
+};
+
+/**
+ * An Argent Cloud Android emulator that `boot-device` can lease. Listed only
+ * when the router confirmed this API key's Android grant and no lease is held.
+ */
+type AndroidCloudEntry = {
+  platform: "android";
+  kind: "cloud";
+  udid: string;
+  name: string;
+  state: "stopped";
+  cloud: true;
 };
 
 /**
@@ -174,6 +197,7 @@ type ChromiumListedDevice = ChromiumDevice & { kind: "app" };
 type ListedDevice =
   | AndroidDevice
   | AndroidAvdEntry
+  | AndroidCloudEntry
   | ChromiumListedDevice
   | ExternalListedDevice
   | HarmonyDevice
@@ -228,6 +252,19 @@ function iosReachNote(
     : `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). ${ARGENT_CLOUD_OFFER}`;
 }
 
+const CLOUD_ANDROID_OFFER_NOTE =
+  `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' to boot-device to lease a freshly wiped one; it returns the adb serial to drive. ` +
+  `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`;
+
+function cloudAndroidHeldNote(serials: string[]): string {
+  const one = serials.length === 1;
+  return (
+    `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
+    `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
+    `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
+  );
+}
+
 function outdatedCloudCliNote(version: string | null): string | null {
   if (!version || !isArgentCloudOutdated(version)) return null;
   return (
@@ -276,10 +313,9 @@ function sortIos(a: IosDevice, b: IosDevice): number {
   return aIpad - bIpad;
 }
 
-function sortAndroid(
-  a: AndroidDevice | AndroidAvdEntry,
-  b: AndroidDevice | AndroidAvdEntry
-): number {
+type AndroidListed = AndroidDevice | AndroidAvdEntry | AndroidCloudEntry;
+
+function sortAndroid(a: AndroidListed, b: AndroidListed): number {
   const aReady = a.state === "device" ? 0 : 1;
   const bReady = b.state === "device" ? 0 : 1;
   if (aReady !== bReady) return aReady - bReady;
@@ -287,8 +323,8 @@ function sortAndroid(
 }
 
 /** Running emulators, then phones, then AVDs that are not running. */
-function androidKindRank(d: AndroidDevice | AndroidAvdEntry): number {
-  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : 2;
+function androidKindRank(d: AndroidListed): number {
+  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : d.kind === "avd" ? 2 : 3;
 }
 
 // Floats booted/ready devices to the top across platforms; the merged array is
@@ -580,6 +616,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       harmonyTargets,
       external,
       macos,
+      cloudAndroid,
     ] = await Promise.all([
       xcodeInstallPending.includes("simctl")
         ? { simulators: [], timedOut: false }
@@ -643,6 +680,11 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         [],
         "macos"
       ),
+      withDeadline(
+        cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
+        { offer: false, held: new Map<string, string>() },
+        "cloud-android"
+      ),
     ]);
 
     const externalShadows = externalShadowIds(external);
@@ -692,14 +734,24 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       sdkLevel: d.sdkLevel,
       runtimeKind: d.runtimeKind,
       ...(d.avdName !== null && foldableAvds.has(d.avdName) ? { foldable: true as const } : {}),
+      ...(cloudAndroid.held.has(d.serial)
+        ? { cloud: true as const, instanceId: cloudAndroid.held.get(d.serial)! }
+        : {}),
     }));
     // Drop a running VVD's adb shadow row so it appears only once (as vega),
     // and likewise any serial an external provider has claimed.
     const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
-    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows]);
+    // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
+    const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows, ...endedCloudSerials]);
     const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
     // A running AVD is listed once, as its emulator; the rest can be booted by name.
-    const runningAvds = new Set(android.map((d) => d.avdName).filter((n) => n !== null));
+    const runningAvds = new Set(
+      android
+        .filter((d) => d.isEmulator)
+        .map((d) => d.avdName)
+        .filter((n) => n !== null)
+    );
     const avdEntries: AndroidAvdEntry[] = avds
       .filter((a) => !runningAvds.has(a.name))
       .map((a) => ({
@@ -709,9 +761,21 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         state: "stopped",
         ...(foldableAvds.has(a.name) ? { foldable: true as const } : {}),
       }));
-    const androidListed: Array<AndroidDevice | AndroidAvdEntry> = [
+    const androidListed: AndroidListed[] = [
       ...androidDeduped,
       ...avdEntries,
+      ...(cloudAndroid.offer
+        ? [
+            {
+              platform: "android",
+              kind: "cloud",
+              udid: CLOUD_ANDROID_DEVICE_ID,
+              name: "Argent Cloud Android emulator",
+              state: "stopped",
+              cloud: true,
+            } satisfies AndroidCloudEntry,
+          ]
+        : []),
     ];
     androidListed.sort(sortAndroid);
 
@@ -768,6 +832,8 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ...(iosNote ? [iosNote] : []),
       ...(cloudCliNote ? [cloudCliNote] : []),
       ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
+      ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
+      ...(cloudAndroid.held.size > 0 ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])] : []),
       ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
       ...(ios.timedOut ? [iosListTimedOutHint()] : []),
       ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),

@@ -118,6 +118,12 @@ import { resolveHdc } from "../../utils/harmony-hdc";
 import { HARMONY_FLAG } from "../../utils/harmony-flag";
 import { FLAG_META_KEY, renderFlagGated } from "../../utils/flag-gated-text";
 import { UITEST_TIMEOUT_MS, harmonyDisplay, harmonyDumpLayout } from "../../utils/harmony-uitest";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  CLOUD_ANDROID_LIFETIME_NOTE,
+  CLOUD_ANDROID_SHELL_HINT,
+  leaseCloudAndroidEmulator,
+} from "../../utils/cloud-android/leases";
 import { bootElectronApp, type ElectronBootResult } from "./boot-electron";
 import { bootMacosApp, type MacosBootResult } from "./boot-macos";
 
@@ -131,6 +137,15 @@ type AndroidBootResult = {
   note?: string;
 };
 
+/** An Argent Cloud emulator, driven over adb at a loopback serial. */
+type CloudAndroidBootResult = {
+  platform: "android";
+  serial: string;
+  booted: true;
+  cloud: { instanceId: string };
+  note: string;
+};
+
 type IosBootResult =
   | { platform: "ios"; udid: string; booted: true; note?: string }
   | { platform: "ios"; udid: string; booted: false; prepared: true };
@@ -139,6 +154,7 @@ type BootDeviceResult =
   | IosBootResult
   | { platform: "ios-remote"; udid: string; booted: true }
   | AndroidBootResult
+  | CloudAndroidBootResult
   | VegaBootResult
   | HarmonyBootResult
   | ElectronBootResult
@@ -2762,6 +2778,34 @@ const NON_IOS_UDID_HINT: Record<"android" | "chromium" | "vega", string> = {
 };
 
 /**
+ * Leases an Argent Cloud Android emulator, or reuses the one already held.
+ * `null` when Argent Cloud Android is not granted here.
+ */
+async function bootCloudAndroid(
+  params: BootDeviceParams,
+  signal: AbortSignal | undefined
+): Promise<CloudAndroidBootResult | null> {
+  const emulator = await leaseCloudAndroidEmulator({
+    force: params.force,
+    timeoutMs: params.bootTimeoutMs ?? 480_000,
+    signal,
+  });
+  if (!emulator) return null;
+  return {
+    platform: "android",
+    serial: emulator.serial,
+    booted: true,
+    cloud: { instanceId: emulator.instanceId },
+    note:
+      (emulator.reused
+        ? `Reused the Argent Cloud emulator this tool server already leased. \`force: true\` replaces it with a freshly wiped one, also for other sessions using it. `
+        : "") +
+      `Drive it by serial \`${emulator.serial}\`. Argent connects it as a network adb device, so tools treat it as \`kind: 'device'\`. ` +
+      `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`,
+  };
+}
+
+/**
  * `classifyDevice` calls every unrecognised id `android`; only an `emulator-`
  * serial is known to be one. Off macOS, `undefined` leaves `bootIos` to say
  * that no simulator can boot there.
@@ -2940,7 +2984,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
     },
     capability,
     services: () => ({}),
-    async execute(_services, params) {
+    async execute(_services, params, ctx) {
       const hasUdid = Boolean(params.udid);
       const hasAvd = Boolean(params.avdName);
       const hasVega = Boolean(params.vvdImage);
@@ -2977,6 +3021,11 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
           args: params.macosAppArgs,
           force: params.force,
         });
+      }
+      if (hasUdid && params.udid === CLOUD_ANDROID_DEVICE_ID) {
+        // Without an Android grant this id is answered like any other unknown one below.
+        const cloud = await bootCloudAndroid(params, ctx?.signal);
+        if (cloud) return cloud;
       }
       if (hasUdid) {
         /**
