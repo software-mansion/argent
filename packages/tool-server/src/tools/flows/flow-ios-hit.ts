@@ -244,14 +244,15 @@ async function connectedApi(
   bundleId: string
 ): Promise<NativeDevtoolsApi | HitCheckMissing["cause"] | undefined> {
   const ref = nativeDevtoolsRef(device);
-  const lent = externalClaimForAnyId(device.id) !== undefined;
+  // Asked only off the connected path, which every read takes.
+  const lent = () => externalClaimForAnyId(device.id) !== undefined;
   try {
     if (registry.getServiceState(ref.urn) !== ServiceState.RUNNING) {
-      return lent ? undefined : "no-service";
+      return lent() ? undefined : "no-service";
     }
     const api = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
     if (api.isConnected(bundleId)) return api;
-    return lent ? undefined : "not-connected";
+    return lent() ? undefined : "not-connected";
   } catch {
     return undefined;
   }
