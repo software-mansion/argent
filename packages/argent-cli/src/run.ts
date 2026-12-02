@@ -253,8 +253,9 @@ result, without waiting.
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
 
-Exits 1 when the tool fails, or when --out without --json gets no screen
-after an action. Also exits 1 when the result reports that the call did not
+Exits 1 when the tool fails, when an image result is not saved to --out or
+a payload \`out\`, or when --out without --json gets no screen after an
+action. Also exits 1 when the result reports that the call did not
 do its job: an e2e test that does not pass, an await-ui-element or
 await-network-request wait with success=false, a run-sequence that a step
 stopped, a debugger tool with no connection or an error, a native-devtools
@@ -443,7 +444,11 @@ settled=false or debugger-status's not_connected.
   // Not left to the tool-server: its message would name the global `--out`, and it accepts
   // Windows-absolute paths, which are cwd-relative on POSIX.
   const payloadOut = typeof payload.out === "string" ? payload.out.trim() : null;
-  if (meta.outputHint === "image" && payloadOut !== null && !path.isAbsolute(payloadOut)) {
+  if (
+    meta.outputHint === "image" &&
+    payload.out !== undefined &&
+    !path.isAbsolute(payloadOut ?? "")
+  ) {
     await failInvocation(
       "`out` must be an absolute path on this computer; `--out <path>` also takes a relative one",
       null,

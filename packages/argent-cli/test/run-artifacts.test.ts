@@ -167,7 +167,8 @@ describe("CLI run — artifact materialization end-to-end", () => {
     expect(logs.join("\n")).toContain(`Wrote: ${own}`);
 
     const flag = join(outDir, "flag.png");
-    const ignored = join(outDir, "ignored.png");
+    fs.writeFileSync(flag, "earlier capture");
+    const ignored = `ignored-${process.pid}.png`;
     await run(
       ["screenshot", "--args", JSON.stringify({ udid: "SIM-1", out: ignored }), "--out", flag],
       opts
@@ -180,6 +181,7 @@ describe("CLI run — artifact materialization end-to-end", () => {
   it("writes a tool's own `out` under --json, with no `Wrote:` on stdout", async () => {
     state.screenshotData = { image: await localScreenshotHandle() };
     const own = join(outDir, "own.png");
+    fs.writeFileSync(own, "earlier capture");
 
     await run(
       ["screenshot", "--json", "--args", JSON.stringify({ udid: "SIM-1", out: own })],
@@ -246,10 +248,13 @@ describe("CLI run — artifact materialization end-to-end", () => {
     expect(fs.readFileSync(join(outDir, "rel.png"))).toEqual(PNG);
   });
 
-  it.each([
+  it.each<[string, unknown]>([
     ["relative", `rel-${process.pid}.png`],
     ["blank", "  "],
-    ...(process.platform === "win32" ? [] : [["Windows-absolute", `C:\\shot-${process.pid}.png`]]),
+    ["non-string", 5],
+    ...(process.platform === "win32"
+      ? []
+      : [["Windows-absolute", `C:\\shot-${process.pid}.png`] as [string, unknown]]),
   ])("refuses a %s payload `out` before the capture", async (_label, own) => {
     state.screenshotData = { image: await localScreenshotHandle() };
     try {
@@ -260,7 +265,7 @@ describe("CLI run — artifact materialization end-to-end", () => {
       );
       expect(state.screenshotBody).toBe("");
     } finally {
-      if (own.trim()) fs.rmSync(own, { force: true });
+      if (typeof own === "string" && own.trim()) fs.rmSync(own, { force: true });
     }
   });
 
