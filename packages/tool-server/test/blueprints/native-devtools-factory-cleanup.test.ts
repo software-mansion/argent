@@ -112,7 +112,7 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
     expect(fs.existsSync(SOCKET_PATH)).toBe(false);
   });
 
-  it("tries again once the retry cooldown ends, and recovers when the cause is fixed", async () => {
+  it("retries in the background once the cooldown ends, without making the caller wait", async () => {
     execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
       if (cmd !== "xcrun") return { stdout: "", stderr: "" };
       if (args.includes("getenv")) return { stdout: "", stderr: "" };
@@ -124,30 +124,44 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
     }
     expect(instance.api.getInitFailure()?.givenUp).toBe(true);
 
-    const start = Date.now();
-    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    // The monotonic clock: a change of the host clock must not move the cooldown.
+    const start = performance.now();
+    const now = vi.spyOn(performance, "now").mockReturnValue(start);
+    try {
+      const callsDuringCooldown = execFileMock.mock.calls.length;
+      await instance.api.ensureEnvReady();
+      await instance.api.reverifyEnv();
+      expect(execFileMock.mock.calls.length).toBe(callsDuringCooldown);
 
-    // A persistent failure: one attempt per cooldown, then back to backing off.
-    now.mockReturnValue(start + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 1);
-    expect(instance.api.getInitFailure()?.givenUp).toBe(false);
-    await expect(instance.api.ensureEnvReady()).rejects.toThrow(/Invalid device state/);
-    expect(instance.api.getInitFailure()).toMatchObject({
-      attempts: MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS + 1,
-      givenUp: true,
-    });
-    const callCountBefore = execFileMock.mock.calls.length;
-    await instance.api.reverifyEnv();
-    expect(execFileMock.mock.calls.length).toBe(callCountBefore);
+      // The cause is fixed, but simctl is slow: the first setenv hangs.
+      let setenvCalls = 0;
+      let release: (() => void) | null = null;
+      execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
+        if (cmd !== "xcrun" || !args.includes("setenv")) return { stdout: "", stderr: "" };
+        setenvCalls++;
+        if (release) return { stdout: "", stderr: "" };
+        return new Promise<{ stdout: string; stderr: string }>((resolve) => {
+          release = () => resolve({ stdout: "", stderr: "" });
+        });
+      });
+      now.mockReturnValue(start + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 1);
 
-    // The cause is fixed: the attempt after the next cooldown arms the simulator.
-    execFileMock.mockImplementation(() => ({ stdout: "", stderr: "" }));
-    now.mockReturnValue(start + 2 * NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 2);
-    await expect(instance.api.ensureEnvReady()).resolves.toBeUndefined();
-    expect(instance.api.getInitFailure()).toBeNull();
-    expect(instance.api.isEnvSetup()).toBe(true);
+      // The call answers at once from the failure on record, and the retry runs behind it.
+      await expect(instance.api.ensureEnvReady()).resolves.toBeUndefined();
+      expect(instance.api.getInitFailure()?.givenUp).toBe(true);
+      await new Promise<void>((r) => setImmediate(r));
+      expect(setenvCalls).toBe(1);
 
-    now.mockRestore();
-    await instance.dispose();
+      // retryEnvNow joins the attempt in flight rather than starting another.
+      const joined = instance.api.retryEnvNow();
+      release!();
+      await joined;
+      expect(instance.api.getInitFailure()).toBeNull();
+      expect(instance.api.isEnvSetup()).toBe(true);
+    } finally {
+      now.mockRestore();
+      await instance.dispose();
+    }
   });
 
   it("collapses overlapping ensureEnvReady calls onto a single in-flight attempt", async () => {

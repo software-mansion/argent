@@ -82,6 +82,7 @@ function makeFailingApi(): { api: NativeDevtoolsApi; ensureCalls: () => number }
       throw new Error("stub ensureEnv failure");
     },
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => initFailure,
@@ -144,7 +145,10 @@ afterEach(() => {
 });
 
 describe("simulator-watcher with api-owned init failure state", () => {
-  it("stops calling ensureEnvReady after the api reports givenUp", async () => {
+  // A given-up service resolves at once and retries in the background at most
+  // once per cooldown, so the watcher keeps polling it: that is what re-arms a
+  // simulator for apps launched outside argent once the cause is fixed.
+  it("keeps polling ensureEnvReady after the api reports givenUp", async () => {
     const bootedUdids: string[] = [UDID];
     execFileMock.mockImplementation((cmd: string) => {
       if (cmd === "xcrun") return bootedListResponse(bootedUdids);
@@ -170,7 +174,8 @@ describe("simulator-watcher with api-owned init failure state", () => {
       const callsAtCap = ensureCalls();
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(ensureCalls()).toBe(callsAtCap);
+      expect(ensureCalls()).toBe(callsAtCap + 2);
+      expect(api.getInitFailure()?.attempts).toBe(MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS);
 
       stop();
     } finally {
@@ -193,6 +198,7 @@ describe("simulator-watcher with api-owned init failure state", () => {
         calls += 1;
       },
       reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
       armsEnv: true,
       withdrawEnv: async () => {},
       getInitFailure: () => null,

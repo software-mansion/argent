@@ -766,30 +766,16 @@ async function bootIos(
   else await clearAutomationEnabledOrWarn(udid);
 
   const ndRef = nativeDevtoolsRef({ id: udid, platform: "ios", kind: "simulator" });
-  let ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
+  const ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
   // The (re)boot wiped DYLD_INSERT_LIBRARIES from launchd. A service cached from
   // before the boot has its one-shot env latch set, so `ensureEnvReady` would
-  // skip re-applying and the next launch would be uninjected. Failures surface
-  // via getInitFailure below.
-  await ndApi.reverifyEnv().catch(() => {});
-  // init_failed tells the agent to re-boot. A service that gave up before this
-  // boot skips the setup until its retry cooldown ends, so it would answer
-  // init_failed again. Drop it, so the boot gets a fresh set of attempts.
-  if (ndApi.getInitFailure()?.givenUp && (needsPreBoot || booting)) {
-    await registry.disposeService(ndRef.urn).catch((err: unknown) => {
-      if (err instanceof ServiceNotFoundError) return;
-      process.stderr.write(
-        `[boot-device ${udid.slice(0, 8)}] failed to drop the given-up NativeDevtools service after boot (${
-          err instanceof Error ? err.message : String(err)
-        }); native-devtools retries after its cooldown.\n`
-      );
-    });
-    ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
-    await ndApi.reverifyEnv().catch(() => {});
-  }
+  // skip re-applying and the next launch would be uninjected. init_failed tells
+  // the agent to re-boot, so this attempt runs even during a given-up service's
+  // retry cooldown and is awaited. Failures surface via getInitFailure below.
+  await ndApi.retryEnvNow().catch(() => {});
   const initFailure = ndApi.getInitFailure();
   if (initFailure?.givenUp) {
-    return buildInitFailedResult(udid, initFailure);
+    return buildInitFailedResult(udid, initFailure, { afterBoot: true });
   }
   // A Simulator.app instance displays ONE device set (the default, unless
   // launched with -DeviceSetPath), so a device from an additional set can only
@@ -902,9 +888,12 @@ async function bootIosRemote(
 
   const ndRef = nativeDevtoolsRef({ id, platform: "ios-remote", kind: "simulator" });
   const ndApi = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
+  // Same as the local path: a service that gave up before this boot retries
+  // now rather than after its cooldown.
+  if (ndApi.getInitFailure()?.givenUp) await ndApi.retryEnvNow().catch(() => {});
   const initFailure = ndApi.getInitFailure();
   if (initFailure?.givenUp) {
-    return buildInitFailedResult(id, initFailure);
+    return buildInitFailedResult(id, initFailure, { afterBoot: true });
   }
 
   return { platform: "ios-remote", udid: id, booted: true };

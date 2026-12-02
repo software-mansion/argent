@@ -66,6 +66,7 @@ function makeNativeApi(options: {
       socketPath: "/tmp/mock.sock",
       ensureEnvReady,
       reverifyEnv,
+      retryEnvNow: reverifyEnv,
       armsEnv: true,
       withdrawEnv: async () => {},
       getInitFailure: () => options.initFailure ?? null,
