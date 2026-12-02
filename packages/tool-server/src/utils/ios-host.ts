@@ -24,7 +24,8 @@ import {
   simctlTargetForWithdrawal,
 } from "./ios-device-sets";
 import { isTvOsSimulator } from "./ios-devices";
-import { clearAutomationEnabled, isEntitlementBypassActive } from "./ax-prefs";
+import { prepareLocalAxPrefs } from "./ax-prefs";
+import { settleWithin } from "./timing";
 import {
   proxyStart as simRemoteProxyStart,
   proxyStop as simRemoteProxyStop,
@@ -67,9 +68,18 @@ interface IosHost {
    */
   inspectRunningApp(udid: string, bundleId: string): Promise<RunningAppInspection>;
 
+  /**
+   * Turn app accessibility on in the simulator's defaults. An app reads them
+   * when its process starts, and a finished XCTest session (the driver of
+   * Maestro or Appium) leaves them off. An app launched after that has no tab
+   * button identifiers and no label text in its view hierarchy, and nothing
+   * for the ax-service to read.
+   */
+  enableAppAccessibility(udid: string): Promise<void>;
+
   // ax-service steps
-  /** Local probes via `defaults read`; remote assumes the orchestrator handled it. */
-  bootstrapAx(udid: string): Promise<{ entitlementBypassActive: boolean }>;
+  /** Local checks the accessibility preferences; remote assumes the orchestrator handled it. */
+  bootstrapAx(udid: string): Promise<{ accessibilityPrefsEnabled: boolean }>;
   /**
    * Local: real `xcrun simctl spawn` process for the ax-service daemon.
    * Remote: fire-and-forget orchestrator setup; returns an `EventEmitter` stub
@@ -272,18 +282,22 @@ export function appendDyldInsertLibrary(currentValue: string, dylibPath: string)
   return [...kept, dylibPath].join(":");
 }
 
+/**
+ * The accessibility `defaults` keys an app reads when its process starts. iOS
+ * 26+ needs both for SwiftUI to populate the accessibility tree; without them
+ * UIAccessibility returns nil/0 for SwiftUI views.
+ */
+const APP_ACCESSIBILITY_FLAGS = ["AccessibilityEnabled", "ApplicationAccessibilityEnabled"];
+
 async function ensureAccessibilityEnabled(udid: string): Promise<void> {
-  // iOS 26+ needs both flags in the simulator's defaults for SwiftUI to populate
-  // the accessibility tree; without them UIAccessibility returns nil/0 for
-  // SwiftUI views.
-  const flags = ["AccessibilityEnabled", "ApplicationAccessibilityEnabled"];
   /**
-   * Only reached from {@linkcode setupNativeDevtoolsEnvLocal}, so the
-   * native-devtools grant covers these spawns.
+   * Only reached from {@linkcode setupNativeDevtoolsEnvLocal} and from a launch
+   * that resolved the native-devtools service, so the native-devtools grant
+   * covers these spawns.
    */
   const { nativeId, prefix } = await simctlTargetForUdid(udid, { granted: "native-devtools" });
   await Promise.all(
-    flags.map((flag) =>
+    APP_ACCESSIBILITY_FLAGS.map((flag) =>
       execFileAsync(
         "xcrun",
         [
@@ -304,25 +318,53 @@ async function ensureAccessibilityEnabled(udid: string): Promise<void> {
 }
 
 async function setupNativeDevtoolsEnvLocal(udid: string, endpoint: IosEndpoint): Promise<void> {
-  // tvOS simulators require a TVOSSIMULATOR-platform dylib — dyld silently skips
-  // the IOSSIMULATOR slice and native injection never connects.
-  const tvOs = await isTvOsSimulator(udid);
-  const bootstrapPath = await bootstrapPathFor(udid, endpoint);
-
   /**
    * These spawns install the injection env, so the native-devtools grant
    * covers them.
    */
   const { nativeId, prefix } = await simctlTargetForUdid(udid, { granted: "native-devtools" });
+  const launchctl = (args: string[]) =>
+    execFileAsync("xcrun", [...prefix, "spawn", nativeId, "launchctl", ...args], {
+      encoding: "utf8",
+      timeout: SIMCTL_SPAWN_TIMEOUT_MS,
+      killSignal: SIMCTL_KILL_SIGNAL,
+    });
 
-  // Read launchctl inside the simulator rather than `simctl getenv`: the latter
-  // silently truncates past 127 bytes, corrupting the colon-separated path list
-  // and accumulating stale entries on every pass.
-  const result = await execFileAsync(
-    "xcrun",
-    [...prefix, "spawn", nativeId, "launchctl", "getenv", "DYLD_INSERT_LIBRARIES"],
-    { encoding: "utf8", timeout: SIMCTL_SPAWN_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL }
-  ).catch((e) => ({ stdout: (e as NodeJS.ErrnoException & { stdout?: string }).stdout ?? "" }));
+  await settleAllOrThrow([
+    insertInjectionDylibs(udid, endpoint, nativeId, launchctl),
+    setEndpointEnv(endpoint, launchctl),
+    ensureAccessibilityEnabled(udid),
+  ]);
+}
+
+/**
+ * Rejects with the first failure, but only once every step has settled, so no
+ * write lands after the caller has moved on, e.g. after a withdrawal.
+ */
+async function settleAllOrThrow(steps: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(steps);
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
+type Launchctl = (args: string[]) => Promise<{ stdout: string }>;
+
+async function insertInjectionDylibs(
+  udid: string,
+  endpoint: IosEndpoint,
+  nativeId: string,
+  launchctl: Launchctl
+): Promise<void> {
+  const [tvOs, bootstrapPath, result] = await Promise.all([
+    isTvOsSimulator(udid),
+    bootstrapPathFor(udid, endpoint),
+    // Read launchctl inside the simulator rather than `simctl getenv`: the latter
+    // silently truncates past 127 bytes, corrupting the colon-separated path list
+    // and accumulating stale entries on every pass.
+    launchctl(["getenv", "DYLD_INSERT_LIBRARIES"]).catch((e) => ({
+      stdout: (e as NodeJS.ErrnoException & { stdout?: string }).stdout ?? "",
+    })),
+  ]);
 
   const existing = (result.stdout ?? "").trim();
   if (!tvOs && endpoint.transport === "unix") {
@@ -335,77 +377,41 @@ async function setupNativeDevtoolsEnvLocal(udid: string, endpoint: IosEndpoint):
     !tvOs && endpoint.transport === "unix" && audioAlwaysInserted() ? installedAudioDylib() : null;
   if (audioDylib) updated = appendDyldInsertLibrary(updated, audioDylib);
 
-  if (updated !== existing) {
-    await execFileAsync(
-      "xcrun",
-      [...prefix, "spawn", nativeId, "launchctl", "setenv", "DYLD_INSERT_LIBRARIES", updated],
-      { timeout: SIMCTL_SPAWN_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL }
+  await Promise.all([
+    updated !== existing ? launchctl(["setenv", "DYLD_INSERT_LIBRARIES", updated]) : undefined,
+    audioDylib ? setAudioDirEnv(nativeId, launchctl) : undefined,
+  ]);
+}
+
+function setEndpointEnv(endpoint: IosEndpoint, launchctl: Launchctl): Promise<unknown> {
+  if (endpoint.transport === "unix") {
+    return launchctl(["setenv", "NATIVE_DEVTOOLS_IOS_CDP_SOCKET", endpoint.socketPath]);
+  }
+  if (endpoint.port === undefined) {
+    return Promise.reject(
+      new Error("native-devtools TCP endpoint reached host setup before its port was bound")
     );
   }
+  return launchctl(["setenv", "NATIVE_DEVTOOLS_IOS_CDP_PORT", String(endpoint.port)]);
+}
 
-  if (endpoint.transport === "tcp") {
-    if (endpoint.port === undefined) {
-      throw new Error("native-devtools TCP endpoint reached host setup before its port was bound");
-    }
-    await execFileAsync(
-      "xcrun",
-      [
-        ...prefix,
-        "spawn",
-        nativeId,
-        "launchctl",
-        "setenv",
-        "NATIVE_DEVTOOLS_IOS_CDP_PORT",
-        String(endpoint.port),
-      ],
-      { timeout: SIMCTL_SPAWN_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL }
-    );
-  } else {
-    await execFileAsync(
-      "xcrun",
-      [
-        ...prefix,
-        "spawn",
-        nativeId,
-        "launchctl",
-        "setenv",
-        "NATIVE_DEVTOOLS_IOS_CDP_SOCKET",
-        endpoint.socketPath,
-      ],
-      { timeout: SIMCTL_SPAWN_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL }
-    );
+/** Best-effort: a failure here must cost only the audio tools, not the arming. */
+async function setAudioDirEnv(nativeId: string, launchctl: Launchctl): Promise<void> {
+  try {
+    // Created here, before any app can be launched armed: a dormant hook announces itself in it (st.<bundleId>).
+    fs.mkdirSync(audioDir(nativeId), { recursive: true, mode: 0o700 });
+    await launchctl(["setenv", "ARGENT_AUDIO_DIR", audioDir(nativeId)]);
+  } catch (err) {
+    process.stderr.write(`[ios-host] audio setup failed for ${nativeId}: ${String(err)}\n`);
   }
-
-  if (audioDylib) {
-    // Best-effort: the injection above is in place, so a failure here must cost only the audio tools, not the arming.
-    try {
-      // Created here, before any app can be launched armed: a dormant hook announces itself in it (st.<bundleId>).
-      fs.mkdirSync(audioDir(nativeId), { recursive: true, mode: 0o700 });
-      await execFileAsync(
-        "xcrun",
-        [
-          ...prefix,
-          "spawn",
-          nativeId,
-          "launchctl",
-          "setenv",
-          "ARGENT_AUDIO_DIR",
-          audioDir(nativeId),
-        ],
-        { timeout: SIMCTL_SPAWN_TIMEOUT_MS, killSignal: SIMCTL_KILL_SIGNAL }
-      );
-    } catch (err) {
-      process.stderr.write(`[ios-host] audio setup failed for ${nativeId}: ${String(err)}\n`);
-    }
-  }
-
-  await ensureAccessibilityEnabled(udid);
 }
 
 /**
  * The bootstrap this simulator's injection uses, whichever build applies to it.
  * Arming and withdrawing must agree on it; withdrawing by a different path
- * would leave the armed one in place.
+ * would leave the armed one in place. tvOS simulators require a
+ * TVOSSIMULATOR-platform dylib: dyld silently skips the IOSSIMULATOR slice and
+ * native injection never connects.
  */
 async function bootstrapPathFor(udid: string, endpoint: IosEndpoint): Promise<string> {
   if (await isTvOsSimulator(udid)) return bootstrapDylibPathTvos();
@@ -497,7 +503,7 @@ async function setupNativeDevtoolsEnvRemote(udid: string, endpoint: IosEndpoint)
  * iOS 18.6 a `UIKitApplication` row is removed outright when the app exits.
  * Callers treat a null pid as no evidence.
  */
-function parseUIKitApplicationJobs(stdout: string): Map<string, number | null> {
+export function parseUIKitApplicationJobs(stdout: string): Map<string, number | null> {
   const jobs = new Map<string, number | null>();
   for (const line of stdout.split("\n")) {
     const match = line.match(/UIKitApplication:([^[]+)/);
@@ -668,9 +674,9 @@ export const localIosHost: IosHost = {
   withdrawNativeDevtoolsEnv: withdrawNativeDevtoolsEnvLocal,
   listRunningBundleIds: listRunningUIKitApplicationBundleIds,
   inspectRunningApp: inspectRunningAppLocal,
+  enableAppAccessibility: ensureAccessibilityEnabled,
   async bootstrapAx(udid) {
-    await clearAutomationEnabled(udid);
-    return { entitlementBypassActive: await isEntitlementBypassActive(udid) };
+    return { accessibilityPrefsEnabled: await prepareLocalAxPrefs(udid) };
   },
   spawnAxDaemon: spawnAxDaemonLocal,
   async startProxy() {},
@@ -681,13 +687,43 @@ export const localIosHost: IosHost = {
  * Accessibility `defaults` keys (all `-bool true`) written on cloud sims.
  * `AutomationEnabled` makes UIKit label a text field with its placeholder;
  * local iPhone and iPad sims leave it out to keep Full Keyboard Access working
- * ({@linkcode clearAutomationEnabled}).
+ * ({@linkcode prepareLocalAxPrefs}).
  */
-const ACCESSIBILITY_DEFAULT_FLAGS = [
-  "AutomationEnabled",
-  "AccessibilityEnabled",
-  "ApplicationAccessibilityEnabled",
-];
+const ACCESSIBILITY_DEFAULT_FLAGS = ["AutomationEnabled", ...APP_ACCESSIBILITY_FLAGS];
+
+/**
+ * Routed through the remote generic spawn: `defaults` runs inside the cloud
+ * sim. `AutomationEnabled` stays with {@linkcode remoteIosHost.bootstrapAx}: an
+ * app needs only these two to start readable, and a launch should not set a
+ * flag that only the ax-service asks for.
+ *
+ * The spawn resolves whatever `defaults` exits with, so a write that failed
+ * inside the sim is turned into a rejection here, naming the flag.
+ */
+async function enableAppAccessibilityRemote(udid: string): Promise<void> {
+  const writes = await Promise.allSettled(
+    APP_ACCESSIBILITY_FLAGS.map(async (flag) => {
+      const { exitCode, stderr } = await simRemoteSpawn(udid, {
+        args: ["defaults", "write", "com.apple.Accessibility", flag, "-bool", "true"],
+        // The launch waits no longer than this, so the write gets no longer either.
+        timeoutMs: APP_ACCESSIBILITY_WAIT_MS,
+      });
+      if (exitCode !== undefined && exitCode !== 0) {
+        throw new Error(`defaults exited with ${exitCode}: ${stderr.trim() || "no stderr"}`);
+      }
+    })
+  );
+  const failures = writes.flatMap((write, index) =>
+    write.status === "rejected"
+      ? [
+          `${APP_ACCESSIBILITY_FLAGS[index]}: ${
+            write.reason instanceof Error ? write.reason.message : String(write.reason)
+          }`,
+        ]
+      : []
+  );
+  if (failures.length > 0) throw new Error(failures.join("; "));
+}
 
 export const remoteIosHost: IosHost = {
   kind: "remote",
@@ -709,6 +745,7 @@ export const remoteIosHost: IosHost = {
     const { stdout } = await simRemoteSpawn(udid, { args: ["launchctl", "list"] });
     return { running: parseUIKitApplicationJobs(stdout).has(bundleId), process: null };
   },
+  enableAppAccessibility: enableAppAccessibilityRemote,
   // Accessibility `defaults write`s routed through the remote generic spawn.
   // The entitlement-bypass plist is assumed active on cloud sims.
   async bootstrapAx(udid) {
@@ -717,7 +754,7 @@ export const remoteIosHost: IosHost = {
         args: ["defaults", "write", "com.apple.Accessibility", flag, "-bool", "true"],
       });
     }
-    return { entitlementBypassActive: true };
+    return { accessibilityPrefsEnabled: true };
   },
   spawnAxDaemon: spawnAxDaemonRemote,
   startProxy: simRemoteProxyStart,
@@ -726,4 +763,40 @@ export const remoteIosHost: IosHost = {
 
 export function pickIosHost(device: DeviceInfo): IosHost {
   return device.platform === "ios-remote" ? remoteIosHost : localIosHost;
+}
+
+/**
+ * How long a launch waits for {@linkcode enableAppAccessibilityBeforeLaunch},
+ * and the budget of each write: a local spawn has the same 10 s, and a cloud
+ * write is given this in place of its spawn's 60 s. Stopping the local command
+ * does not prove the simulator dropped the write, so one that timed out can
+ * still land after the app has started.
+ */
+const APP_ACCESSIBILITY_WAIT_MS = 10_000;
+
+/**
+ * Run by launch-app and restart-app before the app process starts, so that it
+ * starts with accessibility on (see `IosHost.enableAppAccessibility`). The env
+ * setup writes the same defaults on a local simulator, but not on every launch,
+ * and a session of Maestro or Appium on the simulator turns them off again
+ * when it ends.
+ *
+ * Only for a simulator argent arms itself: both tools leave a provider-claimed
+ * device alone before they get here. Never fails the launch: without the write
+ * the app still starts, only less readable.
+ */
+export async function enableAppAccessibilityBeforeLaunch(device: DeviceInfo): Promise<void> {
+  const settled = await settleWithin(
+    pickIosHost(device).enableAppAccessibility(device.id),
+    APP_ACCESSIBILITY_WAIT_MS
+  );
+  if (settled.type === "value") return;
+  const reason =
+    settled.type === "error"
+      ? settled.error
+      : `no answer within ${APP_ACCESSIBILITY_WAIT_MS / 1000}s, so the app starts without waiting ` +
+        `and the write may still land after it has started`;
+  process.stderr.write(
+    `[ios-host] could not turn app accessibility on for ${device.id}: ${reason}\n`
+  );
 }

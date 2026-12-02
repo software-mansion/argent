@@ -9,7 +9,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { homedir } from "node:os";
+import { argentHomeDir } from "./home.js";
+import { writeFileAtomicSync } from "./write-file.js";
 
 export type FlagScope = "global" | "project";
 
@@ -143,9 +144,8 @@ export function resolveProjectRoot(startDir: string): string {
 }
 
 export function getFlagsPath(scope: FlagScope, options: FlagsPathOptions = {}): string {
-  const home = options.homeDir ?? homedir();
   if (scope === "global") {
-    return path.join(home, ".argent", "flags.json");
+    return path.join(argentHomeDir({ homeDir: options.homeDir }), "flags.json");
   }
   const cwd = options.cwd ?? process.cwd();
   return path.join(resolveProjectRoot(cwd), ".argent", "flags.json");
@@ -190,11 +190,8 @@ function writeFlagsFile(filePath: string, flags: Record<string, boolean>): void 
     return;
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // tmp+rename so a reader never observes a torn payload; concurrent
-  // read-modify-write is still last-writer-wins.
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
-  fs.renameSync(tmp, filePath);
+  // Concurrent read-modify-write is last-writer-wins.
+  writeFileAtomicSync(filePath, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
 }
 
 export function readFlags(

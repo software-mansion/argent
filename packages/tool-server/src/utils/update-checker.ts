@@ -1,20 +1,25 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import semver from "semver";
 import { version as currentVersion } from "../../package.json";
+import { isUpdateCheckDisabled } from "./update-check-env";
 import {
   detectMinReleaseAgeMs,
   fetchRegistryInfo,
   pickInstallableTarget,
 } from "@argent/update-core";
+import {
+  argentHomeDir,
+  isAutoUpdateEnabled,
+  writeFileAtomicSync,
+} from "@argent/configuration-core";
 
 const PACKAGE_NAME = "@swmansion/argent";
 const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME}`;
 const CHECK_INTERVAL_MS = 60 * 60 * 1000 * 24;
 
 function getSuppressionFilePath(): string {
-  return path.join(os.homedir(), ".argent", "update-suppression.json");
+  return path.join(argentHomeDir(), "update-suppression.json");
 }
 
 function loadSuppressUntil(): number {
@@ -31,16 +36,7 @@ function loadSuppressUntil(): number {
 function persistSuppressUntil(value: number): void {
   const filePath = getSuppressionFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // Every tool call of every tool-server reads this file, so replace it whole:
-  // writing in place truncates first, and a read in between would find it empty.
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify({ suppressUntil: value }));
-    fs.renameSync(tempPath, filePath);
-  } catch (error) {
-    fs.rmSync(tempPath, { force: true });
-    throw error;
-  }
+  writeFileAtomicSync(filePath, JSON.stringify({ suppressUntil: value }));
 }
 
 export interface UpdateState {
@@ -77,8 +73,9 @@ let state: UpdateState = {
 };
 
 let interval: ReturnType<typeof setInterval> | null = null;
-// Only an end time the file refused. With a writable ~/.argent the file is the
-// whole state, so every tool-server on the machine honours one dismissal.
+let lifecycleGeneration = 0;
+// Only an end time the file refused. With a writable Argent home the file is the
+// whole state, so every tool-server of that home honours one dismissal.
 let unpersistedUntil = 0;
 
 export function getUpdateState(): Readonly<UpdateState> {
@@ -113,11 +110,18 @@ function isNewerVersion(latest: string, current: string): boolean {
   return semver.gt(latest, current);
 }
 
-async function check(): Promise<void> {
+interface UpdateCheckerOptions {
+  /** Called when an eligible update is found and autoUpdate.enabled is true. */
+  onAutoUpdate?: (version: string) => void;
+}
+
+async function check(options: UpdateCheckerOptions, generation: number): Promise<void> {
   const info = await fetchRegistryInfo(REGISTRY_URL);
-  if (info === null) return;
+  if (generation !== lifecycleGeneration || info === null) return;
 
   const minReleaseAgeMs = await detectMinReleaseAgeMs();
+  if (generation !== lifecycleGeneration) return;
+
   const updateAvailable = isNewerVersion(info.latest.version, currentVersion);
   const target = pickInstallableTarget(info.latest, info.times, currentVersion, minReleaseAgeMs);
 
@@ -133,6 +137,9 @@ async function check(): Promise<void> {
 
   if (target !== null) {
     process.stderr.write(`[argent] Update available: ${currentVersion} -> ${target.version}\n`);
+    if (isAutoUpdateEnabled()) {
+      options.onAutoUpdate?.(target.version);
+    }
   } else if (updateAvailable && minReleaseAgeMs > 0) {
     process.stderr.write(
       `[argent] Update ${currentVersion} -> ${info.latest.version} is held by a minimum-release-age policy; ` +
@@ -142,26 +149,33 @@ async function check(): Promise<void> {
 }
 
 /** Checks immediately, then every 24h. Returns a dispose fn for the timer. */
-export function startUpdateChecker(): { dispose(): void } {
-  // Clear any leaked interval from a prior call.
+export function startUpdateChecker(options: UpdateCheckerOptions = {}): { dispose(): void } {
+  // Invalidate any in-flight check from a prior lifecycle.
+  const generation = ++lifecycleGeneration;
   if (interval) {
     clearInterval(interval);
   }
 
-  // Fire-and-forget initial check — don't block startup.
-  check().catch(() => {});
+  if (isUpdateCheckDisabled()) {
+    return { dispose() {} };
+  }
 
-  interval = setInterval(() => {
-    check().catch(() => {});
+  // Fire-and-forget initial check — don't block startup.
+  check(options, generation).catch(() => {});
+
+  const lifecycleInterval = setInterval(() => {
+    check(options, generation).catch(() => {});
   }, CHECK_INTERVAL_MS);
-  interval.unref();
+  lifecycleInterval.unref();
+  interval = lifecycleInterval;
 
   return {
     dispose() {
-      if (interval) {
-        clearInterval(interval);
+      clearInterval(lifecycleInterval);
+      if (interval === lifecycleInterval) {
         interval = null;
       }
+      if (lifecycleGeneration === generation) lifecycleGeneration++;
     },
   };
 }

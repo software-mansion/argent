@@ -102,6 +102,7 @@ describe("installFatalHandlers", () => {
     const fatalLog = fs.readFileSync(path.join(tmpDir, ".argent", "mcp-fatal.log"), "utf8");
     expect(fatalLog).toMatch(/Broken (stdout|stderr)|synthetic EPIPE|initial boom/);
     expect(fatalLog).toContain("pid=");
+    expect(fs.statSync(path.join(tmpDir, ".argent")).mode & 0o777).toBe(0o700);
   });
 
   it("exits with code 1 in non-mcp mode on uncaught exception", async () => {

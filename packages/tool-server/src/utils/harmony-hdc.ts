@@ -88,6 +88,7 @@ export async function runHdc(
       timeout: timeoutMs,
       killSignal: HDC_KILL_SIGNAL,
       maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
     });
     return { stdout, stderr };
   } catch (err) {

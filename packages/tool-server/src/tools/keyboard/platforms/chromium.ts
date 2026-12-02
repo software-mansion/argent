@@ -2,10 +2,22 @@ import { FAILURE_CODES, type Registry } from "@argent/registry";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../../blueprints/chromium-cdp";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { InvalidToolInputError } from "../../../utils/capability";
+import { fillChromium } from "../../fill/chromium";
 import { CHROMIUM_NAMED_KEYS, charToChromiumKey } from "../chromium-keys";
 import type { KeyboardParams, KeyboardResult } from "../types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const isOutsideAscii = (char: string) => char.codePointAt(0)! >= 0x80;
+
+function assertTypeable(char: string): void {
+  if (charToChromiumKey(char) || isOutsideAscii(char)) return;
+  throw new InvalidToolInputError(`No CDP key descriptor for character "${char}"`, {
+    error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
+    failure_stage: "keyboard_char_chromium",
+    error_kind: "unsupported",
+  });
+}
 
 async function runChromium(api: ChromiumCdpApi, params: KeyboardParams): Promise<KeyboardResult> {
   const delay = params.delayMs ?? 50;
@@ -17,13 +29,11 @@ async function runChromium(api: ChromiumCdpApi, params: KeyboardParams): Promise
     for (const char of params.text) {
       const desc = charToChromiumKey(char);
       if (!desc) {
-        // Caller input error → 400, in the cross-backend
-        // KEYBOARD_CHARACTER_UNSUPPORTED telemetry bucket (#420).
-        throw new InvalidToolInputError(`No CDP key descriptor for character "${char}"`, {
-          error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
-          failure_stage: "keyboard_char_chromium",
-          error_kind: "unsupported",
-        });
+        assertTypeable(char);
+        await api.cdp.send("Input.insertText", { text: char });
+        keysPressed++;
+        await sleep(delay);
+        continue;
       }
       await api.dispatchKeyEvent({
         type: "keyDown",
@@ -63,22 +73,26 @@ async function runChromium(api: ChromiumCdpApi, params: KeyboardParams): Promise
         }
       );
     }
-    await api.dispatchKeyEvent({
-      type: "keyDown",
-      // Chromium needs carriage-return text for Enter's default form submission.
-      ...(named.key === "Enter" ? { text: "\r" } : {}),
-      key: named.key,
-      code: named.code,
-      windowsVirtualKeyCode: named.windowsVirtualKeyCode,
-    });
-    await sleep(delay);
-    await api.dispatchKeyEvent({
-      type: "keyUp",
-      key: named.key,
-      code: named.code,
-      windowsVirtualKeyCode: named.windowsVirtualKeyCode,
-    });
-    keysPressed++;
+    const count = params.repeat ?? 1;
+    for (let i = 0; i < count; i++) {
+      await api.dispatchKeyEvent({
+        type: "keyDown",
+        // Chromium needs carriage-return text for Enter's default form submission.
+        ...(named.key === "Enter" ? { text: "\r" } : {}),
+        key: named.key,
+        code: named.code,
+        windowsVirtualKeyCode: named.windowsVirtualKeyCode,
+      });
+      await sleep(delay);
+      await api.dispatchKeyEvent({
+        type: "keyUp",
+        key: named.key,
+        code: named.code,
+        windowsVirtualKeyCode: named.windowsVirtualKeyCode,
+      });
+      keysPressed++;
+      if (i < count - 1) await sleep(delay);
+    }
   }
 
   return { typed: params.text ?? params.key ?? "", keys: keysPressed };
@@ -89,9 +103,17 @@ export function makeChromiumImpl(
 ): PlatformImpl<Record<string, unknown>, KeyboardParams, KeyboardResult> {
   return {
     handler: async (_services, params, device) => {
+      if (params.clear) {
+        for (const char of params.text ?? "") assertTypeable(char);
+        await fillChromium(registry, device, "");
+        if (!params.text && !params.key) {
+          return { typed: "", keys: 0, cleared: true };
+        }
+      }
       const ref = chromiumCdpRef(device);
       const chromium = await registry.resolveService<ChromiumCdpApi>(ref.urn, ref.options);
-      return runChromium(chromium, params);
+      const result = await runChromium(chromium, params);
+      return params.clear ? { ...result, cleared: true } : result;
     },
   };
 }

@@ -18,6 +18,7 @@ afterAll(() => {
 let server: typeof import("../src/server.js").server;
 beforeAll(async () => {
   vi.stubEnv("HOME", home);
+  vi.stubEnv("ARGENT_HOME_DIR", "");
   try {
     ({ server } = await import("../src/server.js"));
   } finally {
@@ -71,6 +72,32 @@ describe("argent server start spawn failure", () => {
     );
     expect(process.listeners("SIGINT")).toEqual(onInt);
     expect(process.listeners("SIGTERM")).toEqual(onTerm);
-    expect(fs.readdirSync(home)).toEqual([]);
+    expect(fs.readdirSync(path.join(home, ".argent"))).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("argent server start in a shared Argent home", () => {
+  it("refuses with one line and spawns nothing", async () => {
+    const argentHome = path.join(home, ".argent");
+    fs.mkdirSync(argentHome, { recursive: true });
+    fs.chmodSync(argentHome, 0o777);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation(((code: number) => {
+      throw new Error(`exit ${code}`);
+    }) as never);
+    try {
+      await expect(server(["start", "--port", "39872"], { paths })).rejects.toThrow("exit 1");
+    } finally {
+      fs.chmodSync(argentHome, 0o700);
+    }
+
+    expect(spawn).not.toHaveBeenCalled();
+    expect(stderr.mock.calls).toEqual([
+      [
+        expect.stringMatching(
+          /^argent server start: The Argent home .* is writable by other users/
+        ),
+      ],
+    ]);
   });
 });
