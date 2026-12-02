@@ -70,7 +70,6 @@ function foldLabel(step: Extract<FlowStep, { kind: "fold" }>): string {
   return step.posture ?? `${step.angle}°`;
 }
 
-/** `appearance=dark, language=[de-DE, en-US]`, in the order written. */
 /**
  * A system setting's value on one line: `[de-DE, en-US]`, `dark`, `true`, or
  * the raw device reading of an `{ other }` value. Escaped, since `other` is
@@ -84,6 +83,7 @@ export function settingValueLabel(value: unknown): string {
   return escapeInline(String(value));
 }
 
+/** `appearance=dark, language=[de-DE, en-US]`, in the order written. */
 function systemSettingsLabel(step: Extract<FlowStep, { kind: "system-settings" }>): string {
   return Object.entries(step.settings)
     .map(([key, v]) => `${key}=${settingValueLabel(v)}`)

@@ -78,9 +78,10 @@ async function readAll<C>(options: EngineOptions<C>): Promise<SystemSettingsRead
   const settings = options.settings ?? SETTINGS;
   const results = await Promise.all(
     settings.map(async (descriptor) => {
-      const reason = await unavailableReason(descriptor, options);
-      if (reason !== null) return { key: descriptor.key, unsupported: reason };
       try {
+        // Inside the try: an `unavailable` probe runs device commands too.
+        const reason = await unavailableReason(descriptor, options);
+        if (reason !== null) return { key: descriptor.key, unsupported: reason };
         const value = await backendFor<C>(descriptor, options.platform)!.read(options.ctx);
         return { key: descriptor.key, value };
       } catch (err) {
@@ -118,7 +119,12 @@ async function writeRequested<C>(
 ): Promise<SystemSettingsWriteResult> {
   const registry = options.settings ?? SETTINGS;
   const byKey = new Map(registry.map((descriptor) => [descriptor.key, descriptor]));
-  const keys = Object.keys(requested).filter((key) => requested[key] !== undefined);
+  // Registry order, whatever order `requested` came in: some settings must
+  // change before others (airplane mode before the radios it switches off).
+  const rank = new Map(registry.map((descriptor, index) => [descriptor.key, index]));
+  const keys = Object.keys(requested)
+    .filter((key) => requested[key] !== undefined)
+    .sort((a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
   if (keys.length === 0) {
     throw new InvalidToolInputError(
       "`settings` names no setting. Pass at least one setting to change, or omit `settings` to read them all."

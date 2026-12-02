@@ -430,7 +430,12 @@ describe("system-settings engine: a failure partway through", () => {
 describe("system-settings engine: coupled settings", () => {
   // Airplane mode turns Wi-Fi off: reading Wi-Fi's previous value after that
   // write would make `restore` turn Wi-Fi off even though the call found it on.
-  it("takes every previous value from before the first write", async () => {
+  // `requested` may come in any key order (a direct call skips the schema,
+  // which rebuilds it in registry order); airplane mode must still go first.
+  it.each([
+    ["registry order", { airplane: true, wifi: true }],
+    ["reverse order", { wifi: true, airplane: true }],
+  ])("takes every previous value from before the first write, in %s", async (_, requested) => {
     const log: string[] = [];
     let radio = true;
     const airplane = fakeBackend("airplane", log, {
@@ -450,7 +455,7 @@ describe("system-settings engine: coupled settings", () => {
       platform: "android",
       deviceId: nextDevice(),
       ctx,
-      requested: { airplane: true, wifi: true },
+      requested,
       settings: [
         androidSetting("airplane", airplane.backend),
         androidSetting("wifi", wifi.backend),
@@ -460,7 +465,11 @@ describe("system-settings engine: coupled settings", () => {
       settings: { wifi: { value: true, previous: true } },
       restore: { airplane: false, wifi: true },
     });
-    expect(log.slice(0, 2)).toEqual(["airplane:read", "wifi:read"]);
+    expect(radio).toBe(true);
+    expect(log.filter((event) => event.endsWith(":write"))).toEqual([
+      "airplane:write",
+      "wifi:write",
+    ]);
   });
 });
 
@@ -478,6 +487,13 @@ describe("system-settings engine: read mode", () => {
       initial: null,
       unavailable: async () => "the device has no mobile data",
     });
+    // `unavailable` runs device commands too (cellular's getprop).
+    const probeRefused = fakeBackend("probeRefused", log, {
+      initial: null,
+      unavailable: async () => {
+        throw androidSettingFailure("emulator-5554", "`getprop`: not allowed");
+      },
+    });
     const result = (await runSystemSettings<Ctx>({
       platform: "android",
       deviceId: nextDevice(),
@@ -487,12 +503,19 @@ describe("system-settings engine: read mode", () => {
         androidSetting("fine", fine.backend),
         androidSetting("refused", refused.backend),
         androidSetting("gone", gone.backend),
+        androidSetting("probeRefused", probeRefused.backend),
         { key: "iosOnly", schema: z.unknown(), summary: "", ios: fine.backend as never },
       ],
     })) as SystemSettingsReadResult;
 
     expect(result.current).toEqual({ fine: "dark" });
-    expect(Object.keys(result.unsupported).sort()).toEqual(["gone", "iosOnly", "refused"]);
+    expect(Object.keys(result.unsupported).sort()).toEqual([
+      "gone",
+      "iosOnly",
+      "probeRefused",
+      "refused",
+    ]);
+    expect(result.unsupported.probeRefused).toContain("not allowed");
     expect(result.unsupported.refused).toContain("Can't find service");
     expect(result.unsupported.gone).toBe("the device has no mobile data");
     expect(gone.read).not.toHaveBeenCalled();
