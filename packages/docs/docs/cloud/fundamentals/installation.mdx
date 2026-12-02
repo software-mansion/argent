@@ -42,10 +42,15 @@ sim-remote --help
 
 ## Authentication
 
-`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable with `read -s`, so that the key does not show on the screen or go into the shell history:
+`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable with `read -s`, so that the key does not show on the screen or go into the shell history. Run the command, paste the key, and press Enter. `read -s` shows no prompt while it waits.
 
 ```bash
 read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+```
+
+Then log in:
+
+```bash
 sim-remote login
 ```
 
