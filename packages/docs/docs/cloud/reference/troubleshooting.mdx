@@ -34,7 +34,7 @@ sidebar_custom_props:
 
 **`login` stays on `Waiting for an available machine...`.** All of your team’s sessions are in use. Wait for a session, shorten the wait with `--timeout <SECS>`, or fail immediately with `--no-wait`. Run `sim-remote list-machines` to check whether you hold a session yourself.
 
-**An Argent tool fails with `MoQ connect to <URL> failed: WebTransportError: Opening handshake failed`.** The usual cause is a missing native QUIC module: your package manager did not run the install script that downloads it. See [The QUIC module](/docs/cloud/integrations/argent#the-quic-module). If the module is installed, check that your network lets UDP out.
+**An Argent tool fails with `MoQ connect to <URL> failed: WebTransportError: Opening handshake failed` or with `MoQ connect to <URL> failed: no transport available; WebTransport not supported and WebSocket is disabled`.** The usual cause is a missing native QUIC module: your package manager did not run the install script that downloads it. See [The QUIC module](/docs/cloud/integrations/argent#the-quic-module). If the module is installed and the message is `Opening handshake failed`, check that your network lets UDP out.
 
 **A simulator that you booted earlier is gone.** The daemon is attached to another session, or the session returned to your team and Argent Cloud rebuilt it. Run `sim-remote list-machines` to see the current session and `sim-remote attach <MACHINE_ID>` to switch back. After a release, boot the simulator again.
 
