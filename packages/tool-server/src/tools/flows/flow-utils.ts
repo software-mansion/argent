@@ -4045,9 +4045,11 @@ export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undef
 export function stepReferenceProblem(step: FlowStep): string | undefined {
   for (const field of outputReferenceFields(step)) {
     if (!holdsReferenceMarker(field.value)) continue;
-    const locator = field.altWhere
-      ? `\`${field.where}\` (spelled \`${field.altWhere}\` if the target sits under \`on:\`)`
-      : `\`${field.where}\``;
+    const locator = escapeInline(
+      field.altWhere
+        ? `\`${field.where}\` (spelled \`${field.altWhere}\` if the target sits under \`on:\`)`
+        : `\`${field.where}\``
+    );
     if (field.set) {
       const problem = outputReferenceProblem(field.value) ?? varReferenceProblem(field.value);
       if (problem) return `${locator} ${escapeInline(problem)}`;

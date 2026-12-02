@@ -1277,6 +1277,10 @@ describe("output references", () => {
     ["a malformed reference", 'steps:\n  - tap: { text: "{{output:a\\x9b\\x7f}}" }\n'],
     ["a vars name", 'vars:\n  "a\\x9b\\x7f": x\nsteps: []\n'],
     [
+      "a tool arg key",
+      'steps:\n  - tool: gesture-tap\n    args: { "a\\x9b\\x7f": "{{var:a b}}" }\n',
+    ],
+    [
       "a script env reference",
       'steps:\n  - script: { path: x.mjs, env: { A: "{{var:a\\x9b\\x7f}}" } }\n',
     ],
