@@ -14,7 +14,7 @@ import { listIosSimulators, cacheSimulatorRuntimeKind } from "../utils/ios-devic
 import { simctlTargetForUdidSync } from "../utils/ios-device-sets";
 import { firstSimulatorPoll } from "../utils/simulator-watcher";
 import { UnsupportedOperationError } from "../utils/capability";
-import { planTvosTyping, pressLines } from "./tvos-typing";
+import { planTvosTyping, pressLines, type TvosKeyPress } from "./tvos-typing";
 import type {
   TvControlApi,
   TvDescribeResponse,
@@ -481,6 +481,29 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       }
     }
 
+    // Presses one key with its modifiers wrapped around it.
+    async function pressKey(press: TvosKeyPress): Promise<void> {
+      const { down, up } = pressLines(press);
+      try {
+        for (const keyCode of down) {
+          await sendHid(hidSock, "key_down", `key_down ${keyCode}`);
+          await sleep(keyCode === press.keyCode ? KEY_HOLD_MS : MODIFIER_GAP_MS);
+        }
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`);
+          await sleep(MODIFIER_GAP_MS);
+        }
+      } catch (err) {
+        // Release every key, so a stuck Option does not alter the next input.
+        // A `key_up` for a key that is not down is a no-op in the daemon.
+        // Best effort: the original error is the one to report.
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`).catch(() => {});
+        }
+        throw err;
+      }
+    }
+
     const api: TvControlApi = {
       async describe(): Promise<TvDescribeResponse> {
         const r = (await sendAx("describe", 10_000)) as Partial<TvDescribeResponse>;
@@ -513,27 +536,7 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
             await sendHid(hidSock, "type", `type ${step.text}`, typeTimeoutMs(step.text.length));
             continue;
           }
-          const { down, up } = pressLines(step.press);
-          const held: number[] = [];
-          try {
-            for (const keyCode of down) {
-              await sendHid(hidSock, "key_down", `key_down ${keyCode}`);
-              held.push(keyCode);
-              await sleep(keyCode === step.press.keyCode ? KEY_HOLD_MS : MODIFIER_GAP_MS);
-            }
-            for (const keyCode of up) {
-              await sendHid(hidSock, "key_up", `key_up ${keyCode}`);
-              held.splice(held.indexOf(keyCode), 1);
-              await sleep(MODIFIER_GAP_MS);
-            }
-          } catch (err) {
-            // Release what is still down, so a stuck Option does not alter the
-            // next input. Best effort: the original error is the one to report.
-            for (const keyCode of held.reverse()) {
-              await sendHid(hidSock, "key_up", `key_up ${keyCode}`).catch(() => {});
-            }
-            throw err;
-          }
+          await pressKey(step.press);
         }
       },
 
