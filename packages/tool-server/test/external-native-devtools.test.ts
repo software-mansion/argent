@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 
 /**
  * While a test sets `runningApp`, the host's `launchctl list` and `ps` report
@@ -103,6 +104,8 @@ type LentAgentOptions = {
   /** Conditions the app reports, such as a throttle that an earlier tool-server left. */
   conditions?: Record<string, unknown>;
   refusesConditions?: boolean;
+  /** `ViewInspector` methods the agent never answers, as an app whose main thread is busy. */
+  unanswered?: string[];
 };
 
 /** Follows the capture state of the agent in the app: throttling turns capture on. */
@@ -148,6 +151,7 @@ async function startLentAgent({
   failsGetConditions = false,
   conditions = { offline: false, latency: 2000 },
   refusesConditions = false,
+  unanswered = [],
 }: LentAgentOptions = {}): Promise<LentAgent> {
   const socketPath = path.join(temporaryDirectory, "agent.sock");
   const received: LentAgent["received"] = [];
@@ -176,7 +180,7 @@ async function startLentAgent({
       received.push(message);
 
       /** Answer CDP requests and `ViewInspector` RPCs the way the agent in the app would. */
-      if (message.type === "ViewInspector") {
+      if (message.type === "ViewInspector" && !unanswered.includes(message.payload.method)) {
         socket.write(
           JSON.stringify({
             payload: { id: message.payload.id, result: { role: "AXWindow" } },
@@ -350,6 +354,44 @@ describe("a provider that lends its native-devtools agent", () => {
    * The provider armed the injection, so there is nothing of ours to set up
    * and no reason to make the agent restart somebody else's app.
    */
+  it("gives up on a hit test the app does not answer after 1 s, on other view queries after 5 s", async () => {
+    const agent = await startLentAgent({
+      unanswered: ["ViewHierarchy.hitTestPoints", "ViewHierarchy.describeScreen"],
+    });
+    publishDescriptor({ socketPath: agent.socketPath });
+    const instance = await instantiate();
+    await waitForConnectedBundle(instance.api);
+
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const watch = (promise: Promise<unknown>) => {
+      const state: { settled: boolean; error?: unknown } = { settled: false };
+      promise.then(
+        () => (state.settled = true),
+        (error: unknown) => Object.assign(state, { settled: true, error })
+      );
+      return state;
+    };
+    const hit = watch(
+      instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.hitTestPoints", { points: [] })
+    );
+    const screen = watch(
+      instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
+    );
+    await vi.advanceTimersByTimeAsync(999);
+    expect(hit.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getFailureSignal(hit.error)?.error_code).toBe(FAILURE_CODES.NATIVE_DEVTOOLS_RPC_TIMEOUT);
+    expect(screen.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(getFailureSignal(screen.error)?.error_code).toBe(
+      FAILURE_CODES.NATIVE_DEVTOOLS_RPC_TIMEOUT
+    );
+    vi.useRealTimers();
+
+    await instance.dispose();
+    await agent.close();
+  });
+
   it("arms no injection of its own and never asks for a restart", async () => {
     const agent = await startLentAgent();
     publishDescriptor({ socketPath: agent.socketPath });

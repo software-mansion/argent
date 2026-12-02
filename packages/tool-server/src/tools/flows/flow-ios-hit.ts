@@ -1,0 +1,371 @@
+import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
+import {
+  isInjectableBundleId,
+  nativeDevtoolsRef,
+  type NativeDevtoolsApi,
+} from "../../blueprints/native-devtools";
+import { isIosSimulator } from "../../utils/device-info";
+import type { DescribeFrame } from "../describe/contract";
+import type { UiTree, UiTreeNode } from "../ui-tree";
+
+/**
+ * What a tap at the center of each element of an iOS simulator's accessibility
+ * tree reaches, for the e2e runner's tree read: one call into the app's
+ * injected library (`ViewHierarchy.hitTestPoints`), which runs UIKit's own
+ * `-[UIWindow hitTest:withEvent:]` at each point, front window first. The
+ * accessibility tree has no stacking order, so without this a button under a
+ * floating tab bar, a header or an in-window composer reads as free.
+ *
+ * Each point carries the id and the label of its element, and the library
+ * tells (`self`) when the tap reaches that element or a view inside it, or
+ * when the element is what is drawn on top there (a label passes a touch to
+ * what lies behind it, and is still not covered). Otherwise the answer names
+ * a UIView, and the rules below decide when that view is an unrelated element,
+ * and only then give a cover. When a rule is unsure it gives none: a missed
+ * cover keeps the runner as it was, a false one fails a correct step.
+ */
+
+/** The structured name of a cover, which the tree adapter formats with `coverName`. */
+export interface HitCover {
+  role: string;
+  label?: string;
+  identifier?: string;
+}
+
+/** A frame as the library sends it: [x, y, width, height], normalized to the screen. */
+type Rect4 = [number, number, number, number];
+
+/** A view of the library's answer. */
+interface HitView {
+  cls?: string;
+  id?: string;
+  /** A React Native `nativeID`. */
+  nid?: string;
+  /** Cut by the library at 1000 characters; `labelCut` says it was. */
+  label?: string;
+  /** `label` is the start of a longer label. */
+  labelCut?: boolean;
+  /** The view is an accessibility element. */
+  ax?: boolean;
+  f?: Rect4;
+}
+
+/** The library's answer for one point. */
+interface HitPoint {
+  /** The view UIKit hands the touch to; absent when no window takes it. */
+  view?: HitView;
+  /** The tap reaches the element named with the point, or the element is drawn on top there. */
+  self?: boolean;
+  /** `view` or its nearest ancestor with an id, a `nativeID`, a label, or that is an accessibility element. */
+  owner?: HitView;
+  /**
+   * The receiver is inside web or SwiftUI content, or content another process
+   * draws (an `SFSafariViewController`), which the hit test names only as a surface.
+   */
+  opaque?: "web" | "swiftui" | "remote";
+}
+
+/**
+ * The most points one read asks about; the nodes past it get no cover. A point
+ * costs UIKit's hit test up to about 0.15 ms (360 sibling buttons, whose tree
+ * read takes about 200 ms), so 100 keep the read within 10% of its time.
+ */
+export const MAX_HIT_POINTS = 100;
+
+/** The cells of the grid that finds the nodes near a point, along each side of the screen. */
+const GRID = 16;
+
+/** Two centers closer than this (under a point on a phone) are one point. */
+const SAME_POINT = 0.002;
+
+/** A node of the tree with an on-screen frame, and its nearest such ancestor. */
+interface Placed {
+  node: UiTreeNode;
+  frame: DescribeFrame;
+  parent: Placed | undefined;
+  /** The node is inside the content of a web view. */
+  inWeb: boolean;
+}
+
+/** The on-screen part of a normalized frame; undefined when none of it is on the screen. */
+function onScreen(x: number, y: number, width: number, height: number): DescribeFrame | undefined {
+  const x1 = Math.max(0, x);
+  const y1 = Math.max(0, y);
+  const x2 = Math.min(1, x + width);
+  const y2 = Math.min(1, y + height);
+  return x2 > x1 && y2 > y1 ? { x: x1, y: y1, width: x2 - x1, height: y2 - y1 } : undefined;
+}
+
+function center(frame: DescribeFrame): [number, number] {
+  return [frame.x + frame.width / 2, frame.y + frame.height / 2];
+}
+
+function viewFrame(view: HitView): DescribeFrame | undefined {
+  const f = view.f;
+  return Array.isArray(f) && f.length === 4 ? onScreen(f[0], f[1], f[2], f[3]) : undefined;
+}
+
+function overlap(a: DescribeFrame, b: DescribeFrame): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  const both = w * h;
+  return both / (a.width * a.height + b.width * b.height - both);
+}
+
+/** Two points of slack, on a screen about 400 points wide. */
+const SLACK = 0.004;
+
+function contains(outer: DescribeFrame, inner: DescribeFrame): boolean {
+  return (
+    inner.x >= outer.x - SLACK &&
+    inner.y >= outer.y - SLACK &&
+    inner.x + inner.width <= outer.x + outer.width + SLACK &&
+    inner.y + inner.height <= outer.y + outer.height + SLACK
+  );
+}
+
+/** Whether `ancestor` is above `node` in the tree. */
+function isAncestor(ancestor: Placed, node: Placed): boolean {
+  for (let p = node.parent; p; p = p.parent) if (p === ancestor) return true;
+  return false;
+}
+
+/** Whether a view's label is a node's: by its start when the library cut it. */
+function sameLabel(view: HitView, nodeLabel: string | undefined): boolean {
+  if (!view.label || !nodeLabel) return false;
+  return view.labelCut ? nodeLabel.startsWith(view.label) : view.label === nodeLabel;
+}
+
+/** A node that `describe` prints: the nodes a selector can name. */
+function addressable(node: UiTreeNode): boolean {
+  return Boolean(node.identifier || node.label || node.value) || node.role !== "AXGroup";
+}
+
+/**
+ * The node of the tree that stands for a view: one with the view's id or
+ * `nativeID`, the best frame overlap first; else one with its label whose
+ * frame overlaps it by 0.3 or holds it; else, for an accessibility element
+ * only, one with nearly its frame (overlap 0.9).
+ */
+function matchView(
+  placed: readonly Placed[],
+  view: HitView,
+  frame: DescribeFrame
+): Placed | undefined {
+  const best = (test: (p: Placed) => boolean): { at?: Placed; score: number } => {
+    let at: Placed | undefined;
+    let score = 0;
+    for (const p of placed) {
+      if (!test(p)) continue;
+      const s = overlap(p.frame, frame);
+      if (s > score) {
+        at = p;
+        score = s;
+      }
+    }
+    return { at, score };
+  };
+  for (const id of [view.id, view.nid]) {
+    if (!id) continue;
+    const byId = best((p) => p.node.identifier === id).at;
+    if (byId) return byId;
+  }
+  if (view.label) {
+    const byLabel = best((p) => sameLabel(view, p.node.label));
+    if (byLabel.at && (byLabel.score >= 0.3 || contains(byLabel.at.frame, frame))) {
+      return byLabel.at;
+    }
+  }
+  if (view.ax) {
+    const byFrame = best((p) => addressable(p.node));
+    if (byFrame.score >= 0.9) return byFrame.at;
+  }
+  return undefined;
+}
+
+/** Whether the library can tell that a tap reaches the node: it has an id or a label. */
+function named(node: UiTreeNode): boolean {
+  return Boolean(node.identifier || node.label);
+}
+
+/**
+ * The cover of `target` from the answer for its center, or undefined when the
+ * tap reaches the element itself or the rules cannot tell.
+ */
+function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitCover | undefined {
+  const view = hit.view;
+  // Nothing in the app takes the tap, the tap reaches the element, or the
+  // receiver is a surface whose own elements the hit test does not name.
+  if (!view || hit.self || hit.opaque) return undefined;
+  const owner = hit.owner;
+  // A receiver with nothing to name: a wrapper, a dimming view, or the host of
+  // content another process draws, in which the tap may well reach the element.
+  if (!owner) return undefined;
+  const frame = viewFrame(owner);
+  if (!frame) return undefined;
+  // For an element the library could not look for, a view inside its frame
+  // may be a part of it (an icon in a button).
+  const inside = !named(target.node) && contains(target.frame, frame);
+  const match = matchView(placed, owner, frame);
+  if (match) {
+    // The element itself, a part of it, or a container of it: a label in a
+    // button passes the tap to the button.
+    if (match === target || isAncestor(match, target) || isAncestor(target, match) || inside) {
+      return undefined;
+    }
+    return { role: match.node.role, label: match.node.label, identifier: match.node.identifier };
+  }
+  // A named view the tree does not have. With no ancestry to tell, a wrapper
+  // of the element and a cover look the same.
+  if (!target.inWeb && (contains(frame, target.frame) || inside)) return undefined;
+  // A cut label is never quoted: a typed secret the cut splits is no longer
+  // one the runner can redact.
+  return {
+    role: owner.cls ?? "UIView",
+    ...(owner.labelCut ? {} : { label: owner.label }),
+    identifier: owner.id ?? owner.nid,
+  };
+}
+
+/**
+ * The native devtools service of a simulator, only when it is already running
+ * and the app is connected: a tree read never starts it, since the last
+ * tool-server that binds the app's socket takes the app from the others.
+ */
+async function connectedApi(
+  registry: Registry,
+  device: DeviceInfo,
+  bundleId: string
+): Promise<NativeDevtoolsApi | undefined> {
+  const ref = nativeDevtoolsRef(device);
+  try {
+    if (registry.getServiceState(ref.urn) !== ServiceState.RUNNING) return undefined;
+    const api = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
+    return api.isConnected(bundleId) ? api : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The covers of the nodes of `windows` (the app's windows that are not the
+ * keyboard, of the read `tree`), or undefined when the hit test cannot answer
+ * for this read: a device that is not an iOS simulator, a foreground app that
+ * is not injectable or not connected, a system alert, a UI that is not
+ * upright, or a call that fails, times out or answers a different number of
+ * points. The keyboard is another process, and the in-app hit test answers as
+ * if it were absent, so the keyboard's covers come from the tree instead.
+ */
+export async function readIosHitCovers(
+  registry: Registry,
+  device: DeviceInfo,
+  tree: Pick<UiTree, "foregroundApp" | "alertVisible" | "interfaceOrientation">,
+  windows: readonly UiTreeNode[]
+): Promise<Map<UiTreeNode, HitCover> | undefined> {
+  const app = tree.foregroundApp;
+  if (
+    !isIosSimulator(device) ||
+    !app ||
+    !isInjectableBundleId(app) ||
+    tree.alertVisible === true ||
+    // The library answers in the fixed (portrait) space of the screen, the
+    // tree in the UI's upright space; the two agree only in portrait.
+    tree.interfaceOrientation !== "portrait"
+  ) {
+    return undefined;
+  }
+
+  const placed: Placed[] = [];
+  const place = (node: UiTreeNode, parent: Placed | undefined, inWeb: boolean): void => {
+    // What an alert, a sheet or a popover covers is out of the runner's tree.
+    if (node.covered) return;
+    const f = node.frame;
+    const frame = f && onScreen(f.x, f.y, f.width, f.height);
+    const self = frame ? { node, frame, parent, inWeb } : parent;
+    if (frame) placed.push(self!);
+    for (const child of node.children) place(child, self, inWeb || node.type === "WebView");
+  };
+  for (const window of windows) place(window, undefined, false);
+
+  // The points, in tree order. A cover that the rules can name is a node of
+  // the tree (or, over web content, any native view), so the center of a node
+  // that no unrelated node holds needs no point. A node whose center is the
+  // center of an ancestor that has a point (a button's title) shares that
+  // point's answer: a tap there reaches the same view, and what covers the
+  // ancestor at its center covers what lies inside it.
+  const candidates = placed.filter((p) => addressable(p.node));
+  // The nodes by the cells of a grid over the screen that their frames touch,
+  // so that a center is checked against the nodes near it only.
+  const cell = (v: number): number => Math.min(GRID - 1, Math.max(0, Math.floor(v * GRID)));
+  const cells: Placed[][] = Array.from({ length: GRID * GRID }, () => []);
+  for (const q of candidates) {
+    for (let cy = cell(q.frame.y); cy <= cell(q.frame.y + q.frame.height); cy++) {
+      for (let cx = cell(q.frame.x); cx <= cell(q.frame.x + q.frame.width); cx++) {
+        cells[cy * GRID + cx]!.push(q);
+      }
+    }
+  }
+  const overlapped = (p: Placed, x: number, y: number): boolean =>
+    p.inWeb ||
+    cells[cell(y) * GRID + cell(x)]!.some(
+      (q) =>
+        q !== p &&
+        x >= q.frame.x &&
+        x <= q.frame.x + q.frame.width &&
+        y >= q.frame.y &&
+        y <= q.frame.y + q.frame.height &&
+        !isAncestor(q, p) &&
+        !isAncestor(p, q)
+    );
+  const targets: Placed[] = [];
+  const asked = new Set<Placed>();
+  const sharing = new Map<Placed, Placed>();
+  for (const p of candidates) {
+    const [x, y] = center(p.frame);
+    if (!overlapped(p, x, y)) continue;
+    let same: Placed | undefined;
+    for (let a = p.parent; a && !same; a = a.parent) {
+      const [ax, ay] = center(a.frame);
+      if (asked.has(a) && Math.abs(ax - x) < SAME_POINT && Math.abs(ay - y) < SAME_POINT) same = a;
+    }
+    if (same) sharing.set(p, same);
+    else if (targets.length < MAX_HIT_POINTS) {
+      targets.push(p);
+      asked.add(p);
+    }
+  }
+  if (targets.length === 0) return undefined;
+
+  const api = await connectedApi(registry, device, app);
+  if (!api) return undefined;
+  let results: unknown;
+  try {
+    const answer = await api.queryViewHierarchy(app, "ViewHierarchy.hitTestPoints", {
+      points: targets.map(({ node, frame }) => [
+        ...center(frame),
+        node.identifier ?? null,
+        node.label ?? null,
+      ]),
+    });
+    results = (answer as { results?: unknown } | null)?.results;
+  } catch {
+    // An older library ("Unsupported method"), an app that stopped answering,
+    // or the 1 s limit: the next read asks again.
+    return undefined;
+  }
+  if (!Array.isArray(results) || results.length !== targets.length) return undefined;
+
+  const covers = new Map<UiTreeNode, HitCover>();
+  targets.forEach((target, i) => {
+    const hit = results[i];
+    if (typeof hit !== "object" || hit === null) return;
+    const cover = coverOf(target, hit as HitPoint, placed);
+    if (cover) covers.set(target.node, cover);
+  });
+  for (const [p, same] of sharing) {
+    const cover = covers.get(same.node);
+    if (cover) covers.set(p.node, cover);
+  }
+  return covers;
+}

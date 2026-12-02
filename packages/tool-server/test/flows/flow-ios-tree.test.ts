@@ -9,6 +9,7 @@ import {
   getFailureSignal,
   Registry,
   ServiceInitializationError,
+  ServiceState,
 } from "@argent/registry";
 
 // What the ax-service factory measures before it spawns the daemon, for the
@@ -161,6 +162,27 @@ describe("iOS simulator flow tree projection", () => {
     expect(card.role).toBe("AXGroup");
     expect(tree.children[0]).toMatchObject({ role: "AXStaticText", label: "Grace" });
     expect(tree.children[1]).toMatchObject({ role: "AXButton", label: "Edit" });
+  });
+
+  it("hoists no text of a covered element onto its container, and the element keeps it", () => {
+    const ax = adaptAxTree(
+      reply([
+        app,
+        { index: 1, parentIndex: 0, identifier: "card", frame: frame(0, 0.1, 1, 0.2) },
+        { index: 2, parentIndex: 1, label: "Row Alpha", frame: frame(0.05, 0.12, 0.3, 0.05) },
+        { index: 3, parentIndex: 1, label: "Row Beta", frame: frame(0.05, 0.2, 0.3, 0.05) },
+      ])
+    );
+    const alpha = ax.roots[0]!.children[0]!.children[0]!;
+    expect(alpha.label).toBe("Row Alpha");
+    const tree = adaptIosUiTreeForFlows(
+      ax,
+      undefined,
+      undefined,
+      new Map([[alpha, { role: "AXButton", identifier: "toast" }]])
+    );
+    expect(tree.children.find((c) => c.identifier === "card")!.subtreeText).toBe("Row Beta");
+    expect(findAll(tree, { text: "Row Alpha" })[0]!.coveredBy).toBe("AXButton id=toast");
   });
 
   it("keeps a button hanging outside a non-scrolling container's frame", () => {
@@ -1319,5 +1341,119 @@ describe("the quotable projection of the accessibility tree", () => {
     expect(nodeText(note!)).toBe("Required");
     expect(quote(note)).toBe(WITHHELD_INPUT_TEXT);
     expect(JSON.stringify(data.quotableTree)).not.toMatch(/tok-review-4242/i);
+  });
+});
+
+describe("covers in the runner tree", () => {
+  afterEach(() => __resetTypedSecretsForTesting());
+
+  /**
+   * A registry whose ax-service answers `tree` with `response`, and whose
+   * running native devtools library answers each hit-test point with
+   * `answer`, or, without one, is too old to know the method.
+   */
+  function registryWithHit(
+    response: AXTreeResponse,
+    answer?: (point: unknown[]) => unknown
+  ): { registry: Registry; points: unknown[][] } {
+    const points: unknown[][] = [];
+    const ax = { degraded: false, tree: async () => response };
+    const api = {
+      isConnected: () => true,
+      queryViewHierarchy: async (_b: string, _m: string, params: { points: unknown[][] }) => {
+        points.push(...params.points);
+        if (!answer) throw new Error("Unsupported method: ViewHierarchy.hitTestPoints");
+        return { results: params.points.map(answer) };
+      },
+    };
+    const registry = {
+      getServiceState: () => ServiceState.RUNNING,
+      resolveService: vi.fn(async (urn: string) => (urn.startsWith("NativeDevtools") ? api : ax)),
+    } as unknown as Registry;
+    return { registry, points };
+  }
+
+  // A row whose center goes to a toast over it; the toast's label shows a typed token.
+  const toastScreen = () =>
+    reply([
+      { index: 0, label: "App", bundleId: "com.example.app" },
+      {
+        index: 1,
+        parentIndex: 0,
+        identifier: "row",
+        label: "Row",
+        traits: ["button"],
+        frame: frame(0, 0.8, 1, 0.07),
+      },
+      {
+        index: 2,
+        parentIndex: 0,
+        identifier: "toast",
+        label: "Saved tok-review-4242",
+        traits: ["button"],
+        frame: frame(0, 0.78, 1, 0.12),
+      },
+    ]);
+  const toastAnswer = (point: unknown[]) =>
+    point[2] === "row"
+      ? {
+          view: { cls: "UILabel" },
+          owner: { cls: "ToastView", id: "toast", ax: true, f: [0, 0.78, 1, 0.12] },
+        }
+      : { self: true };
+
+  it("gives a leaf the cover the hit test names, in the projection a result quotes too", async () => {
+    noteTypedSecrets(UDID, [{ name: "TOKEN", value: "tok-review-4242" }]);
+    const { registry } = registryWithHit(toastScreen(), toastAnswer);
+    const data = await queryIosSimulatorFlowTree(registry, device);
+    const [row, toast] = data.tree.children;
+
+    expect(row!.coveredBy).toBe('AXButton "Saved tok-review-4242" id=toast');
+    expect(toast!.coveredBy).toBeUndefined();
+    // A failed step quotes the cover from the quotable projection.
+    expect(quotedText(data, UDID, row!, (n) => n.coveredBy ?? "")).toBe(
+      'AXButton "Saved {{secret:TOKEN}}" id=toast'
+    );
+    expect(evaluateCondition("visible", undefined, findAll(data.tree, { identifier: "row" }))).toBe(
+      false
+    );
+  });
+
+  it("is the tree of today when the app's library cannot answer", async () => {
+    const { registry } = registryWithHit(toastScreen());
+    const data = await queryIosSimulatorFlowTree(registry, device);
+    const today = await queryIosSimulatorFlowTree(registryWith(toastScreen()), device);
+    expect(data.tree).toEqual(today.tree);
+    expect(JSON.stringify(data.tree)).not.toContain("coveredBy");
+  });
+
+  it("covers an app element where the keys draw, without the library, and asks it nothing about the keys", async () => {
+    const screen = reply([
+      { index: 0, label: "App", bundleId: "com.example.app" },
+      { index: 1, parentIndex: 0, elementType: 4, frame: frame(0, 0, 1, 1) },
+      { index: 2, parentIndex: 1, label: "Done", traits: ["button"], frame: frame(0, 0.1, 1, 0.1) },
+      {
+        index: 3,
+        parentIndex: 1,
+        label: "Send",
+        traits: ["button"],
+        frame: frame(0, 0.9, 1, 0.05),
+      },
+      { index: 4, parentIndex: 0, elementType: 4, frame: frame(0, 0.6, 1, 0.4) },
+      { index: 5, parentIndex: 4, elementType: 19, frame: frame(0, 0.65, 1, 0.35) },
+      { index: 6, parentIndex: 5, label: "q", elementType: 20, frame: frame(0, 0.9, 0.5, 0.1) },
+      { index: 7, parentIndex: 5, label: "w", elementType: 20, frame: frame(0.5, 0.9, 0.5, 0.1) },
+    ]);
+    for (const { registry, points } of [
+      { registry: registryWith(screen), points: [] },
+      registryWithHit(screen, () => ({ self: true })),
+    ]) {
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      const cover = (text: string) => findAll(data.tree, { text })[0]!.coveredBy;
+      expect(cover("Send")).toBe("the keyboard");
+      expect(cover("Done")).toBeUndefined();
+      expect(cover("q")).toBeUndefined();
+      expect(points.map((p) => p[3])).not.toContain("q");
+    }
   });
 });
