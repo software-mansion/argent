@@ -14,7 +14,7 @@ import {
   selectorToFrame,
   matchNode,
   selectorToNode,
-  underKeyboard,
+  KEYBOARD_COVER,
   type Selector,
 } from "../../src/utils/ui-tree-match";
 import type { DescribeNode } from "../../src/tools/describe/contract";
@@ -1268,7 +1268,7 @@ describe("a view Android reports as hidden from the user", () => {
     const tree = runnerTree(xml);
     const base7 = findAll(tree, { text: "Base 7" });
     expect(base7).toMatchObject([{ hidden: true }]);
-    expect(underKeyboard(tree, base7[0]!)).toBe(true);
+    expect(base7[0]!.coveredBy).toBe(KEYBOARD_COVER);
     expect(selectorToNode(tree, { text: "Base 7" })).toBe(base7[0]);
     expect(findAll(tree, { text: "Base 1" })[0]!.hidden).toBeUndefined();
   });

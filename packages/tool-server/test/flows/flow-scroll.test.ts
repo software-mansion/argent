@@ -1180,6 +1180,55 @@ describe("scroll-to directive", () => {
     expect(swipes[0].fromY).toBeCloseTo(0.45);
   });
 
+  const SHEET = 'AXOther "Share"';
+
+  it("does not swipe at the centre of a `within` container a sheet covers", async () => {
+    // A swipe at the panel's centre (0.5, 0.575) would drag the sheet.
+    const panel = n({
+      identifier: "panel",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.75 },
+      coveredBy: SHEET,
+    });
+    currentTree = () => screen([panel]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("covered-within", {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "scroll-to",
+          target: { text: "Terms" },
+          direction: "down",
+          within: { identifier: "panel" },
+        },
+      ],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "covered-within", project_root: tmpDir, device: DEVICE }
+      )
+    );
+    expect(result.steps[0].status).toBe("fail");
+    expect(result.steps[0].reason).toContain(
+      `scroll-to swipes at the centre of id="panel", which ${SHEET} covers`
+    );
+    expect(swipes).toHaveLength(0);
+  });
+
+  it("scrolls a cut `within` target at the walker's anchor while a sheet covers the container's centre", async () => {
+    const panel = n({
+      identifier: "panel",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.75 },
+      coveredBy: SHEET,
+    });
+    const swipes = await scrollTo("covered-within-cut", (scrolled) => [panel, cutRow(scrolled)], {
+      target: { identifier: "row" },
+      within: { identifier: "panel" },
+    });
+    expect(swipes).toHaveLength(1);
+    expect(swipes[0].fromY).toBeCloseTo(0.45);
+  });
+
   it("scrolls a target the `within` scroller cuts at the walker's anchor, not that scroller's centre", async () => {
     const swipes = await scrollTo("cut-by-within", (scrolled) => [list, cutRow(scrolled)], {
       target: { identifier: "row" },

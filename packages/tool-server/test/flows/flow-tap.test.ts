@@ -726,6 +726,39 @@ describe("a target that cannot take the touch", () => {
     );
   });
 
+  it("taps a bare string's free text match over a covered id match", async () => {
+    // Centre (0.75, 0.65).
+    const byText = n({
+      role: "AXButton",
+      label: "Save",
+      frame: { x: 0.5, y: 0.6, width: 0.5, height: 0.1 },
+    });
+    serveReads(() =>
+      screen([n({ identifier: "Save", frame: save().frame, coveredBy: TOAST }), byText])
+    );
+    const result = await runOn(DEVICE, [{ kind: "tap", selector: { text: "Save", loose: true } }]);
+    expect(result.steps[0]!.status).toBe("pass");
+    expect(result.calls.filter((c) => c.tool === "gesture-tap")).toEqual([
+      { tool: "gesture-tap", args: { udid: DEVICE, x: 0.75, y: 0.65 } },
+    ]);
+  });
+
+  it("refuses a bare string's covered id match over a text match Android hides", async () => {
+    const hidden = n({
+      label: "Save",
+      hidden: true,
+      frame: { x: 0.5, y: 0.6, width: 0.5, height: 0.1 },
+    });
+    serveReads(() =>
+      screen([n({ identifier: "Save", frame: save().frame, coveredBy: TOAST }), hidden])
+    );
+    const result = await runOn(ANDROID, [{ kind: "tap", selector: { text: "Save", loose: true } }]);
+    expect(result.steps[0]!.reason).toBe(
+      `text="Save" is covered by ${TOAST}, so no tap was sent. ${DISMISS}`
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
   it("refuses a disabled control on Chromium, which sends it no click", async () => {
     serveReads(() => screen([save({ disabled: true })]));
     const result = await runOn(CHROMIUM, [{ kind: "tap", selector: SAVE }]);

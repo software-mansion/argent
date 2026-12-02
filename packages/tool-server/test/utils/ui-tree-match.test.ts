@@ -82,6 +82,48 @@ describe("ui-tree-match", () => {
     expect(nodeAtPoint(tree, { x: 0.15, y: 0.15 })?.label).toBe("Sheet");
   });
 
+  describe("nodeAtPoint past a cover", () => {
+    // A sheet over the bottom of a list, as the iOS tree serves it: one layer,
+    // the list's elements whose centre the sheet holds covered by it.
+    const SHEET = 'AXOther "Share"';
+    const sheet = () => node({ label: "Share", frame: { x: 0, y: 0.6, width: 1, height: 0.4 } });
+    const done = () =>
+      node({
+        role: "AXButton",
+        label: "Done",
+        frame: { x: 0.75, y: 0.62, width: 0.25, height: 0.1 },
+      });
+    const list = (rows: DescribeNode[]) =>
+      node({ identifier: "list", frame: { x: 0, y: 0.1, width: 1, height: 0.8 }, children: rows });
+
+    it("returns the button of the sheet, not a smaller covered element behind it", () => {
+      const star = node({
+        label: "Star",
+        frame: { x: 0.8, y: 0.6, width: 0.05, height: 0.05 },
+        coveredBy: SHEET,
+      });
+      const tree = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([star]), sheet(), done()],
+      });
+      expect(nodeAtPoint(tree, { x: 0.82, y: 0.63 })?.label).toBe("Done");
+    });
+
+    it("returns a covered element tapped where it shows, not the container holding it", () => {
+      // The row's centre (0.5, 0.62) is under the sheet; the tap is above it.
+      const row = node({
+        label: "Row 3",
+        frame: { x: 0, y: 0.52, width: 1, height: 0.2 },
+        coveredBy: SHEET,
+      });
+      const tree = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([row]), sheet(), done()],
+      });
+      expect(nodeAtPoint(tree, { x: 0.5, y: 0.55 })).toBe(row);
+    });
+  });
+
   it("nodeAtPoint returns undefined when nothing is under the point", () => {
     expect(nodeAtPoint(root, { x: 0.95, y: 0.95 })).toBeUndefined();
   });
