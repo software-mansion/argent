@@ -527,9 +527,10 @@ describe("toMcpContent with artifact ctx", () => {
     expect(result[1]).toEqual({ type: "text", text: `Saved: ${out}` });
   });
 
-  it("writes `out` when the image is suppressed from context", async () => {
+  it("replaces an existing `out` when the image is suppressed from context", async () => {
     const pngBytes = [...PNG_SIGNATURE, 0x46];
     const out = join(root, "baseline.png");
+    await fs.writeFile(out, "earlier capture");
 
     const result = await toMcpContent(
       { image: artifactHandle("img5", "shot.png", "image/png") },
@@ -617,7 +618,8 @@ describe("toMcpContent with artifact ctx", () => {
   it.skipIf(process.platform === "win32")(
     "refuses a Windows-absolute `out`, which is cwd-relative on POSIX",
     async () => {
-      const out = `C:\\argent-test-${process.pid}.png`;
+      const dir = `C:/argent-test-${process.pid}`;
+      const out = `${dir}/shot.png`;
       try {
         const result = await toMcpContent(
           { image: artifactHandle("img9", "shot.png", "image/png") },
@@ -630,13 +632,10 @@ describe("toMcpContent with artifact ctx", () => {
           { udid: "DEV-1", out, includeImageInContext: false }
         );
 
-        await expect(fs.stat(out)).rejects.toMatchObject({ code: "ENOENT" });
-        const text = (result[0] as { text: string }).text;
-        expect(text).toMatch(
-          new RegExp(
-            `^Saved: .*shot\\.png\\nCould not save to C:\\\\argent-test-${process.pid}\\.png: not an absolute path on this computer$`
-          )
-        );
+        await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+        const lines = (result[0] as { text: string }).text.split("\n");
+        expect(lines[0]).toMatch(/^Saved: .*shot\.png$/);
+        expect(lines[1]).toBe(`Could not save to ${out}: not an absolute path on this computer`);
 
         const legacy = await toMcpContent(
           { url: "http://host/shot.png", path: "/host/shot.png" },
@@ -644,11 +643,10 @@ describe("toMcpContent with artifact ctx", () => {
           { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning([]) },
           { udid: "DEV-1", out, includeImageInContext: false }
         );
-        expect((legacy[1] as { text: string }).text).toMatch(
-          new RegExp(`^Could not save to C:\\\\argent-test-${process.pid}\\.png: no image`)
-        );
+        expect((legacy[1] as { text: string }).text).toMatch(`Could not save to ${out}: no image`);
       } finally {
-        await fs.rm(out, { force: true });
+        await fs.rm(dir, { recursive: true, force: true });
+        await fs.rmdir("C:").catch(() => {});
       }
     }
   );
