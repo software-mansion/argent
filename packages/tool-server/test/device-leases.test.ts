@@ -155,6 +155,19 @@ describe("device claims across tool-servers", () => {
     if (first.ok) first.done(true);
   });
 
+  it("keeps a live claim on one device when a call to another listens again", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+
+    const other = await a.claims.claim("a", [OTHER_EMU]);
+    if (other.ok) other.done(true);
+    expect(await claimAndEnd(b, "b")).toBe(false);
+    expect(a.freed).toEqual([]);
+  });
+
   it("removes the entry of a killed tool-server", async () => {
     const dir = leaseDir();
     const file = await deadEntry(dir, "self");

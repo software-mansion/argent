@@ -284,7 +284,7 @@ export class DeviceLeases {
     const { device } = request;
     if (this.states.get(device)?.kind === "held") await this.holder.dropStaleBoot(device);
     const state = this.states.get(device);
-    if (state === undefined) return send(FREE);
+    if (state === undefined) return send(this.liveHold(device));
     if (state.kind === "pending") return send(this.contend(state, request));
     if (state.kind === "held") {
       const hold = this.holder.holdOf(device);
@@ -297,8 +297,14 @@ export class DeviceLeases {
     send(FREE);
   }
 
+  /** A claim can outlive the lease state, for example after {@link listenAgainIfRemoved}. */
+  private liveHold(device: string): Answer {
+    const hold = this.holder.holdOf(device);
+    return hold ? { held: true, hold } : FREE;
+  }
+
   private async answerPeek(devices: string[]): Promise<Answer> {
-    const held = devices.filter((device) => this.states.get(device)?.kind === "held");
+    const held = devices.filter((device) => this.holder.holdOf(device) !== undefined);
     await Promise.all(held.map((device) => this.holder.dropStaleBoot(device)));
     const holds: Record<string, Hold> = {};
     for (const device of held) {
@@ -358,7 +364,7 @@ function exchange(file: string, request: Take | Peek): Promise<Reply> {
 }
 
 function connectFailure(code: string | undefined): "missing" | "gone" | "unanswered" {
-  if (code === "ENOENT") return "missing";
+  if (code === "ENOENT" || code === "EPERM" || code === "EACCES") return "missing";
   if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE") return "gone";
   return "unanswered";
 }
