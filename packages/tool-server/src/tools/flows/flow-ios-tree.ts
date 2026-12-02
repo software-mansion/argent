@@ -120,12 +120,15 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
  *
  * `covers` names what a tap at the center of a node reaches instead of it
  * (see `flow-ios-hit`); the leaf carries it as `coveredBy`, its label quoted
- * like every other.
+ * like every other. `coveredBy` gives every leaf of the subtree that name
+ * instead: what the accessibility service marks covered (see
+ * {@link adaptIosUiTreeForFlows}).
  */
 function projectAxNode(
   node: UiTreeNode,
   quoted?: (text: string) => string,
-  covers?: ReadonlyMap<UiTreeNode, HitCover>
+  covers?: ReadonlyMap<UiTreeNode, HitCover>,
+  coveredBy?: string
 ): FlatNode<UiTreeNode> {
   const frame = node.frame && onScreenFrame(node.frame);
   const scrollable = node.type !== undefined && SCROLLING_TYPES.has(node.type);
@@ -138,7 +141,11 @@ function projectAxNode(
   const value =
     quoted && read !== undefined ? (node.editable ? WITHHELD_INPUT_TEXT : quoted(read)) : read;
   const label = quoted && node.label !== undefined ? quoted(node.label) : node.label;
-  const cover = covers?.get(node);
+  const hit = covers?.get(node);
+  const cover =
+    coveredBy ??
+    (hit &&
+      coverName(quoted && hit.label !== undefined ? { ...hit, label: quoted(hit.label) } : hit));
   let leaf: DescribeNode | null = null;
   if (frame && addressable) {
     leaf = {
@@ -158,13 +165,7 @@ function projectAxNode(
       ...(node.password ? { password: true } : {}),
       ...(node.checked !== undefined ? { checked: node.checked } : {}),
       ...(scrollable ? { scrollable: true } : {}),
-      ...(cover
-        ? {
-            coveredBy: coverName(
-              quoted && cover.label !== undefined ? { ...cover, label: quoted(cover.label) } : cover
-            ),
-          }
-        : {}),
+      ...(cover ? { coveredBy: cover } : {}),
     };
   }
   return {
@@ -223,6 +224,79 @@ function flattenWindow(
   }
 }
 
+/** How {@link daemonCoverName} starts the name of a system alert. */
+export const SYSTEM_ALERT_COVER = "the system alert";
+
+/** What {@link daemonCoverName} names when no element of the cover has a label. */
+const UNNAMED_COVER = "an alert, sheet or popover";
+
+/**
+ * The id UIKit gives the region around a sheet or popover that dismisses it.
+ * It comes before the cover's own elements, so it never names the cover.
+ */
+const DISMISS_REGION = "PopoverDismissRegion";
+
+/** A label with something to read: not absent, not only white space. */
+function readableLabel(node: UiTreeNode): string | undefined {
+  return node.label?.trim() ? node.label : undefined;
+}
+
+/**
+ * The name of what covers the elements the accessibility service marks
+ * `covered`, for their `coveredBy`. The service marks no cover, so the name
+ * comes from document order, not from a hit test (an alert box often does not
+ * overlap the element at all):
+ * - below a system alert (`alertVisible`): the first element of the system
+ *   app (the first root) outside what is covered with a readable label, as
+ *   `the system alert "<label>"`. On iOS 26.5 the first label there is the
+ *   covered card of the app.
+ * - else: the first element after the last covered one with a readable label
+ *   that is not UIKit's dismiss region (the first element of every sheet and
+ *   popover), in the form of {@link coverName}.
+ * - with no such element: "an alert, sheet or popover".
+ * A label longer than 40 characters is cut, as `coverName` cuts it.
+ */
+function daemonCoverName(tree: UiTree, quoted?: (text: string) => string): string {
+  const name = (node: UiTreeNode, role: string, identifier?: string): string => {
+    const label = readableLabel(node)!;
+    return coverName({ role, label: quoted ? quoted(label) : label, identifier });
+  };
+  if (tree.alertVisible === true) {
+    const first = (nodes: UiTreeNode[]): UiTreeNode | undefined => {
+      for (const n of nodes) {
+        if (n.covered) continue;
+        if (readableLabel(n) !== undefined) return n;
+        const below = first(n.children);
+        if (below) return below;
+      }
+      return undefined;
+    };
+    const alert = first(tree.roots[0]?.children ?? []);
+    if (alert) return name(alert, SYSTEM_ALERT_COVER);
+    return UNNAMED_COVER;
+  }
+  let afterCovered = false;
+  let named: UiTreeNode | undefined;
+  const walk = (node: UiTreeNode): void => {
+    if (node.covered) {
+      afterCovered = true;
+      named = undefined;
+      return;
+    }
+    if (
+      afterCovered &&
+      named === undefined &&
+      readableLabel(node) !== undefined &&
+      node.identifier !== DISMISS_REGION
+    ) {
+      named = node;
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const root of tree.roots) walk(root);
+  return named ? name(named, named.role, named.identifier) : UNNAMED_COVER;
+}
+
 /**
  * Flatten the accessibility tree into the flow contract: flat leaves under one
  * synthetic root, descendant text hoisted onto container leaves. Each app root
@@ -232,32 +306,31 @@ function flattenWindow(
  * the projection a result may quote (see {@link projectAxNode}).
  *
  * What an alert, sheet or popover covers (`covered`, and the app below a
- * system alert, whose root is `covered`) is not in the tree, as describe drops
- * it. With `coveredOut`, its leaves go there instead, flattened as they would
- * be in place (the same projection, the same scroll clip), so a miss can tell
- * a covered target from an absent one. Their text never hoists onto an
- * uncovered container, so the tree is the same with or without `coveredOut`.
+ * system alert, whose root is `covered`) stays in the tree where it is, each
+ * leaf with `coveredBy` ({@link daemonCoverName}), as the elements a hit test
+ * finds covered do: a condition counts it hidden, and an action on it is
+ * refused and names the cover. Its text never hoists onto an uncovered
+ * container. `describe` leaves it out.
  * `covers` gives leaves their `coveredBy` (see {@link projectAxNode}).
  */
 export function adaptIosUiTreeForFlows(
   tree: UiTree,
   quoted?: (text: string) => string,
-  coveredOut?: DescribeNode[],
   covers?: ReadonlyMap<UiTreeNode, HitCover>
 ): DescribeNode {
   const children: DescribeNode[] = [];
-  const keep = (node: UiTreeNode): FlatNode<UiTreeNode> => projectAxNode(node, quoted, covers);
+  let coverText: string | undefined;
+  const covered = (node: UiTreeNode): FlatNode<UiTreeNode> =>
+    projectAxNode(node, quoted, undefined, (coverText ??= daemonCoverName(tree, quoted)));
   const project: NodeProjection<UiTreeNode> = (node, clip, unbounded) => {
-    if (!node.covered) return keep(node);
-    if (coveredOut) flattenHoisting(node, keep, coveredOut, clip, unbounded);
+    if (!node.covered) return projectAxNode(node, quoted, covers);
+    flattenHoisting(node, covered, children, clip, unbounded);
     return SKIPPED;
   };
   for (const root of tree.roots) {
-    if (root.covered) {
-      if (coveredOut) for (const window of root.children) flattenWindow(window, keep, coveredOut);
-      continue;
+    for (const window of root.children) {
+      flattenWindow(window, root.covered ? covered : project, children);
     }
-    for (const window of root.children) flattenWindow(window, project, children);
   }
   return parseDescribeResult({
     role: "AXGroup",
@@ -405,7 +478,8 @@ export function degradedNoAppHint(device: DeviceInfo): string {
  * `foregroundApp` or `interfaceOrientation`), a simulator the service cannot
  * reach, a read that timed out. Flows on a simulator have no other tree source.
  * `flowTruncated` is `truncated` less a cut of the app a system alert covers:
- * the flow tree holds none of that app's nodes.
+ * every node of that app is covered, and a covered element takes no action,
+ * so a cut there hides nothing a step could reach.
  */
 export async function readIosSimulatorUiTree(
   registry: Registry,
@@ -492,28 +566,14 @@ export async function queryIosSimulatorFlowTree(
   // that text is never present (see `utils/typed-secrets`). It carries the
   // same covers, which a failed step can quote.
   const quotableTree = secretTypedOn(device.id)
-    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text), undefined, covers)
+    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text), covers)
     : undefined;
-  const covered: DescribeNode[] = [];
-  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covered, covers);
+  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covers);
   stampKeyboardCovers(flowTree);
   if (quotableTree) stampKeyboardCovers(quotableTree);
   return {
     tree: flowTree,
     ...(quotableTree ? { quotableTree } : {}),
-    ...(covered.length > 0
-      ? {
-          cover: {
-            kind: "covered",
-            leaves: parseDescribeResult({
-              role: "AXGroup",
-              frame: { x: 0, y: 0, width: 1, height: 1 },
-              children: covered,
-            }).children,
-            systemAlert: tree.alertVisible === true,
-          },
-        }
-      : {}),
     source: "ax-service",
     screen: tree.screen,
     ...(tree.flowTruncated ? { truncated: true } : {}),

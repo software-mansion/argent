@@ -651,16 +651,18 @@ export const KEYBOARD_COVER = "the keyboard";
 /**
  * Give `coveredBy: "the keyboard"` to each element of `root` with an
  * on-screen frame that is not a part of the keyboard and whose center is where
- * the keyboard draws: the rule {@link underKeyboard} applies to a tap. It
- * replaces a cover the platform found there, since the keyboard is above every
- * app window. Changes the nodes of `root` in place.
+ * the keyboard draws. It replaces a cover the platform found there, since the
+ * keyboard is above every app window. An element in `above` is not covered: a
+ * window drawn over the keyboard holds it (an Android popup can be). Changes
+ * the nodes of `root` in place.
  */
-export function stampKeyboardCovers(root: DescribeNode): void {
+export function stampKeyboardCovers(root: DescribeNode, above?: ReadonlySet<DescribeNode>): void {
   const drawn = drawnKeyboard(root);
   if (drawn.length === 0) return;
   const walk = (node: DescribeNode): void => {
     if (
       node.keyboard !== true &&
+      !above?.has(node) &&
       isVisible(node) &&
       drawsAt(drawn, getDescribeTapPoint(node.frame))
     ) {
@@ -1043,6 +1045,14 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // The most fields matched exactly, not as a substring: the leaf carrying the
   // text beats the container whose aggregated label contains it.
   (a, b) => b.exact - a.exact,
+  // A match nothing covers before a covered one (`coveredBy`), when both match
+  // as exactly: `tap: { id: likeBtn }` takes the like button a tap reaches, not
+  // its twin under the tab bar. After the exact count, unlike `hidden`: a cover
+  // can go away (a toast, a loading scrim), and the action waits for the
+  // element it names instead of taking a looser match beside it. Not for a
+  // field-less selector, which names a region read in reading order.
+  (a, b, byFields) =>
+    byFields ? Number(a.node.coveredBy !== undefined) - Number(b.node.coveredBy !== undefined) : 0,
   // The smallest frame: a labelled container and the leaf inside it match the
   // same text, and the leaf is the one meant. Not for a field-less selector,
   // where it would degenerate to a hairline spacer.

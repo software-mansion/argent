@@ -23,7 +23,7 @@ import {
   nodeText,
   treeFingerprint,
   keyboardDrawsAt,
-  underKeyboard,
+  KEYBOARD_COVER,
   matchNode,
   matchesWholeText,
   partScopeAnchor,
@@ -39,7 +39,7 @@ import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText } from "../../utils/typed-secrets";
-import { holdsKeyboard, readIosSimulatorUiTree } from "./flow-ios-tree";
+import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { NATIVE_DESCRIBE_ROLES } from "../describe/platforms/ios/ios-native-adapter";
 import type { UiTreeNode } from "../ui-tree";
 import {
@@ -705,6 +705,27 @@ export async function settleTree(
 }
 
 /**
+ * A gesture that presses an element at the centre of its frame, named as a
+ * refusal names what was not sent: `type` taps its field first, a swipe puts
+ * the finger down on its `from` end.
+ */
+type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate";
+
+/**
+ * Why a gesture must not press an element at its centre: what covers it there
+ * (`coveredBy`, the keyboard included), or, on Chromium, that it is a disabled
+ * form control, which the browser sends no click. Elsewhere `disabled` comes
+ * from accessibility data, which an app can set on a control that still acts.
+ */
+type TouchBlock = { kind: "covered"; by: string } | { kind: "disabled" };
+
+function touchBlock(env: ActionEnv, node: DescribeNode): TouchBlock | undefined {
+  if (node.coveredBy !== undefined) return { kind: "covered", by: node.coveredBy };
+  if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
+  return undefined;
+}
+
+/**
  * Poll until EVERY given selector matches on ONE settled tree, returning the
  * frames positionally (an undefined slot stays undefined, and a set holding no
  * selector reads no tree at all). Two sequential waits would instead read
@@ -714,11 +735,13 @@ export async function settleTree(
  * passes — the two must stay distinguishable, or a cancelled step reads as a
  * genuine "element not found".
  *
- * A selector flagged in `touched` is one the action presses at the centre of
- * its element. While the on-screen keyboard covers that centre, the press
- * would land on a key, so the selector stays unresolved and the timeout result
- * says `covered`. The step waits for the keyboard to leave that element and
- * never takes another match in its place.
+ * A selector given a gesture in `touched` is one the action presses at the
+ * centre of its element. While its match is blocked there ({@link touchBlock}:
+ * a cover, the keyboard included, or a disabled Chromium control), the press
+ * would not reach it, so the selector stays unresolved, and the timeout result
+ * carries the block. The step waits for the block to go and never takes
+ * another match in its place. A selector with no match at all is the miss
+ * reported before a blocked one.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
  * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
@@ -728,13 +751,13 @@ async function waitForFrames(
   env: ActionEnv,
   selectors: readonly (FlowSelector | undefined)[],
   matchFieldValues = false,
-  touched: readonly boolean[] = []
+  touched: readonly (TouchGesture | undefined)[] = []
 ): Promise<{ frames: (DescribeFrame | undefined)[]; warning?: string } | "aborted" | FramesMiss> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
   if (pending.length === 0) return { frames: selectors.map(() => undefined) };
   const deadline = Date.now() + DEFAULT_ACTION_TIMEOUT_MS;
   let unresolved = pending[0].selector;
-  let covered = false;
+  let blocked: FramesMiss["blocked"];
   let truncated: boolean | undefined;
   for (;;) {
     if (env.signal?.aborted) return "aborted";
@@ -746,9 +769,13 @@ async function waitForFrames(
         s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
       );
       const nodes = picks.map((pick) => pick?.node);
-      const isCovered = (i: number): boolean =>
-        touched[i] === true && nodes[i] !== undefined && underKeyboard(tree, nodes[i]);
-      const missing = pending.find(({ i }) => nodes[i] === undefined || isCovered(i));
+      const blockOf = (i: number): TouchBlock | undefined => {
+        const node = nodes[i];
+        return touched[i] !== undefined && node !== undefined ? touchBlock(env, node) : undefined;
+      };
+      const missing =
+        pending.find(({ i }) => nodes[i] === undefined) ??
+        pending.find(({ i }) => blockOf(i) !== undefined);
       if (!missing) {
         const parts = pending.map(({ i, selector }) =>
           partMatchWarning(env, settled, selector, picks[i])
@@ -756,11 +783,12 @@ async function waitForFrames(
         return { frames: nodes.map((node) => node?.frame), ...warnedBy(...new Set(parts)) };
       }
       unresolved = missing.selector;
-      covered = isCovered(missing.i);
+      const block = blockOf(missing.i);
+      blocked = block && { gesture: touched[missing.i]!, block };
     } else if (env.signal?.aborted) {
       return "aborted"; // settleTree bailed on the abort, not on a blank read
     }
-    if (Date.now() >= deadline) return { unresolved, covered, truncated };
+    if (Date.now() >= deadline) return { unresolved, blocked, truncated };
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
   }
@@ -790,23 +818,25 @@ export async function waitForFrame(
 /** What {@link waitForFrames} returns when a selector did not resolve in time. */
 interface FramesMiss {
   unresolved: FlowSelector;
-  covered: boolean;
+  /** The selector matched, and its match was blocked for this gesture. */
+  blocked?: { gesture: TouchGesture; block: TouchBlock };
   /** The source cut the last tree the miss was judged on. */
   truncated?: boolean;
 }
 
 /**
- * {@link waitForFrame} for the element an action presses at its centre (a tap,
- * a long-press, the focus tap of `type`, a pinch or rotate): a match the
- * on-screen keyboard covers does not resolve. Returns the frame or the step's
+ * {@link waitForFrame} for the element `gesture` presses at its centre (a tap,
+ * a long-press, the focus tap of `type`, a pinch or rotate): a blocked match
+ * does not resolve (see {@link waitForFrames}). Returns the frame or the step's
  * failure.
  */
 async function waitForTouchFrame(
   env: ActionEnv,
   selector: FlowSelector,
+  gesture: TouchGesture,
   matchFieldValues = false
 ): Promise<{ frame: DescribeFrame; warning?: string } | { fail: DirectiveOutcome }> {
-  const frames = await waitForFrames(env, [selector], matchFieldValues, [true]);
+  const frames = await waitForFrames(env, [selector], matchFieldValues, [gesture]);
   if (frames === "aborted") return { fail: ABORTED_OUTCOME };
   if ("frames" in frames) return { frame: frames.frames[0]!, ...warned(frames) };
   return { fail: await targetMissReason(env, frames) };
@@ -1025,7 +1055,10 @@ async function scrollIncrement(
  * flush against the far edge and can never clear it, and a genuinely stuck
  * partial can't be improved either. A target already fully on screen returns
  * immediately. A target the on-screen keyboard covers is not in view yet, so
- * the scroll goes on until it clears the keyboard or the end.
+ * the scroll goes on until it clears the keyboard or the end. On a pointer
+ * desktop (Chromium, a Mac app) the same holds for any cover (`coveredBy`).
+ * Each exit that accepts the target where it stopped fails instead while it is
+ * covered: the tap that follows would go to the cover.
  */
 async function scrollToVisible(
   env: ActionEnv,
@@ -1038,8 +1071,8 @@ async function scrollToVisible(
   // Whether the walker's anchor is spent: a wheel there left the cut in place.
   let anchorSpent = false;
   let warning: string | undefined;
-  // The target showed under the keyboard and the scroll did not move it out.
-  let seenCovered = false;
+  // What covered the target the last time it showed covered (see `coverOf`).
+  let lastCover: string | undefined;
   // The source cut the tree the loop last judged at a size limit.
   let cutRead = false;
   // On a cut tree, the target's text matched only a part of its element.
@@ -1050,15 +1083,31 @@ async function scrollToVisible(
     frame,
     ...warnedBy(warning, withinWarning, partWarning),
   });
-  // The target never showed: say so when it looks stale, or that the tree was cut.
+  // What covers the target where the tap that follows would press it. The
+  // keyboard on every device; any cover on a pointer desktop. On iOS and
+  // Android another cover does not stop the scroll yet.
+  const coverOf = (node: DescribeNode): string | undefined =>
+    node.coveredBy === KEYBOARD_COVER || isPointerDesktop(env.device) ? node.coveredBy : undefined;
+  // The scroll stopped with the target where `cover` covers it.
+  const coveredEnd = (cover: string): ScrollResolve => ({
+    reason:
+      cover === KEYBOARD_COVER
+        ? `the element matching ${describeSelector(target)} was under the on-screen keyboard, ` +
+          `and scrolling ${direction} did not bring it above the keyboard. Close the keyboard ` +
+          `before this step`
+        : `reached the end of the scroll with ${describeSelector(target)} covered by ${cover}: ` +
+          "a tap at its center goes to the cover.",
+    ...warnedBy(warning, withinWarning),
+  });
+  // The target never showed uncovered: say so when it looks stale, or that the tree was cut.
   // `end`: the scroll stopped moving, which a cut tree cannot vouch for.
   const missed = async (reason: string, end = false): Promise<ScrollResolve> => {
-    if (seenCovered) {
+    if (lastCover !== undefined) {
+      if (end || lastCover === KEYBOARD_COVER) return coveredEnd(lastCover);
       return {
         reason:
-          `the element matching ${describeSelector(target)} was under the on-screen keyboard, ` +
-          `and scrolling ${direction} did not bring it above the keyboard. Close the keyboard ` +
-          `before this step`,
+          `${describeSelector(target)} is covered by ${lastCover} after ` +
+          `${MAX_SCROLL_ITERATIONS} scroll attempts: a tap at its center goes to the cover.`,
         ...warnedBy(warning, withinWarning),
       };
     }
@@ -1109,8 +1158,8 @@ async function scrollToVisible(
     const targetNode = targetPick?.node;
     partWarning = partMatchWarning(env, settled, target, targetPick);
     const frame = targetNode?.frame;
-    const covered = targetNode !== undefined && underKeyboard(tree, targetNode);
-    seenCovered ||= covered;
+    const cover = targetNode && coverOf(targetNode);
+    if (cover !== undefined) lastCover = cover;
     const cut = frame && targetNode.clipBounds;
     const vertical = direction === "up" || direction === "down";
     const withinCut =
@@ -1129,7 +1178,7 @@ async function scrollToVisible(
     if (
       frame &&
       axisFullyInside(frame, direction, axisCut ?? container?.clipFrame ?? region) &&
-      !covered
+      cover === undefined
     ) {
       return found(frame);
     }
@@ -1149,7 +1198,7 @@ async function scrollToVisible(
     const shown = room === undefined ? undefined : (vertical ? region.height : region.width) - room;
     let spentNow = false;
     if (shown !== undefined && prevShown !== undefined && Math.abs(shown - prevShown) < 1e-4) {
-      if (anchorSpent) return found(frame!);
+      if (anchorSpent) return cover ? coveredEnd(cover) : found(frame!);
       anchorSpent = spentNow = true;
     }
     prevShown = shown;
@@ -1173,8 +1222,8 @@ async function scrollToVisible(
     // A wheel taker the tree cannot see leaves the fingerprint as it was too.
     if (!spentNow && prevFp !== undefined && fp === prevFp) {
       // End of the scroll — accept the target wherever it landed (best effort),
-      // unless the keyboard still covers it.
-      if (frame && !covered) return found(frame);
+      // unless something still covers it.
+      if (frame) return cover ? coveredEnd(cover) : found(frame);
       return missed(
         `reached the end of the scroll without finding ${describeSelector(target)}`,
         true
@@ -1187,7 +1236,7 @@ async function scrollToVisible(
     const retry = container?.frame ?? region;
     const retryAt = getDescribeTapPoint(retry);
     if (spentNow && frame && axisCut && frameContains(frame, retryAt.x, retryAt.y)) {
-      return found(frame);
+      return cover ? coveredEnd(cover) : found(frame);
     }
     // The finger goes down at the scroll anchor: on the keyboard it would
     // press or slide over the keys, not scroll.
@@ -1208,7 +1257,7 @@ async function scrollToVisible(
       warning ??= sent;
     } catch (err) {
       if (!(err instanceof Error && NO_SCROLLABLE_VIEW.test(err.message))) throw err;
-      if (frame) return found(frame);
+      if (frame) return cover ? coveredEnd(cover) : found(frame);
       return {
         reason:
           `nothing scrolls at the centre of ${within ? describeSelector(within) : "the screen"}, ` +
@@ -1326,26 +1375,12 @@ interface MissContext {
   waited?: boolean;
 }
 
-function systemAlertReason(missed: string): string {
-  return (
-    `${missed}: a system alert covers it. Add a step before this one that taps a button of the ` +
-    `alert, such as \`tap: { text: Allow }\`, ${PERMISSION_REMEDY}`
-  );
-}
-
 /**
  * Why a selector misses when what it targets is under a cover, judged on the
  * run's last read ({@link ActionEnv.lastRead}) with no new read; undefined when
  * that read found no cover or the selector misses there for another reason.
  *
- * iOS simulator: the selector has no visible match in the tree, and has one
- * among the leaves the read kept aside as covered, its scopes too: a scope on
- * the cover itself (`within` an alert) asks for an element of the cover, which
- * dismissing it would not bring. The cover is not
- * named: the leaf after the covered ones is UIKit's dismiss region for every
- * sheet and popover, and a covered SpringBoard card under a system alert.
- *
- * Android: the elements below a dialog are not in the tree at all, so any
+ * Android only: the elements below a dialog are not in the tree at all, so any
  * miss while one is on top gets the text. A full-screen in-app sheet looks
  * like a screen, and gets none. A dialog of the app that scrolls may hold the
  * target further down, so the text gives the scroll remedy too: a `scroll-to`
@@ -1367,26 +1402,19 @@ function coverReason(
   const cover = env.lastRead?.cover;
   if (!tree || !cover) return undefined;
   if (flowFindAll(tree, sel).some(isVisible)) return undefined;
-  if (cover.kind === "window") {
-    const below = "is on top of the app, and Android leaves the elements below it out of the tree";
-    if (cover.system) {
-      const tap = `${missed}: a system dialog or sheet of ${cover.package} ${below}. Add a step before this one that taps a button of it`;
-      return PERMISSION_PACKAGES.has(cover.package) ? `${tap}, ${PERMISSION_REMEDY}` : `${tap}.`;
-    }
-    if (!cover.scrolls || scrollTo?.within) return `${missed}: a dialog ${below}. ${remedy}`;
-    const scroll = scrollTo
-      ? "add within: with the dialog's scroll container to this step"
-      : "add a scroll-to step before this one";
-    const dismiss = waited
-      ? "dismiss the dialog first, or raise this step's `timeout:` if it closes by itself."
-      : "dismiss the dialog first, or add an await step for it to close.";
-    return `${missed}: a dialog ${below}. If the element is in the dialog, ${scroll}. Else ${dismiss}`;
+  const below = "is on top of the app, and Android leaves the elements below it out of the tree";
+  if (cover.system) {
+    const tap = `${missed}: a system dialog or sheet of ${cover.package} ${below}. Add a step before this one that taps a button of it`;
+    return PERMISSION_PACKAGES.has(cover.package) ? `${tap}, ${PERMISSION_REMEDY}` : `${tap}.`;
   }
-  const covered = { ...tree, children: cover.leaves };
-  if (!flowFindAll(covered, sel).some(isVisible)) return undefined;
-  return cover.systemAlert
-    ? systemAlertReason(missed)
-    : `${missed}: it is covered by an alert, sheet or popover. ${remedy}`;
+  if (!cover.scrolls || scrollTo?.within) return `${missed}: a dialog ${below}. ${remedy}`;
+  const scroll = scrollTo
+    ? "add within: with the dialog's scroll container to this step"
+    : "add a scroll-to step before this one";
+  const dismiss = waited
+    ? "dismiss the dialog first, or raise this step's `timeout:` if it closes by itself."
+    : "dismiss the dialog first, or add an await step for it to close.";
+  return `${missed}: a dialog ${below}. If the element is in the dialog, ${scroll}. Else ${dismiss}`;
 }
 
 /**
@@ -1452,8 +1480,6 @@ async function staleSelectorReason(
   if (role !== undefined) return role;
   const field = fieldTextReason(env, sel, missed);
   if (field !== undefined) return field;
-  const covered = coverReason(env, sel, coveredMissed, context);
-  if (covered !== undefined) return covered;
   // Every alternative must be an id: a bare string also tries its text, which
   // the read below does not look for.
   const ids = selectorAlternatives(sel).map((alt) => alt.identifier);
@@ -1468,27 +1494,19 @@ async function staleSelectorReason(
   // A cut-short walk cannot show the id is nowhere.
   if (read.type !== "value" || read.value.truncated) return undefined;
   const carriers: UiTreeNode[] = [];
-  let uncovered = false;
   let keyCarrier = false;
-  const collect = (nodes: UiTreeNode[], covered: boolean, keyboard: boolean): void => {
+  const collect = (nodes: UiTreeNode[], keyboard: boolean): void => {
     for (const n of nodes) {
-      const under = covered || n.covered === true;
       if (ids.some((id) => identifierMatches(n.identifier, id))) {
-        if (ignoresKeys && keyboard) {
-          keyCarrier = true;
-        } else {
-          carriers.push(n);
-          if (!under) uncovered = true;
-        }
+        if (ignoresKeys && keyboard) keyCarrier = true;
+        else carriers.push(n);
       }
-      collect(n.children, under, keyboard);
+      collect(n.children, keyboard);
     }
   };
   for (const root of read.value.roots) {
-    collect([{ ...root, children: [] }], false, false);
-    for (const window of root.children) {
-      collect([window], root.covered === true, holdsKeyboard(window));
-    }
+    collect([{ ...root, children: [] }], false);
+    for (const window of root.children) collect([window], holdsKeyboard(window));
   }
   if (carriers.length === 0 && keyCarrier) return undefined;
   if (carriers.length === 0) {
@@ -1496,14 +1514,6 @@ async function staleSelectorReason(
       `${missed}, and no element with this id is in the accessibility tree right now, on ` +
       `screen or off. Either the element is not there at this moment ${notThereRemedy(context)}. ` +
       `Or ${OLDER_FLOW}; ${RE_RECORD}`
-    );
-  }
-  // The flow tree drops what an alert, sheet or popover covers.
-  if (!uncovered) {
-    if (read.value.alertVisible === true) return systemAlertReason(coveredMissed);
-    return (
-      `${coveredMissed}: the element with this id is covered by an alert, sheet or popover. ` +
-      (waited ? COVERED_WAITED_REMEDY : COVERED_REMEDY)
     );
   }
   const wanted = sel.role?.toLowerCase();
@@ -1559,18 +1569,43 @@ async function selectorMissReason(
 }
 
 /**
- * Why an action's target did not resolve: the on-screen keyboard covered it
- * (see {@link waitForFrames}), or {@link selectorMissReason}.
+ * Why an action's target did not resolve: its match was blocked (see
+ * {@link waitForFrames}), or {@link selectorMissReason}.
  */
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
-  if (!miss.covered) return await selectorMissReason(env, miss.unresolved, miss.truncated);
+  if (!miss.blocked) return await selectorMissReason(env, miss.unresolved, miss.truncated);
+  const { gesture, block } = miss.blocked;
+  const target = describeSelector(miss.unresolved);
+  const notSent = `no ${gesture} was sent`;
+  if (block.kind === "disabled") {
+    return {
+      ok: false,
+      reason:
+        `${target} is disabled, so ${notSent}. Add a step before this one that waits for it ` +
+        `to be enabled, or remove the step.`,
+    };
+  }
   return {
     ok: false,
-    reason:
-      `the element matching ${describeSelector(miss.unresolved)} is under the on-screen ` +
-      `keyboard, so pressing it would press a key. Close the keyboard before this step, ` +
-      `or bring the element above it with a scroll-to step`,
+    reason: `${target} is covered by ${block.by}, so ${notSent}. ${coverRemedy(block.by)}`,
   };
+}
+
+/** What a step that met `cover` over its target can do before it. */
+function coverRemedy(cover: string): string {
+  if (cover === KEYBOARD_COVER) {
+    return "Close the keyboard before this step, or bring the element above it with a scroll-to step.";
+  }
+  if (cover.startsWith(`${SYSTEM_ALERT_COVER} `)) {
+    return (
+      "Add a step before this one that taps a button of the alert, such as " +
+      `\`tap: { text: Allow }\`, ${PERMISSION_REMEDY}`
+    );
+  }
+  return (
+    "Add a step before this one that dismisses the cover, waits for it to close, or scrolls " +
+    "the target away from it."
+  );
 }
 
 /**
@@ -1791,10 +1826,11 @@ function unsettledGestureWarning(err: unknown): string {
  */
 async function resolveTargetPoint(
   env: ActionEnv,
-  target: { selector?: FlowSelector; x?: number; y?: number }
+  target: { selector?: FlowSelector; x?: number; y?: number },
+  gesture: "tap" | "long-press"
 ): Promise<{ point: { x: number; y: number }; warning?: string } | { fail: DirectiveOutcome }> {
   if (target.selector) {
-    const resolved = await waitForTouchFrame(env, target.selector);
+    const resolved = await waitForTouchFrame(env, target.selector, gesture);
     if ("fail" in resolved) return resolved;
     return { point: getDescribeTapPoint(resolved.frame), ...warned(resolved) };
   }
@@ -1832,7 +1868,7 @@ async function runTap(
   env: ActionEnv,
   target: Extract<DirectiveStep, { kind: "tap" }>
 ): Promise<DirectiveOutcome> {
-  const resolved = await resolveTargetPoint(env, target);
+  const resolved = await resolveTargetPoint(env, target, "tap");
   if ("fail" in resolved) return resolved.fail;
   const sent = await invokeOnDevice(env, "gesture-tap", {
     ...resolved.point,
@@ -1864,7 +1900,7 @@ async function runLongPress(
   env: ActionEnv,
   step: { selector?: FlowSelector; x?: number; y?: number; duration?: number }
 ): Promise<DirectiveOutcome> {
-  const resolved = await resolveTargetPoint(env, step);
+  const resolved = await resolveTargetPoint(env, step, "long-press");
   if ("fail" in resolved) return resolved.fail;
   const point = resolved.point;
   const duration = step.duration ?? DEFAULT_LONG_PRESS_MS;
@@ -1914,7 +1950,7 @@ async function runPinch(
   let frame: DescribeFrame | undefined;
   let settle: GestureSettle;
   if (step.selector) {
-    const resolved = await waitForTouchFrame(env, step.selector);
+    const resolved = await waitForTouchFrame(env, step.selector, "pinch");
     if ("fail" in resolved) return resolved.fail;
     frame = resolved.frame;
     center = getDescribeTapPoint(resolved.frame);
@@ -2016,7 +2052,7 @@ async function runRotate(
   let frame: DescribeFrame | undefined;
   let settle: GestureSettle;
   if (step.selector) {
-    const resolved = await waitForTouchFrame(env, step.selector);
+    const resolved = await waitForTouchFrame(env, step.selector, "rotate");
     if ("fail" in resolved) return resolved.fail;
     frame = resolved.frame;
     center = getDescribeTapPoint(resolved.frame);
@@ -2129,10 +2165,10 @@ async function runSwipe(
   // appears is blamed on the anchor, the element the finger needs first.
   const ends = [step.from, step.to] as const;
   const selectors = ends.map((end) => (end && "selector" in end ? end.selector : undefined));
-  // The finger goes down on `from`, so the keyboard must not cover it; `to` is
-  // where it lifts, and a swipe that ends over the keyboard still moves the
-  // view it started in.
-  const frames = await waitForFrames(env, selectors, false, [true, false]);
+  // The finger goes down on `from`, so nothing may cover it there; `to` is
+  // where it lifts, and a swipe that ends over a cover still moves the view
+  // it started in.
+  const frames = await waitForFrames(env, selectors, false, ["swipe", undefined]);
   if (frames === "aborted") return ABORTED_OUTCOME;
   if (!("frames" in frames)) return await targetMissReason(env, frames);
   const [fromFrame, toFrame] = frames.frames;
@@ -2333,7 +2369,7 @@ async function runType(
   env: ActionEnv,
   step: { into: FlowSelector; text: string; submit?: boolean }
 ): Promise<DirectiveOutcome> {
-  const resolved = await waitForTouchFrame(env, step.into, true);
+  const resolved = await waitForTouchFrame(env, step.into, "text", true);
   if ("fail" in resolved) return resolved.fail;
   const { frame } = resolved;
   const focusTap = await invokeOnDevice(env, "gesture-tap", getDescribeTapPoint(frame));

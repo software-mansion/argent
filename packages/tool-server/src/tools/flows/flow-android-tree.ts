@@ -308,7 +308,11 @@ function adaptParsedHierarchy(
   const windows = root ? childNodes(root) : [];
   // Every leaf the projection made, emitted or not, with its view.
   const leaves = new Map<DescribeNode, ParsedXmlNode>();
-  for (const c of windows) {
+  // The leaves of the windows listed before the input method's: the dump lists
+  // the topmost window first, so these draw over the keyboard.
+  const overKeyboard = new Set<DescribeNode>();
+  const keyboardAt = windows.findIndex((c) => Number(c.attrs["window-type"]) === TYPE_INPUT_METHOD);
+  for (const [index, c] of windows.entries()) {
     const first = children.length;
     const keepSystem = isOpenedSystemWindow(c.attrs);
     flattenHoisting(
@@ -318,6 +322,8 @@ function adaptParsedHierarchy(
     );
     if (Number(c.attrs["window-type"]) === TYPE_INPUT_METHOD) {
       for (let i = first; i < children.length; i++) children[i]!.keyboard = true;
+    } else if (index < keyboardAt) {
+      for (let i = first; i < children.length; i++) overKeyboard.add(children[i]!);
     }
   }
   // What a tap at each leaf's center reaches. The system windows the leaves
@@ -332,11 +338,10 @@ function adaptParsedHierarchy(
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children,
   };
-  // The keyboard is above the app's windows, and this is the rule the tap
-  // refusal reads, so a condition agrees with it. A popup Android puts over
-  // the keyboard is refused by that rule too; the refusal moves to `coveredBy`
-  // in its own change, which can then leave such a popup unmarked.
-  stampKeyboardCovers(screen);
+  // The keyboard is above the app's windows, but not above a popup Android
+  // puts over it (a `PopupWindow` that does not take focus): the popup takes
+  // the tap.
+  stampKeyboardCovers(screen, overKeyboard);
   return parseDescribeResult(screen);
 }
 

@@ -198,22 +198,17 @@ export interface DescribeTreeData {
   // real, but an element past the cut reads as absent. Set by the flow trees
   // of the iOS simulator, a physical iPhone (its node cap only), Android,
   // Chromium and Mac apps. The describe tool does not send it. On the iOS
-  // simulator a cut of the app under a system alert is not in it: the flow
-  // tree leaves that app out.
+  // simulator a cut of the app under a system alert is not in it: every
+  // element of that app is covered.
   truncated?: boolean;
   // What may hide a selector's target from `tree`, for the wording of a miss
-  // only: never matched, never quoted. Set by the iOS simulator and Android
-  // flow trees (see `FlowCover`).
+  // only: never matched, never quoted. Set by the Android flow tree (see
+  // `FlowCover`).
   cover?: FlowCover;
 }
 
 /**
  * Why elements below a cover are not in a flow tree.
- *
- * `covered` (iOS simulator): the accessibility service marks what an alert,
- * sheet or popover covers, and the app below a system alert. `leaves` are
- * those elements, flattened as the flow tree flattens its own; `systemAlert` is
- * the read's `alertVisible`. Absent when nothing is covered.
  *
  * `window` (Android): Android leaves the app's window out of the tree while
  * one of these windows is on top. The topmost application window, when it is
@@ -223,7 +218,6 @@ export interface DescribeTreeData {
  * Absent otherwise, and while apps show side by side.
  */
 export type FlowCover =
-  | { kind: "covered"; leaves: DescribeNode[]; systemAlert: boolean }
   | { kind: "window"; system: true; package: string }
   | { kind: "window"; system: false; package: string; scrolls: boolean };
 
