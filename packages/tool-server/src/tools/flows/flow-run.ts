@@ -138,6 +138,7 @@ import {
 } from "../../blueprints/chromium-cdp";
 import { bootElectronApp, killChromiumByPortAndWait } from "../devices/boot-electron";
 import { untrackChromiumPort } from "../../utils/chromium-discovery";
+import { isChromiumWindowHidden } from "../../utils/chromium-visibility";
 import {
   isIosPhysicalDevice,
   isMacosBundleId,
@@ -1713,7 +1714,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         void warmSnapshotCapture(registry, device);
       }
 
-      // The chromium equivalent: front the page so a backgrounded window doesn't
+      // The chromium equivalent: front a hidden page so a backgrounded window doesn't
       // throttle rendering — wheel-event acks (scroll steps) stall on a throttled
       // compositor. Covers the instance the run starts on; a launch that boots
       // one fronts it itself. Best-effort: whether bringToFront un-minimizes is
@@ -2222,14 +2223,17 @@ async function teardownBootedChromium(registry: Registry, booted: BootedChromium
 }
 
 /**
- * Focus the chromium page for the run. Best-effort: a flow must never fail
- * over focus housekeeping, so resolution/CDP errors are swallowed — any
- * genuinely blocked step reports its own failure.
+ * Front the chromium page for the run when it is hidden. A visible page is left
+ * alone, because Page.bringToFront activates the app and takes the user's
+ * keyboard focus. Best-effort: a flow must never fail over focus housekeeping,
+ * so resolution/CDP errors are swallowed — any genuinely blocked step reports
+ * its own failure.
  */
 async function frontChromiumPage(registry: Registry, device: DeviceInfo): Promise<void> {
   try {
     const ref = chromiumCdpRef(device);
     const api = await registry.resolveService<ChromiumCdpApi>(ref.urn, ref.options);
+    if (!(await isChromiumWindowHidden(api))) return;
     await api.cdp.send("Page.bringToFront");
   } catch {
     /* focus is best-effort */
