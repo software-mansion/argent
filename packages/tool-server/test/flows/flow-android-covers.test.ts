@@ -136,7 +136,7 @@ describe("Android covers in the runner tree", () => {
     const row = node(
       { class: "android.widget.LinearLayout", clickable: "true", bounds: "[0,600][1080,800]" },
       node({ class: "android.widget.TextView", text: "Bluetooth", bounds: "[40,620][600,780]" }),
-      // At the row's centre, inside the row: related, not a cover.
+      // At the row's center, inside the row: related, not a cover.
       node({
         "class": "android.widget.Switch",
         "resource-id": "toggle",
@@ -170,11 +170,11 @@ describe("Android covers in the runner tree", () => {
     );
     const xml = dump(dialog, appWindow(...BASE_BUTTONS));
     expect(covers(xml)).toMatchObject({
-      // Centre (540,410): above the dialog.
+      // Center (540,410): above the dialog.
       "Base 0": undefined,
-      // Centre (540,630): the dialog window, no view of it there.
+      // Center (540,630): the dialog window, no view of it there.
       "Base 1": "a window of com.acme.app",
-      // Centre (540,850): the dialog's button.
+      // Center (540,850): the dialog's button.
       "Base 2": 'StaticText "Confirm"',
       "Confirm": undefined,
     });

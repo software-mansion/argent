@@ -12,7 +12,7 @@ import { TYPE_APPLICATION, TYPE_INPUT_METHOD, TYPE_SYSTEM } from "../ui-tree/and
 import { coverName } from "../../utils/ui-tree-match";
 
 /**
- * What gets a tap at the centre of each element of the Android runner tree.
+ * What gets a tap at the center of each element of the Android runner tree.
  *
  * No tool can call the hit test of another app, so the answer is worked out
  * from the helper's dump:
@@ -295,7 +295,7 @@ function windowName(win: Win): string {
 }
 
 /**
- * Give `coveredBy` to each leaf whose centre, where the runner taps, goes to
+ * Give `coveredBy` to each leaf whose center, where the runner taps, goes to
  * an unrelated receiver: a window above the leaf's window, or a tappable view
  * of its window drawn after it that is neither inside it nor around it. A
  * tappable view drawn before the leaf is not a cover: a label on a clickable
@@ -325,7 +325,7 @@ export function stampCovers(
     if (!at || Number(at.win.root.attrs["window-type"]) === TYPE_INPUT_METHOD) continue;
     if (at.win !== place.win) {
       // A window below does not cover: the leaf's own window does not take
-      // touches at its centre.
+      // touches at its center.
       if (at.win.z > place.win.z) continue;
       if (!at.tap) {
         leaf.coveredBy = windowName(at.win);

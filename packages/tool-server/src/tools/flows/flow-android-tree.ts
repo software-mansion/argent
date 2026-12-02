@@ -282,7 +282,7 @@ function projectAndroidNode(
  * popup the keyboard draws inside it, and its own navigation bar. A dump with
  * no `window-type` (the `active-window` capture, an older helper) marks none.
  *
- * A leaf whose centre a tap would send to an unrelated view or window gets
+ * A leaf whose center a tap would send to an unrelated view or window gets
  * `coveredBy` (see `flow-android-hit.ts`), and an app leaf where the keys draw
  * gets "the keyboard".
  */
@@ -320,7 +320,7 @@ function adaptParsedHierarchy(
       for (let i = first; i < children.length; i++) children[i]!.keyboard = true;
     }
   }
-  // What a tap at each leaf's centre reaches. The system windows the leaves
+  // What a tap at each leaf's center reaches. The system windows the leaves
   // leave out stay in the stacking: the status bar covers an app leaf under it.
   const emitted = new Map<DescribeNode, ParsedXmlNode>();
   for (const leaf of children) emitted.set(leaf, leaves.get(leaf)!);
