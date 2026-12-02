@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { FailureError, FAILURE_CODES, Registry, getFailureSignal } from "@argent/registry";
 import {
@@ -682,6 +682,17 @@ describe("precheckNativeDevtools maps a measured state to its remedy", () => {
     expect(message).not.toContain("could not be inspected");
   });
 
+  it("lets the call through when a connecting app connects within the wait", async () => {
+    const { api } = makeNativeApi({ envSetup: true, appRunning: true, state: "connecting" });
+    let connected = false;
+    api.isConnected = () => connected;
+    setTimeout(() => {
+      connected = true;
+    }, 500);
+
+    await expect(precheckNativeDevtools(api, "UDID", "com.example.app")).resolves.toBeNull();
+  });
+
   it("keeps the loop warning for a process it could not inspect", async () => {
     // ios-remote and an unreadable process table land here: restart-app is
     // still the right first move, but nothing measured says it will work, so
@@ -856,6 +867,10 @@ describe("precheckNativeDevtools maps a measured state to its remedy", () => {
   ] as const)(
     "returns $status and its recovery guidance from every native-* tool",
     async ({ status, options, guidance }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       const tools = [
         nativeDescribeScreenTool,
         nativeFindViewsTool,
@@ -874,7 +889,7 @@ describe("precheckNativeDevtools maps a measured state to its remedy", () => {
           ...options,
         });
 
-        const result = (await tool.execute(
+        const call = tool.execute(
           { nativeDevtools: api },
           {
             // A simulator UDID: native-network-logs reads any other id as an Android serial.
@@ -886,7 +901,9 @@ describe("precheckNativeDevtools maps a measured state to its remedy", () => {
             limit: 1,
             clear: false,
           }
-        )) as { status: string; message: string };
+        );
+        await vi.runAllTimersAsync();
+        const result = (await call) as { status: string; message: string };
 
         expect(result, tool.id).toMatchObject({ status, message: expect.stringMatching(guidance) });
         if (status === "service_stale") expect(result.message).not.toContain("restart-app");

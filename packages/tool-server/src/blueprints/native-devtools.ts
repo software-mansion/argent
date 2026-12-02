@@ -356,6 +356,19 @@ export function nonInjectableError(bundleId: string): FailureError {
   );
 }
 
+/** Past the dylib's 3 s redial ceiling, so one redial lands inside it. */
+const CONNECT_PENDING_WAIT_MS = 4_000;
+const CONNECT_PENDING_POLL_MS = 100;
+
+async function waitForAppConnection(api: NativeDevtoolsApi, bundleId: string): Promise<boolean> {
+  const deadline = Date.now() + CONNECT_PENDING_WAIT_MS;
+  while (!api.isConnected(bundleId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, CONNECT_PENDING_POLL_MS));
+  }
+  return true;
+}
+
 export async function precheckNativeDevtools(
   api: NativeDevtoolsApi,
   udid: string
@@ -426,6 +439,7 @@ export async function precheckNativeDevtools(
   // so let the call through and leave the tool's own not-connected error — the
   // one that names the bundle id — to say what is wrong.
   if (state === "provider_attached") return null;
+  if (state === "connecting" && (await waitForAppConnection(api, bundleId))) return null;
   return {
     // Neither `unregistered` (a relaunch provably cannot fix it) nor
     // `connecting` (a relaunch aborts the handshake and resets the age the
