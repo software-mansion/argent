@@ -42,8 +42,8 @@ function server(dir: string, freeMs = 0): Server {
   return created;
 }
 
-async function claimAndEnd(target: Server, session: string): Promise<boolean> {
-  const claim = await target.claims.claim(session, [EMU]);
+async function claimAndEnd(target: Server, session: string, devices = [EMU]): Promise<boolean> {
+  const claim = await target.claims.claim(session, devices);
   if (claim.ok) claim.done(true);
   return claim.ok;
 }
@@ -98,6 +98,36 @@ describe("device claims across tool-servers", () => {
       const results = await Promise.all(contenders.map((each, i) => claimAndEnd(each, `s${i}`)));
       expect(results.filter(Boolean)).toHaveLength(1);
     }
+  });
+
+  it("gives a device to one of two calls when one also takes an earlier device", async () => {
+    for (let round = 0; round < 8; round++) {
+      const dir = leaseDir();
+      const holders = [server(dir, 100), server(dir, 200)];
+      for (const [i, holder] of holders.entries()) {
+        expect(await claimAndEnd(holder, `h${i}`, [[EMU], [OTHER_EMU]][i])).toBe(true);
+        holder.advance(1_001);
+      }
+      const a = server(dir);
+      const b = server(dir);
+      const both = claimAndEnd(a, "a", [EMU, OTHER_EMU]);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const results = await Promise.all([both, claimAndEnd(b, "b", [OTHER_EMU])]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+    }
+  });
+
+  it("stops its services on a device it held before the folder was removed", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(await claimAndEnd(a, "a", [OTHER_EMU])).toBe(true);
+    a.advance(1_001);
+
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
   });
 
   it("makes the holder's own call during a hand-over wait for it", async () => {

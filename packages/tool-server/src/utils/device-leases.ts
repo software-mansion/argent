@@ -27,8 +27,10 @@ const UNKNOWN: Hold = { until: "unknown" };
 export interface LeaseHolder {
   /** Drops a claim on `device` whose id now names another boot. */
   dropStaleBoot(device: string): Promise<void>;
-  /** How long this tool-server keeps `device`; undefined once no claim on it is live or under way. */
+  /** How long the live claim on `device` lasts; undefined without one. */
   holdOf(device: string): Hold | undefined;
+  /** Whether a claim of `device` is under way, before it holds the device. */
+  isTaking(device: string): boolean;
 }
 
 interface Take {
@@ -60,7 +62,8 @@ interface Releasing {
 type DeviceState = Pending | Releasing | { kind: "held" };
 
 type Reply =
-  { kind: "answer"; value: Record<string, unknown> } | { kind: "missing" | "gone" | "unanswered" };
+  | { kind: "answer"; value: Record<string, unknown> }
+  | { kind: "missing" | "denied" | "gone" | "unanswered" };
 
 /**
  * Device claims shared by the tool-servers of one OS user. Each one that
@@ -72,6 +75,9 @@ type Reply =
  */
 export class DeviceLeases {
   private readonly states = new Map<string, DeviceState>();
+  /** Devices held before {@link listenAgainIfRemoved}: their services still stop before a hand-over. */
+  private readonly dropped = new Set<string>();
+  private deniedLogged = false;
   private readonly nonce = randomBytes(4).toString("hex");
   private readonly entryName = `${process.pid}-${this.nonce}.sock`;
   private listening?: Promise<boolean>;
@@ -140,6 +146,7 @@ export class DeviceLeases {
     if (this.states.get(device) === pending) {
       if (refusal) this.states.delete(device);
       else this.states.set(device, { kind: "held" });
+      if (!refusal) this.dropped.delete(device);
     }
     return refusal;
   }
@@ -211,7 +218,9 @@ export class DeviceLeases {
     if (!this.server || fs.existsSync(path.join(this.dir, this.entryName))) return;
     this.stopListening();
     for (const [device, state] of this.states) {
-      if (state.kind === "held") this.states.delete(device);
+      if (state.kind !== "held") continue;
+      this.states.delete(device);
+      this.dropped.add(device);
     }
   }
 
@@ -257,9 +266,21 @@ export class DeviceLeases {
     const reply = await exchange(file, request);
     if (reply.kind === "answer") return reply.value;
     if (reply.kind === "missing") return undefined;
+    if (reply.kind === "denied") {
+      this.logDenied(file);
+      return undefined;
+    }
     if (reply.kind !== "gone" || !(await isStaleEntry(file))) return null;
     fs.rmSync(file, { force: true });
     return undefined;
+  }
+
+  private logDenied(file: string): void {
+    if (this.deniedLogged) return;
+    this.deniedLogged = true;
+    process.stderr.write(
+      `[device-claims] cannot reach ${file}, so this tool-server does not see the device claims of other Argent tool-servers\n`
+    );
   }
 
   private serve(socket: net.Socket): void {
@@ -284,10 +305,18 @@ export class DeviceLeases {
     const { device } = request;
     if (this.states.get(device)?.kind === "held") await this.holder.dropStaleBoot(device);
     const state = this.states.get(device);
-    if (state === undefined) return send(this.liveHold(device));
+    if (state === undefined) {
+      const hold = this.holder.holdOf(device);
+      if (hold) return send({ held: true, hold });
+      if (!this.dropped.delete(device)) return send(FREE);
+      this.release(device);
+      return this.answerTake(request, send);
+    }
     if (state.kind === "pending") return send(this.contend(state, request));
     if (state.kind === "held") {
-      const hold = this.holder.holdOf(device);
+      const hold =
+        this.holder.holdOf(device) ??
+        (this.holder.isTaking(device) ? ({ until: "call" } as const) : undefined);
       if (hold) return send({ held: true, hold });
       this.release(device);
       return this.answerTake(request, send);
@@ -295,12 +324,6 @@ export class DeviceLeases {
     send({ releasing: true });
     await state.done;
     send(FREE);
-  }
-
-  /** A claim can outlive the lease state, for example after {@link listenAgainIfRemoved}. */
-  private liveHold(device: string): Answer {
-    const hold = this.holder.holdOf(device);
-    return hold ? { held: true, hold } : FREE;
   }
 
   private async answerPeek(devices: string[]): Promise<Answer> {
@@ -363,8 +386,9 @@ function exchange(file: string, request: Take | Peek): Promise<Reply> {
   });
 }
 
-function connectFailure(code: string | undefined): "missing" | "gone" | "unanswered" {
-  if (code === "ENOENT" || code === "EPERM" || code === "EACCES") return "missing";
+function connectFailure(code: string | undefined): "missing" | "denied" | "gone" | "unanswered" {
+  if (code === "ENOENT") return "missing";
+  if (code === "EPERM" || code === "EACCES") return "denied";
   if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EPIPE") return "gone";
   return "unanswered";
 }
