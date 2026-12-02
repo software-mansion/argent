@@ -42,7 +42,7 @@ Allow the install script for this package. The steps depend on where Argent is i
 - **bun**: for a project install, add the package to `trustedDependencies` in your `package.json` and install again. For a global install, run `bun pm -g trust @fails-components/webtransport-transport-http3-quiche`.
 - **npm and yarn**: install again without `--ignore-scripts`.
 
-A running tool server does not load the module after the installation. Run `argent server stop`; Argent starts the tool server again on the next tool call.
+A running tool server does not load the module after the installation. Run `argent server stop`; Argent starts the tool server again on the next tool call. With a local install, run `npx argent server stop` in the project.
 
 ## What the agent does on a hosted simulator
 
