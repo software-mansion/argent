@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SECRET_ENV_PREFIX, secretSources } from "@argent/configuration-core";
 import { createKeyboardTool } from "../src/tools/keyboard";
 import { createPasteTool } from "../src/tools/paste";
 import {
@@ -10,6 +11,7 @@ import {
   resolveSecretPlaceholders,
   type SecretSourceOptions,
 } from "../src/utils/secrets";
+import { __resetTypedSecretsForTesting, redactTypedSecrets } from "../src/utils/typed-secrets";
 import { InvalidToolInputError } from "../src/utils/capability";
 import { shellQuote as adbShellQuote } from "../src/utils/adb";
 import { shellQuote as hdcShellQuote } from "../src/utils/harmony-hdc";
@@ -90,6 +92,7 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.spyOn(process, "cwd").mockReturnValue(project);
+  __resetTypedSecretsForTesting();
 });
 
 afterEach(() => {
@@ -214,8 +217,8 @@ describe("secrets the argent client sent", () => {
     }
     expect(caught!.message).toContain(
       'Unknown secret "NOPE" — the required secret NOPE was not provided: the argent client ' +
-        "forwards its secrets to this tool-server and has no value for it, and no source on the " +
-        "machine running the tool-server defines it either."
+        "sent secret values with this call but none for NOPE, and no source on the machine " +
+        "running the tool-server defines it either."
     );
     expect(caught!.message).toContain(
       "1. secrets the argent client sent with this call — 1 secret"
@@ -239,7 +242,7 @@ describe("secrets the argent client sent", () => {
       "1. secrets the argent client sent with this call — 0 secrets"
     );
     expect(caught!.message).toContain(
-      "ask the user to add `NOPE=…` to ~/.argent/secrets.env on the client's machine"
+      "ask the user to add `NOPE=…` to secrets.env in the Argent home on the client's machine"
     );
     expect(caught!.message).not.toContain("in the tool-server's environment");
   });
@@ -436,6 +439,24 @@ describe("keyboard tool with secret placeholders", () => {
     expect(caught!.message).not.toContain("hunter2");
     expect(caught!.stack ?? "").not.toContain("hunter2");
   });
+
+  it("names every source the lookup reads in `text`, in lookup order", () => {
+    // Before a call fails, this text is the only place an agent learns where
+    // to ask the user to define a secret; `paste` points here too. A source
+    // added to the chain, or a trim of this text, must show up here.
+    const description = createKeyboardTool(registryWith({})).zodSchema!.shape.text.description!;
+    const spellings = secretSources(sandbox.options).map((source) => {
+      if (source.kind === "env") return `\`${SECRET_ENV_PREFIX}NAME\``;
+      const inProject = path.relative(sandbox.project, source.label).replaceAll("\\", "/");
+      return inProject.startsWith("..")
+        ? `\`~/${path.relative(sandbox.home, source.label).replaceAll("\\", "/")}\``
+        : `\`${inProject}\``;
+    });
+
+    for (const spelling of spellings) expect(description).toContain(spelling);
+    const positions = spellings.map((spelling) => description.indexOf(spelling));
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
 });
 
 describe("paste tool with secret placeholders", () => {
@@ -466,5 +487,54 @@ describe("paste tool with secret placeholders", () => {
     await expect(
       tool.execute({}, { udid: IOS_UDID, text: "{{secret:APP_PASSWORD}}" })
     ).rejects.toThrow(/paste failed for: \{\{secret:APP_PASSWORD\}\}/);
+  });
+});
+
+// The value a tool types is on the device's screen from then on, so the tool
+// notes it for the device: what quotes that screen later names the placeholder.
+describe("the secrets a text-entry tool types", () => {
+  it("are noted by keyboard for the device it typed on, and for no other", async () => {
+    vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "hunter2");
+    const tool = createKeyboardTool(registryWith(recordingCdpApi().api));
+
+    await tool.execute({}, { udid: CHROMIUM_UDID, text: "{{secret:APP_PASSWORD}}", delayMs: 0 });
+
+    expect(redactTypedSecrets(CHROMIUM_UDID, "field shows hunter2")).toBe(
+      "field shows {{secret:APP_PASSWORD}}"
+    );
+    expect(redactTypedSecrets(IOS_UDID, "field shows hunter2")).toBe("field shows hunter2");
+  });
+
+  it("are noted by keyboard when the backend fails partway through the value", async () => {
+    vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "hunter2");
+    const tool = createKeyboardTool(
+      registryWith({
+        dispatchKeyEvent: async () => {
+          throw new Error("CDP went away");
+        },
+      })
+    );
+
+    await expect(
+      tool.execute({}, { udid: CHROMIUM_UDID, text: "{{secret:APP_PASSWORD}}", delayMs: 0 })
+    ).rejects.toThrow(/CDP went away/);
+    expect(redactTypedSecrets(CHROMIUM_UDID, "hunter2")).toBe("{{secret:APP_PASSWORD}}");
+  });
+
+  it("are not noted for text without a placeholder", async () => {
+    const tool = createKeyboardTool(registryWith(recordingCdpApi().api));
+
+    await tool.execute({}, { udid: CHROMIUM_UDID, text: "hello", delayMs: 0 });
+
+    expect(redactTypedSecrets(CHROMIUM_UDID, "hello")).toBe("hello");
+  });
+
+  it("are noted by paste", async () => {
+    vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "hunter2");
+    const tool = createPasteTool(registryWith({ apiUrl: "http://127.0.0.1:1", pressKey: vi.fn() }));
+
+    await tool.execute({}, { udid: IOS_UDID, text: "{{secret:APP_PASSWORD}}" });
+
+    expect(redactTypedSecrets(IOS_UDID, "hunter2")).toBe("{{secret:APP_PASSWORD}}");
   });
 });

@@ -1,8 +1,10 @@
 import { z } from "zod";
 import type { Registry, ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
+import { macosAppRef } from "../../blueprints/macos-app";
 import { nativeDevtoolsRef } from "../../blueprints/native-devtools";
 import { resolveDevice } from "../../utils/device-info";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
+import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 import type {
   RestartAppResult,
@@ -16,6 +18,7 @@ import { iosRemoteImpl } from "./platforms/ios-remote";
 import { androidImpl } from "./platforms/android";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
+import { macosImpl } from "./platforms/macos";
 
 // Same alphabet as launch-app's ACTIVITY_PATTERN: leading `.` for shorthand
 // activities like `.MainActivity`, no leading `-` (flag injection).
@@ -27,35 +30,27 @@ const capability: ToolCapability = {
   android: { emulator: true, device: true, unknown: true },
   vega: { vvd: true },
   harmony: { device: true },
+  macos: { app: true, catalyst: true },
 };
 
 const zodSchema = z.object({
-  udid: z
-    .string()
-    .min(1)
-    .describe(
-      "Target device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
-    ),
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
   bundleId: z
     .string()
     .min(1)
     .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
     .describe(
-      "App identifier. iOS: bundle id. Android: package name. Vega: interactive component app id.<flag:harmonyos> HarmonyOS: bundle name.</flag:harmonyos>"
+      "App identifier (iOS<flag:macos-apps>/Mac app</flag:macos-apps> bundle id, Android package name, Vega interactive component app id<flag:harmonyos>, or HarmonyOS bundle name</flag:harmonyos>)."
     ),
   activity: z
     .string()
     .regex(ACTIVITY_PATTERN, "activity may only contain letters, digits, '.', '_', '-' and '/'")
     .optional()
-    .describe(
-      "Android-only: relaunch a non-launcher Activity (e.g. `.SettingsActivity` or `com.example/com.example.SettingsActivity`). If omitted, the app's default launcher activity is used."
-    ),
+    .describe("Android only: Activity name to relaunch (default: launcher activity)."),
   launchArgs: z
     .array(z.string())
     .optional()
-    .describe(
-      'Apple simulators and physical iPhones: arguments passed to the app process at launch, e.g. `["-FeatureFlag", "YES"]` to override UserDefaults.'
-    ),
+    .describe('Apple targets only: process launch args, e.g. `["-FeatureFlag", "YES"]`.'),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -68,9 +63,8 @@ export function createRestartAppTool(registry: Registry): ToolDefinition<Params,
     id: "restart-app",
     // Android's device probes, force-stop and `am start -W` can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Terminate then relaunch an app on iOS, Android, <flag:harmonyos>HarmonyOS, </flag:harmonyos>or Vega.
-Use when you need a clean in-memory state without a full reinstall. The relaunch also refreshes the native-devtools injection (iOS and Apple TV).
-Returns { restarted, bundleId, networkCapture? }. networkCapture (Android) says whether native network capture followed the launch. Fails if the app is not installed, on a local iOS simulator if terminating it does not finish within 15s, or on a remote simulator if terminating it fails for a reason other than the app not running.`,
+    description: `Terminate and relaunch an app (also refreshes native-devtools injection on iOS/tvOS).<flag:macos-apps> On a Mac app, quits and restarts the same .app in the background.</flag:macos-apps>
+Use when you need a clean in-memory app state without reinstalling. Returns { restarted, bundleId, <flag:macos-apps>kind?, appPath?, args?, note?, </flag:macos-apps>networkCapture? }. Fails if the app is not installed or fails to terminate.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:
@@ -87,6 +81,7 @@ Returns { restarted, bundleId, networkCapture? }. networkCapture (Android) says 
     services: (params): Record<string, ServiceRef> => {
       const device = resolveDevice(params.udid);
       if (device.platform === "ios-remote") return { nativeDevtools: nativeDevtoolsRef(device) };
+      if (device.platform === "macos") return { macosApp: macosAppRef(device) };
       return {};
     },
     execute: dispatchByPlatform<
@@ -102,12 +97,13 @@ Returns { restarted, bundleId, networkCapture? }. networkCapture (Android) says 
     >({
       toolId: "restart-app",
       capability,
-      ios: makeIosImpl(registry),
+      ios: forgettingUiOrientation(makeIosImpl(registry)),
       iosDevice: iosDeviceImpl,
-      iosRemote: iosRemoteImpl,
+      iosRemote: forgettingUiOrientation(iosRemoteImpl),
       android: androidImpl,
       vega: vegaImpl,
       harmony: harmonyImpl,
+      macos: macosImpl,
     }),
   };
 }

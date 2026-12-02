@@ -43,12 +43,12 @@ vi.mock("node:fs", async () => {
 
 // Mock the AX-bypass helpers at the module boundary so this file asserts
 // boot-device's dispatch (state probe → pre-boot if shutdown → boot →
-// ensureAutomationEnabled fallback → native-devtools → open) without pulling
+// clearAutomationEnabledOrWarn → native-devtools → open) without pulling
 // plist/kickstart internals into the exec-call sequence.
 const scannedSimulatorsMock = vi.fn();
 const setAccessibilityPrefsPreBootMock = vi.fn();
+const clearAutomationEnabledOrWarnMock = vi.fn();
 const ensureAutomationEnabledMock = vi.fn();
-const isEntitlementBypassActiveMock = vi.fn();
 
 let scanTimedOut = false;
 
@@ -60,22 +60,40 @@ vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
   }),
 }));
 
-vi.mock("../src/blueprints/ax-service", () => ({
+vi.mock("../src/utils/ax-prefs", () => ({
   setAccessibilityPrefsPreBoot: (...args: unknown[]) => setAccessibilityPrefsPreBootMock(...args),
+  clearAutomationEnabledOrWarn: (...args: unknown[]) => clearAutomationEnabledOrWarnMock(...args),
   ensureAutomationEnabled: (...args: unknown[]) => ensureAutomationEnabledMock(...args),
-  isEntitlementBypassActive: (...args: unknown[]) => isEntitlementBypassActiveMock(...args),
 }));
 
 // The launch-crash record lives in the real ~/.argent; its own suite covers it.
 const launchSimulatorAppMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/utils/simulator-app-launch", () => ({
   launchSimulatorApp: (...args: unknown[]) => launchSimulatorAppMock(...args),
+  verdictFilePath: () => "/argent-home/simulator-app-launch.json",
 }));
 
 import { createHttpApp } from "../src/http";
 import { createBootDeviceTool } from "../src/tools/devices/boot-device";
 import { InvalidToolInputError } from "../src/utils/capability";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
+
+/**
+ * A given-up service skips the setup during its retry cooldown, and
+ * init_failed tells the agent to re-boot, so the boot itself must retry:
+ * whatever state the scan reported, since `simctl boot` boots it anyway.
+ */
+function givenUpService(retrySucceeds: boolean) {
+  let failure: { attempts: number; lastError: string; givenUp: boolean } | null = {
+    attempts: 3,
+    lastError: "simctl spawn timed out",
+    givenUp: true,
+  };
+  const retryEnvNow = vi.fn(async () => {
+    failure = retrySucceeds ? null : { ...failure!, attempts: failure!.attempts + 1 };
+  });
+  return { retryEnvNow, getInitFailure: () => failure };
+}
 
 describe("boot-device — iOS path", () => {
   // The iOS path is only reachable on darwin (boot-device now refuses iOS
@@ -116,17 +134,47 @@ describe("boot-device — iOS path", () => {
       { udid: "33333333-3333-3333-3333-333333333333", state: "Shutdown" },
     ]);
     setAccessibilityPrefsPreBootMock.mockReset().mockResolvedValue(undefined);
+    clearAutomationEnabledOrWarnMock.mockReset().mockResolvedValue(undefined);
     ensureAutomationEnabledMock.mockReset().mockResolvedValue(undefined);
-    isEntitlementBypassActiveMock.mockReset().mockResolvedValue(true);
   });
 
   afterEach(() => {
     Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
   });
 
+  it("prepares the shutdown simulator without starting it, and reports a failed write", async () => {
+    const tool = createBootDeviceTool({} as Registry);
+    const udid = "11111111-1111-1111-1111-111111111111";
+    const prepare = () => tool.execute!({}, { udid, prepareOnly: true });
+    await expect(prepare()).resolves.toEqual({
+      platform: "ios",
+      udid,
+      prepared: true,
+      booted: false,
+    });
+    expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(udid, { isTvOs: false });
+    setAccessibilityPrefsPreBootMock.mockRejectedValueOnce(new Error("write failed"));
+    await expect(prepare()).rejects.toThrow("write failed");
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+  it.each(["Booted", "Booting", "Shutting Down", undefined])(
+    "refuses preparation in state %s",
+    async (state) => {
+      const udid = "11111111-1111-1111-1111-111111111111";
+      scannedSimulatorsMock.mockResolvedValue(state ? [{ udid, state }] : []);
+      const tool = createBootDeviceTool({} as Registry);
+      await expect(tool.execute!({}, { udid, prepareOnly: true })).rejects.toThrow(
+        "requires a Shutdown simulator"
+      );
+      expect(setAccessibilityPrefsPreBootMock).not.toHaveBeenCalled();
+      expect(mockExecFile).not.toHaveBeenCalled();
+    }
+  );
+
   it("pre-boots AX prefs on a Shutdown sim then waits for boot completion and native-devtools init", async () => {
-    const reverifyEnv = vi.fn(async () => {});
-    const resolveService = vi.fn(async () => ({ getInitFailure: () => null, reverifyEnv }));
+    const retryEnvNow = vi.fn(async () => {});
+    const resolveService = vi.fn(async () => ({ getInitFailure: () => null, retryEnvNow }));
     const registry = {
       resolveService,
     } as unknown as Registry;
@@ -142,19 +190,24 @@ describe("boot-device — iOS path", () => {
     });
 
     // Pre-boot write must precede `simctl boot` so SB inherits the bypass at
-    // first init; ensureAutomationEnabled then runs as a defense-in-depth
-    // no-op (pref already cached, kickstart branch skipped).
+    // first init.
     expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledTimes(1);
     expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(
-      "11111111-1111-1111-1111-111111111111"
+      "11111111-1111-1111-1111-111111111111",
+      { isTvOs: false }
     );
     expect(setAccessibilityPrefsPreBootMock.mock.invocationCallOrder[0]).toBeLessThan(
       mockExecFile.mock.invocationCallOrder[0]
     );
-    expect(ensureAutomationEnabledMock).toHaveBeenCalledTimes(1);
-    expect(ensureAutomationEnabledMock).toHaveBeenCalledWith(
+    expect(clearAutomationEnabledOrWarnMock).toHaveBeenCalledTimes(1);
+    expect(clearAutomationEnabledOrWarnMock).toHaveBeenCalledWith(
       "11111111-1111-1111-1111-111111111111"
     );
+    const bootstatusCallOrder = mockExecFile.mock.invocationCallOrder[1];
+    expect(clearAutomationEnabledOrWarnMock.mock.invocationCallOrder[0]).toBeGreaterThan(
+      bootstatusCallOrder
+    );
+    expect(ensureAutomationEnabledMock).not.toHaveBeenCalled();
 
     expect(mockExecFile.mock.calls.map(([file, args]) => [file, args])).toEqual([
       ["xcrun", ["simctl", "boot", "11111111-1111-1111-1111-111111111111"]],
@@ -169,7 +222,7 @@ describe("boot-device — iOS path", () => {
         ],
       ],
       ["xcode-select", ["-p"]],
-      ["open", ["-a", SIMULATOR_APP]],
+      ["open", ["-g", "-a", SIMULATOR_APP]],
     ]);
     expect(resolveService).toHaveBeenCalledWith(
       "NativeDevtools:11111111-1111-1111-1111-111111111111",
@@ -190,13 +243,13 @@ describe("boot-device — iOS path", () => {
     // The (re)boot wipes launchd's DYLD_INSERT_LIBRARIES; boot-device must
     // force a re-apply so a cached/latched native-devtools service can't leave
     // the env unset (which would make the next launch uninjected).
-    expect(reverifyEnv).toHaveBeenCalledOnce();
+    expect(retryEnvNow).toHaveBeenCalledOnce();
   });
 
   it("with headless:true boots the sim core but does NOT open Simulator.app", async () => {
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -233,7 +286,7 @@ describe("boot-device — iOS path", () => {
     // GUI-attach skip so CI/Lens hosts don't pass `headless` on every call.
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -260,7 +313,7 @@ describe("boot-device — iOS path", () => {
   describe("GUI window", () => {
     const udid = "11111111-1111-1111-1111-111111111111";
     const registry = {
-      resolveService: async () => ({ getInitFailure: () => null, reverifyEnv: async () => {} }),
+      resolveService: async () => ({ getInitFailure: () => null, retryEnvNow: async () => {} }),
     } as unknown as Registry;
     const openCalls = () =>
       mockExecFile.mock.calls
@@ -273,7 +326,7 @@ describe("boot-device — iOS path", () => {
       await createBootDeviceTool(registry).execute!({}, { udid });
 
       expect(openCalls()).toEqual([
-        ["open", ["-a", DEVICE_HUB_APP, `devices://device/open?id=${udid}`]],
+        ["open", ["-g", "-a", DEVICE_HUB_APP, `devices://device/open?id=${udid}`]],
       ]);
     });
 
@@ -299,7 +352,7 @@ describe("boot-device — iOS path", () => {
       await expect(createBootDeviceTool(registry).execute!({}, { udid })).resolves.toMatchObject({
         booted: true,
       });
-      expect(openCalls()).toEqual([["open", ["-a", SIMULATOR_APP]]]);
+      expect(openCalls()).toEqual([["open", ["-g", "-a", SIMULATOR_APP]]]);
     });
 
     it("does not open a Simulator.app on record as crashing at launch, nor Device Hub", async () => {
@@ -312,7 +365,7 @@ describe("boot-device — iOS path", () => {
         platform: "ios",
         udid,
         booted: true,
-        note: `${SIMULATOR_APP} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete ~/.argent/simulator-app-launch.json to try opening it again.`,
+        note: `${SIMULATOR_APP} exits right after launch on this host, so Argent no longer opens it and the device runs without a window. Delete /argent-home/simulator-app-launch.json to try opening it again.`,
       });
       expect(launchSimulatorAppMock).toHaveBeenCalledWith(SIMULATOR_APP, expect.any(Function));
       expect(openCalls()).toEqual([]);
@@ -339,7 +392,7 @@ describe("boot-device — iOS path", () => {
       expect(settled).toBe(false);
       finishOpen();
       await launched;
-      expect(openCalls()).toEqual([["open", ["-a", SIMULATOR_APP]]]);
+      expect(openCalls()).toEqual([["open", ["-g", "-a", SIMULATOR_APP]]]);
     });
 
     it("adds no note when the Simulator.app opens", async () => {
@@ -374,10 +427,10 @@ describe("boot-device — iOS path", () => {
     });
   });
 
-  it("skips pre-boot plist write when the sim is already Booted and falls back to ensureAutomationEnabled", async () => {
+  it("skips pre-boot plist write when the sim is already Booted and still clears AutomationEnabled", async () => {
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -385,22 +438,21 @@ describe("boot-device — iOS path", () => {
     await tool.execute!({}, { udid: "22222222-2222-2222-2222-222222222222" });
 
     // Already-Booted sim: in-sim cfprefsd would overwrite the host write, so
-    // skip it. ensureAutomationEnabled writes prefs best-effort (no kickstart).
+    // skip it.
     expect(setAccessibilityPrefsPreBootMock).not.toHaveBeenCalled();
-    expect(ensureAutomationEnabledMock).toHaveBeenCalledWith(
+    expect(clearAutomationEnabledOrWarnMock).toHaveBeenCalledWith(
       "22222222-2222-2222-2222-222222222222"
     );
   });
 
-  it("still runs the fallback ensureAutomationEnabled when the state probe fails", async () => {
+  it("still clears AutomationEnabled when the state probe fails", async () => {
     // The scan lists nothing on an unknown udid or an xcrun failure other than
-    // a timeout; boot must not block on the probe — fall through to
-    // ensureAutomationEnabled which writes prefs best-effort.
+    // a timeout; boot must not block on the probe.
     scannedSimulatorsMock.mockResolvedValueOnce([]);
 
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -408,7 +460,7 @@ describe("boot-device — iOS path", () => {
     await tool.execute!({}, { udid: "44444444-4444-4444-4444-444444444444" });
 
     expect(setAccessibilityPrefsPreBootMock).not.toHaveBeenCalled();
-    expect(ensureAutomationEnabledMock).toHaveBeenCalledWith(
+    expect(clearAutomationEnabledOrWarnMock).toHaveBeenCalledWith(
       "44444444-4444-4444-4444-444444444444"
     );
   });
@@ -431,7 +483,7 @@ describe("boot-device — iOS path", () => {
     });
     expect((err as Error).message).toContain("call boot-device again shortly");
     expect(mockExecFile).not.toHaveBeenCalled();
-    expect(ensureAutomationEnabledMock).not.toHaveBeenCalled();
+    expect(clearAutomationEnabledOrWarnMock).not.toHaveBeenCalled();
     expect(resolveService).not.toHaveBeenCalled();
   });
 
@@ -440,25 +492,25 @@ describe("boot-device — iOS path", () => {
 
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const tool = createBootDeviceTool({ resolveService } as unknown as Registry);
 
     await tool.execute!({}, { udid: "11111111-1111-1111-1111-111111111111" });
 
     expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(
-      "11111111-1111-1111-1111-111111111111"
+      "11111111-1111-1111-1111-111111111111",
+      { isTvOs: false }
     );
   });
 
   it("does not block boot on a pre-boot plist write failure", async () => {
-    // plutil missing / data container read-only: log and continue;
-    // ensureAutomationEnabled writes prefs best-effort post-boot.
+    // plutil missing / data container read-only: log and continue.
     setAccessibilityPrefsPreBootMock.mockRejectedValueOnce(new Error("plutil missing"));
 
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -471,19 +523,20 @@ describe("boot-device — iOS path", () => {
       booted: true,
     });
 
-    expect(ensureAutomationEnabledMock).toHaveBeenCalled();
+    expect(clearAutomationEnabledOrWarnMock).toHaveBeenCalled();
   });
 
   it("returns a structured init_failed result when native-devtools has given up", async () => {
     const resolveService = vi.fn(async () => ({
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
       getInitFailure: () => ({
         attempts: 3,
         lastError: "simctl spawn timed out",
         givenUp: true,
       }),
     }));
-    const registry = { resolveService } as unknown as Registry;
+    const disposeService = vi.fn(async () => undefined);
+    const registry = { resolveService, disposeService } as unknown as Registry;
 
     const tool = createBootDeviceTool(registry);
 
@@ -496,6 +549,43 @@ describe("boot-device — iOS path", () => {
     // Opening Simulator.app would imply success — must not happen.
     const calls = mockExecFile.mock.calls.map(([file]) => file);
     expect(calls).not.toContain("open");
+  });
+
+  it.each([
+    ["Shutdown", "11111111-1111-1111-1111-111111111111"],
+    ["Booted", "22222222-2222-2222-2222-222222222222"],
+  ])("retries a given-up NativeDevtools service when booting a %s simulator", async (_, udid) => {
+    const service = givenUpService(true);
+    const disposeService = vi.fn(async () => undefined);
+    const registry = {
+      resolveService: vi.fn(async () => service),
+      disposeService,
+    } as unknown as Registry;
+
+    await expect(createBootDeviceTool(registry).execute!({}, { udid })).resolves.toMatchObject({
+      booted: true,
+    });
+    expect(service.retryEnvNow).toHaveBeenCalledOnce();
+    expect(disposeService).not.toHaveBeenCalled();
+  });
+
+  // Advising a re-boot from the boot that just failed would send the agent
+  // round boot-device forever.
+  it("answers init_failed without re-boot advice when the retry after the boot fails", async () => {
+    const service = givenUpService(false);
+    const registry = {
+      resolveService: vi.fn(async () => service),
+      disposeService: vi.fn(async () => undefined),
+    } as unknown as Registry;
+
+    const result = await createBootDeviceTool(registry).execute!(
+      {},
+      { udid: "11111111-1111-1111-1111-111111111111" }
+    );
+    expect(result).toMatchObject({ status: "init_failed", attempts: 4 });
+    const message = (result as { message: string }).message;
+    expect(message).not.toMatch(/re-boot/);
+    expect(message).toContain("Restart CoreSimulatorService, then call boot-device again");
   });
 
   it.each(["Booted", "Booting"])(
@@ -513,7 +603,7 @@ describe("boot-device — iOS path", () => {
 
       const resolveService = vi.fn(async () => ({
         getInitFailure: () => null,
-        reverifyEnv: async () => {},
+        retryEnvNow: async () => {},
       }));
       const registry = { resolveService } as unknown as Registry;
 
@@ -562,7 +652,7 @@ describe("boot-device — iOS path", () => {
     const registry = {
       resolveService: vi.fn(async () => ({
         getInitFailure: () => null,
-        reverifyEnv: async () => {},
+        retryEnvNow: async () => {},
       })),
     } as unknown as Registry;
 
@@ -592,7 +682,7 @@ describe("boot-device — iOS path", () => {
       const registry = {
         resolveService: vi.fn(async () => ({
           getInitFailure: () => null,
-          reverifyEnv: async () => {},
+          retryEnvNow: async () => {},
         })),
       } as unknown as Registry;
       mockExecFile.mockImplementation((...args: unknown[]) => {
@@ -638,7 +728,7 @@ describe("boot-device — iOS path", () => {
   it("force=true on a Booted sim triggers shutdown → pre-boot write → boot", async () => {
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -652,7 +742,8 @@ describe("boot-device — iOS path", () => {
     });
 
     expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(
-      "22222222-2222-2222-2222-222222222222"
+      "22222222-2222-2222-2222-222222222222",
+      { isTvOs: false }
     );
     const execCalls = mockExecFile.mock.calls.map(([file, args]) => [file, args]);
     expect(execCalls[0]).toEqual([
@@ -668,7 +759,7 @@ describe("boot-device — iOS path", () => {
   it("force not set on a Booted sim does not shut down", async () => {
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const registry = { resolveService } as unknown as Registry;
     const tool = createBootDeviceTool(registry);
@@ -697,7 +788,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -706,6 +797,39 @@ describe("boot-device — iOS path", () => {
     await tool.execute!({}, { udid: TV_UDID });
 
     expect(disposeService).toHaveBeenCalledWith(`TvControl:${TV_UDID}`);
+    expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(TV_UDID, { isTvOs: true });
+  });
+
+  it("writes AutomationEnabled on a tvOS sim instead of clearing it", async () => {
+    scannedSimulatorsMock.mockResolvedValueOnce([
+      { udid: TV_UDID, state: "Booted", runtimeKind: "tv" },
+    ]);
+    const resolveService = vi.fn(async () => ({
+      getInitFailure: () => null,
+      retryEnvNow: async () => {},
+    }));
+    const registry = { resolveService } as unknown as Registry;
+    const tool = createBootDeviceTool(registry);
+
+    await tool.execute!({}, { udid: TV_UDID });
+
+    expect(ensureAutomationEnabledMock).toHaveBeenCalledWith(TV_UDID);
+    expect(clearAutomationEnabledOrWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("still reports a tvOS sim booted when the post-boot AutomationEnabled write fails", async () => {
+    scannedSimulatorsMock.mockResolvedValueOnce([
+      { udid: TV_UDID, state: "Booted", runtimeKind: "tv" },
+    ]);
+    ensureAutomationEnabledMock.mockRejectedValueOnce(new Error("simctl spawn failed"));
+    const resolveService = vi.fn(async () => ({
+      getInitFailure: () => null,
+      retryEnvNow: async () => {},
+    }));
+    const registry = { resolveService } as unknown as Registry;
+    const tool = createBootDeviceTool(registry);
+
+    await expect(tool.execute!({}, { udid: TV_UDID })).resolves.toMatchObject({ booted: true });
   });
 
   it("disposes the cached TvControl service on a tvOS force reboot", async () => {
@@ -714,7 +838,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -740,7 +864,7 @@ describe("boot-device — iOS path", () => {
     });
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -755,7 +879,7 @@ describe("boot-device — iOS path", () => {
     scannedSimulatorsMock.mockResolvedValueOnce([{ udid, state: "Booting" }]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
 
     await createBootDeviceTool({ resolveService } as unknown as Registry).execute!(
@@ -767,7 +891,7 @@ describe("boot-device — iOS path", () => {
       .filter(([file, args]) => file === "xcrun" && args[0] === "simctl")
       .map(([, args]) => args[1]);
     expect(simctl).toEqual(["bootstatus", "shutdown", "boot", "bootstatus"]);
-    expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(udid);
+    expect(setAccessibilityPrefsPreBootMock).toHaveBeenCalledWith(udid, { isTvOs: false });
   });
 
   it("does NOT dispose TvControl for an iOS (non-tv) sim boot — that daemon self-heals", async () => {
@@ -775,7 +899,7 @@ describe("boot-device — iOS path", () => {
     // never touch disposeService.
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -793,7 +917,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => {
       throw new ServiceNotFoundError(`TvControl:${TV_UDID}`);
@@ -821,7 +945,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -838,7 +962,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -857,7 +981,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async (_urn: string) => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async (_urn: string) => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -883,7 +1007,7 @@ describe("boot-device — iOS path", () => {
     ]);
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async (urn: string) => {
       // Both TvControl and NativeDevtools may be uncached on a fresh boot; the
@@ -910,7 +1034,7 @@ describe("boot-device — iOS path", () => {
     // gate must keep the iOS path untouched.
     const resolveService = vi.fn(async () => ({
       getInitFailure: () => null,
-      reverifyEnv: async () => {},
+      retryEnvNow: async () => {},
     }));
     const disposeService = vi.fn(async () => undefined);
     const registry = { resolveService, disposeService } as unknown as Registry;
@@ -995,6 +1119,26 @@ describe("boot-device — input validation (exclusive udid/avdName)", () => {
       "sim-remote simctl boot 11111111-1111-1111-1111-111111111111",
       "sim-remote simctl bootstatus 11111111-1111-1111-1111-111111111111 -b",
     ]);
+  });
+
+  it("retries a given-up NativeDevtools service when booting remote:<simulator udid>", async () => {
+    __resetDepCacheForTests();
+    __primeDepCacheForTests(["sim-remote"]);
+    mockExecFile.mockReset().mockImplementation((...args: unknown[]) => {
+      (getCallback(args) as (e: null, r: unknown) => void)(null, {
+        stdout: JSON.stringify({ devices: {} }),
+        stderr: "",
+      });
+      return {} as never;
+    });
+    const service = givenUpService(true);
+    const tool = createBootDeviceTool({
+      resolveService: async () => service,
+    } as unknown as Registry);
+    await expect(
+      tool.execute!({}, { udid: "remote:11111111-1111-1111-1111-111111111111" })
+    ).resolves.toMatchObject({ booted: true });
+    expect(service.retryEnvNow).toHaveBeenCalledOnce();
   });
 
   describe("a remote simulator that is still Booting", () => {
@@ -1106,8 +1250,7 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
     scanTimedOut = false;
     scannedSimulatorsMock.mockReset().mockResolvedValue([]);
     setAccessibilityPrefsPreBootMock.mockReset().mockResolvedValue(undefined);
-    ensureAutomationEnabledMock.mockReset().mockResolvedValue(undefined);
-    isEntitlementBypassActiveMock.mockReset().mockResolvedValue(true);
+    clearAutomationEnabledOrWarnMock.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -1149,7 +1292,7 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
 
     await expect(
       tool.execute!({}, { udid: "remote:11111111-1111-1111-1111-111111111111" })
-    ).rejects.toThrow(/`sim-remote` CLI not found/);
+    ).rejects.toThrow(/Argent Cloud CLI not found/);
   });
 
   it.each([{ udid: "chromium-cdp-9222" }, { udid: "iPhone 16 Pro" }, {}])(

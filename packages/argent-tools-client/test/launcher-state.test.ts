@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -60,11 +70,6 @@ describe("writeToolsServerState ↔ readToolsServerState round-trip (per-bundle)
     expect(await launcher.readToolsServerState(BUNDLE)).toEqual(sampleState);
   });
 
-  it("creates the state directory if it does not exist", async () => {
-    await launcher.writeToolsServerState(sampleState);
-    expect(existsSync(launcher.stateFileForBundle(BUNDLE))).toBe(true);
-  });
-
   it("overwrites prior state on subsequent writes", async () => {
     await launcher.writeToolsServerState(sampleState);
     await launcher.writeToolsServerState({ ...sampleState, port: 9999 });
@@ -100,6 +105,88 @@ describe("writeToolsServerStateSync", () => {
     // synchronously (e.g. EADDRINUSE).
     const raw = JSON.parse(readFileSync(launcher.stateFileForBundle(BUNDLE), "utf8"));
     expect(raw).toEqual(sampleState);
+  });
+});
+
+describe("record files planted by another user", () => {
+  function plantFile(): string {
+    mkdirSync(STATE_DIR, { recursive: true });
+    const planted = join(TEST_HOME, "planted");
+    writeFileSync(planted, "planted\n", { mode: 0o666 });
+    chmodSync(planted, 0o666);
+    return planted;
+  }
+
+  it("replaces a pre-created 0666 record instead of writing into it", async () => {
+    const planted = plantFile();
+    const target = launcher.stateFileForBundle(BUNDLE);
+    linkSync(planted, target);
+
+    launcher.writeToolsServerStateSync({ ...sampleState, token: "secret" });
+
+    expect(readFileSync(planted, "utf8")).toBe("planted\n");
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+    expect((await launcher.readToolsServerState(BUNDLE))?.token).toBe("secret");
+  });
+
+  it("does not follow a hard link planted at the pid-named temp path", async () => {
+    const planted = plantFile();
+    linkSync(planted, `${launcher.stateFileForBundle(BUNDLE)}.${process.pid}.tmp`);
+
+    await launcher.writeToolsServerState({ ...sampleState, token: "secret" });
+
+    expect(readFileSync(planted, "utf8")).toBe("planted\n");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
+  beforeEach(() => {
+    mkdirSync(STATE_DIR, { recursive: true });
+    chmodSync(STATE_DIR, 0o755);
+    vi.restoreAllMocks();
+  });
+
+  it("refuses to start a tool-server in a home that other users can write", async () => {
+    chmodSync(STATE_DIR, 0o777);
+    const paths = { bundlePath: BUNDLE, simulatorServerDir: "", nativeDevtoolsDir: "" };
+    await expect(launcher.ensureToolsServer(paths)).rejects.toThrow(/writable by other users/);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "accepts a home writable by the user's own primary group on Linux",
+    () => {
+      chmodSync(STATE_DIR, 0o775);
+      expect(() => launcher.assertPrivateArgentHome()).not.toThrow();
+    }
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "refuses a home writable by the shared primary group on macOS",
+    () => {
+      chmodSync(STATE_DIR, 0o775);
+      expect(() => launcher.assertPrivateArgentHome()).toThrow(/writable by other users/);
+    }
+  );
+
+  it("creates a missing home as 0700", () => {
+    rmSync(STATE_DIR, { recursive: true, force: true });
+    launcher.assertPrivateArgentHome();
+    expect(statSync(STATE_DIR).mode & 0o777).toBe(0o700);
+  });
+
+  it("lets a caller go on when the home cannot be created", () => {
+    rmSync(STATE_DIR, { recursive: true, force: true });
+    chmodSync(TEST_HOME, 0o500);
+    try {
+      expect(() => launcher.assertPrivateArgentHome()).not.toThrow();
+    } finally {
+      chmodSync(TEST_HOME, 0o700);
+    }
+  });
+
+  it("refuses a home that belongs to another user", () => {
+    vi.spyOn(process, "getuid").mockReturnValue(statSync(STATE_DIR).uid + 1);
+    expect(() => launcher.assertPrivateArgentHome()).toThrow(/belongs to another user/);
   });
 });
 

@@ -2,11 +2,13 @@ import * as fsp from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import { parse as parseYaml } from "yaml";
 import {
   E2E_DIR,
   E2E_DIRS,
   FAILURE_CODES,
   FLOW_NAME_PATTERN,
+  SELECTABLE_PLATFORMS,
   e2eShadowWarning,
   resolveE2eFile,
 } from "@argent/registry";
@@ -20,8 +22,20 @@ import {
   type ToolsClient,
   type ToolsServerPaths,
 } from "@argent/tools-client";
+import {
+  isFeatureEnabled,
+  SECRET_PLACEHOLDER_RE,
+  secretsFileSource,
+} from "@argent/configuration-core";
 import { FlagParseException } from "./flag-parser.js";
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
+import {
+  SUITE_CONFIG_FILE,
+  planDirectoryRun,
+  unlistedWarning,
+  type RunPlanEntry,
+  type Suite,
+} from "./e2e-suite.js";
 
 export interface E2eCommandOptions {
   paths: ToolsServerPaths;
@@ -67,6 +81,8 @@ export interface StepReport {
   scriptLog?: string;
   scriptLogTruncated?: boolean;
   durationMs?: number;
+  /** The step is from a `shutdown:` block, which runs after the test's steps. */
+  shutdown?: boolean;
 }
 
 export interface FlowReport {
@@ -76,6 +92,8 @@ export interface FlowReport {
   device: string;
   executionPrerequisite?: string;
   ok: boolean;
+  /** A `shutdown:` step failed, so the run cleaned up only partly. */
+  shutdownFailed?: boolean;
   passed: number;
   failed: number;
   skipped: number;
@@ -115,8 +133,27 @@ function durationSuffix(ms: unknown): string {
   return ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
 }
 
-function printHelp(toStderr = false): void {
+/**
+ * Whether the help lists `macos` under --platform: the flag is on, and a Mac
+ * can run the test. That is this host, or the tool-server that `argent link`
+ * or ARGENT_TOOLS_URL names, which can be a Mac when this host is not. Help
+ * reads the link (one local file, no network) and does not contact that
+ * tool-server, so a linked CLI lists `macos` whatever the remote host is.
+ */
+async function offersMacosPlatform(): Promise<boolean> {
+  if (!isFeatureEnabled("macos-apps")) return false;
+  if (process.platform === "darwin") return true;
+  try {
+    return (await getResolvedToolsUrl()).url !== null;
+  } catch {
+    return false;
+  }
+}
+
+async function printHelp(toStderr = false): Promise<void> {
   const print = toStderr ? console.error : console.log;
+  const offersMacos = await offersMacosPlatform();
+  const platforms = SELECTABLE_PLATFORMS.filter((p) => p !== "macos" || offersMacos);
   print(`Usage: argent e2e <subcommand> [options]
 
 Run a YAML e2e test without an LLM in the loop. \`run\` takes any of these forms:
@@ -129,7 +166,8 @@ Run a YAML e2e test without an LLM in the loop. \`run\` takes any of these forms
            directory. It must not contain ".." segments (pass the resolved
            path instead); a path is what reaches e2e tests kept elsewhere, and
            what \`argent e2e list\` prints for nested ones
-  a dir    Every e2e test in that directory, run sequentially
+  a dir    The e2e tests in that directory, in no guaranteed order. To set
+           the order, add an optional suite.config.yaml file (see below)
 
 For a name and for a file path alike, the
 filename (minus .yaml) names the run's report and artifacts, so it must
@@ -144,13 +182,24 @@ a running instance.
 
 A directory run prints only the steps that need attention (each failure, each
 warning, and each script step's output), then its outcome. After the last test
-it lists every failed test with its reason and a command that re-runs that test
-alone, then a final summary; --recursive walks subdirectories too
-(dot-directories and node_modules are skipped). A test that fails its steps
-keeps the batch running, as does one the server rejects up front — an invalid
-file, or a device it cannot resolve. A transport failure, a rejection the server
-does not mark as validation, or a reply that is not a report stops the batch and
-counts the remaining tests skipped.
+it lists every failed test with its reason and a command that re-runs it,
+then a final summary; --recursive walks subdirectories too
+(__baselines__, node_modules and dot-directories other than .argent are
+skipped). A directory run and list skip a YAML file that is not an e2e test.
+A test that fails its steps keeps the batch running, as does one the
+server rejects up front — an invalid file, or a device it cannot resolve. A
+transport failure, a rejection the server does not mark as validation, or a
+reply that is not a report stops the batch and counts the remaining tests
+skipped.
+
+A directory that holds a suite.config.yaml file is a suite: its tests run in
+the order of its \`tests:\` list, or in file name order without one, and a failed
+test skips the later tests of the suite unless the file sets
+\`continueOnFailure: true\`. A test file that the \`tests:\` list does not name
+does not run. list prints the tests of a suite in run order. It leaves out a
+test file that the \`tests:\` list does not name and the tests of a suite with
+an invalid suite.config.yaml file, and names them on stderr; list --json keeps
+those tests and gives each a warning code.
 
 A test can declare a \`requires:\` block (platform, runtimeKind) that names the
 targets it supports. A directory run skips each test whose requirements the
@@ -180,18 +229,45 @@ Without a link, all step kinds run.
 
 Subcommands:
   run <test|test.yaml|dir>   Run a saved e2e test by name, a YAML file by path,
-                             or every test in a directory, and report pass/fail
+                             or the tests in a directory, and report pass/fail
                              (exit reflects result)
-  list                       List runnable YAML paths in .argent/e2e and
-                             .argent/flows (legacy); notes go to stderr
+  list [dir] [-r] [--json]   List runnable YAML paths in dir (-r: also in its
+                             subdirectories), or in .argent/e2e and
+                             .argent/flows (legacy) with notes on stderr.
+                             --json prints { "e2eTests": [...] } instead, with
+                             path and an optional warning and suite per entry,
+                             plus name, legacy and shadowedBy when no dir is
+                             given
+  check <test|test.yaml> [--var NAME=value ...] [--json]
+                             Check an e2e test without a device and without
+                             running a step: parse it, apply the checks \`run\`
+                             makes before the first step, and check tool names,
+                             tool arguments, script files and var references,
+                             also in the run: fragments and e2e-execute tests
+                             its steps reach. --var sets the vars \`run\` would
+                             get. Reports every step that does not parse; a
+                             file with such a step gets no other check.
+                             Prints each problem on stderr and exits 1 when it
+                             finds one.
+                             --json prints { "ok", "e2eTests": [...] } instead,
+                             with path, ok and problems (file, at, code,
+                             message) per test
 
 Options (run):
   --device <id>          Device id to run against (auto-detected when omitted)
-  --platform <p>         ios | android | chromium | vega | ios-remote — narrow
+  --platform <p>         ${platforms.join(" | ")} — narrow
                          auto-detection (ios never picks a remote simulator)
   --update-baselines     Write/refresh screenshot baselines instead of diffing,
                          also those of tests that tool: e2e-execute steps run,
                          unless such a step sets updateBaselines
+  --var NAME=value       Set a test input for this run. Repeat for more names.
+                         Use {{secret:NAME}} for credentials.
+  --secrets-file <path>  Read {{secret:NAME}} values from this dotenv file
+                         first, ahead of ARGENT_SECRET_* and the default
+                         secrets files, which still supply the other names.
+                         Only ARGENT_SECRET_<NAME> keys count. Over
+                         argent link its values are sent even without
+                         forward-secrets
   --output <dir>         Also write failed snapshot images (baseline/current/diff)
                          and failed-step screenshots (step-<n>-screen.png)
                          under <dir>/<test>/ — a stable path for CI artifact
@@ -214,6 +290,11 @@ Examples:
   argent e2e run .argent/e2e/checkout.yaml --output e2e-artifacts --json
   argent e2e run ~/shared-e2e/checkout.yaml --device <UDID> --update-baselines
   argent e2e run .argent/e2e --recursive
+  argent e2e run checkout --var API_URL=https://staging.example.com
+  argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
+  argent e2e run login --secrets-file /tmp/run-42.env
+  argent e2e check checkout
+  argent e2e check checkout --var API_URL=https://staging.example.com
 `);
 }
 
@@ -224,8 +305,22 @@ const RUN_OPTIONS = {
   "json-stream": { kind: "boolean" },
   "recursive": { kind: "boolean", alias: "r" },
   "device": { kind: "value" },
-  "platform": { kind: "value" },
+  // The tool-server's schema rejection carries no error_kind, so in a directory
+  // run it would stop the whole batch.
+  "platform": { kind: "value", choices: SELECTABLE_PLATFORMS },
   "output": { kind: "value" },
+  "var": { kind: "value", repeatable: true },
+  "secrets-file": { kind: "value" },
+} as const satisfies OptionSpecs;
+
+const LIST_OPTIONS = {
+  json: { kind: "boolean" },
+  recursive: { kind: "boolean", alias: "r" },
+} as const satisfies OptionSpecs;
+
+const CHECK_OPTIONS = {
+  json: { kind: "boolean" },
+  var: { kind: "value", repeatable: true },
 } as const satisfies OptionSpecs;
 
 export function parseRunArgs(argv: string[]): {
@@ -238,6 +333,10 @@ export function parseRunArgs(argv: string[]): {
   device?: string;
   platform?: string;
   output?: string;
+  /** `--var NAME=value`, in order; a later value for a name wins. */
+  vars?: Record<string, string>;
+  /** `--secrets-file`, as an absolute path. */
+  secretsFile?: string;
   updateBaselines: boolean;
   recursive: boolean;
   json: boolean;
@@ -268,17 +367,54 @@ export function parseRunArgs(argv: string[]): {
     jsonStream: options["json-stream"] === true,
   };
   // Their reads are truthy-guarded, so "" would be silently dropped.
-  for (const name of ["device", "platform", "output"] as const) {
+  for (const name of ["device", "output", "secrets-file"] as const) {
     if (options[name] === "") throw new FlagParseException(`--${name} requires a value`);
   }
   if (positionals[0] !== undefined) out.flowRef = positionals[0];
   if (options.device !== undefined) out.device = options.device as string;
   if (options.platform !== undefined) out.platform = options.platform as string;
   if (options.output !== undefined) out.output = options.output as string;
+  if (options.var !== undefined) out.vars = parseVarFlags(options.var as string[]);
+  if (options["secrets-file"] !== undefined) {
+    out.secretsFile = path.resolve(options["secrets-file"] as string);
+  }
   if (out.json && out.jsonStream) {
     throw new FlagParseException("--json and --json-stream cannot be combined");
   }
   return out;
+}
+
+const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Checked here rather than left to the tool-server, which would refuse the
+ * same input once per test of a directory run.
+ */
+function parseVarFlags(values: readonly string[]): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const entry of values) {
+    const eq = entry.indexOf("=");
+    const name = eq === -1 ? entry : entry.slice(0, eq);
+    if (eq === -1 || !VAR_NAME_RE.test(name) || name === "__proto__") {
+      throw new FlagParseException(
+        `--var takes NAME=value with a name of letters, digits and _, not starting with a digit; got ${JSON.stringify(entry)}`
+      );
+    }
+    const value = entry.slice(eq + 1);
+    // The tool-server's rule (flowVarsProblem), checked once rather than once
+    // per test of a directory run.
+    if (value.replace(SECRET_PLACEHOLDER_RE, "").includes("{{")) {
+      throw new FlagParseException(
+        `--var ${name} takes only literal text and {{secret:NAME}} placeholders, not another reference; got ${JSON.stringify(value)}`
+      );
+    }
+    // Deleted first, so a repeated flag moves to the end: on Windows the server
+    // folds names case-insensitively in map order, and `--var MODE=a --var
+    // mode=b --var MODE=c` must end on the last flag given.
+    delete vars[name];
+    vars[name] = value;
+  }
+  return vars;
 }
 
 /**
@@ -287,6 +423,9 @@ export function parseRunArgs(argv: string[]): {
  * carries the skip glyph and its reason so it cannot read as having run.
  * Returns undefined when there is no message.
  */
+/** Printed once, above the first `shutdown:` step of a report. */
+const SHUTDOWN_HEADER = "  shutdown:";
+
 export function renderEchoLine(s: StepReport): string | undefined {
   if (!s.message) return undefined;
   const indent = stepIndent(s.depth);
@@ -398,6 +537,7 @@ export function renderArtifactLines(report: FlowReport): string[] {
 export function renderFailedSteps(report: FlowReport): string[] {
   const lines: string[] = [];
   let n = 0;
+  let inShutdown = false;
   for (const s of report.steps) {
     if (s.kind === "echo") continue;
     n++;
@@ -411,6 +551,10 @@ export function renderFailedSteps(report: FlowReport): string[] {
       scriptLog.length === 0
     ) {
       continue;
+    }
+    if (s.shutdown === true && !inShutdown) {
+      inShutdown = true;
+      lines.push(SHUTDOWN_HEADER);
     }
     lines.push(renderStepLine(s, n, e2eTestOf(report)));
     if (s.warning) lines.push(renderUnderStepLine(s, n, `⚠ ${s.warning}`));
@@ -447,20 +591,39 @@ interface FailedFlow {
 
 /**
  * Why a report failed: its first failing step, numbered as renderFailedSteps
- * numbers it so the recap, the per-flow block, and a single rerun agree. The
- * reason is wire data, so it is stringified the way renderStepLine's template
- * does rather than trusted to be a string.
+ * numbers it so the recap, the per-flow block, and a single rerun agree, else
+ * the baselines this client could not write. A failing step's detail names
+ * those baselines too. The reason is wire data, so it is stringified the way
+ * renderStepLine's template does rather than trusted to be a string.
  */
 export function summarizeFailure(report: FlowReport): Pick<FailedFlow, "headline" | "detail"> {
+  const unwritten = unwrittenBaselines(report);
+  const failing: { s: StepReport; n: number }[] = [];
   let n = 0;
   for (const s of report.steps) {
     if (s.kind === "echo") continue;
     n++;
-    if (s.status === "fail" || s.status === "error") {
-      const detail = s.reason ? String(s.reason) : undefined;
-      return { headline: `step ${n} ${stepLabel(s, e2eTestOf(report))}`, detail };
-    }
+    if (s.status === "fail" || s.status === "error") failing.push({ s, n });
   }
+  const first = failing[0];
+  if (first) {
+    const label = (f: { s: StepReport; n: number }) =>
+      `step ${f.n} ${stepLabel(f.s, e2eTestOf(report))}`;
+    const lines = first.s.reason ? [String(first.s.reason)] : [];
+    for (const line of unwritten) lines.push(`baseline not written: ${line}`);
+    // The steps' own failure leads; a cleanup that failed after it is a second
+    // thing to know, since it may have left state behind for the next run.
+    const shutdown = failing.find((f) => f.s.shutdown === true);
+    if (shutdown && shutdown !== first) {
+      const reason = shutdown.s.reason ? ` — ${String(shutdown.s.reason)}` : "";
+      lines.push(`shutdown did not finish: ${label(shutdown)}${reason}`);
+    }
+    const detail = lines.length ? lines.join("\n") : undefined;
+    const headline =
+      first.s.shutdown === true ? `shutdown did not finish: ${label(first)}` : label(first);
+    return { headline, detail };
+  }
+  if (unwritten.length) return { headline: "baselines not written", detail: unwritten.join("\n") };
   return { headline: "failed with no failing step" };
 }
 
@@ -518,10 +681,14 @@ function shellQuoteArg(arg: string): string {
   return `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
+function optionSafePath(p: string): string {
+  return p.startsWith("-") ? `.${path.sep}${p}` : p;
+}
+
 /**
  * The command that runs one flow of a directory run alone, from the same
- * working directory, with the same --device, --platform and --update-baselines,
- * and an --output that exports to the directory the batch exported that flow
+ * working directory, with the same --device, --platform, --update-baselines, --var and
+ * --secrets-file, and an --output that exports to the directory the batch exported that flow
  * to. A flow outside that directory keeps its absolute path, since `run`
  * refuses ".." segments, and a path with a leading "-" gets "./" so the parser
  * does not read it as an option.
@@ -530,17 +697,28 @@ function rerunCommand(
   flowPath: string,
   rel: string,
   projectRoot: string,
-  args: Pick<ReturnType<typeof parseRunArgs>, "device" | "platform" | "output" | "updateBaselines">
+  args: Pick<
+    ReturnType<typeof parseRunArgs>,
+    "device" | "platform" | "output" | "updateBaselines" | "vars" | "secretsFile"
+  >
 ): string {
-  const pathArg = (p: string) => shellQuoteArg(p.startsWith("-") ? `.${path.sep}${p}` : p);
-  const fromCwd = path.relative(projectRoot, flowPath);
+  const pathArg = (p: string) => shellQuoteArg(optionSafePath(p));
+  const fromCwd = path.relative(projectRoot, flowPath) || ".";
   const shown =
     path.isAbsolute(fromCwd) || fromCwd.split(/[\\/]+/).includes("..") ? flowPath : fromCwd;
-  const parts = ["argent e2e run", pathArg(shown)];
+  // `run` reads a bare word as a saved test name, not as a directory.
+  const parts = [
+    "argent e2e run",
+    pathArg(SAFE_FLOW_NAME.test(shown) ? `.${path.sep}${shown}` : shown),
+  ];
   if (args.device) parts.push("--device", shellQuoteArg(args.device));
   if (args.platform) parts.push("--platform", shellQuoteArg(args.platform));
   if (args.updateBaselines) parts.push("--update-baselines");
   if (args.output) parts.push("--output", pathArg(path.join(args.output, path.dirname(rel))));
+  for (const [name, value] of Object.entries(args.vars ?? {})) {
+    parts.push("--var", shellQuoteArg(`${name}=${value}`));
+  }
+  if (args.secretsFile) parts.push("--secrets-file", pathArg(args.secretsFile));
   return parts.join(" ");
 }
 
@@ -920,7 +1098,12 @@ export function renderReport(report: FlowReport): string {
   }
   // Number only real steps so echo narration doesn't leave gaps in the sequence.
   let n = 0;
+  let inShutdown = false;
   for (const s of report.steps) {
+    if (s.shutdown === true && !inShutdown) {
+      inShutdown = true;
+      lines.push(SHUTDOWN_HEADER);
+    }
     if (s.kind === "echo") {
       const line = renderEchoLine(s);
       if (line) lines.push(line);
@@ -957,43 +1140,38 @@ async function isRunnableFlowFile(filePath: string): Promise<boolean> {
   }
 }
 
+type E2eFileWarning = "syntax-error" | "empty";
+
+const E2E_FILE_WARNING_TEXT: Record<E2eFileWarning, string> = {
+  "syntax-error": "has a YAML syntax error",
+  "empty": "is empty",
+};
+
 /**
- * Every runnable flow path under `dir`, relative to it. `flow run` binds its
- * name contract to the filename alone — intermediate directory names are
- * unconstrained — so a YAML at any depth is runnable and a non-recursive
- * listing would hide paths `run` accepts. Two deliberate exclusions:
- *
- * - `__baselines__` directories at any depth are machine-managed snapshot
- *   storage, not a place flows live. `run` would technically execute a YAML
- *   dropped in one, but advertising the inside of an output directory invites
- *   keying baselines of baselines.
- * - Symlinked directories are not entered: a link cycle would walk forever. A
- *   symlinked flow FILE is still listed — the runnability probe stats through
- *   it, exactly as `flow run` does.
- *
- * An unreadable subdirectory omits its subtree; only the top-level readdir's
- * error propagates, so a missing `.argent/flows` still gets its own message.
+ * "ok" for an object with a top-level `steps` key or a newer integer `version`, and
+ * for an unreadable file.
+ * An empty file and a syntax error in a file with `steps` or a top-level `version:`
+ * are kept with a warning. Everything else is "skip".
  */
-async function collectRunnableFlowPaths(dir: string, relDir = ""): Promise<string[]> {
-  const found: string[] = [];
-  const entries = await fsp.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const rel = relDir ? path.join(relDir, entry.name) : entry.name;
-    if (entry.isDirectory()) {
-      if (entry.name === "__baselines__") continue;
-      found.push(
-        ...(await collectRunnableFlowPaths(path.join(dir, entry.name), rel).catch(() => []))
-      );
-      continue;
-    }
-    // Same name gates as `run`: exact lowercase .yaml, stem in the safe
-    // charset. readdir returns on-disk names, so what passes here is the
-    // spelling `run`'s exact-basename check accepts.
-    if (!entry.name.endsWith(".yaml")) continue;
-    if (!SAFE_FLOW_NAME.test(path.basename(entry.name, ".yaml"))) continue;
-    if (await isRunnableFlowFile(path.join(dir, entry.name))) found.push(rel);
+async function checkE2eTestShape(filePath: string): Promise<"skip" | "ok" | E2eFileWarning> {
+  let content: string;
+  try {
+    content = (await fsp.readFile(filePath, "utf8")).trim();
+  } catch {
+    return "ok";
   }
-  return found;
+  if (content.length === 0) return "empty";
+  // Avoids parsing large unrelated YAML, such as a lockfile.
+  if (!content.includes("steps") && !/^version:/m.test(content)) return "skip";
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(content, { logLevel: "error" });
+  } catch {
+    return "syntax-error";
+  }
+  if (typeof parsed !== "object" || parsed === null) return "skip";
+  const { version } = parsed as { version?: unknown };
+  return (Number.isInteger(version) && Number(version) > 1) || "steps" in parsed ? "ok" : "skip";
 }
 
 /**
@@ -1070,7 +1248,11 @@ async function resolveFlowRef(
  * same-stem sibling elsewhere in the tree is a different test, not the one
  * they asked for.
  */
-async function savedFlowHint(projectRoot: string, missingPath: string): Promise<string> {
+async function savedFlowHint(
+  sub: "run" | "check",
+  projectRoot: string,
+  missingPath: string
+): Promise<string> {
   const dirs = E2E_DIRS.map((rel) => ({ rel, abs: path.resolve(projectRoot, rel) }));
   for (const { abs } of dirs) {
     const within = path.relative(abs, missingPath);
@@ -1089,39 +1271,266 @@ async function savedFlowHint(projectRoot: string, missingPath: string): Promise<
     if (!(await isRunnableFlowFile(path.join(abs, actual)))) return "";
     return (
       `\nAn e2e test named "${name}" is saved under ${rel} — ` +
-      `did you mean: argent e2e run ${name}`
+      `did you mean: argent e2e ${sub} ${name}`
     );
   }
   return "";
 }
 
+/** What an `e2e run` or `e2e check` argument names once its path guards pass, or why not (exit 2). */
+type E2eTarget =
+  | { kind: "directory"; path: string }
+  | { kind: "file"; path: string; name: string }
+  | { kind: "refused"; message: string };
+
 /**
- * Runnable flows under `dir`, as paths relative to it, sorted for a
- * deterministic run order. Same acceptance rules as `flow list`, so `list` and
- * a directory `run` can never disagree. The recursive walk skips
- * dot-directories and node_modules and never follows a directory symlink (its
- * dirent is not a directory, and a `*.yaml` one fails isRunnableFlowFile).
+ * The path guards of `run` and `check`, for the path {@link resolveFlowRef}
+ * made of `ref`. `sub` names the subcommand in the recovery hints.
  */
-async function collectFlowFiles(dir: string, recursive: boolean): Promise<string[]> {
-  const found: string[] = [];
+async function resolveE2eTarget(
+  sub: "run" | "check",
+  ref: string,
+  { suppliedPath, fromName }: { suppliedPath: string; fromName: boolean },
+  projectRoot: string,
+  recursive: boolean
+): Promise<E2eTarget> {
+  const refuse = (message: string): E2eTarget => ({ kind: "refused", message });
+  // path.resolve collapses ".." lexically, without consulting symlinks, so a
+  // ".." following a symlinked directory would make the CLI stat and run a
+  // different file than the one the kernel opens for this string. Rejected
+  // before path.resolve — same predicate as the tool-server's flow_path_dotdot
+  // guard, and ordered before the extension/stem arms the way the server orders
+  // it, so the dishonest-path cause wins over a basename complaint. The hint
+  // realpath's the parent directory (that is where ".." and symlinks interact)
+  // but keeps the supplied basename: realpath'ing the final component would
+  // rewrite a symlinked flow to its target's name, and the basename is the
+  // flow's identity (report name, __baselines__/ key, --output dir), so the
+  // hint would quietly rename the run. A basename of ".." or "." names no flow
+  // file and gets the generic recovery.
+  if (suppliedPath.split(/[\\/]+/).includes("..")) {
+    let recovery = "Pass the fully resolved path to the e2e test's YAML.";
+    const suppliedBase = path.basename(suppliedPath);
+    if (suppliedBase !== ".." && suppliedBase !== ".") {
+      try {
+        const resolved = path.join(await fsp.realpath(path.dirname(suppliedPath)), suppliedBase);
+        // The reassembled path must itself be kernel-reachable — a hint
+        // naming nothing on disk is worse than the generic line.
+        await fsp.stat(resolved);
+        recovery = `Did you mean: argent e2e ${sub} ${shellQuoteArg(resolved)}`;
+      } catch {
+        // Parent unresolvable, or nothing at the reassembled path.
+      }
+    }
+    return refuse(
+      `E2E test path must not contain ".." segments — they are collapsed without following symlinks, ` +
+        `so the path can name a different file than the one your shell opens: ${suppliedPath}\n` +
+        recovery
+    );
+  }
+  const resolvedPath = path.resolve(projectRoot, suppliedPath);
+  // Stat-first so a directory named `foo.yaml` still batches; on a failed stat
+  // without -r, fall through so the single-file messages stay identical. A name
+  // is not exempt: resolveFlowRef has already made it a path, and one dispatch
+  // for both spellings is what keeps them one run under one identity.
+  let isDirectory = false;
+  try {
+    isDirectory = (await fsp.stat(resolvedPath)).isDirectory();
+  } catch {
+    // Only a spelled-out path can be missing a directory the user meant; for a
+    // name, "directory not found" would quote a path they never typed, so that
+    // form falls through instead.
+    if (recursive && !fromName) {
+      return refuse(`E2E test directory not found: ${resolvedPath}`);
+    }
+  }
+  if (isDirectory) return { kind: "directory", path: resolvedPath };
+  if (recursive) {
+    return refuse(
+      fromName
+        ? `e2e ${sub} --recursive requires a directory path; "${ref}" is a saved test's name, ` +
+            `which always addresses the single file ${suppliedPath}.`
+        : `e2e ${sub} --recursive requires a directory path: ${suppliedPath}`
+    );
+  }
+  // A trailing separator asserts the path names a directory; the honest case
+  // already went to the directory dispatch above. From here the path is a
+  // file's, so the kernel would refuse to open "ok.yaml/" (ENOTDIR), yet
+  // path.resolve drops the separator lexically — without this guard the CLI
+  // would stat and run a file its own argument does not name. Same
+  // dishonest-path class as the ".." guard above, and like it ordered before
+  // the extension/stem arms. Ordered after that guard because its recovery (a
+  // fully resolved path) also cures a trailing separator, while stripping here
+  // would leave the ".." standing and demand a second correction.
+  const separatorTrimmedPath = suppliedPath.replace(/[\\/]+$/, "");
+  if (separatorTrimmedPath !== suppliedPath && separatorTrimmedPath !== "") {
+    // Trimming "checkout/" leaves a token that now reads as a saved-flow name,
+    // and offering it bare would hand back a command for a DIFFERENT file —
+    // `.argent/flows/checkout.yaml` rather than the `./checkout` this argument
+    // names. Keep the hint in the form the argument was written in.
+    const hint = SAFE_FLOW_NAME.test(separatorTrimmedPath)
+      ? `.${path.sep}${separatorTrimmedPath}`
+      : separatorTrimmedPath;
+    return refuse(
+      `E2E test path must not end in a path separator — the separator claims a directory, ` +
+        `which the kernel would refuse to open as a file, so the CLI would ${sub} a file ` +
+        `this string does not name: ${suppliedPath}\n` +
+        `Did you mean: argent e2e ${sub} ${shellQuoteArg(hint)}`
+    );
+  }
+  if (path.extname(suppliedPath) !== ".yaml") {
+    // A valid name never reaches here — resolveFlowRef already rewrote it to a
+    // .yaml path — so a token still carrying neither a separator nor an
+    // extension is a name the charset refused. Complain about the name it was
+    // meant to be, not about a ".yaml" suffix the user never intended to type.
+    // The bare ".yaml" arm goes first: naming the missing stem is the more
+    // precise of the two complaints.
+    const looksLikeName =
+      !suppliedPath.includes("/") &&
+      !suppliedPath.includes("\\") &&
+      path.extname(suppliedPath) === "";
+    if (path.basename(suppliedPath).toLowerCase() === ".yaml") {
+      // path.extname treats a bare ".yaml" as an extensionless dotfile, so name the missing stem.
+      return refuse(
+        `E2E test filename must have a non-empty name containing only letters, numbers, "_", or "-": ${suppliedPath}`
+      );
+    }
+    if (looksLikeName) {
+      return refuse(
+        `E2E test name must contain only letters, numbers, "_", or "-": ${suppliedPath}\n` +
+          `Names ${sub} \`${E2E_DIRS.map((dir) => `${dir}/<name>.yaml`).join("` or `")}\`; pass a path ending in .yaml to ${sub} an e2e test file kept elsewhere.`
+      );
+    }
+    if (path.extname(suppliedPath).toLowerCase() === ".yaml") {
+      // On case-insensitive filesystems the path looks valid to the user, so name the real problem.
+      return refuse(
+        `E2E test extension must be lowercase .yaml, not ${path.extname(suppliedPath)}: ${suppliedPath}`
+      );
+    }
+    return refuse(`E2E test path must end in .yaml: ${suppliedPath}`);
+  }
+
+  const flowName = path.basename(suppliedPath, ".yaml");
+  if (!SAFE_FLOW_NAME.test(flowName)) {
+    return refuse(
+      `E2E test filename must have a non-empty name containing only letters, numbers, "_", or "-": ${suppliedPath}`
+    );
+  }
+
+  const flowPath = resolvedPath;
+  try {
+    const stat = await fsp.stat(flowPath);
+    if (!stat.isFile()) {
+      return refuse(`E2E test path is not a file: ${flowPath}`);
+    }
+    await fsp.access(flowPath, fsConstants.R_OK);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    const detail = code === "ENOENT" ? "E2E test file not found" : "Could not read e2e test file";
+    // Each form misses for its own reason. A name is the one form whose file
+    // the user never spelled out, so the resolved path plus `flow list` settles
+    // whether the flow is missing or the lookup went somewhere unexpected. A
+    // path that missed may instead be a saved flow the operator addressed as if
+    // it sat in the current directory — say so when it is.
+    let recovery = "";
+    if (code === "ENOENT") {
+      recovery = fromName
+        ? `\nNo e2e test named "${ref}" is saved in ${E2E_DIRS.join(" or ")} — run \`argent e2e list\` to see the saved tests.`
+        : await savedFlowHint(sub, projectRoot, flowPath);
+    }
+    return refuse(`${detail}: ${flowPath}${recovery}`);
+  }
+
+  // The stat above matched the basename by the filesystem's rules, which on a
+  // case-insensitive filesystem finds a file really named "Upper.YAML" for
+  // "upper.yaml" — every name guard above would then have validated a spelling
+  // that exists nowhere on disk, and the flow name that keys the report,
+  // __baselines__/, and --output would be one no file carries. readdir, not
+  // realpath: realpath rewrites a symlinked flow to its target's name, and
+  // `run` deliberately accepts a symlink under the link's own name. The
+  // basename is pure ASCII by this point (stem charset + ".yaml"), so
+  // Unicode-normalizing filesystems cannot make the comparison lie. A readdir
+  // failure (an execute-only parent directory lets stat through while refusing
+  // the listing) skips the check rather than refusing a file the exact-named
+  // contract may well be honoring.
+  const suppliedBase = path.basename(flowPath);
+  const siblings = await fsp.readdir(path.dirname(flowPath)).catch(() => null);
+  if (siblings !== null && !siblings.includes(suppliedBase)) {
+    const actual = siblings.find((name) => name.toLowerCase() === suppliedBase.toLowerCase());
+    // Hint the real name only when `run` would accept it (a stem-case slip like
+    // Checkout.yaml); an invalid real name (Upper.YAML) needs a rename, and
+    // suggesting a command that will itself be refused helps no one.
+    const actualRunnable =
+      actual !== undefined &&
+      path.extname(actual) === ".yaml" &&
+      SAFE_FLOW_NAME.test(path.basename(actual, ".yaml"));
+    // Answer in the form the operator used: someone who typed a name gets the
+    // name that works, not a path into a directory they never spelled out. The
+    // name is inside SHELL_SAFE_ARG by the check above, so it needs no quoting.
+    const recovery = actualRunnable
+      ? fromName
+        ? `Did you mean: argent e2e ${sub} ${path.basename(actual!, ".yaml")}`
+        : `Did you mean: argent e2e ${sub} ${shellQuoteArg(path.join(path.dirname(suppliedPath), actual!))}`
+      : actual !== undefined
+        ? `Rename ${actual} to ${suppliedBase} to ${sub} it — e2e test files must be lowercase .yaml.`
+        : "Pass the e2e test file's name exactly as it appears on disk.";
+    return refuse(
+      `E2E test path must name the file as it appears on disk — this filesystem matched ` +
+        `${JSON.stringify(suppliedBase)} case-insensitively` +
+        `${actual !== undefined ? ` to ${JSON.stringify(actual)}` : ""}, so the test name ` +
+        `(which keys the report, __baselines__/, and --output) would be one no file carries: ` +
+        `${suppliedPath}\n${recovery}`
+    );
+  }
+
+  return { kind: "file", path: flowPath, name: flowName };
+}
+
+/**
+ * Runnable e2e tests and suite manifests under `dir`, sorted by path relative
+ * to it. Used by both `list` and a directory `run`. The recursive walk skips
+ * `__baselines__`, dot-directories other than `.argent`, node_modules and
+ * directory symlinks below `dir`.
+ */
+async function collectFlowFiles(
+  dir: string,
+  recursive: boolean
+): Promise<{ files: { path: string; warning?: E2eFileWarning }[]; manifests: string[] }> {
+  const found: { path: string; warning?: E2eFileWarning }[] = [];
+  const manifests: string[] = [];
   const walk = async (current: string, rel: string): Promise<void> => {
     for (const entry of await fsp.readdir(current, { withFileTypes: true })) {
       const entryRel = rel ? path.join(rel, entry.name) : entry.name;
       if (entry.isDirectory()) {
-        if (recursive && !entry.name.startsWith(".") && entry.name !== "node_modules") {
+        if (
+          recursive &&
+          entry.name !== "__baselines__" &&
+          entry.name !== "node_modules" &&
+          (entry.name === ".argent" || !entry.name.startsWith("."))
+        ) {
           // An unreadable subtree is skipped so the rest of the walk still
           // runs; only the top-level readdir failure aborts discovery.
           await walk(path.join(current, entry.name), entryRel).catch(() => {});
         }
         continue;
       }
+      if (entry.name === SUITE_CONFIG_FILE) {
+        manifests.push(entryRel);
+        continue;
+      }
       if (!entry.name.endsWith(".yaml")) continue;
       if (!SAFE_FLOW_NAME.test(path.basename(entry.name, ".yaml"))) continue;
-      if (await isRunnableFlowFile(path.join(current, entry.name))) found.push(entryRel);
+      const filePath = path.join(current, entry.name);
+      if (!(await isRunnableFlowFile(filePath))) continue;
+      const shape = await checkE2eTestShape(filePath);
+      if (shape === "skip") continue;
+      found.push({ path: entryRel, ...(shape !== "ok" && { warning: shape }) });
     }
   };
   await walk(dir, "");
-  return found.sort();
+  return {
+    files: found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+    manifests: manifests.sort(),
+  };
 }
 
 /**
@@ -1145,6 +1554,7 @@ function buildRunPayload(
   if (args.device) payload.device = args.device;
   if (args.platform) payload.platform = args.platform;
   if (args.updateBaselines) payload.updateBaselines = true;
+  if (args.vars) payload.vars = args.vars;
   return payload;
 }
 
@@ -1254,6 +1664,7 @@ function runToolsClient(
 ): ToolsClient {
   return createToolsClient({
     paths: options.paths,
+    ...(args.secretsFile !== undefined ? { secretsFile: args.secretsFile } : {}),
     ...(args.json
       ? {
           onDiagnostic: (message: string) =>
@@ -1377,18 +1788,52 @@ interface BatchFlowResult {
   error?: string;
   error_code?: string;
   error_kind?: string;
-  /** Why a skipped test did not run, when it was skipped for its `requires:`. */
+  /** Why a skipped test did not run; absent when the batch stopped. */
   reason?: string;
 }
 
+/** One `[i/n]` entry of a directory run. */
+type BatchEntry =
+  | { kind: "test"; path: string; suite?: Suite; invalidManifest?: string }
+  | Extract<RunPlanEntry, { kind: "invalid-suite" }>;
+
+const CHECK_TOOL_ID = "e2e-check";
+
+/** One problem `argent e2e check` reports; `code` is the failure code `argent e2e run` would give. */
+interface CheckProblem {
+  file: string;
+  /** The steps from the test to the problem: each level's number, `shutdown` for the `shutdown:` list, and what it holds (`run`, `e2e`, `when`). */
+  at?: ({ step: number; shutdown?: boolean } & Record<string, string | number | boolean>)[];
+  code?: string;
+  message: string;
+}
+
+/** `at` as text, for example `step 7 > run: login.yaml: step 2`. */
+function positionText(at: NonNullable<CheckProblem["at"]>): string {
+  return at
+    .map(({ step, shutdown, ...holds }) => {
+      const position = `${shutdown === true ? "shutdown step" : "step"} ${step}`;
+      const [kind, value] = Object.entries(holds)[0] ?? [];
+      if (kind === undefined) return position;
+      return `${position} > ${kind}${value === true ? "" : `: ${value}`}`;
+    })
+    .join(": ");
+}
+
+const INVALID_SUITE_SIGNAL = {
+  error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+  error_kind: "validation",
+};
+
 /**
- * Run every discovered flow in `dir` sequentially. Prints each flow's failing
+ * Run the discovered flows in `dir` sequentially. Prints each flow's failing
  * steps and warnings, then its outcome (no live step lines), then a flow-level
  * summary; a flow failing its steps — or one the tool-server rejects up front
  * (a bad YAML, an unparseable step, a device it cannot resolve, a refused
  * upload of one of its files) — lets the batch continue, while a transport
  * throw, a rejection the server does not mark as validation, or a reply that
- * is not a report stops it and counts the remaining flows skipped.
+ * is not a report stops it and counts the remaining flows skipped. The run
+ * order and the suites come from planDirectoryRun.
  */
 async function runFlowDirectory(
   dir: string,
@@ -1407,18 +1852,39 @@ async function runFlowDirectory(
     printError(message);
     return exitAfterFlush(2);
   };
-  let flows: string[];
+  let found: Awaited<ReturnType<typeof collectFlowFiles>>;
   try {
-    flows = await collectFlowFiles(dir, args.recursive);
+    found = await collectFlowFiles(dir, args.recursive);
   } catch {
     return reject(`Could not read e2e test directory: ${dir}`);
   }
-  if (flows.length === 0) {
+  const plan = await planDirectoryRun(
+    dir,
+    found.files.map((file) => file.path),
+    found.manifests
+  );
+  if (plan.entries.length === 0) {
     return reject(
       `No e2e tests found in ${dir}` +
         (args.recursive ? "" : "\nPass -r/--recursive to include subdirectories.")
     );
   }
+  printWarnings(
+    plan.unlisted.map((file) => unlistedWarning(file.path, file.suite.manifest)),
+    args.json
+  );
+  const runOrder = plan.entries.flatMap<BatchEntry>((entry) =>
+    entry.kind === "test"
+      ? [entry]
+      : [
+          entry,
+          ...entry.tests.map((rel) => ({
+            kind: "test" as const,
+            path: rel,
+            invalidManifest: entry.manifest,
+          })),
+        ]
+  );
 
   const { callTool, baseUrl } = runToolsClient(args, options);
 
@@ -1426,6 +1892,22 @@ async function runFlowDirectory(
   const results: BatchFlowResult[] = [];
   const failures: FailedFlow[] = [];
   const batchStartedAt = Date.now();
+  // The first failed test of each suite, whose later tests then do not run.
+  const failedInSuite = new Map<Suite, string>();
+  const recordRun = (result: BatchFlowResult, suite: Suite | undefined): void => {
+    results.push(result);
+    if (result.status === "fail" && suite && !suite.continueOnFailure) {
+      failedInSuite.set(suite, result.path);
+    }
+  };
+  const skip = (rel: string, outcome: string, reason?: string): void => {
+    results.push({ path: rel, status: "skip", ...(reason !== undefined && { reason }) });
+    if (!args.json) {
+      console.log(
+        `  ${STATUS_GLYPH.skip} ${outcome}${reason === undefined ? "" : `\n    ${reason}`}`
+      );
+    }
+  };
   // A validation rejection is scoped to the one call, so the batch keeps
   // going. Anything the server does not mark that way — another kind, or none
   // at all — stops it, as does a transport throw: each remaining flow would
@@ -1434,11 +1916,37 @@ async function runFlowDirectory(
   // An unreachable tool-server stops the batch as a setup error (exit 2): the
   // flows after it would fail to connect the same way.
   let unreachable = false;
-  for (const [i, rel] of flows.entries()) {
-    if (!args.json) console.log(`[${i + 1}/${flows.length}] ${rel}`);
+  for (const [i, entry] of runOrder.entries()) {
+    const rel = entry.kind === "test" ? entry.path : entry.manifest;
+    if (!args.json) console.log(`[${i + 1}/${runOrder.length}] ${rel}`);
+    if (entry.kind === "invalid-suite") {
+      const verdict = "not run (invalid suite config)";
+      if (!args.json) console.log(`  ${STATUS_GLYPH.error} ${verdict}`);
+      console.error(
+        args.json
+          ? JSON.stringify({ event: "error", error: entry.message, ...INVALID_SUITE_SIGNAL })
+          : entry.message
+      );
+      results.push({ path: rel, status: "fail", error: entry.message, ...INVALID_SUITE_SIGNAL });
+      failures.push({
+        path: rel,
+        headline: verdict,
+        detail: entry.message,
+        rerun: rerunCommand(path.join(dir, entry.dir), rel, projectRoot, args),
+      });
+      continue;
+    }
     if (stopped) {
-      results.push({ path: rel, status: "skip" });
-      if (!args.json) console.log(`  ${STATUS_GLYPH.skip} not run (batch stopped)`);
+      skip(rel, "not run (batch stopped)");
+      continue;
+    }
+    if (entry.invalidManifest !== undefined) {
+      skip(rel, "skipped (invalid suite config)", `invalid suite config: ${entry.invalidManifest}`);
+      continue;
+    }
+    const failedEarlier = entry.suite && failedInSuite.get(entry.suite);
+    if (failedEarlier !== undefined) {
+      skip(rel, "skipped (earlier test failed)", `earlier test failed: ${failedEarlier}`);
       continue;
     }
     const flowPath = path.join(dir, rel);
@@ -1455,10 +1963,7 @@ async function runFlowDirectory(
       const toolErr = err instanceof ToolInvocationError ? err : undefined;
       if (toolErr?.errorCode === FAILURE_CODES.FLOW_REQUIREMENTS_UNMET) {
         // A skip is an outcome, not a tool error, so drop the tool-server's `[Tool:<id>] ` prefix.
-        const reason = message.replace(/^\[Tool:[^\]]+\] /, "");
-        results.push({ path: rel, status: "skip", reason });
-        if (!args.json)
-          console.log(`  ${STATUS_GLYPH.skip} skipped (requires not met)\n    ${reason}`);
+        skip(rel, "skipped (requires not met)", message.replace(/^\[Tool:[^\]]+\] /, ""));
         continue;
       }
       const rejectedThisFlowOnly = toolErr?.errorKind === "validation";
@@ -1475,7 +1980,7 @@ async function runFlowDirectory(
       // single-flow runner prints them, so a merged log reads the same way.
       if (!args.json) console.log(`  ${STATUS_GLYPH.error} ${verdict}`);
       printError(message, err);
-      results.push({ path: rel, status: "fail", error: message, ...failureSignal(err) });
+      recordRun({ path: rel, status: "fail", error: message, ...failureSignal(err) }, entry.suite);
       failures.push({ path: rel, headline: verdict, detail: message, rerun });
       if (!rejectedThisFlowOnly) stopped = true;
       if (unreachableErr) unreachable = true;
@@ -1486,7 +1991,7 @@ async function runFlowDirectory(
       const verdict = "did not finish (no run report)";
       if (!args.json) console.log(`  ${STATUS_GLYPH.error} ${verdict}`);
       printError(message);
-      results.push({ path: rel, status: "fail", error: message });
+      recordRun({ path: rel, status: "fail", error: message }, entry.suite);
       failures.push({ path: rel, headline: verdict, detail: message, rerun });
       stopped = true;
       continue;
@@ -1500,17 +2005,8 @@ async function runFlowDirectory(
       flowPath,
       baseUrl
     );
-    const unwritten = unwrittenBaselines(report);
-    results.push({ path: rel, status: report.ok && !unwritten.length ? "pass" : "fail", report });
+    recordRun({ path: rel, status: report.ok ? "pass" : "fail", report }, entry.suite);
     if (!report.ok) failures.push({ path: rel, ...summarizeFailure(report), rerun });
-    else if (unwritten.length) {
-      failures.push({
-        path: rel,
-        headline: "baselines not written",
-        detail: unwritten.join("\n"),
-        rerun,
-      });
-    }
     if (!args.json) {
       for (const line of renderFailedSteps(report)) console.log(line);
       console.log(`  ${renderSummary(report, { withDevice: true })}`);
@@ -1549,61 +2045,322 @@ async function runFlowDirectory(
   return exitAfterFlush(unreachable || noneRan ? 2 : counts.failed === 0 ? 0 : 1);
 }
 
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** `e2e check`: the problems `e2e run` would refuse a test for before it touches a device. */
+async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<void> {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    await printHelp();
+    return;
+  }
+  let ref: string;
+  let json: boolean;
+  let vars: Record<string, string> | undefined;
+  try {
+    const parsed = parseCommandArgs(argv, CHECK_OPTIONS);
+    if (parsed.positionals.length > 1) {
+      throw new UsageError(
+        `unexpected argument ${JSON.stringify(parsed.positionals[1])}; e2e check takes one e2e test name or YAML file path`
+      );
+    }
+    if (!parsed.positionals[0]) {
+      throw new UsageError(
+        "argent e2e check <test|test.yaml> requires an e2e test name or a YAML file path."
+      );
+    }
+    ref = parsed.positionals[0];
+    json = parsed.options.json === true;
+    if (parsed.options.var !== undefined) vars = parseVarFlags(parsed.options.var as string[]);
+  } catch (err) {
+    if (!(err instanceof UsageError) && !(err instanceof FlagParseException)) throw err;
+    console.error(
+      argv.some((tok) => tok === "--json" || tok.startsWith("--json="))
+        ? JSON.stringify(errorRecord(err.message))
+        : `Error: ${err.message}\nRun \`argent e2e --help\`.`
+    );
+    return exitAfterFlush(2);
+  }
+  const fail = (message: string, err: unknown = message): Promise<never> => {
+    console.error(json ? JSON.stringify(errorRecord(err, message)) : message);
+    return exitAfterFlush(2);
+  };
+
+  const projectRoot = process.cwd();
+  const { suppliedPath, fromName, shadowed } = await resolveFlowRef(ref, projectRoot);
+  if (shadowed !== undefined) printWarnings([e2eShadowWarning(suppliedPath, shadowed)], json);
+  const target = await resolveE2eTarget(
+    "check",
+    ref,
+    { suppliedPath, fromName },
+    projectRoot,
+    false
+  );
+  if (target.kind === "refused") return fail(target.message);
+  if (target.kind === "directory") {
+    return fail(
+      `e2e check takes an e2e test name or a YAML file path, not a directory: ${suppliedPath}`
+    );
+  }
+
+  const client = createToolsClient({ paths: options.paths });
+  const toolError = async (err: unknown): Promise<never> => {
+    const unreachable = await toolServerUnreachable(err);
+    if (unreachable) return fail(unreachable.message, unreachable);
+    return fail(err instanceof Error ? err.message : String(err), err);
+  };
+  try {
+    if ((await client.fetchTool(CHECK_TOOL_ID)) === null) {
+      return fail(
+        `The tool-server has no ${CHECK_TOOL_ID} tool, because it runs an older Argent version. ` +
+          "Restart the local tool-server, or update Argent on the linked one."
+      );
+    }
+  } catch (err) {
+    return toolError(err);
+  }
+  let problems: CheckProblem[];
+  try {
+    const resp = await client.callTool(CHECK_TOOL_ID, {
+      e2e_test_path: target.path,
+      project_root: projectRoot,
+      ...(vars !== undefined && { vars }),
+    });
+    const found = (resp.data as { problems: Omit<CheckProblem, "file">[] }).problems;
+    problems = found.map((problem) => ({ file: suppliedPath, ...problem }));
+  } catch (err) {
+    // A refusal of the test, for example a mis-cased file name, as `run` treats it.
+    if (!(err instanceof ToolInvocationError) || err.errorKind !== "validation") {
+      return toolError(err);
+    }
+    problems = [
+      {
+        file: suppliedPath,
+        ...(err.errorCode !== undefined && { code: err.errorCode }),
+        message: err.message.replace(/^\[Tool:[^\]]+\] /, ""),
+      },
+    ];
+  }
+
+  if (json) {
+    const ok = problems.length === 0;
+    console.log(JSON.stringify({ ok, e2eTests: [{ path: suppliedPath, ok, problems }] }, null, 2));
+  } else {
+    for (const problem of problems) {
+      console.error(
+        `${problem.file}: ${problem.at === undefined ? "" : `${positionText(problem.at)}: `}${problem.message}`
+      );
+    }
+    console.log(
+      problems.length === 0
+        ? "OK: no problems in 1 e2e test"
+        : `${plural(problems.length, "error")} in 1 of 1 e2e test`
+    );
+  }
+  return exitAfterFlush(problems.length === 0 ? 0 : 1);
+}
+
 export async function e2e(argv: string[], options: E2eCommandOptions): Promise<void> {
   const [sub, ...rest] = argv;
 
   if (!sub || sub === "--help" || sub === "-h") {
-    printHelp();
+    await printHelp();
     return;
   }
 
+  const flagGiven = (flag: string): boolean =>
+    rest.some((tok) => tok === flag || tok.startsWith(`${flag}=`));
+
   if (sub === "list") {
-    // Every e2e test directory in lookup order. Stdout stays bare paths, one
-    // per line, so `list | xargs -n1 run` keeps working; notes on legacy and
-    // shadowed entries go to stderr.
-    const lines: string[] = [];
-    const notes: string[] = [];
-    let legacyCount = 0;
-    const byName = new Map<string, string>();
-    let anyDir = false;
-    for (const dir of E2E_DIRS) {
-      let rels: string[];
-      try {
-        // One final sort over full relative paths, not per-directory: the
-        // ordering must be a pure function of the set of paths, never of the
-        // walk order.
-        rels = (await collectRunnableFlowPaths(path.join(process.cwd(), dir))).sort();
-      } catch {
-        continue;
-      }
-      anyDir = true;
-      for (const rel of rels) {
-        const shown = path.join(dir, rel);
-        // Only a file directly in the directory is reachable by name.
-        const name = path.dirname(rel) === "." ? path.basename(rel, ".yaml") : undefined;
-        const usedByName = name === undefined ? undefined : byName.get(name);
-        if (name !== undefined && usedByName === undefined) byName.set(name, shown);
-        lines.push(shown);
-        if (dir === E2E_DIR) continue;
-        legacyCount++;
-        if (usedByName)
-          notes.push(`warning: ${shown} is shadowed by ${usedByName} when run by name`);
-      }
+    if (rest.includes("--help") || rest.includes("-h")) {
+      await printHelp();
+      return;
     }
-    if (legacyCount > 0) {
-      notes.push(
-        `note: ${legacyCount} test${legacyCount === 1 ? "" : "s"} listed from .argent/flows (legacy); move ${legacyCount === 1 ? "it" : "them"} to .argent/e2e`
+    let json: boolean;
+    let listDir: string | undefined;
+    let recursive: boolean;
+    try {
+      const parsed = parseCommandArgs(rest, LIST_OPTIONS);
+      if (parsed.positionals.length > 1) {
+        throw new UsageError(
+          `unexpected argument ${JSON.stringify(parsed.positionals[1])}; e2e list takes at most one directory path`
+        );
+      }
+      json = parsed.options.json === true;
+      listDir = parsed.positionals[0];
+      if (listDir === "") throw new UsageError("e2e list requires a non-empty directory path");
+      recursive = parsed.options.recursive === true;
+      if (recursive && listDir === undefined) {
+        throw new UsageError("e2e list --recursive requires a directory path");
+      }
+    } catch (err) {
+      if (!(err instanceof UsageError)) throw err;
+      console.error(
+        flagGiven("--json")
+          ? JSON.stringify(errorRecord(err.message))
+          : `Error: ${err.message}\nRun \`argent e2e --help\`.`
+      );
+      return exitAfterFlush(2);
+    }
+    const listFail = (message: string): Promise<never> => {
+      console.error(json ? JSON.stringify(errorRecord(message)) : message);
+      return exitAfterFlush(2);
+    };
+    if (listDir?.split(/[\\/]+/).includes("..")) {
+      return listFail(
+        `E2E test directory must not contain ".." segments - they are collapsed without following symlinks, ` +
+          `so the path can name a different directory than the one your shell opens: ${listDir}\n` +
+          "Pass the fully resolved path to the directory."
       );
     }
+    type ListEntry = {
+      path: string;
+      name?: string;
+      legacy?: boolean;
+      shadowedBy?: string;
+      suite?: string;
+      warning?: E2eFileWarning | "invalid-suite-config" | "not-in-suite";
+    };
+    // Plain mode leaves out of stdout the tests a suite config keeps from running.
+    const rows: { entry: ListEntry; listed: boolean; notes: string[] }[] = [];
+    const byName = new Map<string, string>();
+    let anyDir = false;
+    const dirs = listDir === undefined ? E2E_DIRS : [listDir];
+    for (const dir of dirs) {
+      let found: Awaited<ReturnType<typeof collectFlowFiles>>;
+      try {
+        found = await collectFlowFiles(path.resolve(dir), listDir === undefined || recursive);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (listDir === undefined && (code === "ENOENT" || code === "ENOTDIR")) continue;
+        return listFail(
+          code === "ENOENT"
+            ? `E2E test directory not found: ${dir}`
+            : code === "ENOTDIR"
+              ? `E2E test path is not a directory: ${dir}`
+              : `Could not read e2e test directory: ${dir}`
+        );
+      }
+      anyDir = true;
+      const fileWarnings = new Map(found.files.map((file) => [file.path, file.warning]));
+      const plan = await planDirectoryRun(
+        path.resolve(dir),
+        found.files.map((file) => file.path),
+        found.manifests
+      );
+      const show = (rel: string): string => optionSafePath(path.join(dir, rel));
+      const add = (
+        rel: string,
+        inSuite: boolean,
+        notRun?: { warning: "invalid-suite-config" | "not-in-suite"; notes: string[] }
+      ): void => {
+        const shown = show(rel);
+        const fileWarning = fileWarnings.get(rel);
+        const warning = notRun?.warning ?? fileWarning;
+        let entry: ListEntry;
+        if (listDir !== undefined) {
+          entry = { path: shown };
+        } else {
+          // Only a file directly in the directory is reachable by name.
+          const name = path.dirname(rel) === "." ? path.basename(rel, ".yaml") : undefined;
+          const shadowedBy = name === undefined ? undefined : byName.get(name);
+          if (name !== undefined && shadowedBy === undefined) byName.set(name, shown);
+          entry = {
+            path: shown,
+            ...(name !== undefined && { name }),
+            legacy: dir !== E2E_DIR,
+            ...(shadowedBy !== undefined && { shadowedBy }),
+          };
+        }
+        if (inSuite) entry.suite = optionSafePath(path.dirname(path.join(dir, rel)));
+        if (warning !== undefined) entry.warning = warning;
+        const notes = notRun?.notes ?? [
+          ...(entry.shadowedBy === undefined
+            ? []
+            : [`warning: ${shown} is shadowed by ${entry.shadowedBy} when run by name`]),
+          ...(fileWarning === undefined
+            ? []
+            : [`warning: ${shown} ${E2E_FILE_WARNING_TEXT[fileWarning]}`]),
+        ];
+        rows.push({ entry, listed: notRun === undefined, notes });
+      };
+      for (const [i, entry] of plan.entries.entries()) {
+        if (entry.kind === "invalid-suite") {
+          const manifest = show(entry.manifest);
+          if (entry.tests.length === 0) {
+            // With no test to carry the warning, the manifest gets its own entry.
+            rows.push({
+              entry: {
+                path: manifest,
+                ...(listDir === undefined && { legacy: dir !== E2E_DIR }),
+                suite: show(entry.dir),
+                warning: "invalid-suite-config",
+              },
+              listed: false,
+              notes: [`warning: ${manifest}: ${entry.error}`],
+            });
+          }
+          for (const [j, rel] of entry.tests.entries()) {
+            add(rel, true, {
+              warning: "invalid-suite-config",
+              notes: [
+                ...(j === 0 ? [`warning: ${manifest}: ${entry.error}`] : []),
+                `  not listed: ${show(rel)}`,
+              ],
+            });
+          }
+          continue;
+        }
+        add(entry.path, entry.suite !== undefined);
+        const next = plan.entries[i + 1];
+        if (entry.suite === undefined || (next?.kind === "test" && next.suite === entry.suite)) {
+          continue;
+        }
+        for (const file of plan.unlisted.filter((f) => f.suite === entry.suite)) {
+          add(file.path, true, {
+            warning: "not-in-suite",
+            notes: [`warning: ${unlistedWarning(show(file.path), show(file.suite.manifest))}`],
+          });
+        }
+      }
+    }
+    if (json) {
+      const doc = {
+        e2eTests: rows.map((row) => row.entry),
+        ...(!anyDir && { warning: "no-e2e-directory" }),
+      };
+      console.log(JSON.stringify(doc, null, 2));
+      return;
+    }
+    const listed = rows.filter((row) => row.listed).map((row) => row.entry);
     if (!anyDir) {
-      console.log(`No ${E2E_DIRS.join(" or ")} directory in the current working directory.`);
-    } else if (lines.length === 0) console.log(`No e2e tests found in ${E2E_DIRS.join(" or ")}`);
-    else {
-      console.log(lines.join("\n"));
-      for (const note of notes) console.error(note);
+      console.error(
+        `warning: no ${E2E_DIRS.join(" or ")} directory in the current working directory`
+      );
+    } else if (rows.length === 0) {
+      // Stdout stays empty so `list | xargs -n1 run` runs nothing.
+      console.error(
+        `No e2e tests found in ${listDir ?? E2E_DIRS.join(" or ")}` +
+          (listDir === undefined || recursive
+            ? ""
+            : "\nPass -r/--recursive to include subdirectories.")
+      );
+    } else {
+      // Bare paths on stdout so `list | xargs -n1 run` works; notes go to stderr.
+      if (listed.length > 0) console.log(listed.map((entry) => entry.path).join("\n"));
+      for (const note of rows.flatMap((row) => row.notes)) console.error(note);
+      const legacyCount = listed.filter((entry) => entry.legacy).length;
+      if (legacyCount > 0) {
+        console.error(
+          `note: ${legacyCount} test${legacyCount === 1 ? "" : "s"} listed from .argent/flows (legacy); move ${legacyCount === 1 ? "it" : "them"} to .argent/e2e`
+        );
+      }
     }
     return;
   }
+
+  if (sub === "check") return e2eCheck(rest, options);
 
   if (sub !== "run") {
     console.error(`Unknown e2e subcommand "${sub}". Run \`argent e2e --help\`.`);
@@ -1614,25 +2371,23 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
   // token. Once streaming is requested stdout belongs exclusively to NDJSON,
   // so help goes to stderr as the diagnostic it is. --json reads stderr as
   // records, so a usage error there is the record alone, with no help.
-  const flagGiven = (flag: string): boolean =>
-    rest.some((tok) => tok === flag || tok.startsWith(`${flag}=`));
   const jsonStream = flagGiven("--json-stream");
   const json = !jsonStream && flagGiven("--json");
   // Checked before parseRunArgs so --help wins even when it trails a
   // value-taking flag (`--device --help` would otherwise throw "requires a
   // value" instead of printing help).
   if (rest.includes("--help") || rest.includes("-h")) {
-    printHelp(jsonStream);
+    await printHelp(jsonStream);
     return;
   }
-  const usageError = (message: string, prose: string): Promise<never> => {
+  const usageError = async (message: string, prose: string): Promise<never> => {
     if (json) {
       console.error(JSON.stringify(errorRecord(message)));
       return exitAfterFlush(2);
     }
     if (jsonStream) writeJsonStreamError(message);
     console.error(prose);
-    printHelp(jsonStream);
+    await printHelp(jsonStream);
     return exitAfterFlush(2);
   };
   let args: ReturnType<typeof parseRunArgs>;
@@ -1660,6 +2415,16 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
     return exitAfterFlush(code);
   };
 
+  // Read once up front, so a typo stops the run before any device work; each
+  // call reads the file again, as it does the default sources.
+  if (args.secretsFile !== undefined) {
+    try {
+      secretsFileSource(args.secretsFile);
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err), 2, err);
+    }
+  }
+
   const projectRoot = process.cwd();
   // From here a name is indistinguishable from a path the user typed: one set
   // of guards, one resolved identity, one run (see resolveFlowRef). `fromName`
@@ -1669,205 +2434,21 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
   if (shadowed !== undefined) {
     printWarnings([e2eShadowWarning(suppliedPath, shadowed)], args.json);
   }
-  // path.resolve collapses ".." lexically, without consulting symlinks, so a
-  // ".." following a symlinked directory would make the CLI stat and run a
-  // different file than the one the kernel opens for this string. Rejected
-  // before path.resolve — same predicate as the tool-server's flow_path_dotdot
-  // guard, and ordered before the extension/stem arms the way the server orders
-  // it, so the dishonest-path cause wins over a basename complaint. The hint
-  // realpath's the parent directory (that is where ".." and symlinks interact)
-  // but keeps the supplied basename: realpath'ing the final component would
-  // rewrite a symlinked flow to its target's name, and the basename is the
-  // flow's identity (report name, __baselines__/ key, --output dir), so the
-  // hint would quietly rename the run. A basename of ".." or "." names no flow
-  // file and gets the generic recovery.
-  if (suppliedPath.split(/[\\/]+/).includes("..")) {
-    let recovery = "Pass the fully resolved path to the e2e test's YAML.";
-    const suppliedBase = path.basename(suppliedPath);
-    if (suppliedBase !== ".." && suppliedBase !== ".") {
-      try {
-        const resolved = path.join(await fsp.realpath(path.dirname(suppliedPath)), suppliedBase);
-        // The reassembled path must itself be kernel-reachable — a hint
-        // naming nothing on disk is worse than the generic line.
-        await fsp.stat(resolved);
-        recovery = `Did you mean: argent e2e run ${shellQuoteArg(resolved)}`;
-      } catch {
-        // Parent unresolvable, or nothing at the reassembled path.
-      }
-    }
-    return fail(
-      `E2E test path must not contain ".." segments — they are collapsed without following symlinks, ` +
-        `so the path can name a different file than the one your shell opens: ${suppliedPath}\n` +
-        recovery,
-      2
-    );
-  }
-  const resolvedPath = path.resolve(projectRoot, suppliedPath);
-  // Stat-first so a directory named `foo.yaml` still batches; on a failed stat
-  // without -r, fall through so the single-file messages stay identical. A name
-  // is not exempt: resolveFlowRef has already made it a path, and one dispatch
-  // for both spellings is what keeps them one run under one identity.
-  let isDirectory = false;
-  try {
-    isDirectory = (await fsp.stat(resolvedPath)).isDirectory();
-  } catch {
-    // Only a spelled-out path can be missing a directory the user meant; for a
-    // name, "directory not found" would quote a path they never typed, so that
-    // form falls through instead.
-    if (args.recursive && !fromName) {
-      return fail(`E2E test directory not found: ${resolvedPath}`, 2);
-    }
-  }
-  if (isDirectory) {
+  const target = await resolveE2eTarget(
+    "run",
+    args.flowRef,
+    { suppliedPath, fromName },
+    projectRoot,
+    args.recursive
+  );
+  if (target.kind === "refused") return fail(target.message, 2);
+  if (target.kind === "directory") {
     if (args.jsonStream) {
       return fail("--json-stream supports a single e2e test; directory runs are not supported.", 2);
     }
-    return runFlowDirectory(resolvedPath, args, projectRoot, options);
+    return runFlowDirectory(target.path, args, projectRoot, options);
   }
-  if (args.recursive) {
-    return fail(
-      fromName
-        ? `e2e run --recursive requires a directory path; "${args.flowRef}" is a saved test's name, ` +
-            `which always addresses the single file ${suppliedPath}.`
-        : `e2e run --recursive requires a directory path: ${suppliedPath}`,
-      2
-    );
-  }
-  // A trailing separator asserts the path names a directory; the honest case
-  // already went to the directory dispatch above. From here the path is a
-  // file's, so the kernel would refuse to open "ok.yaml/" (ENOTDIR), yet
-  // path.resolve drops the separator lexically — without this guard the CLI
-  // would stat and run a file its own argument does not name. Same
-  // dishonest-path class as the ".." guard above, and like it ordered before
-  // the extension/stem arms. Ordered after that guard because its recovery (a
-  // fully resolved path) also cures a trailing separator, while stripping here
-  // would leave the ".." standing and demand a second correction.
-  const separatorTrimmedPath = suppliedPath.replace(/[\\/]+$/, "");
-  if (separatorTrimmedPath !== suppliedPath && separatorTrimmedPath !== "") {
-    // Trimming "checkout/" leaves a token that now reads as a saved-flow name,
-    // and offering it bare would hand back a command for a DIFFERENT file —
-    // `.argent/flows/checkout.yaml` rather than the `./checkout` this argument
-    // names. Keep the hint in the form the argument was written in.
-    const hint = SAFE_FLOW_NAME.test(separatorTrimmedPath)
-      ? `.${path.sep}${separatorTrimmedPath}`
-      : separatorTrimmedPath;
-    return fail(
-      `E2E test path must not end in a path separator — the separator claims a directory, ` +
-        `which the kernel would refuse to open as a file, so the CLI would run a file ` +
-        `this string does not name: ${suppliedPath}\n` +
-        `Did you mean: argent e2e run ${shellQuoteArg(hint)}`,
-      2
-    );
-  }
-  if (path.extname(suppliedPath) !== ".yaml") {
-    // A valid name never reaches here — resolveFlowRef already rewrote it to a
-    // .yaml path — so a token still carrying neither a separator nor an
-    // extension is a name the charset refused. Complain about the name it was
-    // meant to be, not about a ".yaml" suffix the user never intended to type.
-    // The bare ".yaml" arm goes first: naming the missing stem is the more
-    // precise of the two complaints.
-    const looksLikeName =
-      !suppliedPath.includes("/") &&
-      !suppliedPath.includes("\\") &&
-      path.extname(suppliedPath) === "";
-    if (path.basename(suppliedPath).toLowerCase() === ".yaml") {
-      // path.extname treats a bare ".yaml" as an extensionless dotfile, so name the missing stem.
-      return fail(
-        `E2E test filename must have a non-empty name containing only letters, numbers, "_", or "-": ${suppliedPath}`,
-        2
-      );
-    }
-    if (looksLikeName) {
-      return fail(
-        `E2E test name must contain only letters, numbers, "_", or "-": ${suppliedPath}\n` +
-          `Names run \`${E2E_DIRS.map((dir) => `${dir}/<name>.yaml`).join("` or `")}\`; pass a path ending in .yaml to run an e2e test file kept elsewhere.`,
-        2
-      );
-    }
-    if (path.extname(suppliedPath).toLowerCase() === ".yaml") {
-      // On case-insensitive filesystems the path looks valid to the user, so name the real problem.
-      return fail(
-        `E2E test extension must be lowercase .yaml, not ${path.extname(suppliedPath)}: ${suppliedPath}`,
-        2
-      );
-    }
-    return fail(`E2E test path must end in .yaml: ${suppliedPath}`, 2);
-  }
-
-  const flowName = path.basename(suppliedPath, ".yaml");
-  if (!SAFE_FLOW_NAME.test(flowName)) {
-    return fail(
-      `E2E test filename must have a non-empty name containing only letters, numbers, "_", or "-": ${suppliedPath}`,
-      2
-    );
-  }
-
-  const flowPath = resolvedPath;
-  try {
-    const stat = await fsp.stat(flowPath);
-    if (!stat.isFile()) {
-      return fail(`E2E test path is not a file: ${flowPath}`, 2);
-    }
-    await fsp.access(flowPath, fsConstants.R_OK);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    const detail = code === "ENOENT" ? "E2E test file not found" : "Could not read e2e test file";
-    // Each form misses for its own reason. A name is the one form whose file
-    // the user never spelled out, so the resolved path plus `flow list` settles
-    // whether the flow is missing or the lookup went somewhere unexpected. A
-    // path that missed may instead be a saved flow the operator addressed as if
-    // it sat in the current directory — say so when it is.
-    let recovery = "";
-    if (code === "ENOENT") {
-      recovery = fromName
-        ? `\nNo e2e test named "${args.flowRef}" is saved in ${E2E_DIRS.join(" or ")} — run \`argent e2e list\` to see the saved tests.`
-        : await savedFlowHint(projectRoot, flowPath);
-    }
-    return fail(`${detail}: ${flowPath}${recovery}`, 2);
-  }
-
-  // The stat above matched the basename by the filesystem's rules, which on a
-  // case-insensitive filesystem finds a file really named "Upper.YAML" for
-  // "upper.yaml" — every name guard above would then have validated a spelling
-  // that exists nowhere on disk, and the flow name that keys the report,
-  // __baselines__/, and --output would be one no file carries. readdir, not
-  // realpath: realpath rewrites a symlinked flow to its target's name, and
-  // `run` deliberately accepts a symlink under the link's own name. The
-  // basename is pure ASCII by this point (stem charset + ".yaml"), so
-  // Unicode-normalizing filesystems cannot make the comparison lie. A readdir
-  // failure (an execute-only parent directory lets stat through while refusing
-  // the listing) skips the check rather than refusing a file the exact-named
-  // contract may well be honoring.
-  const suppliedBase = path.basename(flowPath);
-  const siblings = await fsp.readdir(path.dirname(flowPath)).catch(() => null);
-  if (siblings !== null && !siblings.includes(suppliedBase)) {
-    const actual = siblings.find((name) => name.toLowerCase() === suppliedBase.toLowerCase());
-    // Hint the real name only when `run` would accept it (a stem-case slip like
-    // Checkout.yaml); an invalid real name (Upper.YAML) needs a rename, and
-    // suggesting a command that will itself be refused helps no one.
-    const actualRunnable =
-      actual !== undefined &&
-      path.extname(actual) === ".yaml" &&
-      SAFE_FLOW_NAME.test(path.basename(actual, ".yaml"));
-    // Answer in the form the operator used: someone who typed a name gets the
-    // name that works, not a path into a directory they never spelled out. The
-    // name is inside SHELL_SAFE_ARG by the check above, so it needs no quoting.
-    const recovery = actualRunnable
-      ? fromName
-        ? `Did you mean: argent e2e run ${path.basename(actual!, ".yaml")}`
-        : `Did you mean: argent e2e run ${shellQuoteArg(path.join(path.dirname(suppliedPath), actual!))}`
-      : actual !== undefined
-        ? `Rename ${actual} to ${suppliedBase} to run it — e2e test files must be lowercase .yaml.`
-        : "Pass the e2e test file's name exactly as it appears on disk.";
-    return fail(
-      `E2E test path must name the file as it appears on disk — this filesystem matched ` +
-        `${JSON.stringify(suppliedBase)} case-insensitively` +
-        `${actual !== undefined ? ` to ${JSON.stringify(actual)}` : ""}, so the test name ` +
-        `(which keys the report, __baselines__/, and --output) would be one no file carries: ` +
-        `${suppliedPath}\n${recovery}`,
-      2
-    );
-  }
+  const { path: flowPath, name: flowName } = target;
 
   const { callTool, baseUrl } = runToolsClient(args, options);
 
@@ -1878,6 +2459,7 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
   // below owns the whole report.
   let liveSteps = 0;
   let liveIndex = 0;
+  let liveShutdown = false;
   const onStepReport = (event: unknown): void => {
     const s = event as StepReport;
     if (args.jsonStream) {
@@ -1886,6 +2468,10 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
     }
     if (liveSteps === 0) console.log(`E2E test "${flowName}"`);
     liveSteps++;
+    if (s.shutdown === true && !liveShutdown) {
+      liveShutdown = true;
+      console.log(SHUTDOWN_HEADER);
+    }
     if (s.kind === "echo") {
       const line = renderEchoLine(s);
       if (line) console.log(line);
@@ -1967,11 +2553,5 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
   } else {
     console.log(renderReport(report));
   }
-
-  const unwritten = unwrittenBaselines(report);
-  if (!args.json && !args.jsonStream) {
-    for (const line of unwritten)
-      console.log(`  ${STATUS_GLYPH.error} baseline not written: ${line}`);
-  }
-  return exitAfterFlush(report.ok && unwritten.length === 0 ? 0 : 1);
+  return exitAfterFlush(report.ok ? 0 : 1);
 }

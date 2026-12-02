@@ -498,3 +498,26 @@ article [class*="llmDropdownItem"]:hover {
 .product-switcher .product-switcher__menu > ul a[aria-current]:hover {
   color: var(--swm-dropdown-versions-item-active);
 }
+
+.recommended-badge {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 2px 10px;
+  font-family: var(--swm-body-font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+  vertical-align: middle;
+  color: var(--swm-purple-light-100);
+  background-color: var(--swm-purple-light-20);
+  border-radius: 999px;
+}
+
+:root[data-theme="dark"] .recommended-badge {
+  color: var(--swm-purple-dark-80);
+  background-color: var(--swm-purple-dark-120);
+}
+
+.table-of-contents .recommended-badge {
+  display: none;
+}

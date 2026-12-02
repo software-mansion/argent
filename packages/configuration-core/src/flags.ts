@@ -9,7 +9,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { homedir } from "node:os";
+import { argentHomeDir } from "./home.js";
+import { writeFileAtomicSync } from "./write-file.js";
 
 export type FlagScope = "global" | "project";
 
@@ -73,9 +74,33 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
       "Over `argent link` or ARGENT_TOOLS_URL, resolve each `{{secret:NAME}}` a call names on this machine and send the value with the call, so a remote tool-server can type a secret it does not hold. The linked tool-server then receives every secret of this machine that a call names, so link only one you trust with all of them. Values go only over https:// with the certificate checked, or to a loopback address. Off by default.",
   },
   {
+    name: "ios-audio-always-inserted",
+    description:
+      "Insert the iOS audio hook (libArgentAudio.dylib) into every app an armed simulator launches, so " +
+      "audio-input works without restart-app. Dormant until the app opens audio. " +
+      "On by default; `argent disable ios-audio-always-inserted` inserts it only on the first audio tool call, " +
+      "for apps launched after that call.",
+    defaultEnabled: true,
+  },
+  {
     name: "video-watermark",
     description:
       "Overlay the argent corner watermark on recorded screen videos. On by default; turn it off with `argent disable video-watermark`.",
+    defaultEnabled: true,
+  },
+  {
+    name: "whats-new",
+    description:
+      "After an update, tell the agent the highlights of the new Argent version on its first tool call. " +
+      "On by default; turn it off with `argent disable whats-new`.",
+    defaultEnabled: true,
+  },
+  {
+    name: "macos-apps",
+    description:
+      "Control native Mac apps, including Mac Catalyst. " +
+      "Adds the macos platform to list-devices and boot-device, and the file-panel and menu-bar tools. " +
+      "On by default; turn it off with `argent disable macos-apps`.",
     defaultEnabled: true,
   },
 ];
@@ -119,9 +144,8 @@ export function resolveProjectRoot(startDir: string): string {
 }
 
 export function getFlagsPath(scope: FlagScope, options: FlagsPathOptions = {}): string {
-  const home = options.homeDir ?? homedir();
   if (scope === "global") {
-    return path.join(home, ".argent", "flags.json");
+    return path.join(argentHomeDir({ homeDir: options.homeDir }), "flags.json");
   }
   const cwd = options.cwd ?? process.cwd();
   return path.join(resolveProjectRoot(cwd), ".argent", "flags.json");
@@ -166,11 +190,8 @@ function writeFlagsFile(filePath: string, flags: Record<string, boolean>): void 
     return;
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // tmp+rename so a reader never observes a torn payload; concurrent
-  // read-modify-write is still last-writer-wins.
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
-  fs.renameSync(tmp, filePath);
+  // Concurrent read-modify-write is last-writer-wins.
+  writeFileAtomicSync(filePath, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
 }
 
 export function readFlags(

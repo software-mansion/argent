@@ -1,6 +1,8 @@
+import type { ToolContext } from "@argent/registry";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TypedEventEmitter } from "@argent/registry";
 import { createNetworkManager, type NetworkManager } from "../src/chromium-server/network";
+import { toCdpNetworkConditions } from "../src/utils/network-conditions";
 
 // A fake CDP client: a real event bus (so the manager's `event` listener fires)
 // plus a `send` spy that records commands.
@@ -137,6 +139,96 @@ describe("NetworkManager (recording)", () => {
     emitRequest(f.events, { id: "late", url: "https://x.test/late", status: 200 });
     expect(net.get("late")).toBeUndefined();
   });
+
+  it("reports throttled only while the stored conditions shape traffic", async () => {
+    expect(net.throttled()).toBe(false);
+    await net.setConditions(toCdpNetworkConditions({ latencyMs: 300 }));
+    expect(net.throttled()).toBe(true);
+    await net.setConditions(toCdpNetworkConditions({ offline: true }));
+    expect(net.throttled()).toBe(true);
+    await net.setConditions(toCdpNetworkConditions({ downloadKbps: 500 }));
+    expect(net.throttled()).toBe(true);
+    await net.setConditions(toCdpNetworkConditions(null));
+    expect(net.throttled()).toBe(false);
+  });
+
+  it("marks a record finished once Network.loadingFinished arrives, not at its response", () => {
+    emitRequest(f.events, { id: "open", url: "https://x.test/open", status: 200 });
+    emitRequest(f.events, { id: "failed", url: "https://x.test/boom", failed: "net::ERR_FAILED" });
+    emitRequest(f.events, { id: "done", url: "https://x.test/done", finished: true });
+
+    expect(net.get("open")?.finished).toBeUndefined();
+    expect(net.get("failed")?.finished).toBeUndefined();
+    expect(net.get("done")?.finished).toBe(true);
+  });
+
+  it("times a no-store fetch that ends at the last byte of its declared body like its loadingFinished", () => {
+    emitRequest(f.events, { id: "unread", url: "https://x.test/unread", type: "Fetch" });
+    f.events.emit("event", "Network.responseReceived", {
+      requestId: "unread",
+      type: "Fetch",
+      response: { status: 200, headers: { "Cache-Control": "no-store", "Content-Length": "58" } },
+    });
+    f.events.emit("event", "Network.dataReceived", {
+      requestId: "unread",
+      dataLength: 30,
+      timestamp: 100.1,
+    });
+    f.events.emit("event", "Network.dataReceived", {
+      requestId: "unread",
+      dataLength: 28,
+      timestamp: 100.2,
+    });
+    expect(net.get("unread")).toMatchObject({ finished: true });
+    expect(net.get("unread")?.durationMs).toBeCloseTo(200);
+  });
+
+  it("numbers the records in creation order, and requestsAfter lists the ones after a number", () => {
+    emitRequest(f.events, { id: "a", url: "https://x.test/a" });
+    emitRequest(f.events, { id: "b", url: "https://x.test/b" });
+    // A later event of a record keeps its number.
+    emitRequest(f.events, { id: "a", url: "https://x.test/a", status: 200, finished: true });
+
+    const after = (n: number) =>
+      net.requestsAfter(n).map(({ seq, record }) => `${seq}:${record.requestId}`);
+    expect(after(0)).toEqual(["1:a", "2:b"]);
+    expect(after(1)).toEqual(["2:b"]);
+    expect(net.requestsAfter(0)[0]!.record).toBe(net.get("a"));
+  });
+
+  it("marks where a capture starts and where its stop ends, and keeps the mark after the stop", () => {
+    // No mark before a start, and a stop without a start marks nothing.
+    emitRequest(f.events, { id: "before", url: "https://x.test/before" });
+    expect(net.stopCapture()).toBeUndefined();
+    expect(net.captureMark()).toBeUndefined();
+
+    expect(net.startCapture()).toEqual({ lastSeq: 1 });
+    emitRequest(f.events, { id: "during", url: "https://x.test/during" });
+    expect(net.stopCapture()).toEqual({ lastSeq: 1, stoppedSeq: 2 });
+    emitRequest(f.events, { id: "after", url: "https://x.test/after" });
+    // A second stop keeps where the first one ended.
+    expect(net.stopCapture()).toEqual({ lastSeq: 1, stoppedSeq: 2 });
+    expect(net.captureMark()).toEqual({ lastSeq: 1, stoppedSeq: 2 });
+
+    // A new start begins a new mark, without an end.
+    expect(net.startCapture()).toEqual({ lastSeq: 3 });
+    expect(net.captureMark()).toEqual({ lastSeq: 3 });
+  });
+
+  it("drops an evicted record's number, so requestsAfter never lists it", () => {
+    // The store keeps 1000 records.
+    for (let i = 1; i <= 1000; i++) {
+      emitRequest(f.events, { id: `r${i}`, url: `https://x.test/${i}` });
+    }
+    expect(net.evictedThrough()).toBe(0);
+    emitRequest(f.events, { id: "r1001", url: "https://x.test/1001" });
+
+    const kept = net.requestsAfter(0);
+    expect(kept).toHaveLength(1000);
+    expect(kept[0]).toMatchObject({ seq: 2, record: { requestId: "r2" } });
+    // A capture that began before r1 lost it; one that began after it lost nothing.
+    expect(net.evictedThrough()).toBe(1);
+  });
 });
 
 // ── view-network-logs / view-network-request-details: Chromium branch ────────
@@ -209,6 +301,28 @@ describe("view-network-logs (chromium branch)", () => {
     expect(out).toContain("=== NETWORK LOGS (page 1/1, 2 total) ===");
     expect(out).toContain('{id: 1} "GET /a" 200 OK');
     expect(out).toContain('{id: 2} "POST /api" 500 Err');
+  });
+
+  it("reads pageIndex null as the latest page, like an omitted pageIndex", async () => {
+    const requests = Array.from({ length: 60 }, (_, i) =>
+      rec({ requestId: String(i + 1), url: `https://x.test/r${i + 1}`, status: 200 })
+    );
+    const services = { chromium: { server: { network: { requests: () => requests } } } } as never;
+    const render = async (pageIndex: unknown) => {
+      const params = networkLogsTool.zodSchema!.parse({
+        device_id: "chromium-cdp-9222",
+        port: 8081,
+        pageIndex,
+      });
+      return (await networkLogsTool.execute(
+        services,
+        params as Parameters<typeof networkLogsTool.execute>[1]
+      )) as string;
+    };
+    expect(await render(null)).toContain("=== NETWORK LOGS (page 2/2, 60 total) ===");
+    expect(await render(undefined)).toContain("=== NETWORK LOGS (page 2/2, 60 total) ===");
+    expect(await render(0)).toContain("=== NETWORK LOGS (page 1/2, 60 total) ===");
+    expect(await render("1")).toContain("=== NETWORK LOGS (page 2/2, 60 total) ===");
   });
 
   it("reports no-traffic when the recording is empty", async () => {
@@ -322,6 +436,35 @@ describe("view-network-request-details (chromium branch)", () => {
     }
   });
 
+  it.each([
+    { kind: "every byte of it arrived", finished: true, body: '{"ok":true}' },
+    { kind: "some of it is still due", finished: false, body: undefined },
+  ])(
+    "reads a body Chrome keeps no copy of yet from its buffer only when $kind",
+    async ({ finished, body }) => {
+      // A no-store fetch() the page has not read: Chrome has the bytes but no body to give.
+      const record = rec({ requestId: "r4", status: 200, mimeType: "application/json", finished });
+      const send = vi.fn(async (method: string) => {
+        if (method === "Network.streamResourceContent") {
+          return { bufferedData: Buffer.from('{"ok":true}').toString("base64") };
+        }
+        throw new Error("No data found for resource with given identifier");
+      });
+      const services = {
+        chromium: { cdp: { send }, server: { network: { get: () => record } } },
+      } as never;
+
+      const details = (await networkRequestTool.execute(services, {
+        device_id: "chromium-cdp-9222",
+        port: 8081,
+        requestId: "r4",
+        includeBody: true,
+      })) as { response: { body?: string } };
+
+      expect(details.response.body).toBe(body);
+    }
+  );
+
   it("returns an error string when the requestId is unknown", async () => {
     const services = {
       chromium: { cdp: { send: vi.fn() }, server: { network: { get: () => undefined } } },
@@ -354,5 +497,144 @@ describe("view-network-request-details (chromium branch)", () => {
 
     expect(result.success).toBe(true);
     expect(result.data?.includeBody).toBe(value);
+  });
+});
+
+describe("secret values on the Chromium branch", () => {
+  const clientSecrets = new Map([
+    ["TOKEN", "stored-token-0123456789"],
+    ["PIN", "4821"],
+  ]);
+
+  it("view-network-logs redacts the path and the error, and keeps the id and the duration", async () => {
+    const requests = [
+      rec({
+        requestId: "4821",
+        method: "GET",
+        url: "https://x.test/v1/stored-token-0123456789/profile",
+        status: 200,
+        statusText: "OK",
+        encodedDataLength: 4821,
+        durationMs: 4821,
+      }),
+      rec({
+        requestId: "2",
+        url: "https://x.test/pin/4821",
+        failed: true,
+        errorText: "net::ERR_FAILED stored-token-0123456789",
+      }),
+    ];
+    const services = { chromium: { server: { network: { requests: () => requests } } } } as never;
+    const out = (await networkLogsTool.execute(
+      services,
+      { device_id: "chromium-cdp-9222", port: 8081, pageIndex: "latest" },
+      { artifacts: {}, clientSecrets } as unknown as ToolContext
+    )) as string;
+    expect(out).toContain('{id: 4821} "GET /v1/{{secret:TOKEN}}/profile" 200 OK');
+    expect(out).toContain("4821 ms");
+    expect(out).toContain('"GET /pin/{{secret:PIN}}" net::ERR_FAILED {{secret:TOKEN}}');
+    expect(out).not.toContain("stored-token");
+  });
+
+  it("view-network-logs redacts a secret that is a whole URL, which the shortened path would hide", async () => {
+    const webhook = "https://hooks.test/services/T0/B1/tok3nXYZ";
+    const requests = [
+      rec({ requestId: "1", method: "POST", url: webhook, status: 200, statusText: "OK" }),
+      rec({ requestId: "2", method: "GET", url: "https://x.test/other", status: 200 }),
+    ];
+    const services = { chromium: { server: { network: { requests: () => requests } } } } as never;
+    const out = (await networkLogsTool.execute(
+      services,
+      { device_id: "chromium-cdp-9222", port: 8081, pageIndex: "latest" },
+      {
+        artifacts: {},
+        clientSecrets: new Map([["WEBHOOK_URL", webhook]]),
+      } as unknown as ToolContext
+    )) as string;
+    expect(out).toContain('{id: 1} "POST {{secret:WEBHOOK_URL}}" 200 OK');
+    expect(out).toContain('{id: 2} "GET /other"');
+    expect(out).not.toContain("tok3n");
+  });
+
+  it("view-network-logs redacts a whole-URL secret sent with a query, and leaves the query out", async () => {
+    const webhook = "https://hooks.test/services/T0/B1/tok3nXYZ";
+    const requests = [
+      rec({ requestId: "1", method: "POST", url: `${webhook}?wait=true`, status: 204 }),
+      rec({
+        requestId: "2",
+        method: "GET",
+        url: "https://hooks.test/v1/feed?key=stored-key-0123456789&page=2",
+        status: 200,
+      }),
+    ];
+    const services = { chromium: { server: { network: { requests: () => requests } } } } as never;
+    const out = (await networkLogsTool.execute(
+      services,
+      { device_id: "chromium-cdp-9222", port: 8081, pageIndex: "latest" },
+      {
+        artifacts: {},
+        clientSecrets: new Map([
+          ["WEBHOOK_URL", webhook],
+          ["KEY", "stored-key-0123456789"],
+        ]),
+      } as unknown as ToolContext
+    )) as string;
+    expect(out).toContain('{id: 1} "POST {{secret:WEBHOOK_URL}}" 204');
+    expect(out).toContain('{id: 2} "GET /v1/feed" 200');
+    expect(out).not.toMatch(/tok3n|wait=|stored-key|page=/);
+  });
+
+  it("view-network-logs leaves a query out after a secret that holds the query's own `?`", async () => {
+    const webhook = "https://hooks.test/services/T0/B1/tok3nXYZ?wait=true";
+    const requests = [
+      rec({ requestId: "1", method: "POST", url: `${webhook}&trace=private-id`, status: 204 }),
+      rec({ requestId: "2", method: "POST", url: `${webhook}#frag`, status: 204 }),
+    ];
+    const services = { chromium: { server: { network: { requests: () => requests } } } } as never;
+    const out = (await networkLogsTool.execute(
+      services,
+      { device_id: "chromium-cdp-9222", port: 8081, pageIndex: "latest" },
+      {
+        artifacts: {},
+        clientSecrets: new Map([["WEBHOOK_URL", webhook]]),
+      } as unknown as ToolContext
+    )) as string;
+    expect(out).toContain('{id: 1} "POST {{secret:WEBHOOK_URL}}" 204');
+    expect(out).toContain('{id: 2} "POST {{secret:WEBHOOK_URL}}" 204');
+    expect(out).not.toMatch(/tok3n|trace|private-id|frag/);
+  });
+
+  it("view-network-request-details redacts a copy, so the record's initiator keeps its URL", async () => {
+    const record = rec({
+      requestId: "4821",
+      method: "POST",
+      url: "https://x.test/api?t=stored-token-0123456789",
+      status: 200,
+      mimeType: "application/json",
+      postData: '{"pin":"4821","count":14821}',
+      initiator: { type: "script", url: "https://x.test/app.js?t=stored-token-0123456789" },
+    });
+    const send = vi.fn(async () => ({ body: '{"pin":"4821"}', base64Encoded: false }));
+    const services = {
+      chromium: { cdp: { send }, server: { network: { get: () => record } } },
+    } as never;
+
+    const details = (await networkRequestTool.execute(
+      services,
+      { device_id: "chromium-cdp-9222", port: 8081, requestId: "4821", includeBody: true },
+      { artifacts: {}, clientSecrets } as unknown as ToolContext
+    )) as {
+      requestId: string;
+      initiator: { url: string };
+      request: { url: string; postData: string };
+      response: { body: string };
+    };
+
+    expect(details.requestId).toBe("4821");
+    expect(details.request.url).toBe("https://x.test/api?t={{secret:TOKEN}}");
+    expect(details.request.postData).toBe('{"pin":"{{secret:PIN}}","count":14821}');
+    expect(details.response.body).toBe('{"pin":"{{secret:PIN}}"}');
+    expect(details.initiator.url).toBe("https://x.test/app.js?t={{secret:TOKEN}}");
+    expect(record.initiator?.url).toBe("https://x.test/app.js?t=stored-token-0123456789");
   });
 });

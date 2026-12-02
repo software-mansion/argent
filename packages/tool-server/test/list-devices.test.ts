@@ -100,6 +100,21 @@ vi.mock("../src/utils/ios-device/devicectl", async () => {
   };
 });
 
+// Whether a provider's simulator is foldable is read from its device set; that
+// read is the seam, off by default. The plain listing is wrapped so a test can
+// hold it open.
+vi.mock("../src/utils/ios-devices", async () => {
+  const actual = await vi.importActual<typeof import("../src/utils/ios-devices")>(
+    "../src/utils/ios-devices"
+  );
+
+  return {
+    ...actual,
+    checkFoldableSimulator: vi.fn(async () => false),
+    scanIosSimulators: vi.fn(actual.scanIosSimulators),
+  };
+});
+
 // Whether Xcode's component install is pending, set per test. Defaults to installed.
 const xcodePending = vi.hoisted(() => ({ simctl: false, devicectl: false }));
 vi.mock("../src/utils/xcode-first-launch", async () => {
@@ -117,8 +132,20 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AddressInfo } from "node:net";
-import { BRANCH_DEADLINE_MS, listDevicesTool } from "../src/tools/devices/list-devices";
+import type { ToolContext } from "@argent/registry";
+import {
+  BRANCH_DEADLINE_MS,
+  EXTERNAL_FOLDABLE_BUDGET_MS,
+  listDevicesTool,
+} from "../src/tools/devices/list-devices";
+import { XcodeFirstLaunchPendingError } from "../src/utils/dependency-errors";
+import { deviceClaims } from "../src/utils/device-claims";
 import { listIosPhysicalDevices } from "../src/utils/ios-device/devicectl";
+import {
+  __resetSimulatorRuntimeKindCacheForTesting,
+  checkFoldableSimulator,
+  scanIosSimulators,
+} from "../src/utils/ios-devices";
 import { xcodeFirstLaunchHint, xcodeInstallInstruction } from "../src/utils/xcode-first-launch";
 import {
   __resetExternalDeviceCacheForTesting,
@@ -126,6 +153,17 @@ import {
 } from "../src/utils/external-devices";
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
+import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  __setCloudAndroidAdbForTesting,
+  __reopenCloudAndroidForTesting,
+  leaseCloudAndroidEmulator,
+  releaseCloudAndroidLeases,
+} from "../src/utils/cloud-android/leases";
+import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
+import { scopeCloudMarkers } from "./helpers/cloud-markers";
+import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -176,6 +214,9 @@ let savedAdbEnv: Record<string, string | undefined>;
 
 beforeEach(() => {
   execFileMock.mockReset();
+  // A test whose simctl never answers leaves its set listing in flight, and
+  // later listings of that set would share it.
+  __resetSimulatorRuntimeKindCacheForTesting();
   savedAdbEnv = Object.fromEntries(ADB_ENV.map((name) => [name, process.env[name]]));
   for (const name of ADB_ENV) delete process.env[name];
 });
@@ -242,7 +283,7 @@ describe("list-devices", () => {
       avdName: string | null;
       isEmulator: boolean;
     }>;
-    expect(android).toHaveLength(1);
+    expect(android).toHaveLength(2);
     expect(android[0]).toMatchObject({
       serial: "emulator-5554",
       sdkLevel: 34,
@@ -250,11 +291,44 @@ describe("list-devices", () => {
       isEmulator: true,
     });
 
-    // AVDs list comes from `emulator -list-avds`.
-    expect(result.avds).toEqual([{ name: "Pixel_3a_API_34" }, { name: "Pixel_7_API_34" }]);
+    // AVDs come from `emulator -list-avds`. The running one is listed once, as
+    // its emulator; the other is an entry with no serial, booted by name.
+    expect(android[1]).toEqual({
+      platform: "android",
+      kind: "avd",
+      avdName: "Pixel_7_API_34",
+      state: "stopped",
+    });
+    expect(result).not.toHaveProperty("avds");
   });
 
-  it("tags each remote iOS and tvOS simulator with the runtime kind of its runtime", async () => {
+  it("lists a booting AVD once, as its emulator, while adb still reports it offline", async () => {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stdout: "List of devices attached\nemulator-5554\toffline\n", stderr: "" };
+      }
+      if (cmd === "adb" && args[0] === "-s" && args[2] === "emu") {
+        return { stdout: "Pixel_3a_API_34\nOK\n", stderr: "" };
+      }
+      if (cmd === "emulator" && args[0] === "-list-avds") {
+        return { stdout: "Pixel_3a_API_34\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices.filter((d) => d.platform === "android")).toEqual([
+      expect.objectContaining({
+        kind: "emulator",
+        serial: "emulator-5554",
+        state: "offline",
+        avdName: "Pixel_3a_API_34",
+      }),
+    ]);
+  });
+
+  it("tags remote iOS and tvOS simulators with their runtime kind and skips any other runtime, like the local listing", async () => {
     const devices = {
       "com.apple.CoreSimulator.SimRuntime.tvOS-18-0": [
         { udid: "TV-1", name: "Apple TV", state: "Booted" },
@@ -263,7 +337,10 @@ describe("list-devices", () => {
         { udid: "PHONE-1", name: "iPhone 16", state: "Booted" },
       ],
       "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [
-        { udid: "WATCH-1", name: "Apple Watch", state: "Booted" },
+        { udid: "WATCH-1", name: "Apple Watch", state: "Shutdown" },
+      ],
+      "com.apple.CoreSimulator.SimRuntime.xrOS-2-0": [
+        { udid: "VISION-1", name: "Apple Vision Pro", state: "Shutdown" },
       ],
     };
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
@@ -279,7 +356,67 @@ describe("list-devices", () => {
     expect(remote.map((d) => [d.name, "runtimeKind" in d ? d.runtimeKind : "missing"])).toEqual([
       ["Apple TV", "tv"],
       ["iPhone 16", "mobile"],
-      ["Apple Watch", undefined],
+    ]);
+  });
+
+  it("asks this machine's Xcode once more, not once per device type it does not know", async () => {
+    const types = ["iPhone-19", "iPhone-19-Pro", "iPhone-19-Air", "iPhone-20"];
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-28-0": types.map((type, i) => ({
+        udid: `NEW-${i}`,
+        name: type,
+        state: "Shutdown",
+        deviceTypeIdentifier: `com.apple.CoreSimulator.SimDeviceType.${type}`,
+      })),
+    };
+    let listings = 0;
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      if (cmd === "xcrun" && args.includes("devicetypes")) {
+        listings += 1;
+        return { stderr: "", stdout: JSON.stringify({ devicetypes: [] }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    await listDevicesTool.execute!({}, {});
+    await listDevicesTool.execute!({}, {});
+
+    expect(listings).toBeLessThanOrEqual(2);
+  });
+
+  it("marks a remote iPhone Duo foldable, on a machine whose Xcode does not know the device type", async () => {
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+        {
+          udid: "DUO-1",
+          name: "iPhone Duo",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        },
+        {
+          udid: "PHONE-1",
+          name: "iPhone 18",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18",
+        },
+      ],
+    };
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const remote = result.devices.filter((d) => d.platform === "ios-remote");
+    expect(remote.map((d) => [d.name, "foldable" in d ? d.foldable : "missing"])).toEqual([
+      ["iPhone Duo", true],
+      ["iPhone 18", "missing"],
     ]);
   });
 
@@ -303,7 +440,7 @@ describe("list-devices", () => {
     const result = await listDevicesTool.execute!({}, {});
 
     expect(result.devices.length).toBeGreaterThan(0);
-    expect(result).not.toHaveProperty("hint");
+    expect(result).not.toHaveProperty("notes");
   });
 
   /**
@@ -325,9 +462,9 @@ describe("list-devices", () => {
     const result = await listDevicesTool.execute!({}, {});
 
     expect(result.devices.filter((d) => d.platform === "ios")).toEqual([]);
-    expect(result.hint).toContain("did not answer within 10s");
+    expect(result.notes).toEqual([expect.stringContaining("did not answer within 10s")]);
     // Xcode 27.1's simctl wrapper hangs in a pending first launch, which no retry fixes.
-    expect(result.hint).toContain(`ask the user to ${xcodeInstallInstruction()};`);
+    expect(result.notes![0]).toContain(`ask the user to ${xcodeInstallInstruction()};`);
   });
 
   it("kills simctl list with SIGKILL after 10s", async () => {
@@ -353,14 +490,14 @@ describe("list-devices", () => {
       await vi.advanceTimersByTimeAsync(BRANCH_DEADLINE_MS);
       const result = await pending;
 
-      expect(result.hint).toContain("did not answer within 10s");
+      expect(result.notes).toEqual([expect.stringContaining("did not answer within 10s")]);
     } finally {
       stderr.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  it("adds no hint when simctl fails without timing out", async () => {
+  it("adds no note when simctl fails without timing out", async () => {
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "xcrun" && args[0] === "simctl") {
         return Object.assign(new Error('xcrun: error: unable to find utility "simctl"'), {
@@ -373,7 +510,7 @@ describe("list-devices", () => {
 
     const result = await listDevicesTool.execute!({}, {});
 
-    expect(result).not.toHaveProperty("hint");
+    expect(result).not.toHaveProperty("notes");
   });
 
   /**
@@ -408,7 +545,7 @@ describe("list-devices", () => {
       expect(result.devices.filter((d) => d.platform === "ios")).toEqual([]);
       // The text itself is pinned in xcode-first-launch.test.ts, on a fixture
       // Xcode: here it would depend on the host's.
-      expect(result.hint).toBe(xcodeFirstLaunchHint(["simctl"]));
+      expect(result.notes).toEqual([xcodeFirstLaunchHint(["simctl"])]);
     });
 
     it("still lists the other platforms, and physical iPhones from devicectl", async () => {
@@ -455,7 +592,7 @@ describe("list-devices", () => {
       const result = await listDevicesTool.execute!({}, {});
 
       expect(result.devices.filter((d) => d.platform === "ios").length).toBeGreaterThan(0);
-      expect(result.hint).toBe(xcodeFirstLaunchHint(["devicectl"]));
+      expect(result.notes).toEqual([xcodeFirstLaunchHint(["devicectl"])]);
     });
 
     it("covers both when simctl would start it too", async () => {
@@ -464,7 +601,7 @@ describe("list-devices", () => {
       const result = await listDevicesTool.execute!({}, {});
 
       expect(result.devices.filter((d) => d.platform === "ios")).toEqual([]);
-      expect(result.hint).toBe(xcodeFirstLaunchHint(["simctl", "devicectl"]));
+      expect(result.notes).toEqual([xcodeFirstLaunchHint(["simctl", "devicectl"])]);
     });
   });
 
@@ -485,7 +622,9 @@ describe("list-devices", () => {
     const result = await listDevicesTool.execute!({}, {});
 
     expect(result.devices.filter((d) => d.platform === "android")).toEqual([]);
-    expect(result.hint).toContain("`ANDROID_ADB_SERVER_PORT=5038 adb -s <serial> ...`");
+    expect(result.notes).toEqual([
+      expect.stringContaining("`ANDROID_ADB_SERVER_PORT=5038 adb -s <serial> ...`"),
+    ]);
   });
 
   it("says nothing about the adb server when the environment names the default one", async () => {
@@ -501,7 +640,7 @@ describe("list-devices", () => {
     const result = await listDevicesTool.execute!({}, {});
 
     expect(result.devices.some((d) => d.platform === "android")).toBe(true);
-    expect(result).not.toHaveProperty("hint");
+    expect(result).not.toHaveProperty("notes");
   });
 
   it("readAvdName prefers the modern avd_name prop over the legacy one (now probed concurrently)", async () => {
@@ -551,8 +690,10 @@ describe("list-devices", () => {
 
     const result = await listDevicesTool.execute!({}, {});
     expect(result.devices.filter((d) => d.platform === "ios")).toHaveLength(0);
-    expect(result.devices.filter((d) => d.platform === "android")).toHaveLength(1);
-    expect(result.avds.length).toBeGreaterThan(0);
+    expect(result.devices.filter((d) => d.platform === "android")).toEqual([
+      expect.objectContaining({ kind: "emulator", serial: "emulator-5554" }),
+      expect.objectContaining({ kind: "avd", avdName: "Pixel_3a_API_34" }),
+    ]);
   });
 
   it("silently omits Android when adb is unavailable — iOS still returned", async () => {
@@ -572,7 +713,6 @@ describe("list-devices", () => {
     const result = await listDevicesTool.execute!({}, {});
     expect(result.devices.filter((d) => d.platform === "android")).toHaveLength(0);
     expect(result.devices.filter((d) => d.platform === "ios").length).toBeGreaterThan(0);
-    expect(result.avds).toEqual([]);
   });
 
   // A running VVD surfaces on adb as `emulator-XXXX`; the dedup reads its console
@@ -789,12 +929,7 @@ describe("list-devices", () => {
     });
   });
 
-  it("derives physical iOS state from transportType alone and sorts connected first", async () => {
-    // Live-captured shapes: a cabled phone is "wired", a Wi-Fi-paired phone
-    // last seen days ago lists as "disconnected"/"localNetwork", and a freshly
-    // unplugged phone keeps tunnelState "connected" while the tunnel migrates
-    // to Wi-Fi (hardware-verified, devicectl 518.x). Only the wired one is reachable
-    // over usbmux, so only it may present as "connected".
+  it("accepts reachable network phones and sorts usable phones first", async () => {
     vi.mocked(listIosPhysicalDevices).mockResolvedValueOnce([
       {
         udid: "00008120-000A44443333801E",
@@ -803,8 +938,8 @@ describe("list-devices", () => {
         osVersion: "18.5",
         developerModeEnabled: true,
         pairingState: "paired",
-        transportType: "localNetwork",
-        tunnelState: "disconnected",
+        transportType: null,
+        tunnelState: "unavailable",
       },
       {
         udid: "00008110-000978540290401E",
@@ -818,13 +953,13 @@ describe("list-devices", () => {
       },
       {
         udid: "00008120-000B55554444901E",
-        name: "Unplugged iPhone",
+        name: "Tunnel iPhone",
         model: "iPhone 15",
         osVersion: "27.0",
         developerModeEnabled: true,
         pairingState: "paired",
         transportType: "localNetwork",
-        tunnelState: "connected",
+        tunnelState: "disconnected",
       },
     ]);
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
@@ -848,13 +983,12 @@ describe("list-devices", () => {
     }>;
     expect(physical.map((d) => [d.name, d.state])).toEqual([
       ["Desk iPhone", "connected"],
+      ["Tunnel iPhone", "connected"],
       ["Office iPhone", "paired"],
-      ["Unplugged iPhone", "paired"],
     ]);
     // pairingState/tunnelState ride along so callers can see WHY a row is paired.
-    expect(physical[1]).toMatchObject({ pairingState: "paired", tunnelState: "disconnected" });
-    // The Wi-Fi-migrated tunnel reads "connected" yet usbmux cannot reach it.
-    expect(physical[2]).toMatchObject({ state: "paired", tunnelState: "connected" });
+    expect(physical[2]).toMatchObject({ pairingState: "paired", tunnelState: "unavailable" });
+    expect(physical[1]).toMatchObject({ state: "connected", tunnelState: "disconnected" });
     // The paired phone sinks below every usable device, booted simulators
     // included; flow auto-bind keys on state "connected" and skips it.
     expect(byName("Desk iPhone")).toBeLessThan(byName("Office iPhone"));
@@ -924,6 +1058,7 @@ describe("list-devices — external provider shadows", () => {
     process.env.ARGENT_DEVICE_PROVIDERS = descriptorPath;
     __resetExternalDeviceCacheForTesting();
     __resetProviderWarningsForTesting();
+    vi.mocked(checkFoldableSimulator).mockClear();
   });
 
   afterEach(async () => {
@@ -961,6 +1096,306 @@ describe("list-devices — external provider shadows", () => {
       external: true,
       udid: `ext:acme-3f2a9c:${CLAIMED_UDID}`,
     });
+  });
+
+  it("marks a claimed foldable simulator with foldable: true", async () => {
+    /**
+     * The provider's device set is not configured, so the plain listing does
+     * not see the device; the verdict is read from the provider's set.
+     */
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    vi.mocked(checkFoldableSimulator).mockResolvedValueOnce(true);
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toMatchObject({ external: true, foldable: true });
+    expect(checkFoldableSimulator).toHaveBeenCalledWith(`ext:acme-3f2a9c:${CLAIMED_UDID}`);
+  });
+
+  it("leaves foldable off a claimed simulator that is not foldable", async () => {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "xcrun" && args[0] === "simctl") {
+        return { stderr: "", stdout: simctlJson() };
+      }
+
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toBeDefined();
+    expect(claimed).not.toHaveProperty("foldable");
+    expect(checkFoldableSimulator).toHaveBeenCalledWith(`ext:acme-3f2a9c:${CLAIMED_UDID}`);
+  });
+
+  it("checks foldables while the plain simulator listing is still running", async () => {
+    /**
+     * A wedged CoreSimulator holds every `simctl` call until its timeout. The
+     * foldable check must overlap the plain listing rather than wait for it or
+     * the two timeouts add up. Here the listing settles only once the check has
+     * run, so a check that waited for it would hang this test.
+     */
+    let releaseListing: (() => void) | undefined;
+
+    vi.mocked(scanIosSimulators).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseListing = () => resolve({ simulators: [], timedOut: false });
+        })
+    );
+
+    vi.mocked(checkFoldableSimulator).mockImplementationOnce(async () => {
+      releaseListing?.();
+      return true;
+    });
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toMatchObject({ external: true, foldable: true });
+  });
+
+  it("lists every lent device, without the flag, when the foldable check overruns its budget", async () => {
+    /**
+     * A slow CoreSimulator can hold the foldable check's `simctl` calls past
+     * the branch deadline, which would drop the whole external result. The
+     * check has its own budget, so the lent devices (the Android one too) are
+     * listed without the flag instead.
+     */
+    const descriptor = JSON.parse(fs.readFileSync(descriptorPath, "utf8"));
+
+    descriptor.devices.push({
+      capabilities: ["adb"],
+      kind: "emulator",
+      name: "Pixel 8",
+      nativeId: "emulator-5554",
+      platform: "android",
+      state: "Booted",
+    });
+
+    fs.writeFileSync(descriptorPath, JSON.stringify(descriptor));
+
+    let checkStarted: (() => void) | undefined;
+
+    const started = new Promise<void>((resolve) => {
+      checkStarted = resolve;
+    });
+
+    vi.mocked(checkFoldableSimulator).mockImplementationOnce(() => {
+      checkStarted?.();
+      return new Promise<boolean>(() => {});
+    });
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    /**
+     * Only `setTimeout` is faked, so I/O still runs and time moves only once
+     * the liveness probe has passed and the check has started.
+     */
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      const pending = listDevicesTool.execute!({}, {});
+      await started;
+      await vi.advanceTimersByTimeAsync(EXTERNAL_FOLDABLE_BUDGET_MS);
+      const result = await pending;
+
+      const lent = result.devices.filter((device) => "external" in device);
+      expect(lent.map((device) => ("udid" in device ? device.udid : device.serial))).toEqual(
+        expect.arrayContaining([`ext:acme-3f2a9c:${CLAIMED_UDID}`, "ext:acme-3f2a9c:emulator-5554"])
+      );
+      expect(lent.some((device) => "foldable" in device)).toBe(false);
+      expect(result.notes).toContainEqual(
+        expect.stringContaining("The foldable check did not finish in time for iPhone 16")
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("adds no foldable retry notice when the check settles in time", async () => {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices.some((device) => "external" in device)).toBe(true);
+    expect(result.notes ?? []).not.toContainEqual(expect.stringContaining("foldable check"));
+  });
+
+  it("adds the foldable retry notice when the set listing times out inside the budget", async () => {
+    /**
+     * A retry joins the listing the previous call left running, which can be
+     * killed at its own timeout inside this call's budget. The device is then
+     * unknown, not "not foldable".
+     */
+    vi.mocked(checkFoldableSimulator).mockResolvedValueOnce("timed-out");
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toBeDefined();
+    expect(claimed).not.toHaveProperty("foldable");
+    expect(result.notes).toContainEqual(
+      expect.stringContaining("The foldable check did not finish in time for iPhone 16")
+    );
+  });
+
+  it("lists every device when the foldable check rejects", async () => {
+    /**
+     * While Xcode's component install is pending, reading the provider's set
+     * throws. The external branch catches errors before this check, so a
+     * rejection that escaped would fail the whole call, plain devices included.
+     */
+    vi.mocked(checkFoldableSimulator).mockRejectedValueOnce(
+      new XcodeFirstLaunchPendingError("simctl")
+    );
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\nemulator-5556\tdevice\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toBeDefined();
+    expect(claimed).not.toHaveProperty("foldable");
+    expect(
+      result.devices.some((device) => "serial" in device && device.serial === "emulator-5556")
+    ).toBe(true);
+    expect(result.notes ?? []).not.toContainEqual(expect.stringContaining("foldable check"));
+  });
+
+  it("marks a foldable whose check settles on a later timer, well inside the budget", async () => {
+    /**
+     * A real `simctl` call settles on a later macrotask, not in microtasks, so
+     * the budget has to leave it room. A budget near zero would drop the flag.
+     */
+    vi.mocked(checkFoldableSimulator).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20))
+    );
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const claimed = result.devices.find(
+      (device) => "udid" in device && device.udid === `ext:acme-3f2a9c:${CLAIMED_UDID}`
+    );
+
+    expect(claimed).toMatchObject({ external: true, foldable: true });
+  });
+
+  it("runs no foldable check when the provider lends no iOS simulator", async () => {
+    /** A provider may lend only Android devices. None of them is foldable. */
+    fs.writeFileSync(
+      descriptorPath,
+      JSON.stringify({
+        devices: [
+          {
+            capabilities: ["adb"],
+            kind: "emulator",
+            name: "Pixel 8",
+            nativeId: "emulator-5554",
+            platform: "android",
+            state: "Booted",
+          },
+          {
+            capabilities: ["adb"],
+            kind: "device",
+            name: "Pixel 9",
+            nativeId: "R58M123ABCD",
+            platform: "android",
+            state: "Booted",
+          },
+        ],
+        id: "acme-3f2a9c",
+        name: "Acme IDE",
+        schemaVersion: 1,
+      })
+    );
+
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stderr: "", stdout: "List of devices attached\n" };
+      }
+
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const lent = result.devices.filter((device) => "external" in device);
+    expect(lent.map((device) => ("udid" in device ? device.udid : device.serial))).toEqual(
+      expect.arrayContaining(["ext:acme-3f2a9c:emulator-5554", "ext:acme-3f2a9c:R58M123ABCD"])
+    );
+    expect(lent.some((device) => "foldable" in device)).toBe(false);
+    expect(checkFoldableSimulator).not.toHaveBeenCalled();
   });
 
   it("leaves an unclaimed simulator in the plain listing", async () => {
@@ -1002,14 +1437,13 @@ describe("list-devices — external provider shadows", () => {
 
     const result = await listDevicesTool.execute!({}, {});
 
-    expect(result.hint).toBeDefined();
+    expect(result.notes).toHaveLength(1);
     /** The two rules that differ from a device argent booted itself. */
-    expect(result.hint).toContain("boot-device");
-    expect(result.hint).toContain("provider.workspace.path");
-    expect(result.hint).not.toContain("ANDROID_ADB_SERVER_PORT");
+    expect(result.notes![0]).toContain("boot-device");
+    expect(result.notes![0]).toContain("provider.workspace.path");
   });
 
-  it("gives the provider rules and the adb server in one hint when both apply", async () => {
+  it("gives the provider rules and the adb server as two notes when both apply", async () => {
     process.env.ANDROID_ADB_SERVER_PORT = "5038";
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "xcrun" && args[0] === "simctl") {
@@ -1025,8 +1459,10 @@ describe("list-devices — external provider shadows", () => {
 
     const result = await listDevicesTool.execute!({}, {});
 
-    expect(result.hint).toContain("provider.workspace.path");
-    expect(result.hint).toContain("`ANDROID_ADB_SERVER_PORT=5038 adb -s <serial> ...`");
+    expect(result.notes).toEqual([
+      expect.stringContaining("provider.workspace.path"),
+      expect.stringContaining("`ANDROID_ADB_SERVER_PORT=5038 adb -s <serial> ...`"),
+    ]);
   });
 
   it("keeps the provider rules alongside the iOS timeout notice", async () => {
@@ -1046,9 +1482,349 @@ describe("list-devices — external provider shadows", () => {
 
     const result = await listDevicesTool.execute!({}, {});
 
-    const hints = result.hint!.split("\n\n");
-    expect(hints).toHaveLength(2);
-    expect(hints[0]).toContain("did not answer within 10s");
-    expect(hints[1]).toContain("provider.workspace.path");
+    expect(result.notes).toEqual([
+      expect.stringContaining("did not answer within 10s"),
+      expect.stringContaining("provider.workspace.path"),
+    ]);
+  });
+});
+
+/**
+ * Notes about a platform this machine cannot reach. They ride on the result only
+ * when they apply, so an agent on a Mac with Xcode never pays for them.
+ */
+describe("list-devices — platform reach notes", () => {
+  const realPlatform = process.platform;
+  const setPlatform = (platform: NodeJS.Platform) =>
+    Object.defineProperty(process, "platform", { value: platform, configurable: true });
+
+  afterEach(() => setPlatform(realPlatform));
+
+  /** sim-remote answers per `cloud`; adb lists nothing; the emulator lists one AVD. */
+  function mockHost(opts: {
+    simctl: "ok" | "missing";
+    cloud: "absent" | "logged-out" | "logged-in";
+  }) {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "xcrun" && args[0] === "simctl") {
+        return opts.simctl === "ok" ? { stderr: "", stdout: simctlJson() } : new Error("no xcrun");
+      }
+      if (cmd === "xcrun" && args[0] === "--find") {
+        return opts.simctl === "ok"
+          ? { stderr: "", stdout: "/x/simctl\n" }
+          : new Error("no simctl");
+      }
+      if (cmd === "sim-remote") {
+        if (opts.cloud === "absent")
+          return Object.assign(new Error("spawn sim-remote ENOENT"), { code: "ENOENT" });
+        if (opts.cloud === "logged-out") {
+          return Object.assign(new Error("Command failed"), {
+            code: 1,
+            stderr: "error: not logged in\n  hint: Run: sim-remote login\n",
+          });
+        }
+        return {
+          stderr: "",
+          stdout: JSON.stringify({
+            devices: {
+              "com.apple.CoreSimulator.SimRuntime.iOS-26-1": [
+                { udid: "REMOTE-1", name: "iPhone 17 Pro", state: "Booted" },
+              ],
+            },
+          }),
+        };
+      }
+      if (cmd === "adb" && args[0] === "devices")
+        return { stderr: "", stdout: "List of devices attached\n" };
+      if (cmd === "emulator" && args[0] === "-list-avds")
+        return { stderr: "", stdout: "Pixel_7_API_34\n" };
+      return { stderr: "", stdout: "" };
+    });
+  }
+
+  it("offers Argent Cloud on Linux, where iOS simulators cannot run", async () => {
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "absent" });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.notes).toEqual([
+      expect.stringMatching(
+        /^iOS: this machine cannot run iOS simulators \(they need macOS with Xcode\)\. Argent Cloud/
+      ),
+    ]);
+    expect(result.notes![0]).toContain("https://argent.swmansion.com/cloud/");
+  });
+
+  it("names selecting or installing Xcode first on a Mac where simctl is not found", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "missing", cloud: "absent" });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.notes).toEqual([
+      expect.stringMatching(
+        /^iOS: no local simulators because `simctl` was not found in the active developer directory\. Select your Xcode installation, or install Xcode if needed\. Argent Cloud/
+      ),
+    ]);
+  });
+
+  it("says nothing about iOS on a Mac with Xcode", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "absent" });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result).not.toHaveProperty("notes");
+  });
+
+  it("asks for a login, on any host, when sim-remote is installed but logged out", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: sim-remote is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `sim-remote login` in their own terminal.",
+    ]);
+
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "logged-out" });
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      expect.stringMatching(
+        /^iOS: this machine cannot run iOS simulators locally; sim-remote is installed but not logged in/
+      ),
+    ]);
+  });
+
+  it("names the resolved CLI in the login note", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
+    try {
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
+      ]);
+    } finally {
+      vi.mocked(argentCloudCommand).mockReset();
+    }
+  });
+
+  it("suggests an update only when the CLI reports a version below the minimum", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation",
+    ]);
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+  });
+
+  it("lists cloud simulators and adds no note once sim-remote is logged in", async () => {
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "logged-in" });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices).toContainEqual(
+      expect.objectContaining({
+        platform: "ios-remote",
+        kind: "simulator",
+        udid: "remote:REMOTE-1",
+      })
+    );
+    expect(result).not.toHaveProperty("notes");
+  });
+
+  it("says no Android SDK was found when neither adb nor emulator resolves", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "absent" });
+    const { resolveAndroidBinary } = await import("../src/utils/android-binary");
+    vi.mocked(resolveAndroidBinary).mockResolvedValue(null);
+    try {
+      const result = await listDevicesTool.execute!({}, {});
+
+      expect(result.devices.filter((d) => d.platform === "android")).toEqual([]);
+      expect(result.notes).toEqual([expect.stringMatching(/^Android: no SDK found/)]);
+    } finally {
+      vi.mocked(resolveAndroidBinary).mockImplementation(async (name) => name);
+    }
+  });
+
+  it("marks a claimed device with the session that holds it", async () => {
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "xcrun" && args[0] === "simctl" && args[1] === "list") {
+        return { stdout: simctlJson(), stderr: "" };
+      }
+      if (cmd === "adb" && args[0] === "devices") {
+        return { stdout: "List of devices attached\nemulator-5554\tdevice\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    await deviceClaims.claim("a", ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]);
+    try {
+      const claimOf = async (session?: string) => {
+        const ctx = session ? ({ session } as ToolContext) : undefined;
+        const result = await listDevicesTool.execute!({}, {}, ctx);
+        return Object.fromEntries(
+          result.devices.map((d) => [
+            "udid" in d ? d.udid : "serial" in d ? d.serial : d.platform,
+            d.claim,
+          ])
+        );
+      };
+      const mine = await claimOf("a");
+      expect(mine["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("this session");
+      expect(mine["emulator-5554"]).toBeUndefined();
+      expect((await claimOf("b"))["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
+      expect((await claimOf())["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"]).toBe("another session");
+    } finally {
+      deviceClaims.release("a");
+    }
+  });
+});
+
+// Android on Argent Cloud is invitation-only. Only `/android/access` answering
+// `enabled: true`, or a login answering `android_only: true`, confirms the grant.
+// An uninvited runner key, a refused key, an outage and a router without the
+// route must leave the answer exactly as without the integration.
+describe("list-devices and Argent Cloud Android", () => {
+  // Leases write markers beside the shared adb server: never the real one's.
+  scopeCloudMarkers();
+
+  let router: FakeCloudRouter;
+  let disconnected: string[];
+  /** The rows `adb devices` prints, below its header. */
+  let adbRows: string[];
+
+  const useKey = (key: string) => {
+    process.env.ARGENT_CLOUD_URL = router.url;
+    process.env.ARGENT_CLOUD_API_KEY = key;
+    forgetCloudAndroidAccess();
+  };
+
+  beforeEach(async () => {
+    __reopenCloudAndroidForTesting();
+    router = await startFakeCloudRouter();
+    disconnected = [];
+    adbRows = [];
+    __setCloudAndroidAdbForTesting({
+      readPublicKey: async () => "QUFBQQ== user@host",
+      connect: async () => {},
+      disconnect: async (serial) => void disconnected.push(serial),
+      state: async () => "device",
+      bootCompleted: async () => true,
+      disconnectOrphan: async () => {},
+    });
+    execFileMock.mockImplementation((cmd: string, args: string[]) =>
+      cmd === "adb" && args[0] === "devices"
+        ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
+        : { stdout: "", stderr: "" }
+    );
+  });
+
+  afterEach(async () => {
+    await releaseCloudAndroidLeases();
+    __setCloudAndroidAdbForTesting(null);
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    forgetCloudAndroidAccess();
+    await router.close();
+  });
+
+  it("changes nothing unless the router confirmed the Android grant", async () => {
+    const baseline = await listDevicesTool.execute!({}, {});
+
+    for (const key of ["paid", "uninvited"]) {
+      useKey(key);
+      expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    }
+    useKey("paid-invited");
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    // A router that predates /android/access.
+    useKey("paid-invited");
+    router.behavior.access = { status: 404, body: { error: "not found", code: "not_found" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    useKey("invited-android-only");
+    router.behavior.loginStatus = 503;
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+  });
+
+  it.each(["paid-invited", "invited-android-only"])(
+    "offers a lease to a key with a confirmed Android grant (%s)",
+    async (key) => {
+      useKey(key);
+
+      const result = await listDevicesTool.execute!({}, {});
+
+      expect(result.devices).toContainEqual({
+        platform: "android",
+        kind: "cloud",
+        udid: CLOUD_ANDROID_DEVICE_ID,
+        name: "Argent Cloud Android emulator",
+        state: "stopped",
+        cloud: true,
+      });
+      expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(
+        true
+      );
+    }
+  );
+
+  it("keeps local AVDs bootable before the offer even when a network emulator shares the name", async () => {
+    useKey("paid-invited");
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices")
+        return { stdout: "List of devices attached\n127.0.0.1:23456\tdevice\n", stderr: "" };
+      if (cmd === "adb" && args.join(" ").includes("getprop ro.boot.qemu.avd_name"))
+        return { stdout: "Pixel_Review", stderr: "" };
+      if (cmd === "emulator" && args[0] === "-list-avds")
+        return { stdout: "Pixel_Review\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    const result = await listDevicesTool.execute!({}, {});
+    expect(result.devices.filter((d) => d.platform === "android")).toEqual([
+      expect.objectContaining({ kind: "device", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "avd", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "cloud", udid: CLOUD_ANDROID_DEVICE_ID }),
+    ]);
+  });
+
+  it("labels a leased emulator only while the grant is confirmed", async () => {
+    useKey("paid-invited");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    adbRows = [`${serial}\tdevice`];
+    const row = (result: Awaited<ReturnType<NonNullable<typeof listDevicesTool.execute>>>) =>
+      result.devices.find((d) => "serial" in d && d.serial === serial) as
+        Record<string, unknown> | undefined;
+
+    const granted = await listDevicesTool.execute!({}, {});
+    expect(row(granted)).toMatchObject({ cloud: true, instanceId: "host1/emu-1" });
+    expect(granted.notes?.some((note) => note.includes(`'${serial}'`))).toBe(true);
+
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    forgetCloudAndroidAccess();
+    const unknown = await listDevicesTool.execute!({}, {});
+    expect(row(unknown)).toBeDefined();
+    expect(row(unknown)).not.toHaveProperty("cloud");
+    expect(row(unknown)).not.toHaveProperty("instanceId");
+    // The iOS note may name Argent Cloud on a host without Xcode; nothing may name its Android side.
+    expect(JSON.stringify(unknown)).not.toMatch(
+      /argent-cloud:android|Argent Cloud (Android|emulator)/
+    );
+  });
+
+  it("hides and disconnects an ended lease that adb still lists", async () => {
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await releaseCloudAndroidLeases();
+    disconnected = [];
+    adbRows = [`${serial}\toffline`];
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices.some((d) => "serial" in d && d.serial === serial)).toBe(false);
+    expect(disconnected).toEqual([serial]);
   });
 });

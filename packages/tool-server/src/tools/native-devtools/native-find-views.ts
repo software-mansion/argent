@@ -1,40 +1,37 @@
 import { z } from "zod";
-import { FAILURE_CODES, FailureError, type ToolDefinition } from "@argent/registry";
-import {
-  nativeDevtoolsRef,
-  precheckNativeDevtools,
-  type NativeDevtoolsApi,
-  type NativeDevtoolsPrecheckBlock,
-} from "../../blueprints/native-devtools";
+import { FAILURE_CODES, type ToolDefinition } from "@argent/registry";
+import type { NativeDevtoolsPrecheckBlock } from "../../blueprints/native-devtools";
 import { resolveDevice } from "../../utils/device-info";
-import { ensureDeps } from "../../utils/check-deps";
+import { nativeAppServices, nativeAppTarget, queryViewHierarchyFor } from "./macos-view-hierarchy";
 
-type Result = NativeDevtoolsPrecheckBlock | { status: "ok"; matches: unknown[] };
+type Result = NativeDevtoolsPrecheckBlock | { status: "ok"; matches: unknown[]; note?: string };
+
+/**
+ * The `note` of an empty Mac app result to an identifier or label search. A
+ * SwiftUI control has no NSView that carries its identifier or label, so the
+ * library's NSView search cannot find it, while describe, which reads the
+ * accessibility tree, lists it. A className search can match the NSView that
+ * backs a SwiftUI control, so a className, tag or nativeID miss gets no note.
+ */
+const MACOS_NO_MATCH_NOTE =
+  "No NSView matched. SwiftUI sets a control's identifier and label on an accessibility element, " +
+  "not on an NSView, so this search does not find SwiftUI controls: describe lists them with " +
+  "their identifiers and frames.";
 
 const zodSchema = z.object({
-  udid: z.string().describe("Simulator UDID"),
-  bundleId: z.string().describe("Bundle ID of the app"),
-  className: z.string().optional().describe("UIView class name to match (exact, e.g. UIButton)"),
-  identifier: z.string().optional().describe("Accessibility identifier to match (exact)"),
-  label: z.string().optional().describe("Accessibility label to match (exact)"),
-  tag: z.number().int().optional().describe("UIView tag integer to match"),
-  nativeID: z.string().optional().describe("React Native nativeID prop to match (exact)"),
-  includeAncestors: z
-    .boolean()
-    .optional()
-    .describe("Include ancestor chain for each matched view (default true)"),
-  includeChildren: z
-    .boolean()
-    .optional()
-    .describe("Include child views for each matched view (default true)"),
+  ...nativeAppTarget,
+  className: z.string().optional().describe("Exact UIView class name (e.g. UIButton)."),
+  identifier: z.string().optional().describe("Exact accessibility identifier."),
+  label: z.string().optional().describe("Exact accessibility label."),
+  tag: z.number().int().optional().describe("UIView integer tag."),
+  nativeID: z.string().optional().describe("Exact React Native nativeID."),
+  includeAncestors: z.boolean().optional().describe("Include ancestor chain (default true)."),
+  includeChildren: z.boolean().optional().describe("Include child views (default true)."),
   fields: z
     .array(z.string())
     .optional()
     .describe(
-      "View fields to include. Defaults: className, frame, hidden, alpha, " +
-        "identifier, label, nativeID, userInteractionEnabled, depth. " +
-        "Additional: pointer, tag, windowFrame, screenFrame, bounds, center, opaque, " +
-        "clipsToBounds, transform, contentMode, backgroundColor, tintColor, layerName"
+      "View fields to return (defaults: pointer, className, tag, frame, windowFrame, screenFrame, bounds, hidden, alpha, opaque, clipsToBounds, userInteractionEnabled, depth, identifier, label, layerName, nativeID; extra: center, transform, contentMode, backgroundColor, tintColor, value, firstResponder)."
     ),
 });
 
@@ -42,11 +39,11 @@ type Params = z.infer<typeof zodSchema>;
 
 export const nativeFindViewsTool: ToolDefinition<Params, Result> = {
   id: "native-find-views",
-  description: `Search for specific UIViews in the running app by class name, accessibility identifier, accessibility label, tag or React Native nativeID; at least one of these params is required.
-Use when you need to locate a specific view by its properties without dumping the entire native-full-hierarchy.
-Returns { status: "ok", matches }: the matching views with their frames, properties, optional ancestors and optional children.
-If status is restart_required: follow the message (usually restart-app), then retry. If status is service_stale: the app is already injected, so restarting it cannot help. Restart the tool-server (\`argent server stop && argent server start --detach\`) and retry. If the same status comes back after that restart, stop restarting: follow the message, which names the terminal fallback. If status is connect_pending: the app is injected and still connecting. Do not restart it, wait a few seconds and retry. If status is init_failed: follow the message (re-boot the simulator) rather than retrying.
-An Apple system app is rejected outright (terminal: never retry it).`,
+  description: `Search UIViews by \`className\`, \`identifier\`, \`label\`, \`tag\`, or \`nativeID\` (at least one required).
+Use when locating a specific view without dumping \`native-full-hierarchy\`.
+Returns \`{ status: "ok", matches }\` (frames in points; \`screenFrame\` uses upright UI axes). Matches are not filtered for visibility: before tapping one, check its \`screenFrame\` center with \`native-view-at-point\` \`hitTest: true\` and \`skipClasses: ["UITextEffectsWindow"]\` (check a screenshot if it returns some other view), then divide that center by \`screen\` from \`native-full-hierarchy\` for \`gesture-tap\`.
+<flag:macos-apps>Mac app: searches NSViews across visible windows; an identifier or label search does not find SwiftUI controls: describe lists them with their identifiers and frames. Tap recipe and statuses below are iOS only.
+</flag:macos-apps>If status is restart_required: follow message (usually restart-app) and retry. If status is service_stale: restart tool-server (\`argent server stop && argent server start --detach\`) and retry; if the same status comes back, stop restarting. If status is connect_pending: Do not restart it, wait a few seconds and retry. If status is init_failed: reboot simulator. An Apple system app is rejected outright (terminal: never retry it).`,
   zodSchema,
   readOnly: true,
   interaction: {
@@ -58,44 +55,30 @@ An Apple system app is rejected outright (terminal: never retry it).`,
     failedMsg: ({ params, failureSignal }) =>
       `Failed to search native views in ${params.bundleId}: ${failureSignal.error_code}`,
   },
-  capability: { apple: { simulator: true }, appleRemote: { simulator: true } },
-  services: (params) => ({
-    nativeDevtools: nativeDevtoolsRef(resolveDevice(params.udid)),
-  }),
-  async execute(services, params) {
-    const device = resolveDevice(params.udid);
-    await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
-
-    const api = services.nativeDevtools as NativeDevtoolsApi;
-
-    const blocked = await precheckNativeDevtools(api, params.udid, params.bundleId);
-    if (blocked) return blocked;
-
-    const rpcParams: Record<string, unknown> = {};
-    if (params.className !== undefined) rpcParams.className = params.className;
-    if (params.identifier !== undefined) rpcParams.identifier = params.identifier;
-    if (params.label !== undefined) rpcParams.label = params.label;
-    if (params.tag !== undefined) rpcParams.tag = params.tag;
-    if (params.nativeID !== undefined) rpcParams.nativeID = params.nativeID;
-    if (params.includeAncestors !== undefined) rpcParams.includeAncestors = params.includeAncestors;
-    if (params.includeChildren !== undefined) rpcParams.includeChildren = params.includeChildren;
-    if (params.fields !== undefined) rpcParams.fields = params.fields;
-
-    const result = (await api.queryViewHierarchy(
-      params.bundleId,
+  capability: {
+    apple: { simulator: true },
+    appleRemote: { simulator: true },
+    macos: { app: true, catalyst: false },
+  },
+  services: nativeAppServices,
+  execute: (services, params) => {
+    const noteOnEmpty =
+      resolveDevice(params.udid).platform === "macos" &&
+      (params.identifier !== undefined || params.label !== undefined);
+    return queryViewHierarchyFor(
+      services,
+      params,
+      "native-find-views",
       "ViewHierarchy.findViews",
-      rpcParams
-    )) as { matches?: unknown[]; error?: string };
-
-    if (result.error) {
-      throw new FailureError(result.error, {
-        error_code: FAILURE_CODES.NATIVE_DEVTOOLS_FIND_VIEWS_ERROR,
-        failure_stage: "native_devtools_find_views",
-        failure_area: "tool_server",
-        error_kind: "unknown",
-      });
-    }
-
-    return { status: "ok", matches: result.matches ?? [] };
+      FAILURE_CODES.NATIVE_DEVTOOLS_FIND_VIEWS_ERROR,
+      (result: { matches?: unknown[] }) => {
+        const matches = result.matches ?? [];
+        return {
+          status: "ok" as const,
+          matches,
+          ...(noteOnEmpty && matches.length === 0 ? { note: MACOS_NO_MATCH_NOTE } : {}),
+        };
+      }
+    );
   },
 };

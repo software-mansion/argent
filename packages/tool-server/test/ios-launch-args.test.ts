@@ -38,6 +38,7 @@ function makeNativeApi(): NativeDevtoolsApi {
     socketPath: "/tmp/test.sock",
     ensureEnvReady: async () => {},
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => null,
@@ -45,9 +46,16 @@ function makeNativeApi(): NativeDevtoolsApi {
     isAppRunning: async () => false,
     listConnectedBundleIds: () => [],
     appConnectionState: async () => "connected",
-    activateNetworkInspection: () => {},
-    getNetworkLog: () => [],
-    clearNetworkLog: () => {},
+    startNetworkCapture: async () => false,
+    stopNetworkCapture: async () => ({ confirmed: true }),
+    isNetworkCaptureStarted: () => false,
+    isNetworkCaptureStopped: () => false,
+    networkCaptureMark: () => undefined,
+    refreshLentNetworkCapture: async () => {},
+    takeCaptureGap: () => false,
+    networkRecords: () => undefined,
+    networkCaptureAfterLaunch: async () => undefined,
+    setNetworkConditions: async () => {},
     getAppState: async () => {
       throw new Error("not implemented");
     },
@@ -85,7 +93,9 @@ function simctlCalls(command: "xcrun" | "sim-remote", subcommand: "launch" | "te
 function expectTerminateBeforeLaunch(command: "xcrun" | "sim-remote") {
   const subcommands = execFileMock.mock.calls
     .filter(([executable, args]) => executable === command && args[0] === "simctl")
-    .map(([, args]) => args[1]);
+    .map(([, args]) => args[1])
+    // The accessibility defaults are written through `simctl spawn`, alongside the terminate.
+    .filter((subcommand) => subcommand !== "spawn");
   expect(subcommands).toEqual(["terminate", "launch"]);
   expect(simctlCalls(command, "terminate")[0]?.[1]).toEqual([
     "simctl",

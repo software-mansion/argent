@@ -33,6 +33,7 @@ import {
   pickE2eFile,
   collectFlowRequests,
   flowMemberKey,
+  flowYamlSource,
   hasToolFileExtension,
   isClientFileArgument,
   nestedFlowTarget,
@@ -43,6 +44,7 @@ import {
 } from "@argent/registry";
 
 import {
+  callerPath,
   readFileInputWire,
   uploadFile,
   type FileInputSpec,
@@ -401,7 +403,8 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   // prefixes a compare run reads, and whether a run of the call updates it.
   const baselineDirs = new Map<string, { prefixes: Set<string>; updates: boolean }>();
   const budget = { inline: 0 };
-  const logging = filesLogEnabled();
+  // A scan reads files to find the secrets they name and sends none of them.
+  const logging = filesLogEnabled() && opts.scanOnly !== true;
   const log = opts.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const emit = (member: FileInputMember, sent: string): void => {
     members.push(member);
@@ -447,6 +450,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * flow is not a file argument the runner reads for its tool.
    */
   async function toolFiles(step: { tool: string; args: Record<string, unknown> }): Promise<void> {
+    if (opts.scanOnly) return;
     if (canonicalToolId(step.tool) === "e2e-execute") return;
     for (const file of toolStepFiles(opts.toolFileInputs?.(step.tool), step.args)) {
       // An input whose superseding param is also set stays unread: the
@@ -492,6 +496,23 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   }
 
   /**
+   * The run of the flow a nested step names by `e2e_test_path`, read only in a
+   * scan: a local runner runs it from its path, while an upload carries only
+   * the flows a nested step names by `name`.
+   */
+  async function pathRun(
+    target: Extract<NestedFlowTarget, { kind: "e2e_test_path" }>,
+    hop: number,
+    updates: boolean,
+    platform: string | undefined
+  ): Promise<MemberRun | undefined> {
+    const { member, text } = await flow(path.dirname(target.path), path.basename(target.path));
+    if (text === undefined || hop >= MAX_RUN_DEPTH) return undefined;
+    const flowName = path.basename(target.path, ".yaml");
+    return { canonical: member.canonical!, text, flowName, hop, updates, platform };
+  }
+
+  /**
    * A `run:` target beside the file that names it, or, when nothing is there,
    * in the first other e2e test dir of the project that has it
    * ({@link e2eRunFallbackDirs}), as the runner resolves it.
@@ -516,8 +537,9 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * ({@link MAX_RUN_DEPTH}, nested runs counted). Every branch of a `when:`
    * counts, since which one runs is decided on the device. The file
    * arguments of the `tool:` steps of those files, and the flow each nested
-   * `tool: flow-execute` step names by `name` (the one form the runner runs),
-   * whose run is walked the same way. The snapshots of a run key the
+   * `tool: e2e-execute` step names by `name`, whose run is walked the same
+   * way. A scan also walks the flow a nested step names by `e2e_test_path`
+   * ({@link pathRun}). The snapshots of a run key the
    * baselines of that run, sent by {@link sendBaselines}.
    */
   async function walk(start: MemberRun[]): Promise<void> {
@@ -533,7 +555,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         let doc: unknown;
         try {
           // The runner's parse; its warnings belong to the run, not to this terminal.
-          doc = parseYaml(file.text.trim(), { logLevel: "error" });
+          doc = parseYaml(flowYamlSource(file.text), { logLevel: "error" });
         } catch {
           continue;
         }
@@ -553,13 +575,13 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         // The runner binds its own device into a nested step, so the nested
         // run compares on the platform of the run that starts it.
         for (const { target, args } of requests.nested) {
-          if (target.kind !== "name") continue;
-          const next = await nestedRun(
-            target,
-            file.hop + 1,
-            nestedRunUpdates(run.updates, args),
-            run.platform
-          );
+          const updates = nestedRunUpdates(run.updates, args);
+          const next =
+            target.kind === "name"
+              ? await nestedRun(target, file.hop + 1, updates, run.platform)
+              : opts.scanOnly
+                ? await pathRun(target, file.hop + 1, updates, run.platform)
+                : undefined;
           if (next !== undefined) queue.push(next);
         }
       }
@@ -594,6 +616,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    * file argument of a `tool:` step is not sent twice.
    */
   async function sendBaselines(): Promise<void> {
+    if (opts.scanOnly) return;
     for (const [dir, { prefixes, updates }] of baselineDirs) {
       const real = (await landing(dir)).canonical;
       if (!roots.some((root) => isWithin(real, root))) continue;
@@ -648,7 +671,9 @@ export async function collectFlowMembers(
     FLOW_FILE_NAME_PATTERN
   );
   const collector = memberCollector(
-    await closureRoots(rootPath, canonical, args.project_root),
+    opts.scanOnly
+      ? [path.parse(path.resolve(rootPath)).root]
+      : await closureRoots(rootPath, canonical, args.project_root),
     opts
   );
   await collector.walk([
@@ -700,7 +725,8 @@ function recordedStep(
  * directory, or in the project's other e2e test directory) is sent under its
  * own spelling too, for the recorder's on-disk
  * spelling check, and its run as the name the recorder runs it by. Nothing
- * for a call without a valid `name` and absolute `project_root`, or whose
+ * for a call without a valid `name` and an absolute `project_root` free of
+ * `..`, which the tool-server refuses, or whose
  * step does not parse. `recordingDirFor` is where the tool-server records:
  * `.argent/flows/` for one that predates `.argent/e2e/`.
  */
@@ -714,15 +740,16 @@ export async function collectStepMembers(
   if (
     typeof name !== "string" ||
     !FLOW_NAME_PATTERN.test(name) ||
-    typeof projectRoot !== "string" ||
-    !path.isAbsolute(projectRoot) ||
+    !isResolvedAbsolute(projectRoot) ||
     step === undefined
   ) {
     return [];
   }
   const recording = path.join(recordingDirFor(projectRoot), `${name}.yaml`);
   const collector = memberCollector(
-    await closureRoots(recording, (await landing(recording)).canonical, projectRoot),
+    opts.scanOnly
+      ? [path.parse(recording).root]
+      : await closureRoots(recording, (await landing(recording)).canonical, projectRoot),
     opts
   );
   await collector.toolFiles(step);
@@ -846,7 +873,8 @@ export async function stepForOlderServer(
  * when the test it runs hides a legacy test of the same name
  * ({@link e2eShadowWarning}). A tool-server that reads the test in place
  * returns it; over a link, or to a tool-server that predates `.argent/e2e/`,
- * the client picks the file and owes it instead.
+ * the client picks the file and owes it instead. A relative `project_root` is
+ * resolved as the file input sends it ({@link callerPath}).
  */
 export async function e2eShadowWarningFor(
   tool: string,
@@ -854,7 +882,10 @@ export async function e2eShadowWarningFor(
 ): Promise<string | undefined> {
   const id = canonicalToolId(tool);
   if (id !== "e2e-execute" && id !== "e2e-read-prerequisite") return undefined;
-  const target = nestedFlowTarget(args);
+  const root = (args as { project_root?: unknown } | null)?.project_root;
+  const target = nestedFlowTarget(
+    typeof root === "string" ? { ...(args as object), project_root: callerPath(root) } : args
+  );
   if (target?.kind !== "name") return undefined;
   const picked = await pickE2eFile(target.paths);
   return picked.shadowed === undefined ? undefined : e2eShadowWarning(picked.path, picked.shadowed);

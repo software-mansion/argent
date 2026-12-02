@@ -27,6 +27,12 @@ export interface ConfigDefinition<T = unknown> {
    * through `argent config`.
    */
   readonly manageCommand?: string;
+  /**
+   * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
+   * the user's own ~/.argent still holds. For booleans about something every
+   * Argent home shares.
+   */
+  readonly userHomeOptOut?: boolean;
   /** Example value, shown by `argent config list` and when a value is rejected. */
   readonly example?: string;
   /**
@@ -118,18 +124,19 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     // Opt-in/out goes through the dedicated command so the live client is
     // drained/reset, not just the file rewritten.
     manageCommand: "argent telemetry",
+    // consent.ts keeps a ~/.argent opt-out under a moved home; show the same.
+    userHomeOptOut: true,
   },
   {
-    key: "allowlist.enabled",
+    key: "autoUpdate.enabled",
     description:
-      "Whether `argent update` re-applies editor auto-approve allowlist rules. Unset (the " +
-      "default) keeps the current behavior: update refreshes the rules for editors that " +
-      "already have argent configured. Set to `false` to keep update from touching editor " +
-      "allowlists. `false` in either scope wins, so a committed project opt-out holds for " +
-      "every teammate.",
-    scopes: ["project", "global"],
+      "Automatically update the global Argent installation. Project-local installs require confirmation.",
+    scopes: ["global"],
     parse: asBoolean,
-    merge: "prioritize-restrictive",
+    merge: "prioritize-local",
+    default: true,
+    // The global install is shared by every Argent home.
+    userHomeOptOut: true,
     example: "false",
   },
   {

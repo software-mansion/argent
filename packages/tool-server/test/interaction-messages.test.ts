@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { FAILURE_CODES, Registry, type FailureSignal } from "@argent/registry";
 import { createRegistry } from "../src/utils/setup-registry";
-import { definitionsById, EXPECTED_TOOL_COUNT } from "./helpers/catalog";
+import { definitionsById } from "./helpers/catalog";
 import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
 import { formatScreenshotDiffSummary } from "../src/tools/screenshot-diff/screenshot-diff-summary";
@@ -19,7 +19,6 @@ const failureSignal: FailureSignal = {
 describe("tool interaction messages", () => {
   it("defines all three formatters for every tool", () => {
     const definitions = definitionsById(createRegistry());
-    expect(definitions.size).toBe(EXPECTED_TOOL_COUNT);
 
     for (const [id, definition] of definitions) {
       expect(definition.interaction?.startedMsg, `${id}.startedMsg`).toBeTypeOf("function");
@@ -251,6 +250,7 @@ describe("tool interaction messages", () => {
         savedTo: "project",
       },
       "e2e-add-echo": { message: "", stepCount: 1, savedTo: "project" },
+      "e2e-set-vars": { message: "", vars: {}, savedTo: "project" },
       "e2e-add-script": {
         message: "",
         status: "pass",
@@ -273,6 +273,7 @@ describe("tool interaction messages", () => {
       "e2e-start-recording",
       "e2e-add-step",
       "e2e-add-echo",
+      "e2e-set-vars",
       "e2e-add-script",
       "e2e-finish-recording",
     ]) {

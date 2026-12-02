@@ -11,6 +11,7 @@ import {
   createToolsClient,
   getDeviceIdFromArgs,
   killToolServer,
+  clientCloudProfile,
   materializeArtifacts,
   ToolInvocationError,
 } from "@argent/tools-client";
@@ -32,6 +33,11 @@ export interface ArgentToolResult<T = unknown> {
   data: T;
   /** Optional advisory note the tool attached to the result. */
   note?: string;
+  /**
+   * Why the call did not do its job though it returned, such as an e2e test
+   * that does not pass. See the tool-server API reference for the list.
+   */
+  failure?: string;
 }
 
 /**
@@ -182,7 +188,8 @@ export function createArgentClient(): ArgentClient {
   let client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
 
   async function stopServer(): Promise<boolean> {
-    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath);
+    // The server this client reaches, not another session's.
+    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath, clientCloudProfile());
     // The tools client caches the server it reached; drop it with the server.
     client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
     return stopped;
@@ -217,7 +224,11 @@ export function createArgentClient(): ArgentClient {
       });
       // An aborted download reads as a missing file; report the abort instead.
       options?.signal?.throwIfAborted();
-      return { data: result as T, note: response.note };
+      return {
+        data: result as T,
+        note: response.note,
+        ...(response.failure !== undefined ? { failure: response.failure } : {}),
+      };
     } catch (err) {
       if (err instanceof ToolInvocationError) {
         throw new ArgentToolError(err.message, {

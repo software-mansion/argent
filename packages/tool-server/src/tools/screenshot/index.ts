@@ -7,6 +7,7 @@ import {
   FAILURE_CODES,
   type Registry,
   type ToolCapability,
+  type ToolContext,
   type ToolDefinition,
 } from "@argent/registry";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
@@ -39,6 +40,7 @@ import { captureVegaScreenshotPng } from "../../utils/vega-screen";
 import { captureHarmonyScreenshotPng } from "../../utils/harmony-screen";
 import { ensureDep } from "../../utils/check-deps";
 import { InvalidToolInputError } from "../../utils/capability";
+import { fitMacosDefaultSize, macosScreenshotPng, resolveMacosApp } from "../../utils/macos-input";
 import { requireArtifacts, type ArtifactHandle } from "../../artifacts";
 import type { DeviceInfo } from "@argent/registry";
 import * as fs from "node:fs/promises";
@@ -74,6 +76,7 @@ const capability: ToolCapability = {
   chromium: { app: true },
   vega: { vvd: true },
   harmony: { device: true },
+  macos: { app: true, catalyst: true },
 };
 
 /**
@@ -100,6 +103,28 @@ async function iosPhysicalScreenshot(
 }
 
 /**
+ * Registers a capture written on this host. The backends behind it never rotate
+ * a capture, so a requested rotation is noted as dropped on `label`.
+ */
+async function registerHostCapture(
+  ctx: ToolContext | undefined,
+  params: Params,
+  hostPath: string,
+  label: string
+): Promise<Result> {
+  const image = await requireArtifacts(ctx).register({
+    hostPath,
+    kind: "screenshot",
+    mimeType: "image/png",
+  });
+  const note = unsupportedDropNote(
+    requestedGeometry(params).filter((f) => f === "rotation"),
+    label
+  );
+  return { image, ...(note ? { [RESULT_NOTE_KEY]: note } : {}) };
+}
+
+/**
  * tvOS screenshot path: simulator-server has no tvOS backend, so capture with
  * `xcrun simctl io <udid> screenshot` and downscale via `sips`. An undefined
  * `scale` downscales to {@link TV_DEFAULT_LONG_SIDE}.
@@ -116,20 +141,38 @@ export async function tvScreenshot(
     os.tmpdir(),
     `argent-tv-screenshot-${udid.slice(0, 8)}-${process.hrtime.bigint()}.png`
   );
+  const capture = async (out: string, type?: "jpeg") => {
+    const io = ["io", udid, "screenshot", ...(type ? [`--type=${type}`] : []), out];
+    await execFileAsync("xcrun", await simctlArgsForUdid(udid, io), { signal });
+  };
 
-  await execFileAsync("xcrun", await simctlArgsForUdid(udid, ["io", udid, "screenshot", file]), {
-    signal,
-  });
+  // A capture at a given scale stays lossless. The flow settle compares these
+  // frames for motion, and JPEG spreads a thin coloured line over more pixels:
+  // a 2 pt red line changes 800 pixels at scale 0.25 as PNG and 1200 as JPEG.
+  if (scale !== undefined) {
+    await capture(file);
+    await downscalePngInPlace(file, scale, signal);
+    return file;
+  }
 
-  // `sips -Z` caps the longest *actual* side, and capture size isn't fixed (4K
-  // sim is 3840 wide, non-4K is 1920), so scale against the real dimensions — a
-  // hardcoded 3840 would double the scale on a 1920 capture.
-  if (scale === undefined || scale < 1.0) {
-    await execFileAsync("sips", ["-Z", String(await tvTargetLongSide(file, scale)), file], {
+  // The default capture, which every Apple TV action attaches, is downscaled
+  // anyway, so it is taken as JPEG: simctl encodes a 4K frame as PNG in about
+  // 350 ms and as JPEG in about 150 ms, and the downscale writes the PNG.
+  const jpeg = file.replace(/\.png$/, ".jpg");
+  await capture(jpeg, "jpeg");
+  try {
+    // `sips -Z` caps the longest *actual* side, and capture size isn't fixed (4K
+    // sim is 3840 wide, non-4K is 1920), so scale against the real dimensions — a
+    // hardcoded 3840 would double the scale on a 1920 capture.
+    const longSide = String(await tvTargetLongSide(jpeg, scale));
+    await execFileAsync("sips", ["-Z", longSide, "-s", "format", "png", jpeg, "--out", file], {
       signal,
-    }).catch(() => {
-      // Best-effort: keep the full-resolution capture if sips fails.
     });
+  } catch {
+    // Best-effort: fall back to a full-resolution capture if sips fails.
+    await capture(file);
+  } finally {
+    await fs.rm(jpeg, { force: true });
   }
 
   return file;
@@ -212,16 +255,12 @@ export async function downscalePngInPlace(
 }
 
 const zodSchema = z.object({
-  udid: z
-    .string()
-    .describe(
-      "Target device id from `list-devices` (iOS UDID, Android serial, Apple TV UDID, Vega serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos>or Chromium id)."
-    ),
+  udid: z.string().describe("Target device id from `list-devices`."),
   rotation: z
     .enum(["Portrait", "LandscapeLeft", "LandscapeRight", "PortraitUpsideDown"])
     .optional()
     .describe(
-      "Orientation override for the screenshot (on Chromium it rotates the captured image). On Android the capture already follows the device's rotation. <flag:harmonyos>Rejected on HarmonyOS, which captures the display in its current orientation and has no override. </flag:harmonyos>Ignored on physical iPhones."
+      "Orientation override (rarely needed; captures already follow UI orientation).<flag:harmonyos> Rejected on HarmonyOS (captures display in current orientation).</flag:harmonyos> Ignored on physical iPhones."
     ),
   scale: z
     .number()
@@ -229,23 +268,19 @@ const zodSchema = z.object({
     .max(1.0)
     .optional()
     .describe(
-      "Scale factor. Defaults to ARGENT_SCREENSHOT_SCALE env var, or 0.25 if unset for iOS/Android<flag:harmonyos>/HarmonyOS</flag:harmonyos>. " +
-        "On a local Apple TV simulator, an Android TV or Vega, with neither set, the capture is downscaled to a 576 px long side (0.15 of a 4K capture). " +
-        "On Chromium the default is 1.0 (no downscale); pass <1 to opt in. Downscaling on Chromium requires the optional `sharp` dependency."
+      "Scale factor (default 0.25 on iOS/Android<flag:harmonyos>/HarmonyOS</flag:harmonyos> or `ARGENT_SCREENSHOT_SCALE`, 576px long side on TV, 1.0 on Chromium<flag:macos-apps>, <=768px on Mac</flag:macos-apps>)."
     ),
   includeImageInContext: z
     .boolean()
     .optional()
     .default(true)
     .describe(
-      "Set false only when capturing a full-resolution PNG (scale: 1.0) to save as a baseline/current for screenshot-diff. The file is still written, but the image bytes are not attached to the agent context."
+      "Set false only when saving a full-res (`scale: 1.0`) baseline/current for `screenshot-diff`."
     ),
   downscaler: z
     .enum(["lanczos3", "box", "bilinear", "nearest"])
     .optional()
-    .describe(
-      "Downscaling algorithm when scale<1 on Chromium. Defaults to lanczos3 (highest quality). Ignored on every other platform."
-    ),
+    .describe("Chromium only: downscaler when scale < 1 (default lanczos3)."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -253,9 +288,8 @@ type Params = z.infer<typeof zodSchema>;
 export function createScreenshotTool(registry: Registry): ToolDefinition<Params, Result> {
   return {
     id: "screenshot",
-    description: `Capture a PNG of the device screen (iOS simulator or physical device, Android emulator, Apple TV simulator, Vega, <flag:harmonyos>HarmonyOS device, </flag:harmonyos>or Chromium app). Returns { image }, the PNG file.
-Use when you need a baseline image before an interaction or the screen state after a delay. Gestures, key presses and app launches already attach a screenshot to their result.
-Fails if the capture backend (simulator-server, emulator, Chromium CDP<flag:harmonyos> or \`hdc\`</flag:harmonyos>) cannot be reached for this device.`,
+    description: `Capture a PNG screenshot of the device screen.
+Use when you need a baseline image or the screen state after a delay (interaction tools already attach a screenshot). Returns { image }. Fails if the capture backend is unreachable.`,
     zodSchema,
     alwaysLoad: true,
     searchHint: "device simulator emulator chromium screen image capture baseline tvos apple tv",
@@ -298,20 +332,24 @@ Fails if the capture backend (simulator-server, emulator, Chromium CDP<flag:harm
         return { image, ...(note ? { [RESULT_NOTE_KEY]: note } : {}) };
       }
 
+      // The app's own window, so the app can stay behind other windows.
+      if (device.platform === "macos") {
+        const app = await resolveMacosApp(registry, device, "screenshot");
+        const file = path.join(
+          os.tmpdir(),
+          `argent-macos-screenshot-${process.hrtime.bigint()}.png`
+        );
+        // ARGENT_SCREENSHOT_SCALE is set for phone screens; as pixels per point it blurs a window.
+        const png = await macosScreenshotPng(app, { scale: params.scale });
+        await fs.writeFile(file, params.scale === undefined ? fitMacosDefaultSize(png) : png);
+        return registerHostCapture(ctx, params, file, "Mac app");
+      }
+
       // Physical devices use the runner. Probe tvOS only after this. simctl does not list hardware UDIDs.
       if (isIosPhysicalDevice(device)) {
-        const pngPath = await iosPhysicalScreenshot(registry, device, scale);
-        const image = await requireArtifacts(ctx).register({
-          hostPath: pngPath,
-          kind: "screenshot",
-          mimeType: "image/png",
-        });
         // The runner capture is downscaled but never rotated.
-        const note = unsupportedDropNote(
-          requestedGeometry(params).filter((f) => f === "rotation"),
-          "physical iPhone"
-        );
-        return { image, ...(note ? { [RESULT_NOTE_KEY]: note } : {}) };
+        const pngPath = await iosPhysicalScreenshot(registry, device, scale);
+        return registerHostCapture(ctx, params, pngPath, "physical iPhone");
       }
 
       // Shape alone can't tell tvOS from iOS, and tvOS has no simulator-server
@@ -322,34 +360,15 @@ Fails if the capture backend (simulator-server, emulator, Chromium CDP<flag:harm
           params.scale ?? getScreenshotScaleOverride(),
           signal
         );
-        const image = await requireArtifacts(ctx).register({
-          hostPath: pngPath,
-          kind: "screenshot",
-          mimeType: "image/png",
-        });
-        // tvScreenshot has no rotation step at all, so an explicit rotation is
-        // dropped before any capture happens.
-        const note = unsupportedDropNote(
-          requestedGeometry(params).filter((f) => f === "rotation"),
-          "Apple TV"
-        );
-        return { image, ...(note ? { [RESULT_NOTE_KEY]: note } : {}) };
+        // tvScreenshot has no rotation step at all.
+        return registerHostCapture(ctx, params, pngPath, "Apple TV");
       }
 
       // Vega captures host-side via the Android emulator console (`adb emu`);
       // resolving the iOS/Android-only simulator-server blueprint would throw.
       if (device.platform === "vega") {
         const pngPath = await captureVegaScreenshotPng({ scale: params.scale });
-        const image = await requireArtifacts(ctx).register({
-          hostPath: pngPath,
-          kind: "screenshot",
-          mimeType: "image/png",
-        });
-        const note = unsupportedDropNote(
-          requestedGeometry(params).filter((f) => f === "rotation"),
-          "Vega (Fire TV)"
-        );
-        return { image, ...(note ? { [RESULT_NOTE_KEY]: note } : {}) };
+        return registerHostCapture(ctx, params, pngPath, "Vega (Fire TV)");
       }
 
       // No simulator-server controller exists for HarmonyOS.
@@ -388,7 +407,7 @@ Fails if the capture backend (simulator-server, emulator, Chromium CDP<flag:harm
       // handed to the capture. The server cannot say which panel a frame is
       // from, so the result names it.
       const panel = await resolveCapturePanel(api);
-      const { path: capturedPath } = await captureScreenshotUpright(
+      const { path: capturedPath, note: orientationNote } = await captureScreenshotUpright(
         api,
         device,
         params.rotation,
@@ -402,9 +421,10 @@ Fails if the capture backend (simulator-server, emulator, Chromium CDP<flag:harm
         kind: "screenshot",
         mimeType: "image/png",
       });
+      const note = [panel?.note, orientationNote].filter((n) => n !== undefined).join(" ");
       return {
         image,
-        ...(panel ? { [RESULT_NOTE_KEY]: panel.note } : {}),
+        ...(note ? { [RESULT_NOTE_KEY]: note } : {}),
         ...(panel?.warning !== undefined ? { warning: panel.warning } : {}),
       };
     },

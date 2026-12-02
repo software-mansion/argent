@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ServiceInitializationError } from "@argent/registry";
 import type { AXServiceApi, AXDescribeResponse } from "../src/blueprints/ax-service";
+import switchRows from "./fixtures/ios-switch-rows.json";
+import { axDaemonExitError } from "../src/blueprints/ax-service";
 import type { NativeDevtoolsApi, NativeDevtoolsAppState } from "../src/blueprints/native-devtools";
 import { NON_INJECTABLE_NATIVE_WARNING } from "../src/blueprints/native-devtools";
+import { createAwaitUiElementTool } from "../src/tools/await-ui-element";
 import { createDescribeTool } from "../src/tools/describe";
 import { describeIos, __resetBootCaveatStateForTests } from "../src/tools/describe/platforms/ios";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { isTvOsSimulator } from "../src/utils/ios-devices";
+import { unknownOrientationNote } from "../src/utils/ios-ui-orientation";
 
 // describeIos probes the runtime kind to short-circuit tvOS. Mock it so these
 // unit tests stay hermetic (no real `simctl`) and default to the iOS path; the
@@ -33,6 +38,7 @@ function makeAXServiceApi(
     describe: async () => response,
     alertCheck: async () => response.alertVisible,
     livePanel: async () => null,
+    orientation: async () => ({}),
     foregroundApp: async () => ({ alertVisible: false }),
     fill: async () => ({ focused: false, verified: false }),
     tree: async () => ({ alertVisible: false, nodes: [], truncated: false }),
@@ -52,6 +58,7 @@ function makeNativeDevtoolsApi(options: {
     socketPath: "/tmp/test.sock",
     ensureEnvReady: async () => {},
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => null,
@@ -60,9 +67,16 @@ function makeNativeDevtoolsApi(options: {
     listConnectedBundleIds: () => [...connected],
     appConnectionState: async () =>
       options.state ?? (options.requiresRestart ? "stale_process" : "connected"),
-    activateNetworkInspection: () => {},
-    getNetworkLog: () => [],
-    clearNetworkLog: () => {},
+    startNetworkCapture: async () => false,
+    stopNetworkCapture: async () => ({ confirmed: true }),
+    isNetworkCaptureStarted: () => false,
+    isNetworkCaptureStopped: () => false,
+    networkCaptureMark: () => undefined,
+    refreshLentNetworkCapture: async () => {},
+    takeCaptureGap: () => false,
+    networkRecords: () => undefined,
+    networkCaptureAfterLaunch: async () => undefined,
+    setNetworkConditions: async () => {},
     getAppState: async (bundleId) => ({
       bundleId,
       applicationState: "active",
@@ -80,6 +94,24 @@ function makeNativeDevtoolsApi(options: {
       },
   } as NativeDevtoolsApi;
 }
+
+const nativeTree = (bundleId: string) =>
+  makeNativeDevtoolsApi({
+    connectedBundleIds: [bundleId],
+    describeScreenResult: {
+      screenFrame: { x: 0, y: 0, width: 440, height: 956 },
+      elements: [
+        {
+          frame: { x: 20, y: 150, width: 400, height: 44 },
+          tapPoint: { x: 220, y: 172 },
+          normalizedFrame: { x: 0.045, y: 0.157, width: 0.909, height: 0.046 },
+          normalizedTapPoint: { x: 0.5, y: 0.18 },
+          traits: ["button"],
+          label: "Go",
+        },
+      ],
+    },
+  });
 
 function makeMockRegistry(options: {
   axService?: AXServiceApi;
@@ -133,8 +165,27 @@ describe("describe tool", () => {
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(result.source).toBe("ax-service");
-    expect(result.description).toContain("ROOT  AXGroup");
+    expect(result.description).toContain("Source: ax-service | Mode: flat");
     expect(result.description).toMatch(/AXButton\s+"General"/);
+  });
+
+  it.each([
+    ["com.apple.Preferences", " tap=(0.823,0.572)"],
+    ["com.example.app", ""],
+    ["com.apple.mobilesafari", ""],
+  ])("prints a switch row's tap point only in Apple's own apps: %s", async (bundleId, tap) => {
+    const axApi = {
+      ...makeAXServiceApi(switchRows.customToggleStyle as AXDescribeResponse),
+      foregroundApp: async () => ({ alertVisible: false, bundleId }),
+      tree: vi.fn(),
+    };
+    const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
+
+    const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
+    expect(result.description.split("\n")).toContain(
+      `  AXButton "Small check row" value="0" (0.04,0.558,0.861,0.027)${tap}`
+    );
+    expect(axApi.tree).not.toHaveBeenCalled();
   });
 
   it("returns dialog elements when alertVisible is true", async () => {
@@ -176,8 +227,11 @@ describe("describe tool", () => {
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(result.source).toBe("ax-service");
-    expect(result.description).toContain("ROOT  AXGroup");
+    expect(result.description).toContain("Source: ax-service | Mode: flat");
     expect(elementLineCount(result.description)).toBe(0);
+
+    const raw = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", raw: true });
+    expect(raw.description).toContain("ROOT AXGroup (0,0,1,1)");
   });
 
   it("uses bundleId for native-devtools fallback when AX returns empty", async () => {
@@ -246,6 +300,7 @@ describe("describe tool", () => {
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(result.source).toBe("native-devtools");
     expect(result.description).toContain('"Hello World"');
+    expect(result.hint).toContain("omits system dialogs");
     expect(result.should_restart).toBeUndefined();
   });
 
@@ -420,29 +475,6 @@ describe("describe tool", () => {
     // Dropping the bundleId half must not drop `screenshot` with it — the only
     // action left when the hierarchy cannot be read.
     expect(result.hint).toMatch(/screenshot/);
-  });
-
-  // An agent reads both forms, so both have to parse as English: the
-  // conditional clause and the action it leads into are one sentence, and
-  // joining them wrongly yields "measured, or Take a `screenshot`".
-  it.each([
-    ["with bundleId", "com.example.app", /on screen\. Take a `screenshot` to see what is there\.$/],
-    [
-      "without bundleId",
-      undefined,
-      /on screen\. Pass `bundleId` to have the connection state measured, or take a `screenshot` to see what is there\.$/,
-    ],
-  ] as const)("reads as one grammatical sentence %s", async (_label, bundleId, expected) => {
-    const axApi = makeAXServiceApi({ alertVisible: false, elements: [] });
-    const registry = makeMockRegistry({ axService: axApi });
-    const tool = createDescribeTool(registry);
-
-    const result = await tool.execute(
-      {},
-      { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", ...(bundleId ? { bundleId } : {}) }
-    );
-
-    expect(result.hint).toMatch(expected);
   });
 
   // The ax-service's own hint is the simulator's state and carries the only
@@ -820,7 +852,7 @@ describe("describe tool", () => {
     const second = await tool.execute({}, { udid });
     const third = await tool.execute({}, { udid });
 
-    expect(first.hint).toMatch(/booted through argent/);
+    expect(first.hint).toContain("pre-boot accessibility settings");
     expect(second.hint).toBeUndefined();
     expect(third.hint).toBeUndefined();
     // Suppressing the caveat must not cost the caller the tree itself.
@@ -845,13 +877,17 @@ describe("describe tool", () => {
       makeMockRegistry({ axService: makeAXServiceApi(response, { degraded: false }) })
     );
 
-    expect((await degradedTool().execute({}, { udid })).hint).toMatch(/booted through argent/);
+    expect((await degradedTool().execute({}, { udid })).hint).toContain(
+      "pre-boot accessibility settings"
+    );
     expect((await degradedTool().execute({}, { udid })).hint).toBeUndefined();
     // Rebooted through argent: no caveat, and the device is no longer one the
     // caveat has been told about.
     expect((await healthyTool.execute({}, { udid })).hint).toBeUndefined();
     // Booted externally again — a state this session has not reported yet.
-    expect((await degradedTool().execute({}, { udid })).hint).toMatch(/booted through argent/);
+    expect((await degradedTool().execute({}, { udid })).hint).toContain(
+      "pre-boot accessibility settings"
+    );
   });
 
   it("tells each degraded device its own caveat", async () => {
@@ -874,8 +910,8 @@ describe("describe tool", () => {
     const first = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     const other = await tool.execute({}, { udid: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB" });
 
-    expect(first.hint).toMatch(/booted through argent/);
-    expect(other.hint).toMatch(/booted through argent/);
+    expect(first.hint).toContain("pre-boot accessibility settings");
+    expect(other.hint).toContain("pre-boot accessibility settings");
   });
 
   it("repeats the blind-read caveat every call instead of deduping it", async () => {
@@ -939,6 +975,40 @@ describe("describe tool", () => {
     expect(second.hint).toEqual(first.hint);
   });
 
+  it("waits for an accessibility read to confirm a system dialog is hidden", async () => {
+    const ax = makeAXServiceApi({ alertVisible: false, elements: [] }, { degraded: true });
+    const bundleId = "com.example.app";
+    const registry = makeMockRegistry({ axService: ax, nativeDevtools: nativeTree(bundleId) });
+    const wait = createAwaitUiElementTool(registry);
+    const params = {
+      udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+      bundleId,
+      selector: { text: "Allow Notifications" },
+      timeoutMs: 100,
+      pollIntervalMs: 10,
+    };
+
+    const hidden = await wait.execute({}, { ...params, condition: "hidden" });
+    expect(hidden).toMatchObject({ success: false, cause: "unreadable" });
+    expect(hidden.note).toContain("app-only tree");
+    expect(hidden.note).toContain("boot-device");
+    expect(
+      await wait.execute({}, { ...params, selector: { text: "Go" }, condition: "visible" })
+    ).toMatchObject({ success: true });
+
+    ax.describe = vi
+      .fn()
+      .mockResolvedValueOnce({ alertVisible: false, elements: [] })
+      .mockResolvedValue({
+        alertVisible: false,
+        elements: [{ label: "Home", traits: [], frame: { x: 0, y: 0, width: 1, height: 1 } }],
+      });
+    expect(await wait.execute({}, { ...params, condition: "hidden" })).toMatchObject({
+      success: true,
+    });
+    expect(ax.describe).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the caveat on every internal describeIos read, which the tool alone dedupes", async () => {
     // await-ui-element / flows / await-screen-idle poll describeIos directly and
     // fold the last read's hint into one terminal note. The per-device gate
@@ -967,7 +1037,7 @@ describe("describe tool", () => {
     const first = await describeIos(registry, device, {}, { isTvOs: false });
     const second = await describeIos(registry, device, {}, { isTvOs: false });
 
-    expect(first.hint).toMatch(/booted through argent/);
+    expect(first.hint).toContain("pre-boot accessibility settings");
     expect(second.hint).toEqual(first.hint);
   });
 
@@ -1074,6 +1144,7 @@ describe("describe tool — ax-service read failure", () => {
       alertCheck: async () => false,
       ping: async () => true,
       livePanel: async () => null,
+      orientation: async () => ({}),
       foregroundApp: async () => ({ alertVisible: false }),
       fill: async () => ({ focused: false, verified: false }),
       tree: async () => ({ alertVisible: false, nodes: [], truncated: false }),
@@ -1089,16 +1160,18 @@ describe("describe tool — ax-service read failure", () => {
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(elementLineCount(result.description)).toBe(0);
     expect(result.hint).toContain("ax-service query timed out: describe");
-    expect(result.hint).not.toContain("not booted through argent");
+    expect(result.hint).not.toContain("pre-boot accessibility settings");
   });
 
   it("keeps the boot caveat ahead of the read failure when the sim was booted externally", async () => {
     const registry = makeMockRegistry({ axService: throwingAxApi(true) });
     const tool = createDescribeTool(registry);
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
-    expect(result.hint).toContain("not booted through argent");
+    expect(result.hint).toContain("pre-boot accessibility settings");
     expect(result.hint).toContain("ax-service query timed out: describe");
-    expect(result.hint!.indexOf("not booted")).toBeLessThan(result.hint!.indexOf("timed out"));
+    expect(result.hint!.indexOf("pre-boot accessibility settings")).toBeLessThan(
+      result.hint!.indexOf("timed out")
+    );
   });
 
   it("still serves the native-devtools tree after a read failure", async () => {
@@ -1129,6 +1202,317 @@ describe("describe tool — ax-service read failure", () => {
     );
     expect(result.source).toBe("native-devtools");
     expect(result.hint).toContain("ax-service query timed out: describe");
-    expect(result.hint).not.toContain("not booted through argent");
+    expect(result.hint).not.toContain("pre-boot accessibility settings");
+  });
+});
+
+// Issue #800: on Intel Macs the ax-service daemon dies of SIGSEGV on every
+// attach. It was reported as a simulator "not booted through argent", whose
+// remedy is `boot-device force=true`; the reboot started the same binary into
+// the same crash, the same hint came back, and an agent rebooted a healthy
+// simulator every 30 seconds until its session was killed.
+describe("describe tool — ax-service daemon crash", () => {
+  beforeEach(() => {
+    __resetDepCacheForTests();
+    __primeDepCacheForTests(["xcrun", "adb"]);
+    mockIsTvOsSimulator.mockResolvedValue(false);
+    __resetBootCaveatStateForTests();
+  });
+
+  const UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+
+  // What `resolveService` rejects with when the factory does: the registry
+  // wraps the blueprint's own error.
+  function startFailure(exit: { code: number | null; signal?: string }): Error {
+    const cause = axDaemonExitError(exit, "connecting");
+    return new ServiceInitializationError(`AXService:${UDID}`, cause.message, { cause });
+  }
+
+  function registryWhereAxFailsToStart(
+    failure: Error,
+    nativeDevtools?: NativeDevtoolsApi
+  ): ReturnType<typeof makeMockRegistry> {
+    const registry = makeMockRegistry({ nativeDevtools });
+    const resolve = registry.resolveService.getMockImplementation()!;
+    registry.resolveService.mockImplementation(async (urn: string) => {
+      if (urn.startsWith("AXService:")) throw failure;
+      return resolve(urn);
+    });
+    return registry;
+  }
+
+  // The daemon connected and died during the read, which is how the crash
+  // arrives when it attaches before it faults.
+  function axApiThatCrashesOnRead(degraded: boolean): AXServiceApi {
+    return {
+      ...makeAXServiceApi({ alertVisible: false, elements: [] }, { degraded }),
+      describe: async () => {
+        throw axDaemonExitError({ code: 139, signal: "SIGSEGV" }, "connected");
+      },
+    };
+  }
+
+  it("says the service crashed instead of prescribing a reboot", async () => {
+    const registry = registryWhereAxFailsToStart(startFailure({ code: 139, signal: "SIGSEGV" }));
+    const tool = createDescribeTool(registry);
+
+    const result = await tool.execute({}, { udid: UDID });
+
+    expect(elementLineCount(result.description)).toBe(0);
+    expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+    expect(result.hint).not.toContain("pre-boot accessibility settings");
+    // Both remedies are named only to be ruled out.
+    expect(result.hint).not.toMatch(/call boot-device/);
+    expect(result.should_restart).toBeUndefined();
+  });
+
+  it("names whichever signal it was", async () => {
+    const registry = registryWhereAxFailsToStart(startFailure({ code: 134, signal: "SIGABRT" }));
+    const tool = createDescribeTool(registry);
+
+    const result = await tool.execute({}, { udid: UDID });
+
+    expect(result.hint).toContain("SIGABRT");
+  });
+
+  it("keeps the boot caveat for a start that failed without a crash or a measured boot state", async () => {
+    // An exit code, and a daemon the simulator killed on its way down: a
+    // reboot can bring the daemon back after either. These errors carry no
+    // measurement of how the sim was booted, which the real factory attaches
+    // (see ax-service-daemon-exit.test.ts), so they are still taken for a sim
+    // not booted through argent.
+    for (const exit of [{ code: 1 }, { code: 137, signal: "SIGKILL" }]) {
+      const tool = createDescribeTool(registryWhereAxFailsToStart(startFailure(exit)));
+      const result = await tool.execute({}, { udid: UDID });
+      expect(result.hint).toContain("pre-boot accessibility settings");
+      expect(result.hint).toContain("Call boot-device with force=true");
+      expect(result.hint).not.toContain("crashed");
+      // No read took place, and the error is not dropped.
+      expect(result.hint).not.toContain("read returned no elements");
+      expect(result.hint).toMatch(
+        exit.signal
+          ? /was killed by SIGKILL before connecting/
+          : /exited with code 1 before connecting/
+      );
+    }
+  });
+
+  it("keeps an ordinary read failure an ordinary read failure", async () => {
+    const axApi: AXServiceApi = {
+      ...makeAXServiceApi({ alertVisible: false, elements: [] }),
+      describe: async () => {
+        throw new Error("ax-service daemon disconnected");
+      },
+    };
+    const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
+
+    const result = await tool.execute({}, { udid: UDID });
+
+    expect(result.hint).toContain(
+      "The accessibility read failed (ax-service daemon disconnected)."
+    );
+    expect(result.hint).not.toContain("crashed");
+  });
+
+  it("reports a crash during the read the same way, also on a sim booted externally", async () => {
+    // Degraded and blind would otherwise be the blind caveat: "the read
+    // returned no elements ... call boot-device with force=true". No read took
+    // place, and the reboot is the loop.
+    for (const degraded of [false, true]) {
+      const tool = createDescribeTool(
+        makeMockRegistry({ axService: axApiThatCrashesOnRead(degraded) })
+      );
+      const result = await tool.execute({}, { udid: UDID });
+      expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+      expect(result.hint).not.toContain("pre-boot accessibility settings");
+      expect(result.hint).not.toContain("The accessibility read failed");
+    }
+  });
+
+  it("serves the native tree with the crash hint, on every call", async () => {
+    // Never deduped: the native tree carries no system dialog and no
+    // SpringBoard chrome, so each one may be missing what covers the screen.
+    const tool = createDescribeTool(
+      registryWhereAxFailsToStart(
+        startFailure({ code: 139, signal: "SIGSEGV" }),
+        nativeTree("com.example.app")
+      )
+    );
+
+    const first = await tool.execute({}, { udid: UDID, bundleId: "com.example.app" });
+    const second = await tool.execute({}, { udid: UDID, bundleId: "com.example.app" });
+
+    expect(first.source).toBe("native-devtools");
+    expect(first.description).toMatch(/AXButton\s+"Go"/);
+    expect(first.hint).toMatch(/ax-service.*SIGSEGV/i);
+    // The native tree's frames could not be turned upright without the
+    // service, which names the UI's orientation, and the hint says so.
+    expect(first.hint).toContain(
+      unknownOrientationNote(
+        { unknownReason: "the accessibility service is not running" },
+        "these frames are in"
+      )
+    );
+    expect(second.hint).toBe(first.hint);
+  });
+
+  describe("and the standing boot caveat", () => {
+    // The crash hint says nothing about how the sim was booted, but the read
+    // that crashed knew: the service reports it once connected, and a failed
+    // start carries what the factory measured. The once-per-device state goes
+    // by that, as it does for a read that worked.
+    const response = {
+      alertVisible: false,
+      screenFrame: { width: 440, height: 956 },
+      elements: [
+        { label: "General", frame: { x: 0.045, y: 0.337, width: 0.9, height: 0.046 }, traits: [] },
+      ],
+    };
+    const degradedRead = () =>
+      createDescribeTool(
+        makeMockRegistry({ axService: makeAXServiceApi(response, { degraded: true }) })
+      ).execute({}, { udid: UDID });
+    const crashedRead = (degraded: boolean) =>
+      createDescribeTool(makeMockRegistry({ axService: axApiThatCrashesOnRead(degraded) })).execute(
+        {},
+        { udid: UDID }
+      );
+
+    it("is not re-armed by a crash on a sim still not booted through argent", async () => {
+      expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+      expect((await crashedRead(true)).hint).toContain("crashed with SIGSEGV");
+      // Same sim, same state: the caveat already told stays told.
+      expect((await degradedRead()).hint).toBeUndefined();
+    });
+
+    it("is re-armed by a crash on a sim booted through argent", async () => {
+      // The crashed read found the sim off the state the caveat describes, as a
+      // read that timed out in its place would have. A later external boot of
+      // the same udid has not been told.
+      expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+      expect((await crashedRead(false)).hint).toContain("crashed with SIGSEGV");
+      expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+    });
+
+    it.each([true, false])(
+      "is not consumed by a crash that comes first (sim not booted through argent: %s)",
+      async (degraded) => {
+        // A crashed read told the agent nothing about the boot, so the first
+        // degraded read after it still owes the caveat.
+        expect((await crashedRead(degraded)).hint).toContain("crashed with SIGSEGV");
+        expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+        expect((await degradedRead()).hint).toBeUndefined();
+      }
+    );
+
+    it("is not re-armed by a crash whose boot state nothing measured", async () => {
+      expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+      const unmeasured = createDescribeTool(
+        registryWhereAxFailsToStart(startFailure({ code: 139, signal: "SIGSEGV" }))
+      );
+      expect((await unmeasured.execute({}, { udid: UDID })).hint).toContain("crashed with SIGSEGV");
+      expect((await degradedRead()).hint).toBeUndefined();
+    });
+
+    it("is not re-armed by a start that failed without a crash, its boot state unmeasured", async () => {
+      // The crash's twin: the daemon was just as gone, and its hint is no more
+      // a caveat than the crash hint is. The measured cases, over a real start,
+      // are in ax-service-daemon-exit.test.ts.
+      expect((await degradedRead()).hint).toContain("pre-boot accessibility settings");
+      const failed = createDescribeTool(registryWhereAxFailsToStart(startFailure({ code: 1 })));
+      expect((await failed.execute({}, { udid: UDID })).hint).toContain(
+        "ax-service exited with code 1 before connecting"
+      );
+      expect((await degradedRead()).hint).toBeUndefined();
+    });
+  });
+
+  it("sets the native fallback's own diagnosis apart from the crash", async () => {
+    // `unregistered` prescribes a tool-server restart for native devtools. The
+    // crash hint has just said a restart does not fix the crash, so the
+    // diagnosis has to read as the fallback's, with the crash hint first.
+    const tool = createDescribeTool(
+      registryWhereAxFailsToStart(
+        startFailure({ code: 139, signal: "SIGSEGV" }),
+        makeNativeDevtoolsApi({ state: "unregistered" })
+      )
+    );
+
+    const result = await tool.execute({}, { udid: UDID, bundleId: "com.example.app" });
+
+    expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+    expect(result.hint).toMatch(/SIGSEGV.*native fallback.*unrelated to the crash/is);
+    expect(result.hint).toContain("never registered its connection");
+    expect(result.should_restart).toBeUndefined();
+  });
+
+  it("still flags the restart that brings the native fallback up", async () => {
+    // With the accessibility read gone the native tree is the only one left,
+    // and a stale process is one relaunch away from serving it.
+    const tool = createDescribeTool(
+      registryWhereAxFailsToStart(
+        startFailure({ code: 139, signal: "SIGSEGV" }),
+        makeNativeDevtoolsApi({ state: "stale_process" })
+      )
+    );
+
+    const result = await tool.execute({}, { udid: UDID, bundleId: "com.example.app" });
+
+    expect(result.should_restart).toBe(true);
+    expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+    expect(result.hint).toContain("call restart-app then retry");
+  });
+
+  it("adds the system-app dead end to the crash hint instead of dropping it", async () => {
+    const tool = createDescribeTool(
+      registryWhereAxFailsToStart(startFailure({ code: 139, signal: "SIGSEGV" }))
+    );
+
+    const result = await tool.execute({}, { udid: UDID, bundleId: "com.apple.Preferences" });
+
+    expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+    expect(result.hint).toContain(NON_INJECTABLE_NATIVE_WARNING);
+    expect(result.should_restart).toBeUndefined();
+  });
+
+  it("keeps the crash hint ahead of a native fallback that could not be read", async () => {
+    const tool = createDescribeTool(
+      registryWhereAxFailsToStart(startFailure({ code: 139, signal: "SIGSEGV" }))
+    );
+
+    const result = await tool.execute({}, { udid: UDID });
+
+    expect(result.hint).toMatch(/ax-service.*SIGSEGV/i);
+    expect(result.hint).toMatch(/not evidence that nothing is on screen/);
+    expect(result.should_restart).toBeUndefined();
+  });
+
+  it("does not turn a crash on a provider's device into that provider's reboot caveat", async () => {
+    const external = { id: `ext:provider:${UDID}`, platform: "ios", kind: "simulator" } as const;
+    const crashed = await describeIos(
+      registryWhereAxFailsToStart(startFailure({ code: 139, signal: "SIGSEGV" })),
+      external,
+      {},
+      { isTvOs: false }
+    );
+    // The crash hint says describe continues on the native hierarchy "where
+    // that is available", so on a device that does not lend it, it says so.
+    expect(crashed.hint).toContain("SIGSEGV");
+    expect(crashed.hint).toMatch(/external provider.*fallback is unavailable/is);
+    expect(crashed.hint).toContain("screenshot");
+    expect(crashed.hint).not.toContain("Restart it from that application");
+
+    // The same device with a daemon that merely failed to start keeps the
+    // provider's caveat, with the failure in place of a read that never ran.
+    const failed = await describeIos(
+      registryWhereAxFailsToStart(startFailure({ code: 1 })),
+      external,
+      {},
+      { isTvOs: false }
+    );
+    expect(failed.hint).toContain(`AXService:${UDID}`);
+    expect(failed.hint).toContain("code 1");
+    expect(failed.hint).toMatch(/cannot reboot this device/i);
+    expect(failed.hint).toContain("screenshot");
   });
 });

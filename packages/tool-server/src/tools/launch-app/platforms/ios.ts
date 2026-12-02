@@ -7,15 +7,19 @@ import {
   type Registry,
 } from "@argent/registry";
 import {
+  nativeDevtoolsLaunchEnv,
   nativeDevtoolsRef,
   precheckNativeDevtools,
   type NativeDevtoolsApi,
 } from "../../../blueprints/native-devtools";
 import { externalClaimForAnyId } from "../../../utils/external-devices";
+import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
+import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
+import { settleWithin } from "../../../utils/timing";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
 
 const execFileAsync = promisify(execFile);
@@ -28,7 +32,8 @@ export function makeIosImpl(
 ): PlatformImpl<Record<string, unknown>, LaunchAppParams, LaunchAppResult> {
   return {
     requires: ["xcrun"],
-    handler: async (_services, params, device) => {
+    handler: async (_services, params, device, options) => {
+      startIosFrontAppReader(registry, device);
       /**
        * native-devtools injection needs a grant most providers withhold, as it
        * loads Argent's dylib into an app somebody else launched. Resolving
@@ -40,14 +45,15 @@ export function makeIosImpl(
        * fail on a grant the provider withheld, so one device would launch or
        * not depending only on which of its names was used.
        */
+      let nativeDevtools: NativeDevtoolsApi | undefined;
+      let accessibility: Promise<void> | undefined;
       if (!externalClaimForAnyId(device.id)) {
         const ndRef = nativeDevtoolsRef(device);
-        const nativeDevtools = await registry.resolveService<NativeDevtoolsApi>(
-          ndRef.urn,
-          ndRef.options
-        );
+        nativeDevtools = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
         const blocked = await precheckNativeDevtools(nativeDevtools, params.udid);
         if (blocked) return blocked;
+        // Alongside the terminate below, when there is one: the launch needs both done, neither needs the other.
+        accessibility = enableAppAccessibilityBeforeLaunch(device);
       }
       // A plain launch only foregrounds an app that is already running, so the
       // arguments would be dropped. Terminate first to apply them.
@@ -75,6 +81,7 @@ export function makeIosImpl(
           }
         }
       }
+      await accessibility;
       try {
         await execFileAsync(
           "xcrun",
@@ -84,7 +91,11 @@ export function makeIosImpl(
             params.bundleId,
             ...(params.launchArgs ?? []),
           ]),
-          { timeout: 30_000, killSignal: SIMCTL_KILL_SIGNAL }
+          {
+            timeout: 30_000,
+            killSignal: SIMCTL_KILL_SIGNAL,
+            env: nativeDevtoolsLaunchEnv(nativeDevtools),
+          }
         );
       } catch (err) {
         // Its message says what to do, and a flow step reports only the thrown message.
@@ -104,7 +115,22 @@ export function makeIosImpl(
           { cause: err instanceof Error ? err : new Error(String(err)) }
         );
       }
-      return { launched: true, bundleId: params.bundleId };
+      await awaitIosAppInFront(registry, device, params.bundleId, options?.signal);
+      // A cancelled call stops waiting for the new process to be armed.
+      const capture = nativeDevtools
+        ? await settleWithin(
+            nativeDevtools.networkCaptureAfterLaunch(params.bundleId),
+            undefined,
+            options?.signal
+          )
+        : undefined;
+      if (capture?.type === "error") throw capture.cause;
+      const networkCapture = capture?.type === "value" ? capture.value : undefined;
+      return {
+        launched: true,
+        bundleId: params.bundleId,
+        ...(networkCapture ? { networkCapture } : {}),
+      };
     },
   };
 }

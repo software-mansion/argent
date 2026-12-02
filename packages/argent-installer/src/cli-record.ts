@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import semver from "semver";
-import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeDir, writeFileAtomicSync } from "@argent/configuration-core";
 import {
-  argentBinSubpath,
+  cliPathOf,
   getGloballyInstalledPackageRoot,
   getLocalArgentBinRelPath,
 } from "./topology.js";
@@ -71,11 +71,7 @@ function resolveCliEntry(mode: InstallMode, projectRoot: string): string | null 
   }
 
   const packageRoot = getGloballyInstalledPackageRoot();
-  if (!packageRoot) return null;
-  const binSub = argentBinSubpath(packageRoot);
-  if (!binSub) return null;
-  const entry = path.join(packageRoot, binSub);
-  return fs.existsSync(entry) ? entry : null;
+  return packageRoot ? cliPathOf(packageRoot) : null;
 }
 
 /**
@@ -109,13 +105,7 @@ function persistCliRecord(record: CliRecord): string | null {
 
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    /**
-     * tmp + rename: a provider may be reading this to decide how to spawn and
-     * half a document would send it down the PATH fallback for no reason.
-     */
-    const temporary = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify(record, null, 2) + "\n");
-    fs.renameSync(temporary, file);
+    writeFileAtomicSync(file, JSON.stringify(record, null, 2) + "\n");
     return file;
   } catch {
     return null;

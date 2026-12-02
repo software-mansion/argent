@@ -1,8 +1,11 @@
 export { TypedEventEmitter } from "./event-emitter";
 export {
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
+  isValidSession,
   ServiceState,
   isLiveServiceState,
 } from "./types";
@@ -18,6 +21,8 @@ export type {
   ServiceRef,
   InvokeToolOptions,
   ToolContext,
+  ClientSecrets,
+  ClientSecretSourceSummary,
   Platform,
   DeviceKind,
   DeviceInfo,
@@ -37,6 +42,7 @@ export {
   CLIENT_FILE_MARKER,
   FLOW_NAME_PATTERN,
   FLOW_FILE_NAME_PATTERN,
+  SCRIPT_FILE_EXTENSIONS,
   SCRIPT_FILE_NAME_PATTERN,
   TOOL_FILE_EXTENSIONS,
   isFileInputWire,
@@ -44,8 +50,11 @@ export {
   interpolateFileInputPath,
   hasToolFileExtension,
   isClientFileArgument,
+  isUnexpandedPath,
   toolStepFiles,
 } from "./file-inputs";
+export { LAUNCH_PLATFORMS, SELECTABLE_PLATFORMS } from "./flow-platforms";
+export type { SelectablePlatform } from "./flow-platforms";
 export type {
   FileInputWire,
   FileInputKind,
@@ -63,6 +72,7 @@ export {
   collectFlowRequests,
   completeRunExtension,
   flowMemberKey,
+  flowYamlSource,
   MAX_RUN_DEPTH,
   nestedFlowTarget,
   resolveFlowRelativeFile,

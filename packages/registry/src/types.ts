@@ -35,6 +35,49 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
 
 /**
+ * The request header that names the caller's session: one per MCP connection,
+ * or `ARGENT_SESSION` for the CLI and the SDK. The tool-server reads it as
+ * {@link InvokeToolOptions.session}.
+ */
+export const SESSION_HEADER = "x-argent-session";
+
+/** A usable session id: 1 to 128 printable ASCII characters without spaces. */
+export function isValidSession(session: string): boolean {
+  return /^[\x21-\x7e]{1,128}$/.test(session);
+}
+
+/**
+ * The request header in which an argent client on this machine describes the
+ * secret sources it looked names up in: base64 of a JSON array of
+ * `{ label, kind, present, names, needsPrefix? }`, names only, never values.
+ * An unknown-name error lists them in place of the tool-server's own.
+ */
+export const CLIENT_SECRET_SOURCES_HEADER = "x-argent-client-secret-sources";
+
+/** One secret source of a client, as {@link CLIENT_SECRET_SOURCES_HEADER} carries it. */
+export interface ClientSecretSourceSummary {
+  label: string;
+  kind: "env" | "file" | "client";
+  present: boolean;
+  names: string[];
+  needsPrefix?: boolean;
+}
+
+/**
+ * The secrets an argent client sent with one call: values by name, from
+ * {@link CLIENT_SECRETS_HEADER}. `exclusive` is set on a call that did not come
+ * over a link: the client runs on this machine, in the project and environment
+ * the call belongs to, so its values are the only ones a placeholder resolves
+ * against. The tool-server's own sources are wherever it happened to start,
+ * which belongs to no call. `sources` are the client's sources, for the error
+ * an unknown name gets.
+ */
+export interface ClientSecrets extends ReadonlyMap<string, string> {
+  readonly exclusive?: boolean;
+  readonly sources?: readonly ClientSecretSourceSummary[];
+}
+
+/**
  * True when a node holds (or is acquiring) a real process to tear down. ERROR
  * and TERMINATING nodes hold none — a start that threw (e.g. a tvOS UDID the
  * SimulatorServer blueprint rejects) leaves an ERROR node behind — so the stop
@@ -138,16 +181,47 @@ export interface InvokeToolOptions {
   legacyE2eDir?: boolean;
   /**
    * Secret values by name from the header `x-argent-client-secrets`, which
-   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources.
-   * Forwarded to every sub-tool call.
+   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
+   * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
+   * as the same object, so a sub-tool keeps the call's mode.
    */
-  clientSecrets?: ReadonlyMap<string, string>;
+  clientSecrets?: ClientSecrets;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
    * `flow-execute`. The HTTP route never sets it.
    */
   flowStack?: readonly { canonical: string; display: string }[];
+  /**
+   * Internal: one holder shared by a flow run and every run nested in it, set
+   * once a step of any of them types a `{{secret:…}}` value. A sub-tool call
+   * passes it on as it does {@link flowStack}. The HTTP route never sets it.
+   */
+  flowSecret?: { typed?: boolean };
+  /** The caller's session from the header `x-argent-session`. Absent for a caller without one. */
+  session?: string;
+  /**
+   * Internal: the output document of a recording, which the recorder shares
+   * with an e2e test it runs to record as a `run:` step, so the scripts of
+   * that test read and set it as a replay's would. Only the call that sets it
+   * carries it: a sub-tool call never passes it on. The run leaves `doc` as
+   * its steps left it, since a replay runs that test's `shutdown:` at its own
+   * end, and puts the document after its shutdown in `shutdownDoc`. With
+   * `deferShutdown`, the run does not run its queued `shutdown:` blocks: it
+   * sets `deferredShutdown`, which runs them later, in the call it is given,
+   * against the document it is given, and appends their step reports to
+   * `reports`, numbered on from those already there.
+   */
+  flowOutput?: {
+    doc: Record<string, unknown>;
+    shutdownDoc?: Record<string, unknown>;
+    deferShutdown?: boolean;
+    deferredShutdown?: (
+      ctx: ToolContext | undefined,
+      output: { doc: Record<string, unknown> },
+      reports: object[]
+    ) => Promise<void>;
+  };
 }
 
 /**
@@ -161,9 +235,14 @@ export interface ToolContext extends InvokeToolOptions {
   artifacts: ArtifactStore;
 }
 
-export type Platform = "ios" | "android" | "ios-remote" | "chromium" | "vega" | "harmony";
+export type Platform = "ios" | "android" | "ios-remote" | "chromium" | "vega" | "harmony" | "macos";
 
-export type DeviceKind = "simulator" | "emulator" | "vvd" | "device" | "app" | "unknown";
+/**
+ * `catalyst` is a Mac Catalyst app, an iPad (UIKit) app built for the Mac. It is
+ * a `macos` device with a `macos-app-` id, as an AppKit app (`app`) is.
+ */
+export type DeviceKind =
+  "simulator" | "emulator" | "vvd" | "device" | "app" | "catalyst" | "unknown";
 
 /**
  * Universal device handle. Platform-aware tools resolve a `udid` parameter into
@@ -203,6 +282,15 @@ export interface ToolCapability {
   };
   chromium?: {
     app?: boolean;
+  };
+  /**
+   * A native Mac app that argent drives from inside the app. Behind the macos-apps
+   * flag. `app` is an AppKit app (also SwiftUI for macOS and react-native-macos),
+   * `catalyst` a Mac Catalyst app. A tool with a `macos` block names both.
+   */
+  macos?: {
+    app?: boolean;
+    catalyst?: boolean;
   };
   vega?: {
     vvd?: boolean;
