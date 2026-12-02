@@ -94,6 +94,33 @@ describe("Android covers in the runner tree", () => {
     });
   });
 
+  it("hoists no text of a covered view onto its container, and the view keeps it", () => {
+    const card = node(
+      {
+        "class": "android.widget.LinearLayout",
+        "resource-id": "com.acme.app:id/card",
+        "bounds": "[0,200][1080,900]",
+      },
+      node({ class: "android.widget.TextView", text: "Row Alpha", bounds: "[0,250][1080,400]" }),
+      node({ class: "android.widget.TextView", text: "Row Beta", bounds: "[0,700][1080,850]" })
+    );
+    const toast = node({
+      "class": "android.widget.FrameLayout",
+      "resource-id": "com.acme.app:id/toast",
+      "clickable": "true",
+      "bounds": "[0,200][1080,450]",
+    });
+    const leaves = adaptFullAndroidHierarchyToDescribeResult(
+      dump(appWindow(card, toast)),
+      W,
+      H
+    ).children;
+    const byName = (name: string) => leaves.find((l) => (l.label ?? l.identifier) === name)!;
+    expect(byName("Row Alpha").coveredBy).toBe("FrameLayout id=com.acme.app:id/toast");
+    expect(byName("Row Beta").coveredBy).toBeUndefined();
+    expect(byName("com.acme.app:id/card").subtreeText).toBe("Row Beta");
+  });
+
   it("marks no label drawn over a clickable background, and no row by its own switch", () => {
     const card = node(
       { class: "android.widget.FrameLayout", bounds: "[0,300][1080,500]" },

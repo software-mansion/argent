@@ -326,6 +326,7 @@ function adaptParsedHierarchy(
   for (const leaf of children) emitted.set(leaf, leaves.get(leaf)!);
   const stack = buildStacking(windows);
   stampCovers(stack, emitted, screenW, screenH);
+  hoistWithoutCovered(windows, children, leaves, screenW, screenH);
   const screen: DescribeNode = {
     role: "Screen",
     frame: { x: 0, y: 0, width: 1, height: 1 },
@@ -337,6 +338,45 @@ function adaptParsedHierarchy(
   // in its own change, which can then leave such a popup unmarked.
   stampKeyboardCovers(screen);
   return parseDescribeResult(screen);
+}
+
+/**
+ * Hoist the text again, without the text of a leaf that something covers: its
+ * own leaf keeps it, so a selector still finds it and names the cover, but a
+ * `text` check on a container must not read it. The covers come after the
+ * flatten, which already hoisted. A second flatten makes the same leaves in the
+ * same order (no leaf depends on the hoisted text), so each leaf takes the
+ * `subtreeText` of its counterpart. Runs only when a leaf is covered.
+ */
+function hoistWithoutCovered(
+  windows: ParsedXmlNode[],
+  leaves: DescribeNode[],
+  views: ReadonlyMap<DescribeNode, ParsedXmlNode>,
+  screenW: number,
+  screenH: number
+): void {
+  const covered = new Set<ParsedXmlNode>();
+  for (const leaf of leaves) if (leaf.coveredBy) covered.add(views.get(leaf)!);
+  if (covered.size === 0) return;
+  const again: DescribeNode[] = [];
+  const scratch = new Map<DescribeNode, ParsedXmlNode>();
+  for (const c of windows) {
+    const keepSystem = isOpenedSystemWindow(c.attrs);
+    flattenHoisting(
+      c,
+      (n, clip) => {
+        const view = projectAndroidNode(n, screenW, screenH, clip, keepSystem, scratch);
+        return covered.has(n) ? { ...view, ownText: "" } : view;
+      },
+      again
+    );
+  }
+  if (again.length !== leaves.length) return;
+  leaves.forEach((leaf, i) => {
+    const text = again[i]?.subtreeText;
+    if (text === undefined) delete leaf.subtreeText;
+    else leaf.subtreeText = text;
+  });
 }
 
 // AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER.
