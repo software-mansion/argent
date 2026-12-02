@@ -17,7 +17,7 @@ const SHELL_TIMEOUT_MS = 15_000;
  * version mismatch (`adb server version (41) doesn't match this client (40);
  * killing...`).
  */
-export function stripAdbNotices(stderr: string): string {
+function stripAdbNotices(stderr: string): string {
   return stderr
     .split("\n")
     .filter((line) => {

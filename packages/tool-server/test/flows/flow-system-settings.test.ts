@@ -251,6 +251,21 @@ describe("system-settings: run", () => {
       warning: expect.stringContaining("language takes effect when the app starts"),
     });
   });
+
+  it("does not warn on a shutdown step that restores such a setting", async () => {
+    await writeFlow("undo", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "system-settings", settings: { language: ["de-DE"] } },
+        { kind: "tool", name: "launch-app", args: { bundleId: "com.example.app" } },
+      ],
+      shutdown: [{ kind: "system-settings", settings: { language: ["en-US"] } }],
+    });
+    const result = await run("undo", (args) => changed(args, "relaunch"));
+    const undo = result.steps.find((s) => s.kind === "system-settings" && s.shutdown);
+    expect(undo).toMatchObject({ status: "pass" });
+    expect(undo).not.toHaveProperty("warning");
+  });
 });
 
 describe("system-settings: recorder", () => {

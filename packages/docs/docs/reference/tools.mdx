@@ -283,8 +283,6 @@ A change returns `{ settings, restore, notes }`:
 - `live`: The app sees the change at once.
 - `relaunch`: The app sees the change after it starts again. Use `restart-app` before you check the result.
 
-On a new iOS simulator, the first `textSize` change can need an app restart.
-
 A device value that the tool cannot express (for example, an Android font scale of 1.15) shows as `{ "other": "<raw value>" }`. `restore` does not include that setting, and a note tells you so.
 
 Argent does not undo a change automatically. The change stays after the call, after the e2e test, and after a tool-server restart. To undo it, call `system-settings` again with `restore` as `settings`. In an e2e test, put that call in [`shutdown`](/docs/reference/e2e-yaml#system-settings).
@@ -296,7 +294,7 @@ Argent checks all the settings in the call before it changes one. If a setting i
 - The device has no mobile data (`cellular`) or is a physical device (`autoRotate`).
 - adb reaches the device over the network, and the call turns Wi-Fi off or turns airplane mode on. The change would cut the adb connection.
 
-Argent reads each setting back after the change. A Wi-Fi, mobile data, airplane mode, location, or Do Not Disturb change can take some seconds, so Argent reads it again until the value matches or the time limit ends.
+Argent changes the settings one at a time, in the order of the settings table, and reads each one back after the change. A Wi-Fi, mobile data, airplane mode, location, or Do Not Disturb change can take some seconds, so Argent reads it again until the value matches or the time limit ends.
 
 A change can also fail with these error codes:
 

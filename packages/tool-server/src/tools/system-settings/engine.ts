@@ -242,11 +242,9 @@ function withAppliedSettings(
     failure_area: "tool_server",
     error_kind: "subprocess",
   };
-  return new FailureError(
-    `${errorMessage(err)} ${parts.join(" ")}`,
-    signal,
-    { cause: err instanceof Error ? err : new Error(String(err)) }
-  );
+  return new FailureError(`${errorMessage(err)} ${parts.join(" ")}`, signal, {
+    cause: err instanceof Error ? err : new Error(String(err)),
+  });
 }
 
 function errorMessage(err: unknown): string {

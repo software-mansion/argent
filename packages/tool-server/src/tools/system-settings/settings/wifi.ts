@@ -9,9 +9,11 @@ export const wifi = defineSetting<boolean>({
   android: {
     ...shellCommand<boolean>({
       write: (value) => `svc wifi ${value ? "enable" : "disable"}`,
-      read: "cmd wifi status",
+      // `cmd wifi status` needs root before API 30; the dump does not. No `grep -m`:
+      // closing the pipe early makes dumpsys report a broken pipe on stderr.
+      read: "dumpsys wifi | grep 'Wi-Fi is'",
       parse: (out) => {
-        const state = /Wifi is (enabled|disabled)/i.exec(out)?.[1]?.toLowerCase();
+        const state = /Wi-Fi is (enabled|disabled)/i.exec(out)?.[1]?.toLowerCase();
         return state === "enabled" ? true : state === "disabled" ? false : undefined;
       },
       settleMs: 10_000,

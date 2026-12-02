@@ -13,9 +13,7 @@ export class SettingDeviceNotReadyError extends FailureError {}
 
 export function iosSettingFailure(udid: string, detail: string, cause?: unknown): FailureError {
   const notBooted = NOT_BOOTED.test(detail);
-  const hint = notBooted
-    ? " The simulator must be booted first; use boot-device."
-    : "";
+  const hint = notBooted ? " The simulator must be booted first; use boot-device." : "";
   const timedOut = Boolean(
     cause &&
     typeof cause === "object" &&

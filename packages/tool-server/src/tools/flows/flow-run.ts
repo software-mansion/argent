@@ -3033,7 +3033,8 @@ function settingValueLabel(value: unknown): string {
  * A `system-settings:` step runs the `system-settings` tool on the run device
  * with the step's settings. The reason lists each change as the tool read it
  * back. A setting that reaches an app only when it starts gets a warning once
- * the run has launched an app, since the running app does not see it yet.
+ * the run has launched an app (outside shutdown), since the running app does
+ * not see it yet.
  */
 async function runSystemSettings(
   state: ExecState,
@@ -3059,7 +3060,9 @@ async function runSystemSettings(
     const notes = result.notes?.length ? ` ${result.notes.join(" ")}` : "";
     const onRestart = changes.filter(([, c]) => c.applies !== "live").map(([key]) => key);
     const warning =
-      onRestart.length > 0 && state.treeTarget !== undefined
+      // A shutdown step puts the device back for the next run, not for the
+      // app this run launched, so there is nothing to warn about.
+      onRestart.length > 0 && state.treeTarget !== undefined && !state.inShutdown
         ? `${onRestart.join(", ")} take${onRestart.length === 1 ? "s" : ""} effect when the app ` +
           `starts. Put this step before the launch, or restart the app after it.`
         : undefined;
