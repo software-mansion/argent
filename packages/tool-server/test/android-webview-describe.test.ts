@@ -110,6 +110,17 @@ describe("describeAndroid — re-read on an unread WebView", () => {
     expect(flatten(tree).find((n) => n.role === "WebView")?.label).toMatch(/Wikipedia/);
   });
 
+  it("clears the helper's node cache on every read", async () => {
+    // A cached read of a scrolled Jetpack Compose list still shows the rows
+    // from before the scroll.
+    const { registry, getHierarchy } = fakeRegistry([fixture("cold"), fixture("inapp")]);
+    await describeAndroid(registry, "emulator-5554", undefined, false);
+    expect(getHierarchy).toHaveBeenCalledTimes(2);
+    for (const [opts] of getHierarchy.mock.calls as unknown as [unknown][]) {
+      expect(opts).toEqual({ clearCache: true });
+    }
+  });
+
   it("reads exactly once on a screen without a WebView", async () => {
     const native = `<?xml version='1.0'?><hierarchy rotation="0">
       <node class="android.widget.Button" text="Settings" clickable="true" bounds="[0,0][200,100]"/>

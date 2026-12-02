@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { join } from "node:path";
+import { argentHomeDir } from "@argent/configuration-core";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import {
   RECENT_PER_LEVEL,
@@ -131,8 +133,9 @@ Returns \`{ status: "connected", file, entries, clusters, note? }\` (\`note\` fl
         ]);
         if (reaped) response.note = describeReapedSession(reaped, "JS-runtime debugger session");
         const inFile = api.logWriter.getFileEntryCount();
+        const home = argentHomeDir();
         const fileNote = !api.logWriter.hasFile()
-          ? `No log file exists at ${stats.file}, so there is nothing to grep: the counts, clusters and { entries } are all that was captured. Usually the disk was full or ~/.argent/tmp was not writable when this session started (if root owns ~/.argent: sudo chown -R "$USER" ~/.argent). Only a new debugger session gets a file: once that is fixed, call stop-all-simulator-servers with devices: ["${canonicalDeviceId(params.device_id)}"], then debugger-connect again.`
+          ? `No log file exists at ${stats.file}, so there is nothing to grep: the counts, clusters and { entries } are all that was captured. Usually the disk was full or ${join(home, "tmp")} was not writable when this session started (if root owns ${home}: sudo chown -R "$USER" "${home}"). Only a new debugger session gets a file: once that is fixed, call stop-all-simulator-servers with devices: ["${canonicalDeviceId(params.device_id)}"], then debugger-connect again.`
           : inFile === 0 && stats.totalEntries > 0
             ? `The log file at ${stats.file} holds none of the ${stats.totalEntries} captured entries: every write to it failed (e.g. a full disk), so there is nothing to grep and the counts, clusters and { entries } are all that was captured. Entries logged once the disk has room are written to it.`
             : inFile < stats.totalEntries

@@ -410,7 +410,9 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.
     header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`);
-    header.push("Mouse only (gesture-tap / gesture-drag / gesture-scroll); menu bar via menu-bar.");
+    header.push(
+      "Mouse only (gesture-tap / gesture-drag / gesture-scroll / gesture-hover); menu bar via menu-bar."
+    );
   } else {
     header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
   }

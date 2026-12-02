@@ -200,16 +200,42 @@ describe("autoUpdate.enabled", () => {
     );
   });
 
-  it("keeps a ~/.argent opt-out when ARGENT_HOME_DIR moves the home", () => {
-    const movedHome = path.join(homeDir, "moved-home");
+  it.each([
+    { userHome: undefined, movedHome: undefined, enabled: true },
+    { userHome: false, movedHome: undefined, enabled: false },
+    { userHome: false, movedHome: true, enabled: false },
+    { userHome: undefined, movedHome: false, enabled: false },
+    { userHome: true, movedHome: false, enabled: false },
+    { userHome: false, movedHome: false, enabled: false },
+  ])(
+    "under ARGENT_HOME_DIR, reads and gates the same (~/.argent $userHome, moved home $movedHome)",
+    ({ userHome, movedHome, enabled }) => {
+      vi.stubEnv("HOME", homeDir);
+      vi.stubEnv("USERPROFILE", homeDir);
+      vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+      try {
+        if (userHome !== undefined) {
+          setConfigValue("autoUpdate.enabled", userHome, "global", { homeDir });
+        }
+        if (movedHome !== undefined) setConfigValue("autoUpdate.enabled", movedHome, "global");
+        const cwd = { cwd: projectDir };
+        expect(isAutoUpdateEnabled()).toBe(enabled);
+        expect(getConfigValueByKey("autoUpdate.enabled", cwd)).toBe(enabled);
+        const entry = listConfig(cwd).find((e) => e.key === "autoUpdate.enabled")!;
+        expect(entry.effective).toBe(enabled);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
+  it("ignores ~/.argent under ARGENT_HOME_DIR for keys without userHomeOptOut", () => {
     vi.stubEnv("HOME", homeDir);
     vi.stubEnv("USERPROFILE", homeDir);
-    vi.stubEnv("ARGENT_HOME_DIR", movedHome);
+    vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
     try {
-      setConfigValue("autoUpdate.enabled", true, "global");
-      expect(isAutoUpdateEnabled()).toBe(true);
-      setConfigValue("autoUpdate.enabled", false, "global", { homeDir });
-      expect(isAutoUpdateEnabled()).toBe(false);
+      setConfigValue("lens.agent", "claude", "global", { homeDir });
+      expect(getConfigValueByKey("lens.agent", { cwd: projectDir })).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }
@@ -258,6 +284,22 @@ describe("telemetry.enabled — opt-out default", () => {
       JSON.stringify({ telemetry: { enabled: false } })
     );
     expect(getConfigValueByKey("telemetry.enabled", opts())).toBe(false);
+  });
+
+  it("reflects a ~/.argent opt-out when ARGENT_HOME_DIR moves the home", () => {
+    fs.mkdirSync(path.join(homeDir, ".argent"), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, ".argent", "config.json"),
+      JSON.stringify({ telemetry: { enabled: false } })
+    );
+    vi.stubEnv("HOME", homeDir);
+    vi.stubEnv("USERPROFILE", homeDir);
+    vi.stubEnv("ARGENT_HOME_DIR", path.join(homeDir, "moved-home"));
+    try {
+      expect(getConfigValueByKey("telemetry.enabled", { cwd: projectDir })).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -350,6 +392,16 @@ describe("ios.additionalDeviceSets — additive union across scopes", () => {
       path.join(projectDir, "device-sets/e2e"),
       path.resolve("/abs/set"),
     ]);
+  });
+
+  it("adds Radon IDE's device set when it exists, without duplicating a configured entry", () => {
+    const radonSet = path.join(homeDir, "Library/Caches/com.swmansion.radon-ide/Devices/iOS");
+    fs.mkdirSync(radonSet, { recursive: true });
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([radonSet]);
+    setConfigValue("ios.additionalDeviceSets", ["/abs/set", radonSet], "global", opts());
+    expect(getAdditionalIosDeviceSets(opts())).toEqual([path.resolve("/abs/set"), radonSet]);
+    // The config value itself stays exactly what the user set.
+    expect(getConfigValueByKey("ios.additionalDeviceSets", opts())).toEqual(["/abs/set", radonSet]);
   });
 
   it("drops duplicates that only converge after normalization", () => {

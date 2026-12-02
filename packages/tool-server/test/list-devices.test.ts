@@ -126,6 +126,17 @@ import {
 } from "../src/utils/external-devices";
 import { __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 import { listVvdImages } from "../src/utils/vega-sdk";
+import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  __setCloudAndroidAdbForTesting,
+  __reopenCloudAndroidForTesting,
+  leaseCloudAndroidEmulator,
+  releaseCloudAndroidLeases,
+} from "../src/utils/cloud-android/leases";
+import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
+import { scopeCloudMarkers } from "./helpers/cloud-markers";
+import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -315,6 +326,67 @@ describe("list-devices", () => {
     expect(remote.map((d) => [d.name, "runtimeKind" in d ? d.runtimeKind : "missing"])).toEqual([
       ["Apple TV", "tv"],
       ["iPhone 16", "mobile"],
+    ]);
+  });
+
+  it("asks this machine's Xcode once more, not once per device type it does not know", async () => {
+    const types = ["iPhone-19", "iPhone-19-Pro", "iPhone-19-Air", "iPhone-20"];
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-28-0": types.map((type, i) => ({
+        udid: `NEW-${i}`,
+        name: type,
+        state: "Shutdown",
+        deviceTypeIdentifier: `com.apple.CoreSimulator.SimDeviceType.${type}`,
+      })),
+    };
+    let listings = 0;
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      if (cmd === "xcrun" && args.includes("devicetypes")) {
+        listings += 1;
+        return { stderr: "", stdout: JSON.stringify({ devicetypes: [] }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    await listDevicesTool.execute!({}, {});
+    await listDevicesTool.execute!({}, {});
+
+    expect(listings).toBeLessThanOrEqual(2);
+  });
+
+  it("marks a remote iPhone Duo foldable, on a machine whose Xcode does not know the device type", async () => {
+    const devices = {
+      "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+        {
+          udid: "DUO-1",
+          name: "iPhone Duo",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+        },
+        {
+          udid: "PHONE-1",
+          name: "iPhone 18",
+          state: "Booted",
+          deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-18",
+        },
+      ],
+    };
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote" && args[0] === "simctl") {
+        return { stderr: "", stdout: JSON.stringify({ devices }) };
+      }
+      return { stderr: "", stdout: "" };
+    });
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    const remote = result.devices.filter((d) => d.platform === "ios-remote");
+    expect(remote.map((d) => [d.name, "foldable" in d ? d.foldable : "missing"])).toEqual([
+      ["iPhone Duo", true],
+      ["iPhone 18", "missing"],
     ]);
   });
 
@@ -1191,6 +1263,32 @@ describe("list-devices — platform reach notes", () => {
     ]);
   });
 
+  it("names the resolved CLI in the login note", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
+    try {
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
+      ]);
+    } finally {
+      vi.mocked(argentCloudCommand).mockReset();
+    }
+  });
+
+  it("suggests an update only when the CLI reports a version below the minimum", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it with `argent cloud install`.",
+    ]);
+
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+  });
+
   it("lists cloud simulators and adds no note once sim-remote is logged in", async () => {
     setPlatform("linux");
     mockHost({ simctl: "missing", cloud: "logged-in" });
@@ -1220,5 +1318,150 @@ describe("list-devices — platform reach notes", () => {
     } finally {
       vi.mocked(resolveAndroidBinary).mockImplementation(async (name) => name);
     }
+  });
+});
+
+// Android on Argent Cloud is invitation-only. Only `/android/access` answering
+// `enabled: true`, or a login answering `android_only: true`, confirms the grant.
+// An uninvited runner key, a refused key, an outage and a router without the
+// route must leave the answer exactly as without the integration.
+describe("list-devices and Argent Cloud Android", () => {
+  // Leases write markers beside the shared adb server: never the real one's.
+  scopeCloudMarkers();
+
+  let router: FakeCloudRouter;
+  let disconnected: string[];
+  /** The rows `adb devices` prints, below its header. */
+  let adbRows: string[];
+
+  const useKey = (key: string) => {
+    process.env.ARGENT_CLOUD_URL = router.url;
+    process.env.ARGENT_CLOUD_API_KEY = key;
+    forgetCloudAndroidAccess();
+  };
+
+  beforeEach(async () => {
+    __reopenCloudAndroidForTesting();
+    router = await startFakeCloudRouter();
+    disconnected = [];
+    adbRows = [];
+    __setCloudAndroidAdbForTesting({
+      readPublicKey: async () => "QUFBQQ== user@host",
+      connect: async () => {},
+      disconnect: async (serial) => void disconnected.push(serial),
+      state: async () => "device",
+      bootCompleted: async () => true,
+      disconnectOrphan: async () => {},
+    });
+    execFileMock.mockImplementation((cmd: string, args: string[]) =>
+      cmd === "adb" && args[0] === "devices"
+        ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
+        : { stdout: "", stderr: "" }
+    );
+  });
+
+  afterEach(async () => {
+    await releaseCloudAndroidLeases();
+    __setCloudAndroidAdbForTesting(null);
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    forgetCloudAndroidAccess();
+    await router.close();
+  });
+
+  it("changes nothing unless the router confirmed the Android grant", async () => {
+    const baseline = await listDevicesTool.execute!({}, {});
+
+    for (const key of ["paid", "uninvited"]) {
+      useKey(key);
+      expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    }
+    useKey("paid-invited");
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    // A router that predates /android/access.
+    useKey("paid-invited");
+    router.behavior.access = { status: 404, body: { error: "not found", code: "not_found" } };
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+    useKey("invited-android-only");
+    router.behavior.loginStatus = 503;
+    expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
+  });
+
+  it.each(["paid-invited", "invited-android-only"])(
+    "offers a lease to a key with a confirmed Android grant (%s)",
+    async (key) => {
+      useKey(key);
+
+      const result = await listDevicesTool.execute!({}, {});
+
+      expect(result.devices).toContainEqual({
+        platform: "android",
+        kind: "cloud",
+        udid: CLOUD_ANDROID_DEVICE_ID,
+        name: "Argent Cloud Android emulator",
+        state: "stopped",
+        cloud: true,
+      });
+      expect(result.notes?.some((note) => note.includes(`'${CLOUD_ANDROID_DEVICE_ID}'`))).toBe(
+        true
+      );
+    }
+  );
+
+  it("keeps local AVDs bootable before the offer even when a network emulator shares the name", async () => {
+    useKey("paid-invited");
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "adb" && args[0] === "devices")
+        return { stdout: "List of devices attached\n127.0.0.1:23456\tdevice\n", stderr: "" };
+      if (cmd === "adb" && args.join(" ").includes("getprop ro.boot.qemu.avd_name"))
+        return { stdout: "Pixel_Review", stderr: "" };
+      if (cmd === "emulator" && args[0] === "-list-avds")
+        return { stdout: "Pixel_Review\n", stderr: "" };
+      return { stdout: "", stderr: "" };
+    });
+    const result = await listDevicesTool.execute!({}, {});
+    expect(result.devices.filter((d) => d.platform === "android")).toEqual([
+      expect.objectContaining({ kind: "device", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "avd", avdName: "Pixel_Review" }),
+      expect.objectContaining({ kind: "cloud", udid: CLOUD_ANDROID_DEVICE_ID }),
+    ]);
+  });
+
+  it("labels a leased emulator only while the grant is confirmed", async () => {
+    useKey("paid-invited");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    adbRows = [`${serial}\tdevice`];
+    const row = (result: Awaited<ReturnType<NonNullable<typeof listDevicesTool.execute>>>) =>
+      result.devices.find((d) => "serial" in d && d.serial === serial) as
+        Record<string, unknown> | undefined;
+
+    const granted = await listDevicesTool.execute!({}, {});
+    expect(row(granted)).toMatchObject({ cloud: true, instanceId: "host1/emu-1" });
+    expect(granted.notes?.some((note) => note.includes(`'${serial}'`))).toBe(true);
+
+    router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
+    forgetCloudAndroidAccess();
+    const unknown = await listDevicesTool.execute!({}, {});
+    expect(row(unknown)).toBeDefined();
+    expect(row(unknown)).not.toHaveProperty("cloud");
+    expect(row(unknown)).not.toHaveProperty("instanceId");
+    // The iOS note may name Argent Cloud on a host without Xcode; nothing may name its Android side.
+    expect(JSON.stringify(unknown)).not.toMatch(
+      /argent-cloud:android|Argent Cloud (Android|emulator)/
+    );
+  });
+
+  it("hides and disconnects an ended lease that adb still lists", async () => {
+    useKey("invited-android-only");
+    const { serial } = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000 }))!;
+    await releaseCloudAndroidLeases();
+    disconnected = [];
+    adbRows = [`${serial}\toffline`];
+
+    const result = await listDevicesTool.execute!({}, {});
+
+    expect(result.devices.some((d) => "serial" in d && d.serial === serial)).toBe(false);
+    expect(disconnected).toEqual([serial]);
   });
 });
