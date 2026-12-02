@@ -3043,7 +3043,7 @@ export const buildDescribeDomScript = ({
       REPLACED.test(getLocalName.call(e)) ||
       isHtml(e, "select") ||
       isHtml(e, "textarea") ||
-      !clearBox(style)
+      !clearBox(style, r, x, y)
     );
   }
   // A ::before or ::after with a box that is not clear, or a top layer element's ::backdrop
@@ -3062,15 +3062,29 @@ export const buildDescribeDomScript = ({
     pseudoPainted.set(e, paints);
     return paints;
   }
-  // A box with no background, border, shadow or backdrop filter.
-  function clearBox(s) {
-    const bg = s.backgroundColor;
-    if (bg && bg !== "transparent" && !/^rgba\\(.*,\\s*0\\)$|\\/\\s*0\\)$/.test(bg)) return false;
+  // A box with no background, shadow, backdrop filter or drawn border. With the border box r,
+  // a border counts only where it holds the point (x, y): a frame paints nothing inside it.
+  function clearBox(s, r, x, y) {
+    if (!clearColor(s.backgroundColor)) return false;
     if (isSet(s.backgroundImage) || isSet(s.boxShadow) || isSet(s.backdropFilter)) return false;
     for (const side of ["Top", "Right", "Bottom", "Left"]) {
-      if (parseFloat(s["border" + side + "Width"]) > 0) return false;
+      const width = parseFloat(s["border" + side + "Width"]);
+      if (!(width > 0) || /^(none|hidden)$/.test(s["border" + side + "Style"])) continue;
+      if (clearColor(s["border" + side + "Color"])) continue;
+      if (
+        !r ||
+        (side === "Top" && y <= r.top + width) ||
+        (side === "Bottom" && y >= r.bottom - width) ||
+        (side === "Left" && x <= r.left + width) ||
+        (side === "Right" && x >= r.right - width)
+      ) {
+        return false;
+      }
     }
     return true;
+  }
+  function clearColor(c) {
+    return !c || c === "transparent" || /^rgba\\(.*,\\s*0\\)$|\\/\\s*0\\)$/.test(c);
   }
   // Whether a text node of el's own is at the point.
   function ownTextAt(el, x, y) {

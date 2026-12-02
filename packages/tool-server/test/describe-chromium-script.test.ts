@@ -8047,6 +8047,39 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(coverOf(page(modal({ backgroundColor: "rgba(0, 0, 0, 0)" })), "under")).toBeUndefined();
   });
 
+  it("counts a catcher's border only where it is drawn and holds the point", () => {
+    const CARD = { x: 0, y: 0, w: 400, h: 200 };
+    const under = (border: Record<string, string>) =>
+      coverOf(
+        runner([
+          el({
+            rect: CARD,
+            children: [
+              el({
+                tag: "p",
+                attrs: { id: "under" },
+                text: "under",
+                rect: { x: 0, y: 50, w: 400, h: 100 },
+              }),
+              el({ rect: CARD, painted: CARD, style: { position: "absolute", ...border } }),
+            ],
+          }),
+          glass(),
+        ]).tree,
+        "under"
+      );
+    const top = (width: string, color: string, style = "solid") => ({
+      borderTopWidth: width,
+      borderTopStyle: style,
+      borderTopColor: color,
+    });
+    // The point is (200, 100), inside the card.
+    expect(under(top("1px", "rgba(0, 0, 0, 0)"))).toBeUndefined();
+    expect(under(top("2px", "rgb(0, 0, 0)"))).toBeUndefined();
+    expect(under(top("120px", "rgb(0, 0, 0)", "none"))).toBeUndefined();
+    expect(under(top("120px", "rgb(0, 0, 0)"))).toEqual({ role: "div" });
+  });
+
   it("finds what paints between a clear hit and the node: a sibling backdrop, an ancestor", () => {
     const BOX = { x: 400, y: 300, w: 300, h: 200 };
     // A modal's clear full-window container over its backdrop, a sibling.
