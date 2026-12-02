@@ -518,7 +518,8 @@ describe("boot-device — iOS path", () => {
         givenUp: true,
       }),
     }));
-    const registry = { resolveService } as unknown as Registry;
+    const disposeService = vi.fn(async () => undefined);
+    const registry = { resolveService, disposeService } as unknown as Registry;
 
     const tool = createBootDeviceTool(registry);
 
@@ -531,6 +532,44 @@ describe("boot-device — iOS path", () => {
     // Opening Simulator.app would imply success — must not happen.
     const calls = mockExecFile.mock.calls.map(([file]) => file);
     expect(calls).not.toContain("open");
+  });
+
+  // init_failed tells the agent to re-boot. A service that gave up before the
+  // boot would skip the setup during its cooldown and answer init_failed again.
+  it("drops a given-up NativeDevtools service on a fresh boot so the boot gets a clean attempt", async () => {
+    const stale = {
+      reverifyEnv: vi.fn(async () => {}),
+      getInitFailure: () => ({ attempts: 3, lastError: "simctl spawn timed out", givenUp: true }),
+    };
+    const fresh = { reverifyEnv: vi.fn(async () => {}), getInitFailure: () => null };
+    const resolveService = vi.fn().mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
+    const disposeService = vi.fn(async () => undefined);
+    const registry = { resolveService, disposeService } as unknown as Registry;
+    const tool = createBootDeviceTool(registry);
+
+    await expect(
+      tool.execute!({}, { udid: "11111111-1111-1111-1111-111111111111" })
+    ).resolves.toMatchObject({ booted: true });
+
+    expect(disposeService).toHaveBeenCalledWith(
+      "NativeDevtools:11111111-1111-1111-1111-111111111111"
+    );
+    expect(fresh.reverifyEnv).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a given-up NativeDevtools service when the simulator was already booted", async () => {
+    const resolveService = vi.fn(async () => ({
+      reverifyEnv: async () => {},
+      getInitFailure: () => ({ attempts: 3, lastError: "simctl spawn timed out", givenUp: true }),
+    }));
+    const disposeService = vi.fn(async () => undefined);
+    const registry = { resolveService, disposeService } as unknown as Registry;
+    const tool = createBootDeviceTool(registry);
+
+    await expect(
+      tool.execute!({}, { udid: "22222222-2222-2222-2222-222222222222" })
+    ).resolves.toMatchObject({ status: "init_failed" });
+    expect(disposeService).not.toHaveBeenCalled();
   });
 
   it.each(["Booted", "Booting"])(
