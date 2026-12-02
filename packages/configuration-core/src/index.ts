@@ -24,6 +24,8 @@ export {
   type ConfigPathOptions,
 } from "./paths.js";
 
+export { writeFileAtomicSync } from "./write-file.js";
+
 export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 
 export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";

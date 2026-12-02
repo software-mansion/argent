@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import { isFeatureEnabled, writeFileAtomicSync } from "@argent/configuration-core";
 import {
   FAILURE_CODES,
   FailureError,
@@ -532,10 +532,7 @@ export function recordTrackedMacosApp(app: TrackedMacosApp): void {
   const file = trackedMacosAppsFile();
   const others = readTrackedApps().filter((a) => a.bundleId !== app.bundleId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // tmp+rename so a reader never sees a torn file, also after a crash mid-write.
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify([...others, app], null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, JSON.stringify([...others, app], null, 2) + "\n");
 }
 
 /**

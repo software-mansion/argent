@@ -8,7 +8,11 @@ import {
   fetchRegistryInfo,
   pickInstallableTarget,
 } from "@argent/update-core";
-import { argentHomeDir, isAutoUpdateEnabled } from "@argent/configuration-core";
+import {
+  argentHomeDir,
+  isAutoUpdateEnabled,
+  writeFileAtomicSync,
+} from "@argent/configuration-core";
 
 const PACKAGE_NAME = "@swmansion/argent";
 const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME}`;
@@ -32,16 +36,7 @@ function loadSuppressUntil(): number {
 function persistSuppressUntil(value: number): void {
   const filePath = getSuppressionFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // Every tool call of every tool-server reads this file, so replace it whole:
-  // writing in place truncates first, and a read in between would find it empty.
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, JSON.stringify({ suppressUntil: value }));
-    fs.renameSync(tempPath, filePath);
-  } catch (error) {
-    fs.rmSync(tempPath, { force: true });
-    throw error;
-  }
+  writeFileAtomicSync(filePath, JSON.stringify({ suppressUntil: value }));
 }
 
 export interface UpdateState {

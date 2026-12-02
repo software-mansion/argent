@@ -475,6 +475,18 @@ describe("update-checker — suppression persistence", () => {
     expect(fs.readdirSync(path.dirname(suppressionFile()))).toEqual(["update-suppression.json"]);
   });
 
+  it("does not write through a link planted at the old temp name", async () => {
+    const victim = path.join(tmpHome, "victim");
+    fs.writeFileSync(victim, "untouched");
+    fs.mkdirSync(path.dirname(suppressionFile()), { recursive: true });
+    fs.symlinkSync(victim, `${suppressionFile()}.${process.pid}.tmp`);
+    const { suppressUpdateNote } = await import("../src/utils/update-checker");
+
+    expect(suppressUpdateNote(1000).persisted).toBe(true);
+
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+  });
+
   it("reports a failed replace and leaves no temp file", async () => {
     // A directory at the target lets the temp file be written and fails the rename.
     fs.mkdirSync(suppressionFile(), { recursive: true });
