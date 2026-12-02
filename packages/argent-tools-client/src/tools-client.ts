@@ -168,6 +168,11 @@ export interface CreateToolsClientOptions {
    * the opt-in; the tool-server there resolves the names it lacks.
    */
   secretsFile?: string;
+  /**
+   * Fetch GET /tools once per tool-server URL for the life of this client.
+   * For a short-lived client: a tool-server restart can change the list.
+   */
+  cacheToolList?: boolean;
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
@@ -669,9 +674,15 @@ function hasSessionHeader(headers: Record<string, string>): boolean {
   return Object.keys(headers).some((name) => name.toLowerCase() === SESSION_HEADER);
 }
 
+interface ToolList {
+  tools: ToolMeta[];
+  uploadFormats?: string[];
+}
+
 export function createToolsClient(options: CreateToolsClientOptions = {}): ToolsClient {
   let cached: ToolsServerHandle | null = null;
   let linkedNoticeShown = false;
+  let cachedToolList: { url: string; list: ToolList } | undefined;
   const doFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const diagnose =
     options.onDiagnostic ?? ((message: string) => void process.stderr.write(`${message}\n`));
@@ -709,18 +720,19 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     return { url, token };
   }
 
-  async function fetchToolList(opts?: {
-    signal?: AbortSignal;
-  }): Promise<{ tools: ToolMeta[]; uploadFormats?: string[] }> {
+  async function fetchToolList(opts?: { signal?: AbortSignal }): Promise<ToolList> {
     opts?.signal?.throwIfAborted();
     const { url, token } = await baseUrl();
+    if (cachedToolList?.url === url) return cachedToolList.list;
     const res = await doFetch(
       `${url}/tools`,
       { headers: { ...options.headers?.(), ...authHeaders(token) }, signal: opts?.signal },
       { longRunning: false, carriesUpload: false }
     );
     if (!res.ok) throw new Error(`GET /tools failed: ${res.status} ${res.statusText}`);
-    return (await res.json()) as { tools: ToolMeta[]; uploadFormats?: string[] };
+    const list = (await res.json()) as ToolList;
+    if (options.cacheToolList) cachedToolList = { url, list };
+    return list;
   }
 
   async function fetchTools(opts?: { signal?: AbortSignal }): Promise<ToolMeta[]> {
