@@ -1,0 +1,148 @@
+import { createHash } from "node:crypto";
+import { cloudAndroidConfig, type CloudAndroidConfig } from "./config";
+import { CloudRouterError, androidAccess, login } from "./router";
+
+/**
+ * Whether this tool-server may show Argent Cloud Android emulators at all.
+ *
+ * Android on Argent Cloud is unreleased and invitation-only. Two answers from
+ * the router confirm a grant:
+ *
+ * - `GET /android/access` answering `{"enabled": true}`, read with the token a
+ *   login with the key gives. The router checks the same tenant policy as for
+ *   an acquire, so this is what confirms the grant for a key that is also
+ *   valid for iOS runners. A runner subscription alone proves nothing.
+ * - A login answering `android_only: true`, for a key the dashboard accepts
+ *   for Android alone. The dashboard gives that answer only while the
+ *   organization holds an Android invitation, and the router re-checks it on
+ *   every later request of the token. This is the only signal a router
+ *   without `/android/access` (`0.0.24-android-pilot.5`) gives.
+ *
+ * Everything else fails closed: no configuration, a refused key, an outage, a
+ * `/android/access` that is missing or answers anything but `enabled: true`.
+ * None of those shows anything or leases anything new.
+ *
+ * A refusal counts only with the router's own codes; an answer without them
+ * (a gateway's `403`, a proxy's `401`) is unknown:
+ *
+ * - `keyRefused`: the login answered `401 authentication_failed` or
+ *   `403 forbidden`. The key is gone, so a held lease is released.
+ * - `denied` alone: `/android/access` answered `403 android_access_not_enabled`.
+ *   The router gives that answer when the organization's plan reads as absent,
+ *   which a dashboard outage past the router's grace window also produces. So
+ *   a held lease is kept until it idles out; only new leases stop.
+ *
+ * The router still enforces the grant on every acquire; this only decides what
+ * Argent shows.
+ */
+
+export type CloudAndroidAccess =
+  | { granted: true; config: CloudAndroidConfig; token: string }
+  | { granted: false; denied: boolean; keyRefused: boolean };
+
+const UNKNOWN: CloudAndroidAccess = { granted: false, denied: false, keyRefused: false };
+
+/** How long one answer is reused, granted or not. */
+const ACCESS_TTL_MS = 60_000;
+/** The default bound on one check, login and `/android/access` together. */
+const ACCESS_BUDGET_MS = 8_000;
+/** Answers kept, one per caller configuration. */
+const MAX_CACHED = 32;
+
+interface CachedAccess {
+  at: number;
+  access: CloudAndroidAccess;
+}
+
+const cache = new Map<string, CachedAccess>();
+const inFlight = new Map<string, Promise<CloudAndroidAccess>>();
+
+/** Identifies one caller configuration: the router and a digest of the key. */
+export function cloudAndroidConfigKey(config: CloudAndroidConfig): string {
+  return `${config.baseUrl}\u0000${createHash("sha256").update(config.apiKey).digest("hex")}`;
+}
+
+async function check(config: CloudAndroidConfig, budgetMs: number): Promise<CloudAndroidAccess> {
+  const deadline = Date.now() + budgetMs;
+  let token: string;
+  let androidOnly: boolean;
+  try {
+    ({ token, androidOnly } = await login(config, { timeoutMs: budgetMs }));
+  } catch (err) {
+    const refused =
+      err instanceof CloudRouterError &&
+      ((err.status === 401 && err.code === "authentication_failed") ||
+        (err.status === 403 && err.code === "forbidden"));
+    return refused ? { granted: false, denied: true, keyRefused: true } : UNKNOWN;
+  }
+  if (androidOnly) return { granted: true, config, token };
+  const left = deadline - Date.now();
+  if (left <= 0) return UNKNOWN;
+  const answer = await androidAccess(config, token, { timeoutMs: left });
+  if (answer === "enabled") return { granted: true, config, token };
+  return answer === "denied" ? { granted: false, denied: true, keyRefused: false } : UNKNOWN;
+}
+
+/**
+ * The answer for `options.config`, else for the caller's configuration, from
+ * the cache when it is under a minute old. With no configuration it answers
+ * at once and makes no request. `budgetMs` bounds the whole check; one that
+ * runs out is unknown.
+ */
+export async function cloudAndroidAccess(
+  options: {
+    fresh?: boolean;
+    env?: NodeJS.ProcessEnv;
+    config?: CloudAndroidConfig;
+    budgetMs?: number;
+    /**
+     * How long to wait for the answer. The check itself still runs to its
+     * budget and caches what it learns; a caller that stops waiting gets
+     * "unknown", which is not cached.
+     */
+    waitMs?: number;
+  } = {}
+): Promise<CloudAndroidAccess> {
+  const config = options.config ?? cloudAndroidConfig(options.env);
+  if (!config) return UNKNOWN;
+  const key = cloudAndroidConfigKey(config);
+  const hit = cache.get(key);
+  if (!options.fresh && hit && Date.now() - hit.at < ACCESS_TTL_MS) return hit.access;
+  const running = inFlight.get(key);
+  const wait = options.waitMs ?? options.budgetMs;
+  if (running) return wait === undefined ? running : within(running, wait);
+  const promise = check(config, options.budgetMs ?? ACCESS_BUDGET_MS).then((access) => {
+    cache.delete(key);
+    cache.set(key, { at: Date.now(), access });
+    while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
+    return access;
+  });
+  inFlight.set(key, promise);
+  void promise.finally(() => {
+    if (inFlight.get(key) === promise) inFlight.delete(key);
+  });
+  return options.waitMs === undefined ? promise : within(promise, options.waitMs);
+}
+
+/** `check`'s answer, or unknown once `budgetMs` passed; the check runs on and still caches. */
+async function within(
+  check: Promise<CloudAndroidAccess>,
+  budgetMs: number
+): Promise<CloudAndroidAccess> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unknown = new Promise<CloudAndroidAccess>((resolve) => {
+    timer = setTimeout(() => resolve(UNKNOWN), Math.max(0, budgetMs));
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([check, unknown]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Drops the cached answer for `config`, or every answer without one. */
+export function forgetCloudAndroidAccess(config?: CloudAndroidConfig): void {
+  if (config) cache.delete(cloudAndroidConfigKey(config));
+  else cache.clear();
+}

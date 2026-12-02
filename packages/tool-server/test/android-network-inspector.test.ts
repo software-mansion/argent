@@ -2014,6 +2014,8 @@ describe("AndroidNetworkInspector against a fake agent socket", () => {
     );
     expect(kept.length).toBeLessThan(sent + 1);
     expect(kept[0]!.request.url).not.toBe("https://example.com/1");
+    // Every record before the oldest kept one is gone, which a wait over their window must know.
+    expect(api.evictedThrough()).toBe(recordNumber(kept[0]!.id) - 1);
     expect(total).toBeLessThanOrEqual(32 * 1024 * 1024);
     // Every value is capped, and a value past the cap says how much was left out.
     expect(kept[0]!.request.headers["req-0"]).toBe(`${"v".repeat(65_536)}…[4464 more chars]`);

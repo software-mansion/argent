@@ -12,6 +12,8 @@ import {
 import { adbCommandPrefix } from "../../utils/adb-server";
 import { listRunningVvdConsolePorts } from "../../utils/vega-process";
 import {
+  isFoldableDeviceType,
+  KNOWN_FOLDABLE_DEVICE_TYPES,
   scanIosSimulators,
   simctlListTimeoutAdvice,
   simulatorRuntimeKind,
@@ -20,6 +22,12 @@ import {
 import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
+import {
+  argentCloudCommand,
+  argentCloudVersion,
+  isArgentCloudOutdated,
+  MIN_ARGENT_CLOUD_VERSION,
+} from "../../utils/argent-cloud-bin";
 import { resolveAndroidBinary } from "../../utils/android-binary";
 import {
   withRemotePrefix,
@@ -43,6 +51,14 @@ import {
   type VegaDevice,
 } from "../../utils/vega-devices";
 import { listExternalDevices, type ExternalDevice } from "../../utils/external-devices";
+import { claimKey, deviceClaims, type ClaimOwner } from "../../utils/device-claims";
+import {
+  CLOUD_ANDROID_DEVICE_ID,
+  CLOUD_ANDROID_LIFETIME_NOTE,
+  CLOUD_ANDROID_SHELL_HINT,
+  cloudAndroidListing,
+  endedCloudAndroidSerials,
+} from "../../utils/cloud-android/leases";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -78,6 +94,8 @@ type IosRemoteDevice = {
   state: string;
   runtime: string;
   runtimeKind?: "mobile" | "tv";
+  /** Present, and true, for a foldable simulator. */
+  foldable?: true;
 };
 
 type AndroidDevice = {
@@ -94,6 +112,22 @@ type AndroidDevice = {
   runtimeKind?: "mobile" | "tv";
   /** Present, and true, for an emulator whose AVD profile has a hinge. */
   foldable?: true;
+  /** Present, and true, for an Argent Cloud emulator this tool-server leased. */
+  cloud?: true;
+  instanceId?: string;
+};
+
+/**
+ * An Argent Cloud Android emulator that `boot-device` can lease. Listed only
+ * when the router confirmed this API key's Android grant and no lease is held.
+ */
+type AndroidCloudEntry = {
+  platform: "android";
+  kind: "cloud";
+  udid: string;
+  name: string;
+  state: "stopped";
+  cloud: true;
 };
 
 /**
@@ -161,9 +195,10 @@ type AndroidAvdEntry = {
 
 type ChromiumListedDevice = ChromiumDevice & { kind: "app" };
 
-type ListedDevice =
+type ListedDevice = (
   | AndroidDevice
   | AndroidAvdEntry
+  | AndroidCloudEntry
   | ChromiumListedDevice
   | ExternalListedDevice
   | HarmonyDevice
@@ -171,7 +206,8 @@ type ListedDevice =
   | IosPhysicalDevice
   | IosRemoteDevice
   | MacosAppDevice
-  | VegaDevice;
+  | VegaDevice
+) & { claim?: ClaimOwner };
 
 type ListDevicesResult = {
   devices: ListedDevice[];
@@ -186,7 +222,7 @@ type ListDevicesResult = {
   notes?: string[];
 };
 
-/** Argent Cloud through the `sim-remote` CLI, as far as list-devices can tell. */
+/** Argent Cloud through its CLI (`argent-cloud` or `sim-remote`), as far as list-devices can tell. */
 type CloudState = "absent" | "logged-out" | "logged-in" | "unknown";
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
@@ -208,14 +244,35 @@ function iosReachNote(
   if (cloud === "logged-out") {
     return (
       `iOS: ${host.localIos ? "" : "this machine cannot run iOS simulators locally; "}` +
-      `sim-remote is installed but not logged in, so Argent Cloud simulators are not listed. ` +
-      `The user runs \`sim-remote login\` in their own terminal.`
+      `${argentCloudCommand()} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
+      `The user runs \`${argentCloudCommand()} login\` in their own terminal.`
     );
   }
   if (cloud !== "absent" || host.localIos) return null;
   return host.darwin
     ? `iOS: no local simulators because \`simctl\` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed. ${ARGENT_CLOUD_OFFER}`
     : `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). ${ARGENT_CLOUD_OFFER}`;
+}
+
+const CLOUD_ANDROID_OFFER_NOTE =
+  `Android: this account can lease Argent Cloud Android emulators. Pass udid '${CLOUD_ANDROID_DEVICE_ID}' to boot-device to lease a freshly wiped one; it returns the adb serial to drive. ` +
+  `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`;
+
+function cloudAndroidHeldNote(serials: string[]): string {
+  const one = serials.length === 1;
+  return (
+    `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
+    `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
+    `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
+  );
+}
+
+function outdatedCloudCliNote(version: string | null): string | null {
+  if (!version || !isArgentCloudOutdated(version)) return null;
+  return (
+    `iOS: ${argentCloudCommand()} ${version} is older than ${MIN_ARGENT_CLOUD_VERSION}, the version Argent expects. ` +
+    `Argent Cloud simulators still work. The user can update it with \`argent cloud install\`.`
+  );
 }
 
 const ANDROID_SDK_MISSING_NOTE =
@@ -258,10 +315,9 @@ function sortIos(a: IosDevice, b: IosDevice): number {
   return aIpad - bIpad;
 }
 
-function sortAndroid(
-  a: AndroidDevice | AndroidAvdEntry,
-  b: AndroidDevice | AndroidAvdEntry
-): number {
+type AndroidListed = AndroidDevice | AndroidAvdEntry | AndroidCloudEntry;
+
+function sortAndroid(a: AndroidListed, b: AndroidListed): number {
   const aReady = a.state === "device" ? 0 : 1;
   const bReady = b.state === "device" ? 0 : 1;
   if (aReady !== bReady) return aReady - bReady;
@@ -269,8 +325,8 @@ function sortAndroid(
 }
 
 /** Running emulators, then phones, then AVDs that are not running. */
-function androidKindRank(d: AndroidDevice | AndroidAvdEntry): number {
-  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : 2;
+function androidKindRank(d: AndroidListed): number {
+  return d.kind === "emulator" ? 0 : d.kind === "device" ? 1 : d.kind === "avd" ? 2 : 3;
 }
 
 // Floats booted/ready devices to the top across platforms; the merged array is
@@ -292,6 +348,35 @@ function readinessRank(d: ListedDevice): number {
   return d.state === "Booted" ? 0 : 1; // ios + ios-remote
 }
 
+// Asking this machine's Xcode about a device type takes seconds on a cold
+// cache. The listing does not wait longer than this for all of them: a type
+// still unanswered counts as not foldable this time, and its answer is cached
+// for the next listing.
+const REMOTE_FOLDABLE_LOOKUP_MS = 5_000;
+// What the lookup leaves of the branch's deadline, so that a listing that
+// came late is still handed back.
+const REMOTE_LISTING_MARGIN_MS = 2_000;
+
+/** The foldable ones among `deviceTypes`, as far as `budgetMs` tells. */
+async function remoteFoldableTypes(
+  deviceTypes: Set<string>,
+  budgetMs: number
+): Promise<Set<string>> {
+  const foldable = new Set<string>();
+  const asked: Promise<void>[] = [];
+  for (const type of deviceTypes) {
+    if (KNOWN_FOLDABLE_DEVICE_TYPES.has(type)) foldable.add(type);
+    else asked.push(isFoldableDeviceType(type).then((is) => void (is && foldable.add(type))));
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const gaveUp = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, budgetMs);
+  });
+  await Promise.race([Promise.allSettled(asked), gaveUp]);
+  clearTimeout(timer);
+  return new Set(foldable);
+}
+
 /**
  * Remote iOS simulators via `sim-remote`, with the CLI's state. A missing CLI or
  * a logged-out session lists nothing and is reported through a note, not as an
@@ -300,33 +385,51 @@ function readinessRank(d: ListedDevice): number {
 async function listRemoteIosSimulators(): Promise<{
   devices: IosRemoteDevice[];
   cloud: CloudState;
+  version: string | null;
 }> {
   try {
+    const started = Date.now();
     const result = await simctlListDevices();
-    const out: IosRemoteDevice[] = [];
-    for (const [runtime, devices] of Object.entries(result.devices)) {
+    const listed = Object.entries(result.devices).flatMap(([runtime, devices]) => {
       const runtimeKind = simulatorRuntimeKind(runtime);
-      if (!runtimeKind) continue;
-      for (const d of devices) {
-        if (d.isAvailable === false) continue;
-        out.push({
-          platform: "ios-remote",
-          kind: "simulator",
-          udid: withRemotePrefix(d.udid),
-          name: d.name,
-          state: d.state,
-          runtime,
-          runtimeKind,
-        });
-      }
-    }
-    return { devices: out, cloud: "logged-in" };
+      if (!runtimeKind) return [];
+      return devices
+        .filter((d) => d.isAvailable !== false)
+        .map((d) => ({ runtime, runtimeKind, d }));
+    });
+    const mobileTypes = new Set(
+      listed.flatMap(({ runtimeKind, d }) =>
+        runtimeKind === "mobile" && d.deviceTypeIdentifier ? [d.deviceTypeIdentifier] : []
+      )
+    );
+    const left = BRANCH_DEADLINE_MS - REMOTE_LISTING_MARGIN_MS - (Date.now() - started);
+    const [foldableTypes, version] = await Promise.all([
+      remoteFoldableTypes(mobileTypes, Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))),
+      argentCloudVersion(),
+    ]);
+    const out: IosRemoteDevice[] = listed.map(({ runtime, runtimeKind, d }) => ({
+      platform: "ios-remote",
+      kind: "simulator",
+      udid: withRemotePrefix(d.udid),
+      name: d.name,
+      state: d.state,
+      runtime,
+      runtimeKind,
+      ...(runtimeKind === "mobile" && foldableTypes.has(d.deviceTypeIdentifier ?? "")
+        ? { foldable: true as const }
+        : {}),
+    }));
+    return { devices: out, cloud: "logged-in", version };
   } catch (err) {
     if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
-      return { devices: [], cloud: "absent" };
+      return { devices: [], cloud: "absent", version: null };
     }
     const loggedOut = err instanceof Error && /not logged in/i.test(err.message);
-    return { devices: [], cloud: loggedOut ? "logged-out" : "unknown" };
+    return {
+      devices: [],
+      cloud: loggedOut ? "logged-out" : "unknown",
+      version: await argentCloudVersion(),
+    };
   }
 }
 
@@ -444,6 +547,19 @@ export async function withDeadline<T>(p: Promise<T>, fallback: T, label: string)
   }
 }
 
+function listedDeviceId(device: ListedDevice): string | undefined {
+  if ("udid" in device && typeof device.udid === "string") return device.udid;
+  if ("serial" in device && typeof device.serial === "string") return device.serial;
+  if ("id" in device && typeof device.id === "string") return device.id;
+  return undefined;
+}
+
+async function withClaim(device: ListedDevice, session: string | undefined): Promise<ListedDevice> {
+  const id = listedDeviceId(device);
+  const claim = id === undefined ? undefined : await deviceClaims.ownerOf(claimKey(id), session);
+  return claim ? { ...device, claim } : device;
+}
+
 function toListedExternal(device: ExternalDevice): ExternalListedDevice {
   return {
     capabilities: Array.from(device.capabilities).sort(),
@@ -483,7 +599,7 @@ const zodSchema = z.object({});
 export const listDevicesTool: ToolDefinition<Record<string, never>, ListDevicesResult> = {
   id: "list-devices",
   description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
-Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable.`,
+Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it.`,
   zodSchema,
   alwaysLoad: true,
   searchHint:
@@ -496,7 +612,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     failedMsg: ({ failureSignal }) => `Failed to list devices: ${failureSignal.error_code}`,
   },
   services: () => ({}),
-  async execute(_services, _params) {
+  async execute(_services, _params, ctx) {
     const harmonyEnabled = isHarmonyEnabled();
     const xcodeInstallPending = (["simctl", "devicectl"] as const).filter(xcodeFirstLaunchPending);
     // Wrapping even the already-self-bounded iOS / AVD-list / Chromium branches makes
@@ -515,6 +631,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       harmonyTargets,
       external,
       macos,
+      cloudAndroid,
     ] = await Promise.all([
       xcodeInstallPending.includes("simctl")
         ? { simulators: [], timedOut: false }
@@ -526,7 +643,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ),
       withDeadline(
         listRemoteIosSimulators(),
-        { devices: [], cloud: "unknown" as CloudState },
+        { devices: [], cloud: "unknown" as CloudState, version: null },
         "ios-remote"
       ),
       withDeadline(
@@ -578,6 +695,11 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         [],
         "macos"
       ),
+      withDeadline(
+        cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
+        { offer: false, held: new Map<string, string>() },
+        "cloud-android"
+      ),
     ]);
 
     const externalShadows = externalShadowIds(external);
@@ -627,14 +749,24 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       sdkLevel: d.sdkLevel,
       runtimeKind: d.runtimeKind,
       ...(d.avdName !== null && foldableAvds.has(d.avdName) ? { foldable: true as const } : {}),
+      ...(cloudAndroid.held.has(d.serial)
+        ? { cloud: true as const, instanceId: cloudAndroid.held.get(d.serial)! }
+        : {}),
     }));
     // Drop a running VVD's adb shadow row so it appears only once (as vega),
     // and likewise any serial an external provider has claimed.
     const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
-    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows]);
+    // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
+    const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows, ...endedCloudSerials]);
     const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
     // A running AVD is listed once, as its emulator; the rest can be booted by name.
-    const runningAvds = new Set(android.map((d) => d.avdName).filter((n) => n !== null));
+    const runningAvds = new Set(
+      android
+        .filter((d) => d.isEmulator)
+        .map((d) => d.avdName)
+        .filter((n) => n !== null)
+    );
     const avdEntries: AndroidAvdEntry[] = avds
       .filter((a) => !runningAvds.has(a.name))
       .map((a) => ({
@@ -644,9 +776,21 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         state: "stopped",
         ...(foldableAvds.has(a.name) ? { foldable: true as const } : {}),
       }));
-    const androidListed: Array<AndroidDevice | AndroidAvdEntry> = [
+    const androidListed: AndroidListed[] = [
       ...androidDeduped,
       ...avdEntries,
+      ...(cloudAndroid.offer
+        ? [
+            {
+              platform: "android",
+              kind: "cloud",
+              udid: CLOUD_ANDROID_DEVICE_ID,
+              name: "Argent Cloud Android emulator",
+              state: "stopped",
+              cloud: true,
+            } satisfies AndroidCloudEntry,
+          ]
+        : []),
     ];
     androidListed.sort(sortAndroid);
 
@@ -686,6 +830,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ...external.map(toListedExternal),
     ];
     devices.sort((a, b) => readinessRank(a) - readinessRank(b));
+    const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
 
     const [localIos, androidSdk] = await Promise.all([
       xcodeInstallPending.includes("simctl") ? true : canRunLocalIos(ios.simulators.length > 0),
@@ -696,16 +841,21 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       iosRemote.cloud
     );
 
+    const cloudCliNote = outdatedCloudCliNote(iosRemote.version);
+
     const adbPrefix = adbCommandPrefix(process.env);
     const notes = [
       ...(iosNote ? [iosNote] : []),
+      ...(cloudCliNote ? [cloudCliNote] : []),
       ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
+      ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
+      ...(cloudAndroid.held.size > 0 ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])] : []),
       ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
       ...(ios.timedOut ? [iosListTimedOutHint()] : []),
       ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),
       ...(adbPrefix ? [adbServerHint(adbPrefix)] : []),
     ];
 
-    return { devices, ...(notes.length > 0 ? { notes } : {}) };
+    return { devices: listed, ...(notes.length > 0 ? { notes } : {}) };
   },
 };

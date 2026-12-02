@@ -162,6 +162,13 @@ export interface PrepareFileInputsOptions {
    * Without it, no `tool:` step sends a file.
    */
   toolFileInputs?: (tool: string) => readonly FileInputSpec[] | undefined;
+  /**
+   * Read the e2e tests a `collect` call runs, and nothing else, to find the
+   * secrets they name; the result is never sent. A tool-server on this machine
+   * reads every file in place, wherever it is, so no file is refused for lying
+   * outside the project, and no `tool:` step file or baseline is read.
+   */
+  scanOnly?: boolean;
   /** Stops the upload. */
   signal?: AbortSignal;
 }
@@ -254,6 +261,10 @@ function removeArchivesOnSignal(signal: NodeJS.Signals): void {
   // A listener replaces the signal's default action. When no other code
   // handles the signal, raise it again so the process ends as it would have.
   if (process.listenerCount(signal) > 0) return;
+  raiseSignal(signal);
+}
+
+export function raiseSignal(signal: NodeJS.Signals): void {
   try {
     process.kill(process.pid, signal);
   } catch {

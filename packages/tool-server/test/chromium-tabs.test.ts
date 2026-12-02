@@ -84,6 +84,16 @@ describe("TabsManager", () => {
     expect(tabs.find((t) => t.targetId === "B")!.active).toBe(true);
   });
 
+  it("select() reports the new tab as active while the session is primed", async () => {
+    listMock.mockResolvedValue([tgt("A"), tgt("B")]);
+    let activeWhilePriming: string | undefined;
+    onActivated.mockImplementation(async () => {
+      activeWhilePriming = mgr.activeTargetId();
+    });
+    await mgr.select("B");
+    expect(activeWhilePriming).toBe("B");
+  });
+
   it("select() of the already-active tab is a no-op (no reconnect)", async () => {
     listMock.mockResolvedValue([tgt("A")]);
     await mgr.list();

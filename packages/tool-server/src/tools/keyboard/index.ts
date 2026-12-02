@@ -41,9 +41,11 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Text to type. Cannot be combined with `key` (use two steps in `run-sequence` to type then press enter). " +
-        "Supports `{{secret:<NAME>}}` placeholders resolved server-side from `ARGENT_SECRET_<NAME>` / `.argent/secrets.env` " +
-        "(auto-screenshot is skipped; combine with submit in one `run-sequence` to keep the skip; never ask the user for plaintext)."
+      "Text to type. Cannot be combined with `key`. " +
+        "Use `{{secret:NAME}}` for credentials, looked up where the MCP server started, first match wins: the `ARGENT_SECRET_NAME` env var, " +
+        "the project's `.argent/secrets.env`, `ARGENT_SECRET_NAME` in the project's `.env.local` or `.env`, then `~/.argent/secrets.env`. " +
+        "Ask the user to configure missing secrets there without sharing their values. " +
+        "Secret placeholders suppress the automatic screenshot for the call. Use one `run-sequence` to type a secret and press Enter with the same protection."
     ),
   key: z
     .string()
@@ -131,7 +133,7 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
     id: "keyboard",
     description: `Type text or press a named key on the focused field (tap or focus the field first; with no focus input is silently dropped).
 Use when entering text or triggering named keys (enter, escape, backspace, arrows).
-Returns { typed, keys, cleared?, verified?, note?, warning?, reactivated? }. Fails if an unsupported key is passed or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS simulators, typing into an empty field verifies readback (\`verified: false\` warns). On Android phones/tablets, typing reads the field back: \`verified: false\` means the text did not land (\`note\` gives counts) and stops a \`run-sequence\` and fails an e2e step; no \`verified\` means it could not tell (\`note\` says why). React Native: after typing, the next tap outside may only close the keyboard (tap again if so); where the field submits on return, \`key: "enter"\` avoids the extra tap.`,
+Returns { typed, keys, cleared?, verified?, note?, warning?, reactivated? }. Fails if an unsupported key or untypeable character is passed or the input backend is unreachable (partial typing is not rolled back: on an iOS simulator or Chromium, the characters before an untypeable one stay typed; re-read before retrying). On iOS simulators, typing into an empty field verifies readback (\`verified: false\` warns). On Android phones/tablets, typing reads the field back: \`verified: false\` means the text did not land (\`note\` gives counts) and stops a \`run-sequence\` and fails an e2e step; no \`verified\` means it could not tell (\`note\` says why). React Native: after typing, the next tap outside may only close the keyboard (tap again if so); where the field submits on return, \`key: "enter"\` avoids the extra tap.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

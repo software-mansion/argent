@@ -3,6 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { disable, enable, flags as flagsCmd } from "../src/flags.js";
+
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
+  assertPrivateArgentHome: () => {},
+}));
 import {
   findProjectRoot,
   getFlagsPath,
@@ -58,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   process.chdir(originalCwd);
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
@@ -136,6 +142,19 @@ describe("enable / disable CLI", () => {
     const out = captureConsole(() => run(["my-feature-flag", "--scope", "project"], TEST_REGISTRY));
     expect(out.stderr).toContain(
       `resolved to the home directory, so this writes the GLOBAL flags file (${path.join(tmpHome, ".argent", "flags.json")}).`
+    );
+  });
+
+  it("--scope project at home names the ARGENT_HOME_DIR global file when the home moved", () => {
+    chdirUnderHome();
+    const movedHome = path.join(tmpProject, "argent-home");
+    vi.stubEnv("ARGENT_HOME_DIR", movedHome);
+    const out = captureConsole(() =>
+      enable(["my-feature-flag", "--scope", "project"], TEST_REGISTRY)
+    );
+    expect(out.stderr).toContain(
+      `so this writes ${path.join(tmpHome, ".argent", "flags.json")}, the global flags file of the default Argent home ` +
+        `(the global one of ARGENT_HOME_DIR is ${path.join(movedHome, "flags.json")}).`
     );
   });
 
