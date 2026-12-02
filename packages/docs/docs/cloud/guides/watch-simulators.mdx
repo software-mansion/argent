@@ -1,0 +1,59 @@
+---
+sidebar_position: 2
+sidebar_label: Watch in the browser
+title: Watch and control simulators in the browser
+sidebar_custom_props:
+  icon: monitor
+---
+
+Argent Cloud Viewer shows the screen of a hosted simulator live in your browser. You can tap, type, and scroll on the simulator while your agent or the CLI uses the same session.
+
+## Open the viewer
+
+1. Open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) in a current version of Chrome, Edge, or Firefox. The viewer streams the screen over WebTransport. A browser without WebTransport cannot show the stream.
+2. Log in with your API key. To see the session of `sim-remote login`, use the same key as the CLI.
+3. Under **Session**, select one of your sessions. If you hold no session, click **Acquire session** to reserve one.
+4. Under **Simulators**, select a booted simulator. The viewer shows its screen in the middle of the page.
+
+The viewer shows only the sessions that your API key holds. It does not show the sessions of your teammates. The list of simulators updates every few seconds, so a simulator that your agent boots appears without a reload.
+
+To boot a simulator from the viewer, click **+** next to **Simulators**. Select a simulator that is shut down, or create a new one.
+
+## Control the simulator
+
+| Action          | How                                                                                      |
+| --------------- | ---------------------------------------------------------------------------------------- |
+| Tap             | Click the screen                                                                         |
+| Swipe or scroll | Drag on the screen, or turn the mouse wheel. The viewer does not send trackpad scrolling |
+| Pinch           | Hold Option and drag. Also hold Shift to move two fingers together instead of pinching   |
+| Type            | Use the keyboard of your computer. The viewer sends the keys to the simulator            |
+
+The buttons under the screen do these actions:
+
+| Button | Action                                                                                    |
+| ------ | ----------------------------------------------------------------------------------------- |
+| Save   | Downloads a screenshot as a PNG file                                                      |
+| Theme  | Switches the simulator between the light and dark appearance                              |
+| Home   | Presses the Home button                                                                   |
+| Reload | Sends Command-R, which reloads the JavaScript bundle of a React Native dev build          |
+| Rotate | Turns the simulator to the next orientation: portrait, landscape left, or landscape right |
+
+The panel on the right has more tools for the selected simulator:
+
+- **Device options**: Show or hide the device frame, or shut down the simulator.
+- **Install app**: Drop a `.app` folder or an `.ipa` file to install it. Each upload is limited to 1 GiB.
+- **Open URL**: Open a deep link or a web address on the simulator.
+- **Clipboard**: Put text on the clipboard of the simulator, then paste it in the app.
+
+## Keep or give back the session
+
+While the viewer shows a session, the viewer also holds that session. The CLI keeps its own hold, so the session returns to your team only after both release it. See [Give a session back](/docs/cloud/guides/sessions#give-a-session-back).
+
+- **Release session** gives back the hold of the viewer. If the CLI still holds the session, the simulators keep running.
+- **Log out** does not release the session. Click **Release session** first when you are done.
+- A tab that stays in the background for more than 15 minutes stops keeping the session. The server then releases the hold of the viewer after its idle limit.
+
+## Limits
+
+- The viewer does not show logs or record videos. Use `sim-remote logs` and `sim-remote simctl io <UDID> recordVideo`. See [Run your app](/docs/cloud/guides/run-your-app#see-the-screen).
+- The viewer cannot open tunnels. Use the CLI. See [Connect to local servers](/docs/cloud/guides/local-servers).
