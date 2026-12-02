@@ -2120,6 +2120,13 @@ describe("coverName", () => {
     expect(coverName({ role: "dialog", identifier: "dlg" })).toBe("dialog id=dlg");
   });
 
+  it("writes each run of white space in a label as one space", () => {
+    expect(coverName({ role: "Button", label: "Tab Search\nTab 2 of 2" })).toBe(
+      'Button "Tab Search Tab 2 of 2"'
+    );
+    expect(coverName({ role: "div", label: " \n " })).toBe("div");
+  });
+
   it("cuts a label past 40 characters, by characters, not UTF-16 units", () => {
     const forty = "a".repeat(40);
     expect(coverName({ role: "p", label: forty })).toBe(`p "${forty}"`);
