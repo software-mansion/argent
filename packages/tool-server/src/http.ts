@@ -72,6 +72,7 @@ import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
 import {
+  DeviceInUseError,
   RELEASE_DEVICE_TOOL_ID,
   claimTargets,
   deviceClaims,
@@ -1199,9 +1200,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
-      let endClaim: (() => void) | undefined;
+      let endClaim: ((succeeded: boolean) => void) | undefined;
       if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
-        const claim = await deviceClaims.claim(session, claimTargets(parsedData));
+        const claim = await deviceClaims.claim(session, claimTargets(parsedData), def.id);
         if (!claim.ok) {
           emitHttpFailure(
             {
@@ -1221,7 +1222,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         }
         endClaim = claim.done;
         if (callerGone) {
-          endClaim();
+          endClaim(false);
           return;
         }
       }
@@ -1284,6 +1285,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
       toolCallsInFlight++;
       const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
+      let succeeded = false;
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1305,6 +1307,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
             : {}),
         });
+        succeeded = true;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
         // version the resolver would install: both honour the release-age policy.
         const { updateInstallable, currentVersion, installableVersion } = getUpdateState();
@@ -1418,6 +1421,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             .json({ error: attribute(unsupportedErr.message), ...errorSignalFields(err) });
           return;
         }
+        const deviceInUseErr = findErrorInCauseChain(err, DeviceInUseError);
+        if (deviceInUseErr) {
+          res
+            .status(409)
+            .json({ error: attribute(deviceInUseErr.message), ...errorSignalFields(err) });
+          return;
+        }
         // A tool rejecting its arguments is a client input error, not an internal
         // fault — 400, matching the zod-validation path, instead of a misleading 500.
         //
@@ -1459,7 +1469,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
-        endClaim?.();
+        endClaim?.(succeeded);
       }
     }
   );

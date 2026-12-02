@@ -4,7 +4,7 @@ import { Registry, type ToolContext } from "@argent/registry";
 import { z } from "zod";
 import type { AddressInfo } from "node:net";
 import { createHttpApp } from "../src/http";
-import { deviceClaims } from "../src/utils/device-claims";
+import { claimPickedDevice, deviceClaims } from "../src/utils/device-claims";
 import { releaseDeviceTool } from "../src/tools/devices/release-device";
 
 const SIM = "11111111-2222-3333-4444-555555555555";
@@ -43,6 +43,25 @@ function app() {
     services: () => ({}),
     async execute(_services: Record<string, unknown>, _params: unknown, ctx?: ToolContext) {
       return { session: ctx?.session ?? null };
+    },
+  });
+  for (const id of ["network-capture-start", "network-capture-stop"]) {
+    registry.registerTool({
+      id,
+      zodSchema: z.object({ udid: z.string() }),
+      services: () => ({}),
+      async execute() {
+        return {};
+      },
+    });
+  }
+  registry.registerTool({
+    id: "pick",
+    zodSchema: z.object({}),
+    services: () => ({}),
+    async execute(_services: Record<string, unknown>, _params: unknown, ctx?: ToolContext) {
+      (await claimPickedDevice(ctx?.session, SIM))();
+      return {};
     },
   });
   registry.registerTool(releaseDeviceTool);
@@ -90,6 +109,30 @@ describe("device claims over HTTP", () => {
     await new Promise((resolve) => setImmediate(resolve));
     vi.advanceTimersByTime(60_000);
     expect((await tap(server, SIM, "b")).status).toBe(409);
+    await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(60_000 + 1);
+    expect((await tap(server, SIM, "b")).status).toBe(200);
+  });
+
+  it("refuses a device a tool picked itself with 409 when another session holds it", async () => {
+    const server = app();
+    await tap(server, SIM, "a");
+    const picked = await request(server).post("/tools/pick").set("x-argent-session", "b").send({});
+    expect(picked.status).toBe(409);
+    expect(picked.body.error_code).toBe("DEVICE_IN_USE");
+  });
+
+  it("keeps a device claimed while its session's capture runs, past the idle window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const server = app();
+    const capture = (tool: string) =>
+      request(server).post(`/tools/${tool}`).set("x-argent-session", "a").send({ udid: SIM });
+    expect((await capture("network-capture-start")).status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(120_000);
+    expect((await tap(server, SIM, "b")).status).toBe(409);
+
+    expect((await capture("network-capture-stop")).status).toBe(200);
     await new Promise((resolve) => setImmediate(resolve));
     vi.advanceTimersByTime(60_000 + 1);
     expect((await tap(server, SIM, "b")).status).toBe(200);

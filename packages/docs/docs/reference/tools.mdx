@@ -102,7 +102,7 @@ The emulator runs an AVD writable one time, or read-only any number of times. It
 
 - A read-only boot fails with `BOOT_ANDROID_READ_ONLY_CONFLICT` while the AVD runs writable. To share an AVD with an agent, start your own emulator with `-read-only` too.
 - A writable boot fails with the same code while the AVD runs and Argent cannot reuse that emulator. This includes a writable emulator on another port.
-- A read-only boot reuses only a read-only emulator. A writable boot reuses any running emulator of the AVD that it is allowed to take.
+- A read-only boot reuses only a read-only emulator. Without `port`, it skips an emulator that a different session [claims](#device-claims) and starts its own. A writable boot reuses any running emulator of the AVD that it is allowed to take.
 - When two boots of one AVD cannot run at the same time, the second boot waits for the first. Then it reuses the emulator or fails with the conflict code.
 - The wait counts against `bootTimeoutMs`. When the first boot does not finish in that time, the second boot fails with the conflict code, or with `BOOT_ANDROID_PORT_IN_USE` when both boots give the same `port`.
 
@@ -239,10 +239,10 @@ A claim ends when one of these events occurs:
 
 - The session calls `release-device`. With `udid`, the call releases that device. Without `udid`, for example `argent run release-device`, the call releases all devices of the session. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
-- No call of the session to the device is in progress, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed.
+- No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start` until the matching stop call, for at most 30 minutes.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
 
-A screen recording, a profiler session or a network capture between two calls does not count as a call. The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
+The claims are in the memory of the tool-server. A restart of the tool-server removes all claims.
 
 ## Inspecting the screen
 

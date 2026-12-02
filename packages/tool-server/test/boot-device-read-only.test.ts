@@ -359,6 +359,22 @@ describe("boot-device Android — readOnly and port", () => {
     }
   });
 
+  it("boots its own read-only instance next to one another session holds, without a port", async () => {
+    const tool = createBootDeviceTool(registry);
+    const params = { avdName: AVD, readOnly: true };
+
+    try {
+      const first = await tool.execute!({}, params, { session: "a" } as ToolContext);
+      const second = await tool.execute!({}, params, { session: "b" } as ToolContext);
+
+      expect(second).not.toMatchObject({ serial: (first as { serial: string }).serial });
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
   it("passes -read-only and -port to the snapshot probe and the hot-boot spawn", async () => {
     const result = await boot({ readOnly: true, port: 5584 });
 

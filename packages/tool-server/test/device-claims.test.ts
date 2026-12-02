@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   DeviceClaims,
   claimPickedDevice,
@@ -141,6 +141,43 @@ describe("DeviceClaims", () => {
     if (owner.ok) owner.done();
   });
 
+  it("holds a capturing session's claim past the idle window for at most 30 minutes", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const failed = await claims.claim("a", [EMU], "screen-recording-start");
+    if (failed.ok) failed.done(false);
+    time.advance(1_001);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    claims.release("b");
+
+    const start = await claims.claim("a", [SIM], "screen-recording-start");
+    if (start.ok) start.done(true);
+    time.advance(30 * 60_000);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
+  it("answers who holds a device within a deadline while its boot id read hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      let hang = false;
+      const claims = new DeviceClaims(60_000, Date.now, async (): Promise<string | null> =>
+        hang ? new Promise(() => {}) : "boot-1"
+      );
+      const call = await claims.claim("a", [EMU]);
+      if (call.ok) call.done();
+      await vi.advanceTimersByTimeAsync(0);
+      hang = true;
+
+      const owner = claims.ownerOf(EMU, "b");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await owner).toBe("another session");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a claim whose own session restarted the device, and during a call", async () => {
     let boot = "boot-1";
     const claims = new DeviceClaims(60_000, Date.now, async () => boot);
@@ -166,6 +203,7 @@ describe("claimTargets", () => {
       claimTargets({ command: "gesture-tap", shutdown: true, args: `{"udid":"${SIM}"}` })
     ).toEqual([SIM]);
     expect(claimTargets({ command: "gesture-tap", args: "not json" })).toEqual([]);
+    expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
     expect(claimTargets({})).toEqual([]);
     expect(claimTargets(undefined)).toEqual([]);
   });

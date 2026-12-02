@@ -84,7 +84,7 @@ import {
   harmonyDeviceId,
   harmonyEmulatorId,
 } from "../../utils/device-info";
-import { claimPickedDevice } from "../../utils/device-claims";
+import { claimPickedDevice, heldByAnotherSession } from "../../utils/device-claims";
 import {
   externalClaimForNativeId,
   isExternalId,
@@ -1323,6 +1323,15 @@ type AndroidBootParams = {
   holdRunning?: (serial: string) => Promise<void>;
 };
 
+/** A read-only boot without a port starts its own instance rather than take another session's. */
+async function withoutOthersClaims(
+  devices: AndroidDevice[],
+  session: string | undefined
+): Promise<AndroidDevice[]> {
+  const held = await Promise.all(devices.map((d) => heldByAnotherSession(session, d.serial)));
+  return devices.filter((_, i) => !held[i]);
+}
+
 function inFlightBootKey(params: AndroidBootParams): string {
   return `${params.avdName}\u0000${params.readOnly ? "ro" : "rw"}\u0000${params.port ?? ""}\u0000${params.session ?? ""}`;
 }
@@ -1700,7 +1709,7 @@ async function bootAndroidImpl(
     params.avdName,
     listed ? new Set(existingDevices.map((d) => d.serial)) : undefined
   );
-  const candidates = existingDevices.filter(
+  const matching = existingDevices.filter(
     (d) =>
       isRunningAvd(d, params.avdName) &&
       (portSerial !== null
@@ -1708,6 +1717,10 @@ async function bootAndroidImpl(
         : !instances.pinned.has(d.serial) ||
           (!params.readOnly && !instances.readOnly.has(d.serial)))
   );
+  const candidates =
+    params.readOnly && portSerial === null
+      ? await withoutOthersClaims(matching, params.session)
+      : matching;
   // The instances that keep this boot from spawning: for a read-only boot a
   // writable one, for a writable boot any.
   const blocks = (p: EmulatorProcess) => !params.readOnly || !p.readOnly;
