@@ -168,6 +168,24 @@ describe("probeGlobalInstallTarget", () => {
     }
   );
 
+  it.skipIf(!canTestUnwritable)("probes the node_modules of yarn's global project", () => {
+    const globalProject = path.join(tmpRoot, ".config", "yarn", "global");
+    const nodeModules = path.join(globalProject, "node_modules");
+    fs.mkdirSync(nodeModules, { recursive: true });
+    fs.chmodSync(nodeModules, 0o555);
+    mockExecFileSync.mockReturnValue(`${globalProject}\n`);
+
+    try {
+      expect(probeGlobalInstallTarget("yarn")).toEqual({
+        dir: nodeModules,
+        blocked: true,
+        nixStore: false,
+      });
+    } finally {
+      fs.chmodSync(nodeModules, 0o755);
+    }
+  });
+
   it.skipIf(!canTestUnwritable)("does not probe through a symlinked package directory", () => {
     const globalRoot = path.join(tmpRoot, "lib", "node_modules");
     const linkTarget = path.join(tmpRoot, "linked-argent");

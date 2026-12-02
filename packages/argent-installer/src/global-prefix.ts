@@ -100,7 +100,11 @@ export function probeGlobalInstallTarget(pm: PackageManager): GlobalInstallTarge
 
   const queried = queryGlobalInstallDir(pm);
   if (queried === null) return null;
-  const packageDir = path.join(queried, PACKAGE_NAME);
+  // yarn names its global project, whose packages live in its node_modules.
+  const packageDir =
+    pm === "yarn"
+      ? path.join(queried, "node_modules", PACKAGE_NAME)
+      : path.join(queried, PACKAGE_NAME);
   const parent = nearestExistingDir(path.dirname(packageDir));
   if (parent === null) return null;
 
