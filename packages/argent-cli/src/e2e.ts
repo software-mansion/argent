@@ -238,14 +238,15 @@ Subcommands:
                              path and an optional warning and suite per entry,
                              plus name, legacy and shadowedBy when no dir is
                              given
-  check <test|test.yaml> [--json]
+  check <test|test.yaml> [--var NAME=value ...] [--json]
                              Check an e2e test without a device and without
                              running a step: parse it, apply the checks \`run\`
                              makes before the first step, and check tool names,
-                             tool arguments and script files, also in the run:
-                             fragments and e2e-execute tests its steps reach.
-                             Reports every step that does not parse; a file
-                             with such a step gets no other check.
+                             tool arguments, script files and var references,
+                             also in the run: fragments and e2e-execute tests
+                             its steps reach. --var sets the vars \`run\` would
+                             get. Reports every step that does not parse; a
+                             file with such a step gets no other check.
                              Prints each problem on stderr and exits 1 when it
                              finds one.
                              --json prints { "ok", "e2eTests": [...] } instead,
@@ -300,6 +301,7 @@ Examples:
   argent e2e run login --var PASSWORD='{{secret:ALICE_PASSWORD}}'
   argent e2e run login --secrets-file /tmp/run-42.env
   argent e2e check checkout
+  argent e2e check checkout --var API_URL=https://staging.example.com
 `);
 }
 
@@ -326,6 +328,7 @@ const LIST_OPTIONS = {
 
 const CHECK_OPTIONS = {
   json: { kind: "boolean" },
+  var: { kind: "value", repeatable: true },
 } as const satisfies OptionSpecs;
 
 export function parseRunArgs(argv: string[]): {
@@ -2082,6 +2085,7 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
   }
   let ref: string;
   let json: boolean;
+  let vars: Record<string, string> | undefined;
   try {
     const parsed = parseCommandArgs(argv, CHECK_OPTIONS);
     if (parsed.positionals.length > 1) {
@@ -2096,8 +2100,9 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
     }
     ref = parsed.positionals[0];
     json = parsed.options.json === true;
+    if (parsed.options.var !== undefined) vars = parseVarFlags(parsed.options.var as string[]);
   } catch (err) {
-    if (!(err instanceof UsageError)) throw err;
+    if (!(err instanceof UsageError) && !(err instanceof FlagParseException)) throw err;
     console.error(
       argv.some((tok) => tok === "--json" || tok.startsWith("--json="))
         ? JSON.stringify(errorRecord(err.message))
@@ -2148,6 +2153,7 @@ async function e2eCheck(argv: string[], options: E2eCommandOptions): Promise<voi
     const resp = await client.callTool(CHECK_TOOL_ID, {
       e2e_test_path: target.path,
       project_root: projectRoot,
+      ...(vars !== undefined && { vars }),
     });
     const found = (resp.data as { problems: Omit<CheckProblem, "file">[] }).problems;
     problems = found.map((problem) => ({ file: suppliedPath, ...problem }));

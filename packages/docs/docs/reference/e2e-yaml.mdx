@@ -365,6 +365,16 @@ A launch from another git worktree produces a warning, including builds in that 
 
 Use `tool` steps for `file-panel` and `menu-bar`. For prepared file answers, set `panelKind: open` or `panelKind: save` explicitly. Otherwise, a save can create the destination and cause a later replay to infer an open answer. Recording fills in `panelKind` automatically.
 
+Use `tool: gesture-hover` immediately before a check that depends on hover. This example reveals a row’s delete button and checks that it is visible.
+
+```yaml
+- tool: gesture-hover
+  args: { x: 0.5, y: 0.32 }
+- assert: { visible: { id: delete-row } }
+```
+
+Use `tap` directly for a control that is already visible. See the [hover parameters](/docs/reference/tools#hover) to set the move duration or clear the hover.
+
 ### Swipe
 
 ```yaml
@@ -597,7 +607,7 @@ Quote var references in YAML. Use them in [fields that accept output references]
 
 Use `"{{var:USER_NAME ?? guest}}"` when a var can be unset. A tool argument that consists of one var reference receives a string. A fallback in that position keeps its JSON type.
 
-`argent e2e check` checks reference syntax. Argent validates a tool argument that contains a reference after substitution at run time.
+`argent e2e check` checks reference syntax. The command also reports a var reference that has no value or fallback, and a var that contains a secret placeholder where Argent rejects it. Give the command the `--var` options of the run. Argent validates a tool argument that contains a reference after substitution at run time.
 
 If a reference has no value or fallback, Argent rejects the test before the first step or fails the `run:` step that loads the fragment. Use the error to find the step and supply the missing var or add a fallback.
 
@@ -744,9 +754,9 @@ The split holds only when the `timeout` is generous. Argent needs about a second
 
 Parsing rejects a `timeout` below 100 milliseconds. The step starts a Node process before the script runs, and that start alone costs tens of milliseconds. A smaller limit ends the step at the time limit, or makes the result depend on the load of the host.
 
-`timeout` bounds the run of the script, not the duration of the step. The tool-server runs a limited number of scripts at the same time, and it takes the number from the CPU count of the host. A step waits for a free slot before the script starts. The step reports the wait in its reason, and the wait can be longer than the `timeout` of the step. A step that finds the queue full is an errored step. Every project on the host shares one queue, because every project shares one tool-server.
+`timeout` bounds the run of the script, not the duration of the step. The tool-server runs a limited number of scripts at the same time, and it takes the number from the CPU count of the host. A step waits for a free slot before the script starts. The step reports the wait in its reason, and the wait can be longer than the `timeout` of the step. A step that finds the queue full is an errored step. Every project that uses the same Argent installation and [Argent home](/docs/reference/configuration#argent-home) shares one queue, because these projects share one tool-server.
 
-`scripts.maxTimeoutMs` caps the `timeout` of each step, and `scripts.heapLimitMb` sets the heap of the process. Argent reads both keys from the global configuration file of the tool-server’s own home directory. See [Available keys](/docs/reference/configuration#available-keys).
+`scripts.maxTimeoutMs` caps the `timeout` of each step, and `scripts.heapLimitMb` sets the heap of the process. Argent reads both keys from the global configuration file in the tool-server’s own [Argent home](/docs/reference/configuration#argent-home). See [Available keys](/docs/reference/configuration#available-keys).
 
 On iOS, Android, Vega, and macOS, a `script` step above the `launch` step runs before Argent restarts the app.
 
@@ -1264,6 +1274,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - A `tool:` step gives an argument that its tool no longer accepts.
 - A `script:` step runs a TypeScript file, and the Node.js of the tool-server cannot run TypeScript.
 - The e2e test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
+- A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
@@ -1273,13 +1284,16 @@ The command also finds the problems that make a step fail when it runs:
 - A `tool:` step names a tool that the tool-server does not have, or a tool behind a feature flag that is off.
 - A `tool:` step gives arguments that its tool rejects. For example, an argument has the wrong type, or a required argument is missing.
 - A `script:` step names a file that does not exist, or a file name with the wrong case.
+- A selector, a compared text, or an output check references a var that contains a `{{secret:NAME}}` placeholder. See [Secrets in vars](#secrets-in-vars).
+
+The command checks the vars with the same rules as a run: The `--var` options replace the `vars` of the e2e test. Give the command the `--var` options that you give `argent e2e run`. Without them, the command reports a var reference that only the run sets. The command does not read the values of secret placeholders. When several steps reach the same fragment or e2e test, the command checks its vars for the first of these steps only.
 
 A `tool:` step does not need the device arguments `udid`, `device_id`, `device`, and `devices`. The run sets them.
 
 The command also checks the files that the steps and the `shutdown` steps of the e2e test reach, at all depths and also in `when:` blocks:
 
-- For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, and the argument and TypeScript problems above.
-- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`.
+- For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, the argument and TypeScript problems above, and a var reference without a value.
+- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`. The command checks the vars of that e2e test with the `vars` argument of the step. When the `vars` argument is a reference, the command does not check the vars of that e2e test.
 
 In each file that the e2e test reaches, the command also finds the problems that make a step fail.
 
@@ -1306,12 +1320,12 @@ The position names the steps from the e2e test to the problem (for example, `ste
 
 `argent e2e check --json` writes one document on stdout. The document holds `ok` and an `e2eTests` array with one entry. The entry holds `path`, `ok`, and a `problems` array. Each problem holds these fields:
 
-| Field     | Description                                                                                                                                                                                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                      |
-| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, and leading launch problems of the e2e test itself: Their message gives the location |
-| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                    |
-| `message` | The problem                                                                                                                                                                                                                                                                                   |
+| Field     | Description                                                                                                                                                                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                                 |
+| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, and unset var problems of the e2e test itself: Their message gives the location |
+| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                               |
+| `message` | The problem                                                                                                                                                                                                                                                                                              |
 
 Each entry of `at` holds these fields:
 

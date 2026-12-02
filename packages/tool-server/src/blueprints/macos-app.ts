@@ -40,6 +40,7 @@ import {
   macosListenSocket,
   macosVersionRefusal,
   noListenSocketNote,
+  prepareSocketDir,
   processRunsExecutable,
   recordTrackedMacosApp,
   runningTrackedApp,
@@ -1577,6 +1578,10 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       );
     }
     const bootstrapPath = await stageLibraryFor(info, artifacts);
+    const listen = macosListenSocket(bundleId, info.sandboxed);
+    const logPath = macosAppLogPath(bundleId);
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    if (listen && !info.sandboxed) prepareSocketDir(listen.path);
 
     // After every check that can refuse the start: argent's own copy and a copy
     // the user runs are quit only when argent can start the app again.
@@ -1602,10 +1607,6 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       }
     }
 
-    const listen = macosListenSocket(bundleId, info.sandboxed);
-    const logPath = macosAppLogPath(bundleId);
-    // The listening socket gives full control of the app: keep its directory private.
-    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
     if (listen && !info.sandboxed) fs.rmSync(listen.path, { force: true });
     fs.writeFileSync(logPath, "");
     const args = opts.args ?? (opts.noLastArgs ? undefined : tracked?.args) ?? [];

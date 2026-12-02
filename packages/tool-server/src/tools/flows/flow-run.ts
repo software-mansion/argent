@@ -47,7 +47,6 @@ import {
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
-  unsetVarProblem,
   type BlockStep,
   type FlowFile,
   type FlowStep,
@@ -75,6 +74,7 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { runFlowScriptStep } from "./flow-script-step";
 import {
   fragmentLoadRefusal,
+  fragmentUnsetVarProblem,
   guardRunHop,
   leadingLaunch,
   leadingLaunchRefusal,
@@ -84,6 +84,7 @@ import {
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
+  unsetVarRefusal,
   walkSteps,
   type PreflightRefusal,
   type RunStackEntry,
@@ -160,6 +161,7 @@ import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
 import { pinStatusBar, restoreStatusBar } from "../../utils/status-bar";
+import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
 // exactly-one rule, not by whether either unused file happens to exist:
@@ -920,7 +922,7 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   if (retiring !== -1) {
     const [prev] = state.owned.splice(retiring, 1);
     retiredId = prev!.deviceId;
-    await teardownBootedChromium(registry, prev!);
+    await retireOwned(state, prev!);
   }
 
   let booted: BootedChromium;
@@ -931,6 +933,10 @@ async function bootChromiumForLaunch(state: ExecState, app: Launch): Promise<Dir
   }
   // Recorded before the next await so a cancelled run still reclaims it.
   state.owned.push(booted);
+  state.endClaims.set(
+    booted.deviceId,
+    await claimPickedDevice(state.ctx?.session, booted.deviceId)
+  );
   state.device = resolveDevice(booted.deviceId);
 
   await frontChromiumPage(registry, state.device);
@@ -1162,6 +1168,8 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * {@link resolveRunDevice}, so that one is here before step 1.
    */
   owned: BootedChromium[];
+  /** Ends the session's claim on each device this run picked or booted, by device id. */
+  endClaims: Map<string, () => void>;
   /**
    * Time the hoisted boot took before step 1. The first `launch` step settles
    * that instance, so it adds this time to its own.
@@ -1607,20 +1615,13 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarProblem(
-        [...flow.steps, ...(flow.shutdown ?? [])],
+      const unsetVar = unsetVarRefusal(
+        flow,
+        flowName,
         mergeScriptEnv(flow.vars, runVars),
-        "Step",
         withRunPort(registry, params.metroPort)
       );
-      if (unsetVar) {
-        throw new FailureError(`E2E test "${flowName}" was not run. ${unsetVar}`, {
-          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-          failure_stage: "flow_run_validate",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      }
+      if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -1707,6 +1708,14 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       // The device the run STARTS on — `state.device` moves when a chromium
       // launch boots one, so the status-bar restore below must not follow it.
       const device = resolved.device;
+      let endClaim: (() => void) | undefined;
+      try {
+        endClaim =
+          device && !params.device ? await claimPickedDevice(ctx?.session, device.id) : undefined;
+      } catch (error) {
+        if (resolved.booted) await teardownBootedChromium(registry, resolved.booted);
+        throw error;
+      }
 
       // Normalize the status bar (clock/battery/signal) for the whole run so it
       // never drives a snapshot diff. Pinned before step 1 — it's a device-level
@@ -1765,6 +1774,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         stopped: false,
         pinned: statusBarPinned,
         owned: resolved.booted ? [resolved.booted] : [],
+        endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : []),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
         chromiumLaunched: false,
         snapshotApps: new Map(),
@@ -1827,10 +1837,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         // Restored on the device the pin was applied to — `state.device` may
         // have moved on since.
         if (state.pinned && device) await restoreStatusBar(device);
-        // Reverse order: a nested flow's instance goes before the parent's.
-        for (let i = state.owned.length - 1; i >= 0; i--) {
-          await teardownBootedChromium(registry, state.owned[i]!);
-        }
+        await teardownOwned(state);
       }
 
       // The starting device: a run that switched says so on the launch step.
@@ -2621,6 +2628,7 @@ function deferShutdown(
       stopped: false,
       pinned: false,
       owned: [],
+      endClaims: new Map(),
       output,
       scriptLogBudget: createScriptLogBudget(),
       ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
@@ -2631,11 +2639,24 @@ function deferShutdown(
       await execShutdown(later);
     } finally {
       // A launch in shutdown may boot an instance of its own.
-      for (let i = later.owned.length - 1; i >= 0; i--) {
-        await teardownBootedChromium(state.registry, later.owned[i]!);
-      }
+      await teardownOwned(later);
     }
   };
+}
+
+/** Kills the instances the run booted, newest first, then ends the run's claims. */
+async function teardownOwned(state: ExecState): Promise<void> {
+  for (let i = state.owned.length - 1; i >= 0; i--) await retireOwned(state, state.owned[i]!);
+  for (const end of state.endClaims.values()) end();
+  state.endClaims.clear();
+}
+
+async function retireOwned(state: ExecState, booted: BootedChromium): Promise<void> {
+  await teardownBootedChromium(state.registry, booted);
+  const session = state.ctx?.session;
+  if (session) deviceClaims.release(session, claimKey(booted.deviceId));
+  state.endClaims.get(booted.deviceId)?.();
+  state.endClaims.delete(booted.deviceId);
 }
 
 /**
@@ -2877,10 +2898,10 @@ async function execRunStep(
   }
 
   const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
-  const unsetVar = unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
+  const unsetVar = fragmentUnsetVarProblem(
+    fragment,
+    target,
     mergeScriptEnv(fileVars, state.runVars),
-    `Fragment "${shown}" step`,
     withRunPort(state.registry, step.metroPort ?? scope.metroPort)
   );
   if (unsetVar) return fail(unsetVar);
@@ -2932,6 +2953,14 @@ type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "s
  * the same measure for the same reason (`format-tree.ts`), on labels read off a
  * device — a less hostile source than a local process's uncaught throw.
  *
+ * One reason is left as written: a step whose `env:` names a `{{secret:NAME}}`
+ * that no source defines gets the error a `tool:` step gets for that name,
+ * which lists the sources it consulted one per line, and no script writes any
+ * part of it. Every other reason is escaped, a refusal made before the script
+ * started included: it can quote what an earlier script left, the keys of its
+ * output when an `{{output:...}}` reference misses, or the path a symlink it
+ * made resolves to.
+ *
  * Length is left to the executor's own `SCRIPT_MAX_FAILURE_MESSAGE_CHARS`: it
  * is the budget that decides what a failed script may say about itself, and a
  * second ceiling here would cut the step's only diagnostic without moving that
@@ -2950,7 +2979,7 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const { outcome, result } = await runFlowScriptStep({
+  const { outcome, result, unknownSecret } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
@@ -2962,7 +2991,7 @@ async function runScriptStep(
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined
+  return outcome.reason === undefined || unknownSecret
     ? outcome
     : { ...outcome, reason: oneLineReason(outcome.reason) };
 }
