@@ -24,6 +24,7 @@ import { jsRuntimeDebuggerBlueprint } from "../blueprints/js-runtime-debugger";
 import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
 import { listDevicesTool } from "../tools/devices/list-devices";
+import { releaseDeviceTool } from "../tools/devices/release-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
@@ -35,6 +36,7 @@ import { createScreenshotTool } from "../tools/screenshot";
 import { gestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
 import { gestureScrollTool } from "../tools/gesture-scroll";
+import { gestureHoverTool } from "../tools/gesture-hover";
 import { gestureDragTool } from "../tools/gesture-drag";
 import { gestureCustomTool } from "../tools/gesture-custom";
 import { gesturePinchTool } from "../tools/gesture-pinch";
@@ -159,6 +161,7 @@ export function createRegistry(): Registry {
   registry.registerBlueprint(androidNetworkShaperBlueprint);
 
   registry.registerTool(listDevicesTool);
+  registry.registerTool(releaseDeviceTool);
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
   registry.registerTool(createRestartAppTool(registry));
@@ -177,6 +180,7 @@ export function createRegistry(): Registry {
   registry.registerTool(chromiumStorageTool);
   registry.registerTool(gestureSwipeTool);
   registry.registerTool(gestureScrollTool);
+  registry.registerTool(gestureHoverTool);
   registry.registerTool(gestureDragTool);
   registry.registerTool(gestureCustomTool);
   registry.registerTool(gesturePinchTool);

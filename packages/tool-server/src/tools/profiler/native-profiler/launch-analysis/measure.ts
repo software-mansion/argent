@@ -45,7 +45,11 @@ type MetricResult = Array<{
 }>;
 
 /** mode "measure": five launches measured by XCTApplicationLaunchMetric in Argent's UI test runner. */
-export async function measureLaunch(params: NativeProfilerLaunchAnalysisParams, ctx?: ToolContext) {
+export async function measureLaunch(
+  params: NativeProfilerLaunchAnalysisParams,
+  ctx?: ToolContext,
+  claimDevice?: (deviceId: string) => Promise<void>
+) {
   let release: (() => void) | undefined;
   try {
     const context = await prepareLaunch(
@@ -53,7 +57,8 @@ export async function measureLaunch(params: NativeProfilerLaunchAnalysisParams, 
         bundleId: params.bundle_id,
         deviceId: params.device_id,
         allowSimulator: params.allow_simulator,
-        checkDevice: ({ id }) => {
+        checkDevice: async ({ id }) => {
+          await claimDevice?.(id);
           release = reserveLaunchMeasurement(id);
         },
       },

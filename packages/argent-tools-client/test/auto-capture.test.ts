@@ -15,6 +15,8 @@ import {
   normalizeToolName,
   shouldAutoScreenshot,
   getAutoScreenshotDelayMs,
+  describedTree,
+  awaitScreenSettled,
 } from "../src/auto-capture.js";
 
 // ---------------------------------------------------------------------------
@@ -352,5 +354,65 @@ describe("containsSecretPlaceholder", () => {
       })
     ).toBe(true);
     expect(shouldAutoScreenshot("run-sequence")).toBe(true);
+  });
+});
+
+const TREE_A = "button Done (0.1,0.2,0.3,0.1)";
+
+describe("describedTree", () => {
+  it("puts describe's hint before the tree", () => {
+    expect(describedTree({ description: TREE_A, hint: "2 elements omitted." })).toBe(
+      `Hint: 2 elements omitted.\n${TREE_A}`
+    );
+  });
+
+  it("leaves out a hint the tree already contains", () => {
+    const description = `Focusable: (none reported)\n\nNote: Wait and call describe again.`;
+
+    expect(describedTree({ description, hint: "Wait and call describe again." })).toBe(description);
+  });
+
+  it.each([null, undefined, {}, { description: "" }, { description: 3 }])(
+    "has no tree for %j",
+    (result) => {
+      expect(describedTree(result)).toBeUndefined();
+    }
+  );
+});
+
+describe("awaitScreenSettled", () => {
+  it("waits once more while an app is still launching", async () => {
+    const idleResults = [{ settled: false, launching: true }, { settled: true }];
+    const calls: unknown[] = [];
+    const call = async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return idleResults.shift();
+    };
+
+    const result = await awaitScreenSettled(
+      call,
+      "emulator-5554",
+      "gesture-tap",
+      new AbortController().signal,
+      1000
+    );
+
+    expect(calls).toEqual([
+      ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 1500 }],
+      ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 3000 }],
+    ]);
+    expect(result.settled).toBe(true);
+  });
+
+  it("does not wait for a launching app before describe's screenshot", async () => {
+    const calls: unknown[] = [];
+    const call = async (name: string, args: Record<string, unknown>) => {
+      calls.push([name, args]);
+      return { settled: false, launching: true };
+    };
+
+    await awaitScreenSettled(call, "emulator-5554", "describe", new AbortController().signal, 1000);
+
+    expect(calls).toEqual([["await-screen-idle", { udid: "emulator-5554", timeoutMs: 100 }]]);
   });
 });

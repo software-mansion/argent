@@ -11,6 +11,6 @@ export const pasteZodSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "Text to paste. Use `{{secret:NAME}}` for credentials. Ask the user to configure missing secrets without sharing their values."
+      "Text to paste. Use `{{secret:NAME}}` for credentials, looked up in the same sources as `keyboard`. Ask the user to configure missing secrets there without sharing their values."
     ),
 });

@@ -1,3 +1,4 @@
+import { isForeignCloudAndroidSerial } from "./cloud-android/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -98,6 +99,7 @@ export async function emulatorSupportsFlag(
       // this await has no deadline of its own.
       killSignal: "SIGKILL",
       maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
     });
     output = stdout + stderr;
   } catch (err) {
@@ -178,7 +180,9 @@ export function adbArgv(args: string[]): string[] {
      */
     assertExternalCapabilitySync("adb", argument, "adb");
 
-    return externalNativeId(argument);
+    const id = externalNativeId(argument);
+    if (isForeignCloudAndroidSerial(id)) throw new Error("Device not found.");
+    return id;
   });
 }
 
@@ -219,6 +223,7 @@ export async function runAdb(
       maxBuffer: 64 * 1024 * 1024,
       encoding: "utf-8",
       env: envWithoutAdbTrace(),
+      windowsHide: true,
     });
     return { stdout, stderr };
   } catch (err) {
@@ -240,11 +245,27 @@ async function runAdbBinary(args: string[], options: { timeoutMs?: number } = {}
       killSignal: ADB_KILL_SIGNAL,
       maxBuffer: 64 * 1024 * 1024,
       encoding: "buffer",
+      windowsHide: true,
     });
     return stdout as unknown as Buffer;
   } catch (err) {
     throw describeAdbFailure(argv, err);
   }
+}
+
+/**
+ * `adb disconnect` for an Argent Cloud emulator whose tool-server is gone. The
+ * ownership guard in {@linkcode adbArgv} hides that serial from every
+ * tool-server, so only this cleanup may name it.
+ */
+export async function disconnectOrphanedCloudSerial(serial: string): Promise<void> {
+  const adbPath = await resolveAdbOrThrow();
+  await execFileAsync(adbPath, ["disconnect", serial], {
+    timeout: 5_000,
+    killSignal: ADB_KILL_SIGNAL,
+    encoding: "utf-8",
+    env: envWithoutAdbTrace(),
+  });
 }
 
 /**
@@ -288,6 +309,7 @@ export async function adbShellInput(
         killSignal: ADB_KILL_SIGNAL,
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf-8",
+        windowsHide: true,
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -415,7 +437,7 @@ export function parseAdbDevices(stdout: string): Array<{ serial: string; state: 
     if (!match) continue;
     const state = match[2]!;
     if (!ADB_DEVICE_STATES.has(state)) continue;
-    devices.push({ serial: match[1]!, state });
+    if (!isForeignCloudAndroidSerial(match[1]!)) devices.push({ serial: match[1]!, state });
   }
   return devices;
 }
@@ -852,6 +874,7 @@ export async function listAvds(): Promise<AvdInfo[]> {
     const { stdout } = await execFileAsync(emulatorPath, ["-list-avds"], {
       timeout: 5_000,
       killSignal: "SIGKILL",
+      windowsHide: true,
     });
     return stdout
       .split("\n")
@@ -896,6 +919,7 @@ export async function checkSnapshotLoadable(
       timeout: options.timeoutMs ?? 10_000,
       killSignal: "SIGKILL",
       maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
     });
     const tail = stdout.split("\n").slice(-6).join("\n");
     // "WARNING | change of renderer detected" is noise; real incompatibility

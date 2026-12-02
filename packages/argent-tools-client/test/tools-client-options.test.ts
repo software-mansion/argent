@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { createServer, type Server, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -174,6 +182,38 @@ describe("createToolsClient options", () => {
     );
   });
 
+  it("lists the tools once per client only with cacheToolList", async () => {
+    const listings = () => requests.filter((r) => r.method === "GET" && r.url === "/tools").length;
+    const baseUrl = async () => ({ url, token: "t", remote: false });
+    const cached = createToolsClient({ baseUrl, cacheToolList: true });
+    await cached.fetchTools();
+    await cached.fetchTool("slow");
+    expect(listings()).toBe(1);
+
+    const uncached = createToolsClient({ baseUrl });
+    await uncached.fetchTools();
+    await uncached.fetchTools();
+    expect(listings()).toBe(3);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link.json in a home that other users can write before sending anything",
+    async () => {
+      const home = join(TEST_HOME, ".argent");
+      mkdirSync(home, { recursive: true });
+      const link = { url, host: "127.0.0.1", port: 1, createdAt: "2026-12-01T00:00:00.000Z" };
+      writeFileSync(join(home, "link.json"), JSON.stringify(link));
+      chmodSync(home, 0o777);
+      try {
+        await expect(createToolsClient().fetchTools()).rejects.toThrow(/writable by other users/);
+        expect(requests).toEqual([]);
+      } finally {
+        chmodSync(home, 0o700);
+        rmSync(join(home, "link.json"));
+      }
+    }
+  );
+
   it("routes GET /tools and POST /tools/:name through fetchImpl with the tool's longRunning flag", async () => {
     const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
     const { callTool } = createToolsClient({
@@ -297,6 +337,85 @@ describe("createToolsClient options", () => {
       expect(headers["x-argent-e2e-dir"]).toBe("1");
       expect(headers["x-argent-linked"]).toBe(remote ? "1" : undefined);
     }
+  });
+
+  it("sends ARGENT_SESSION as the session header, and a session the caller sets wins", async () => {
+    const sessionOf = async (headers?: () => Record<string, string>) => {
+      const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+      const { callTool } = createToolsClient({
+        baseUrl: async () => ({ url, token: "t", remote: false }),
+        fetchImpl,
+        ...(headers ? { headers } : {}),
+      });
+      await callTool("reinstall-app", {});
+      const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+      return (init.headers as Record<string, string>)["x-argent-session"];
+    };
+    vi.stubEnv("ARGENT_SESSION", "");
+    try {
+      expect(await sessionOf()).toBeUndefined();
+      vi.stubEnv("ARGENT_SESSION", " ci-job-7 ");
+      expect(await sessionOf()).toBe("ci-job-7");
+      expect(await sessionOf(() => ({ "x-argent-session": "mcp-1" }))).toBe("mcp-1");
+      expect(await sessionOf(() => ({ "X-Argent-Session": "mcp-2" }))).toBeUndefined();
+      vi.stubEnv("ARGENT_SESSION", "my job");
+      const baseUrl = vi.fn(async () => ({ url, token: "t", remote: true }));
+      const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+      const { callTool } = createToolsClient({ baseUrl, fetchImpl });
+      const sentBefore = requests.length;
+      await expect(callTool("reinstall-app", { appPath: TEST_HOME })).rejects.toThrow(
+        /ARGENT_SESSION must be/
+      );
+      expect(baseUrl).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(sentBefore);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never sends ARGENT_SESSION with ignoreEnvSession", async () => {
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+      headers: () => ({}),
+      ignoreEnvSession: true,
+    });
+    vi.stubEnv("ARGENT_SESSION", "my job");
+    try {
+      await callTool("reinstall-app", {});
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+    expect((init.headers as Record<string, string>)["x-argent-session"]).toBeUndefined();
+  });
+
+  it("reads the caller's headers when it sends the call, not when the call starts", async () => {
+    let ended = false;
+    let route = (): void => {};
+    const routed = new Promise<void>((resolve) => (route = resolve));
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => {
+        await routed;
+        return { url, token: "t", remote: false };
+      },
+      fetchImpl,
+      headers: (): Record<string, string> => (ended ? {} : { "x-argent-session": "mcp-1" }),
+    });
+    vi.stubEnv("ARGENT_SESSION", "ci-job-7");
+    try {
+      const call = callTool("reinstall-app", {});
+      ended = true;
+      route();
+      await call;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+    expect((init.headers as Record<string, string>)["x-argent-session"]).toBeUndefined();
   });
 
   it("names the proxy body limit when POST /upload refuses a large run: fragment", async () => {

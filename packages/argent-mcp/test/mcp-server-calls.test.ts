@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -10,7 +18,7 @@ import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
-import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "../src/auto-capture.js";
+import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
 import { treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
@@ -494,6 +502,37 @@ describe("startMcpServer tool calls", () => {
     expect(posts[0]!.headers["x-argent-ai-client"]).toBe("other");
   });
 
+  it("sends one session id per connection and releases its devices when the connection closes", async () => {
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+    const session = requests.find((r) => r.url === "/tools/gesture-tap")?.headers[
+      "x-argent-session"
+    ];
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-session"]).toBe(session);
+    });
+  });
+
+  it("leaves the host process's ARGENT_SESSION in place", async () => {
+    vi.stubEnv("ARGENT_SESSION", "host-job");
+    const second = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+    expect(process.env.ARGENT_SESSION).toBe("host-job");
+    await second.close();
+  });
+
+  it("sends no release for a connection that made no tool call", async () => {
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests.some((r) => r.url === "/tools/release-device")).toBe(false);
+  });
+
   it("keeps uploading after the link is removed mid-session", async () => {
     vi.stubEnv("ARGENT_TOOLS_URL", "");
 
@@ -629,6 +668,31 @@ describe("startMcpServer tool calls", () => {
     } finally {
       unsetFlag("whats-new", "global", { homeDir: TEST_HOME });
       setWhatsNewSeenVersion(version);
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent home", () => {
+  it("refuses before it follows a link.json", async () => {
+    const stub = await startStub();
+    const home = join(TEST_HOME, ".argent");
+    mkdirSync(home, { recursive: true });
+    const link = { url: stub.url, host: "127.0.0.1", port: stub.port, createdAt: "2026-12-01" };
+    writeFileSync(join(home, "link.json"), JSON.stringify(link));
+    chmodSync(home, 0o777);
+    try {
+      await expect(
+        connect({
+          bundlePath: join(TEST_HOME, "missing.cjs"),
+          simulatorServerDir: "",
+          nativeDevtoolsDir: "",
+        })
+      ).rejects.toThrow(/writable by other users/);
+      expect(stub.requests).toEqual([]);
+    } finally {
+      chmodSync(home, 0o700);
+      rmSync(join(home, "link.json"));
+      await stub.close();
     }
   });
 });

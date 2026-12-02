@@ -53,11 +53,12 @@ Argent writes one line to `stderr` and reports no external device if the file is
 
 An external device appears in `list-devices` with the other devices. Its id starts with `ext:`. The entry contains these additional fields.
 
-| Field          | Content                                                                        |
-| -------------- | ------------------------------------------------------------------------------ |
-| `external`     | Always `true`. It marks the device as the device of a provider.                |
-| `provider`     | The id and the name of the provider, and the project that the provider opened. |
-| `capabilities` | The mechanisms that the provider granted for this device.                      |
+| Field          | Content                                                                                                                                                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `external`     | Always `true`. It marks the device as the device of a provider.                                                                                                                                                                                                       |
+| `provider`     | The id and the name of the provider, and the project that the provider opened.                                                                                                                                                                                        |
+| `capabilities` | The mechanisms that the provider granted for this device.                                                                                                                                                                                                             |
+| `foldable`     | `true` for a foldable iOS simulator. Absent otherwise, and on a call where the check takes over 5 seconds or the listing of the device set times out. Then `notes` tells the agent to call again, and a later call adds the flag once the device set answers in time. |
 
 The agent drives an external device with the usual tools. Two rules are different:
 
@@ -104,13 +105,19 @@ Argent tries to remove every handle. If one handle does not close, Argent stops 
 
 ## Limits that Argent applies to itself
 
-Argent never starts, restarts, or shuts down the device of a provider. `boot-device` refuses the device, also under its real udid or serial. `stop-simulator-server` stops no server of the provider. It removes the handles that Argent holds.
+Argent never starts, restarts, or shuts down the device of a provider. `boot-device` refuses the device, also under its real udid or serial. `stop-simulator-server` and `stop-all-simulator-servers` do not stop the simulator-server of the provider. They remove the handles that Argent holds for that server and they do not report that server as stopped. This applies under the `ext:` id and under the real udid or serial.
+
+`stop-all-simulator-servers` stops the services that Argent runs for the device, for example the accessibility service. It reports these services as stopped. For native devtools, Argent closes only its own connection to the agent of the provider. The agent stays in the app and keeps running, with any network capture in it. So the `stopped` list does not include this connection, under the `ext:` id or under the real udid.
+
+If the provider withdraws the device or changes a grant, Argent removes the handles for the device when a call names it as its first device. If that call is `stop-all-simulator-servers`, the handles are already gone when it runs, so its `stopped` list does not include them. A call that names no device (or names the device later in `devices`) removes the handles itself and lists the services that Argent runs, for example the accessibility service. An empty `stopped` list also does not mean that the simulator-server of the provider stopped.
+
+`stop-simulator-server` returns one `stopped` flag for all services that it stops. On a TV device, the flag can be `true` because of the TV-control services of Argent, while the simulator-server of the provider keeps running.
 
 Argent never removes the file of a provider. Argent uses only the endpoints that its own simulator-server build supplies.
 
 Argent does not adopt a physical iPhone that a provider offers. Argent drives an iPhone through its own `devicectl` backend, which reaches the hardware directly and so passes the simulator-server of the provider and the grants of the descriptor. Argent refuses such a device instead and `argent providers check` reports it. Simulators and Android devices, physical ones included, are unaffected.
 
-Argent examines the booted simulators and injects its own native agent into them. A provider that boots a simulator can publish its descriptor a moment later. Argent can inject in this interval.
+Argent injects its own native agent into a simulator when a tool uses the simulator. If Argent finds that the simulator shut down and booted again, Argent injects the agent again. A provider that boots a simulator can publish its descriptor a moment later. Argent can inject in this interval.
 
 Argent removes that injection when it reads the new descriptor. Argent removes only its own library and its own endpoint variable. Argent keeps the entries of a different application. Then Argent uses the socket of the provider, if the provider grants `native-devtools`.
 

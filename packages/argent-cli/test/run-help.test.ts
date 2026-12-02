@@ -143,7 +143,7 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     const help = capturedHelp();
     const outRows = help.split("\n").filter((l) => /^\s*--out(\s|=|$)/.test(l));
     expect(outRows).toHaveLength(1);
-    expect(outRows[0]).toContain("For image results, save to");
+    expect(outRows[0]).toContain("outranks a payload `out`");
     expect(help).toContain("--udid <value>");
     expect(help).toContain("--includeImageInContext");
   });

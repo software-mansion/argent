@@ -1,5 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -68,6 +76,16 @@ describe("writeLinkConfig ↔ readLinkConfig round-trip", () => {
     const read = await linkConfig.readLinkConfig();
     expect(read?.port).toBe(9999);
     expect(read?.url).toBe("http://10.0.0.42:9999");
+  });
+
+  it("never writes the token into a file another process placed at the link path", async () => {
+    const planted = join(TEST_HOME, "planted");
+    writeFileSync(planted, "");
+    symlinkSync(planted, LINK_FILE);
+    await linkConfig.writeLinkConfig({ ...sampleConfig, token: "secret" });
+    expect(readFileSync(planted, "utf8")).toBe("");
+    expect(lstatSync(LINK_FILE).isSymbolicLink()).toBe(false);
+    expect((await linkConfig.readLinkConfig())?.token).toBe("secret");
   });
 
   it("writes pretty-printed JSON with a trailing newline (human-editable on disk)", async () => {

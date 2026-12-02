@@ -51,7 +51,8 @@ describe("e2e-check", () => {
     await fsp.mkdir(e2eDir(), { recursive: true });
     await fsp.writeFile(path.join(e2eDir(), `${name}.yaml`), text);
   };
-  const check = (name: string) => tool.execute({}, { name, project_root: root });
+  const check = (name: string, vars?: Record<string, string>) =>
+    tool.execute({}, { name, project_root: root, ...(vars && { vars }) });
 
   /**
    * The call as the argent client sends it over a link: the test's bytes and
@@ -381,6 +382,84 @@ describe("e2e-check", () => {
       expect(await check("tv")).toEqual({ problems: [] });
     }
   );
+
+  describe("vars", () => {
+    it("reports a var that the test and the run do not set, as e2e-execute refuses it", async () => {
+      await write(
+        "unset-var",
+        'vars: { USER: alice }\nsteps:\n  - echo: first\n  - tap: { text: "{{var:MISSING}}" }\n'
+      );
+
+      expect((await check("unset-var")).problems).toEqual([
+        {
+          code: "FLOW_FILE_INVALID",
+          message:
+            'E2E test "unset-var" was not run. Step 2 (`tap`): `tap.text` takes {{var:MISSING}}, ' +
+            "but the run sets no var MISSING (vars: USER). Set it in the e2e test's `vars:` or with " +
+            "`--var MISSING=...`, or give the reference a fallback: `{{var:MISSING ?? ...}}`",
+        },
+      ]);
+    });
+
+    it("takes the vars the run sets, and a reference with a fallback", async () => {
+      await write(
+        "run-var",
+        'steps:\n  - tap: { text: "{{var:BUTTON}}" }\n  - tap: { text: "{{var:OTHER ?? Go}}" }\n'
+      );
+
+      expect(await check("run-var", { BUTTON: "Go" })).toEqual({ problems: [] });
+    });
+
+    it("reports a var that holds a secret in a selector or a check, not in typed text", async () => {
+      await write(
+        "secret-var",
+        'vars: { PW: "{{secret:APP_PASSWORD}}" }\nsteps:\n' +
+          '  - type: { into: { id: pw }, text: "{{var:PW}}" }\n' +
+          '  - tap: { text: "{{var:PW}}" }\n' +
+          '  - assert: { text: { in: { id: echo }, equals: "{{var:PW}}" } }\n'
+      );
+      const secret = (where: string) =>
+        `\`${where}\` takes {{var:PW}}, whose value is a {{secret:...}} placeholder. ` +
+        "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+        "here it would be compared as literal text that is never on screen";
+
+      expect((await check("secret-var")).problems).toEqual([
+        { at: [{ step: 2 }], message: secret("tap.text") },
+        { at: [{ step: 3 }], message: secret("assert.text.equals") },
+      ]);
+      expect(await check("secret-var", { PW: "literal" })).toEqual({ problems: [] });
+    });
+
+    it("reports a fragment's unset var on the run: step, with the vars its callers pass", async () => {
+      await write("var-frag", 'vars: { B: b }\nsteps:\n  - tap: { text: "{{var:A}}-{{var:B}}" }\n');
+      await write("var-frag-caller", "steps:\n  - run: var-frag.yaml\n");
+
+      expect((await check("var-frag-caller")).problems).toEqual([
+        {
+          at: [{ step: 1 }],
+          message: expect.stringContaining(
+            'Fragment "var-frag.yaml" step 1 (`tap`): `tap.text` takes {{var:A}}, but the run sets no var A (vars: B)'
+          ),
+        },
+      ]);
+      expect(await check("var-frag-caller", { A: "a" })).toEqual({ problems: [] });
+    });
+
+    it("checks a nested test with the vars its e2e-execute step passes", async () => {
+      await write("var-nested", 'steps:\n  - tap: { text: "{{var:A}}" }\n');
+      const nests = (vars: string) =>
+        `steps:\n  - tool: e2e-execute\n    args:\n      name: var-nested\n      project_root: ${root}\n${vars}`;
+      await write("var-nests-none", nests(""));
+      await write("var-nests-set", nests('      vars: { A: "{{var:FROM_CALLER ?? x}}" }\n'));
+      await write("var-nests-ref", nests('      vars: "{{output:vars}}"\n'));
+
+      expect((await check("var-nests-none", { A: "outer" })).problems).toEqual([
+        { at: [{ step: 1 }], message: expect.stringContaining("the run sets no vars") },
+      ]);
+      expect(await check("var-nests-set")).toEqual({ problems: [] });
+      expect(await check("var-nests-ref")).toEqual({ problems: [] });
+    });
+  });
 
   describe("over a link", () => {
     it("reports the refusal of a test that is not self-contained, as e2e-execute does", async () => {

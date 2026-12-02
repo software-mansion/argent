@@ -5,6 +5,8 @@ import {
 } from "../src/tools/describe/platforms/ios/ios-ax-adapter";
 import { formatDescribeTree } from "../src/tools/describe/format-tree";
 import type { AXDescribeResponse } from "../src/blueprints/ax-service";
+import { nativeTreeToUi } from "../src/utils/ui-orientation";
+import switchRows from "./fixtures/ios-switch-rows.json";
 
 describe("describe ax-service adapter", () => {
   it("maps button trait to AXButton role", () => {
@@ -342,5 +344,63 @@ describe("describe ax-service adapter", () => {
     expect(rendered).toContain('AXAdjustable "Text Size"');
     expect(rendered).toContain('AXAdjustable "Section index"');
     expect(rendered).toContain('id="customScrollBar"');
+  });
+
+  describe("a switch row whose element spans its label and its switch", () => {
+    const reads = switchRows as unknown as Record<string, AXDescribeResponse>;
+    const row = (read: AXDescribeResponse, stockSwitches = true) =>
+      adaptAXDescribeToDescribeResult(read, { stockSwitches }).children.find((n) => n.value)!;
+
+    // Where the tree read of the same screen draws the switch.
+    it.each([
+      ["Settings, left to right", "settingsLtr", 0.7587, 0.9154],
+      ["Settings, right to left", "settingsRtl", 0.0896, 0.2463],
+      ["Calendar, a UIKit cell over a background row", "calendarUikit", 0.7587, 0.9154],
+    ])("%s: points at the switch and keeps the frame", (_, name, from, to) => {
+      const read = reads[name]!;
+      const node = row(read);
+      const raw = read.elements.find((e) => e.value)!.frame!;
+      expect(node.frame.width).toBeCloseTo(raw.width, 9);
+      expect(node.tapPoint!.x).toBeGreaterThan(from);
+      expect(node.tapPoint!.x).toBeLessThan(to);
+      expect(node.tapPoint!.y).toBeCloseTo(raw.y + raw.height / 2, 9);
+    });
+
+    it.each([
+      ["a row that the screen edge cuts", "settingsClipped"],
+      ["a wide Safari role=switch row with no inner label", "safariSwitch"],
+    ])("gives no point to %s", (_, name) => {
+      expect(row(reads[name]!)).not.toHaveProperty("tapPoint");
+    });
+
+    it("gives no point outside Apple's own apps", () => {
+      expect(row(reads.settingsLtr!, false)).not.toHaveProperty("tapPoint");
+    });
+
+    it("prints the tap point after the frame", () => {
+      const root = adaptAXDescribeToDescribeResult(reads.settingsLtr!, { stockSwitches: true });
+      expect(formatDescribeTree(root, { source: "ax-service" })).toContain(
+        "(0.09,0.746,0.821,0.032) tap=(0.832,0.762)"
+      );
+    });
+
+    it("finds the switch side of a landscape UI and turns the point with the frame", () => {
+      // The Grid row as a landscapeRight UI reports it: native (x, y, w, h) is
+      // (1 - y - h, x, h, w) of the UI frame.
+      const toNative = (f: { x: number; y: number; width: number; height: number }) => ({
+        x: 1 - f.y - f.height,
+        y: f.x,
+        width: f.height,
+        height: f.width,
+      });
+      const portrait = reads.settingsLtr!;
+      const elements = portrait.elements.map((e) => ({ ...e, frame: toNative(e.frame!) }));
+      const node = row({ ...portrait, interfaceOrientation: "landscapeRight", elements });
+      const turned = nativeTreeToUi(node, "landscapeRight");
+      const ui = portrait.elements.find((e) => e.value)!.frame!;
+      // The UI's trailing edge less half a switch, on an 874 pt wide UI.
+      expect(turned.tapPoint!.x).toBeCloseTo(ui.x + ui.width - 31.5 / 874, 9);
+      expect(turned.tapPoint!.y).toBeCloseTo(ui.y + ui.height / 2, 9);
+    });
   });
 });
