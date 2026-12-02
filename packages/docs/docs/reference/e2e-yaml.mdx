@@ -383,6 +383,10 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. A `text` condition on an element around it does not read its text, unless the on-screen keyboard is the cover. When a `visible` check fails on a covered element, the reason names the cover (for example, `it is covered by dialog id=dlg`).
 
+Argent finds such covers on:
+
+- An iOS simulator in portrait, from the app's own hit test. Argent does not see a cover inside web, SwiftUI, or Flutter content. In an app built with SwiftUI, that includes its tab and navigation bars. In landscape and on a physical iPhone, Argent sees only the keyboard.
+
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 
 The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click, for example to open a context menu. Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`. A recorded `gesture-tap` with `button: "right"` becomes a `tap` with `button: right`.
