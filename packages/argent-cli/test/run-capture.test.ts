@@ -118,7 +118,7 @@ describe("captureAfterAction", () => {
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const { port } = server.address() as AddressInfo;
       const client = createToolsClient({
-        baseUrl: async () => ({ url: `http://127.0.0.1:${port}`, token: undefined, remote: false }),
+        baseUrl: async () => ({ url: `http://127.0.0.1:${port}`, token: "t", remote: false }),
       });
       try {
         await captureAfterAction({
