@@ -182,6 +182,20 @@ describe("createToolsClient options", () => {
     );
   });
 
+  it("lists the tools once per client only with cacheToolList", async () => {
+    const listings = () => requests.filter((r) => r.method === "GET" && r.url === "/tools").length;
+    const baseUrl = async () => ({ url, token: "t", remote: false });
+    const cached = createToolsClient({ baseUrl, cacheToolList: true });
+    await cached.fetchTools();
+    await cached.fetchTool("slow");
+    expect(listings()).toBe(1);
+
+    const uncached = createToolsClient({ baseUrl });
+    await uncached.fetchTools();
+    await uncached.fetchTools();
+    expect(listings()).toBe(3);
+  });
+
   it.skipIf(process.platform === "win32")(
     "refuses a link.json in a home that other users can write before sending anything",
     async () => {

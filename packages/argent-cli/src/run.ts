@@ -202,7 +202,7 @@ async function trackRunFailure(
 export async function run(argv: string[], options: RunCommandOptions): Promise<void> {
   telemetryInit("cli");
   const startedAt = performance.now();
-  const client = createToolsClient({ paths: options.paths });
+  const client = createToolsClient({ paths: options.paths, cacheToolList: true });
   const { fetchTool, callTool, baseUrl } = client;
   const [toolName, ...rest] = argv;
 
