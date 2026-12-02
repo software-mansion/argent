@@ -6,13 +6,13 @@ sidebar_custom_props:
   icon: brand-appium
 ---
 
-The XCUITest driver of [Appium](https://appium.io) runs its sessions through the Apple tools `xcrun`, `xcodebuild` and `xcode-select`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
+The [Appium](https://appium.io) XCUITest driver runs its sessions through the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
 
 ## Prerequisites
 
 - `sim-remote` on `PATH` and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
 - The stock `appium` server with the `xcuitest` driver. Install the driver with `appium driver install xcuitest`.
-- Node.js as Appium requires.
+- A version of Node.js that Appium supports.
 
 ## Start an Appium session
 
@@ -52,13 +52,13 @@ The stand-ins handle these other capabilities:
 | `appium:app`                | A local `.app` path | Optional. The stand-in uploads and installs the bundle                                                             |
 | `appium:wdaLocalPort`       | Default `8100`      | The local port that the stand-in tunnels to WebDriverAgent                                                         |
 | `appium:mjpegServerPort`    | Default `9100`      | The local port that the stand-in tunnels to the MJPEG stream                                                       |
-| `appium:wdaLaunchTimeout`   | Default 60 seconds  | The runner startup must fit in it. Increase it on a slow network                                                   |
+| `appium:wdaLaunchTimeout`   | Default 60 seconds  | WebDriverAgent must start within this time. Increase the timeout on a slow network                                 |
 | `appium:showXcodeLog`       | `false`             | Set `true` to see the steps of the stand-in in the server log                                                      |
 | `appium:useNewWDA`          | `false`             | `true` replaces the running runner                                                                                 |
 | `appium:updatedWDABundleId` | Ignored             | The dedicated simulator host ships one WebDriverAgent build with the bundle id `com.facebook.WebDriverAgentRunner` |
 | `appium:wdaBindingIP`       | Ignored             | WebDriverAgent binds to `127.0.0.1` on the simulator host                                                          |
 
-Capabilities that need another WebDriverAgent build, for example `appium:xcodeOrgId`, are ignored.
+The stand-ins ignore capabilities that require a different WebDriverAgent build (for example, `appium:xcodeOrgId`).
 
 ## How it works
 
@@ -71,7 +71,7 @@ On Linux, the driver refuses a simulator session unless Node.js reports macOS. T
 ## Limits
 
 - Appium sees the Xcode version from `SIM_REMOTE_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
-- Permission changes go through `simctl privacy`. Notifications, health and Face ID permissions are not available.
+- Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
 - The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
 
 The [test driver shims reference](/docs/cloud/reference/shims) describes the stand-ins.

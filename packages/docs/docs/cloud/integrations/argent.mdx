@@ -32,19 +32,21 @@ If the binary is not installed or you are not logged in, Argent shows no hosted 
 
 ## What the agent does on a hosted simulator
 
-The agent lists a hosted simulator with the `remote:` prefix before its UDID. On this device, the agent can:
+In the device list, each hosted simulator’s UDID starts with `remote:`. On a hosted simulator, the agent can:
 
-- boot the simulator, launch, restart and reinstall the app, and open a URL,
+- boot the simulator,
+- launch, restart, and reinstall the app,
+- open a URL,
 - press the hardware buttons,
 - fold and unfold a foldable simulator,
-- see the screen, tap, swipe and type,
+- see the screen, tap, swipe, and type,
 - wait for a screen to settle or for an element to appear,
 - inspect the native view hierarchy and the native network log,
 - record and replay e2e tests.
 
 ## Metro and the debugger
 
-When the agent connects the debugger or starts Metro, Argent opens a reverse tunnel for the port on its own. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
+When the agent connects the debugger or starts Metro, Argent automatically opens a reverse tunnel for the port. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
 
 ## Limits
 
