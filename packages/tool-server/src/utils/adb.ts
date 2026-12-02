@@ -99,9 +99,6 @@ export async function emulatorSupportsFlag(
       // this await has no deadline of its own.
       killSignal: "SIGKILL",
       maxBuffer: 8 * 1024 * 1024,
-      // No-op off Windows. On Windows, a console-subsystem child (emulator.exe)
-      // spawned from a console-less parent (the detached tool-server) otherwise
-      // gets its own popup console window — see runAdb below for the same fix.
       windowsHide: true,
     });
     output = stdout + stderr;
@@ -226,11 +223,6 @@ export async function runAdb(
       maxBuffer: 64 * 1024 * 1024,
       encoding: "utf-8",
       env: envWithoutAdbTrace(),
-      // Every gesture-tap / screenshot / describe call on Android routes
-      // through here. Without this, each one pops a fresh console window on
-      // Windows — adb.exe is a console-subsystem binary, and the tool-server
-      // (a detached background process with no console of its own) is exactly
-      // the parent shape Windows does that for. No-op on macOS/Linux.
       windowsHide: true,
     });
     return { stdout, stderr };
@@ -253,7 +245,6 @@ async function runAdbBinary(args: string[], options: { timeoutMs?: number } = {}
       killSignal: ADB_KILL_SIGNAL,
       maxBuffer: 64 * 1024 * 1024,
       encoding: "buffer",
-      // See runAdb above — same popup-console fix, same no-op off Windows.
       windowsHide: true,
     });
     return stdout as unknown as Buffer;
@@ -318,7 +309,6 @@ export async function adbShellInput(
         killSignal: ADB_KILL_SIGNAL,
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf-8",
-        // See runAdb above — same popup-console fix, same no-op off Windows.
         windowsHide: true,
       },
       (err, stdout, stderr) => {

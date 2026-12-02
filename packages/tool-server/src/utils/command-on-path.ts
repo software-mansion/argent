@@ -20,8 +20,6 @@ export async function commandOnPath(name: string): Promise<string | null> {
   if (!/^[A-Za-z0-9_.-]+$/.test(name)) return null;
   try {
     if (process.platform === "win32") {
-      // `where.exe` is a console-subsystem binary: without windowsHide every
-      // lookup pops a console window on Windows.
       const { stdout } = await execFileAsync("where", [name], {
         timeout: 2_000,
         windowsHide: true,

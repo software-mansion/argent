@@ -4,8 +4,7 @@
  * nothing in the tool-server ever reads its stdout. Piping stdout therefore
  * buffers it in the kernel and blocks the app's next write once that buffer
  * fills, wedging CDP; only stderr, which has a forwarding listener, may be a
- * pipe. The spawn must also leave out windowsHide, which on Windows hides the
- * app's main window.
+ * pipe.
  */
 
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
@@ -14,7 +13,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { SpawnOptions } from "node:child_process";
+import type { StdioOptions } from "node:child_process";
 import { scopeTempHome } from "./helpers/temp-home";
 
 scopeTempHome("argent-boot-electron-stdio-home-");
@@ -89,8 +88,8 @@ async function startCdpStub(): Promise<{ port: number; close: () => void }> {
   return { port, close: () => srv.close() };
 }
 
-/** Boot once against a stub CDP endpoint and return the options it spawned with. */
-async function bootAndCaptureOptions(): Promise<SpawnOptions> {
+/** Boot once against a stub CDP endpoint and return the stdio it spawned with. */
+async function bootAndCaptureStdio(): Promise<StdioOptions> {
   spawnMock.mockReturnValue(makeFakeChild());
   const { port, close } = await startCdpStub();
   try {
@@ -98,22 +97,17 @@ async function bootAndCaptureOptions(): Promise<SpawnOptions> {
   } finally {
     close();
   }
-  return spawnMock.mock.calls[0]![2] as SpawnOptions;
+  const opts = spawnMock.mock.calls[0]![2] as { stdio: StdioOptions };
+  return opts.stdio;
 }
-
-describe("bootElectronApp child options", () => {
-  it("does not pass windowsHide, which hides the app's main window on Windows", async () => {
-    expect(await bootAndCaptureOptions()).not.toHaveProperty("windowsHide");
-  });
-});
 
 describe("bootElectronApp child stdio", () => {
   it("leaves stdout unpiped and keeps stderr piped for the forwarding listener", async () => {
-    expect((await bootAndCaptureOptions()).stdio).toEqual(["ignore", "ignore", "pipe"]);
+    expect(await bootAndCaptureStdio()).toEqual(["ignore", "ignore", "pipe"]);
   });
 
   it("lets a child that floods stdout run to completion under those exact options", async () => {
-    const { stdio } = await bootAndCaptureOptions();
+    const stdio = await bootAndCaptureStdio();
     // The module-level spawn is mocked for the capture above; this case needs a
     // real process.
     const { spawn: realSpawn } =

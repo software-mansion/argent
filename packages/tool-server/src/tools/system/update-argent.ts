@@ -175,10 +175,6 @@ function scheduleUpdater(updateArgs: string[], cliEntry: string | null, automati
           ARGENT_UPDATE_TRIGGER: "mcp_update",
           ...(automatic && { ARGENT_AUTOMATIC_UPDATE: "1" }),
         },
-        // No-op off Windows, and `detached: true` alone already leaves the child
-        // without a console there. Kept only to match the other
-        // console-subsystem spawns (see runAdb in utils/adb.ts).
-        windowsHide: true,
       }
     );
     child.on("error", (err) => {

@@ -98,9 +98,6 @@ export async function startPerfetto(opts: StartPerfettoOptions): Promise<StartPe
    */
   const child = spawn(adbPath, adbArgv(args), {
     stdio: ["pipe", "pipe", "pipe"],
-    // No-op off Windows; on Windows this bypasses runAdb's windowsHide (needed
-    // here for the stdin/stdout streaming this spawn depends on), so it would
-    // otherwise pop its own console window like the calls in ../adb.ts did.
     windowsHide: true,
   });
 
