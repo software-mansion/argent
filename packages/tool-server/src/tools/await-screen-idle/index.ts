@@ -312,7 +312,10 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
         lastReadAt > 0 && darkTailMs > Math.min(DARK_TAIL_POLLS * pollIntervalMs, DARK_TAIL_MAX_MS);
       // The splash can appear after the last read that came back.
       const launching =
-        !settled && device.platform === "android" && (await splashScreenShowing(device.id));
+        !settled &&
+        !poll.aborted &&
+        device.platform === "android" &&
+        (await splashScreenShowing(device.id));
       // On settled, only a stale read needs a caveat. On unsettled, only an empty
       // or failed read has a diagnosis: a populated tree that kept changing has
       // none, and some hints (Android TV's) are standing advice, not a reason.

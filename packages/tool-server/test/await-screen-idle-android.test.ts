@@ -59,4 +59,19 @@ describe("await-screen-idle on Android", () => {
 
     expect(result).toMatchObject({ settled: false, launching: true });
   });
+
+  it("does not probe for a splash after the wait was cancelled", async () => {
+    const controller = new AbortController();
+    let probesAfterAbort = 0;
+    adbShellMock.mockImplementation(async () => {
+      if (controller.signal.aborted) probesAfterAbort++;
+      return "Window{2c0d8e u0 Splash Screen com.google.android.dialer}:";
+    });
+    const tool = createAwaitScreenIdleTool({} as never);
+    setTimeout(() => controller.abort(), 50);
+
+    await tool.execute({}, params, { signal: controller.signal } as never);
+
+    expect(probesAfterAbort).toBe(0);
+  });
 });
