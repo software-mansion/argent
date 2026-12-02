@@ -40,6 +40,7 @@ import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree } from "./flow-ios-tree";
+import { iosTransitionInFlight } from "./flow-ios-hit";
 import { NATIVE_DESCRIBE_ROLES } from "../describe/platforms/ios/ios-native-adapter";
 import type { UiTreeNode } from "../ui-tree";
 import {
@@ -289,6 +290,12 @@ export const SETTLE_TIMEOUT_MS = 3000;
 // bounded by the window either, so a wedged source costs two full reads, and
 // `scroll-to` pays that on every one of its rounds.
 const SETTLE_MIN_READS = 2;
+
+// How often a settle re-reads while the app reports a view controller
+// transition in flight (see `iosTransitionInFlight`). Shorter than
+// SETTLE_POLL_MS: the tree has stopped changing, and only the transition is
+// waited out, so the step goes on soon after it ends.
+const TRANSITION_POLL_MS = 50;
 
 // `scroll-to`: a bounded number of momentum-free increments, each travelling
 // half the clip window along the scroll axis — < 1 viewport, so consecutive
@@ -630,6 +637,12 @@ function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
  * from a settled tree is what keeps a tap from landing mid-deceleration (where
  * a scroll view swallows it) or acting on a frame that has already moved.
  *
+ * On an iOS simulator a stable tree is not enough: while UIKit presents or
+ * dismisses a controller, the tree already holds the final frames and the
+ * app drops every touch. So once two reads match, the app is asked whether a
+ * transition is in flight ({@link iosTransitionInFlight}), and while it is the
+ * settle keeps reading, every {@link TRANSITION_POLL_MS}, until the deadline.
+ *
  * Throws when EVERY read attempt failed: that is a tree-source outage
  * (`fetchFlowTree` refuses to degrade to a trimmed tree), not a mid-animation
  * blip, and swallowing it would convert the outage into a misleading "element
@@ -683,9 +696,24 @@ export async function settleTree(
     // gesture would still be dispatched after cancellation with the step
     // recorded as a pass instead of the uniform aborted skip.
     if (env.signal?.aborted) return undefined;
+    let inTransition = false;
     if (data !== undefined) {
       const fp = treeFingerprint(data.tree);
-      if (prevFp !== undefined && fp === prevFp) return data;
+      if (prevFp !== undefined && fp === prevFp) {
+        // An iOS app presenting or dismissing a controller drops a touch, and
+        // its tree already holds the final frames. Asked only once the tree
+        // stopped changing, so a still screen pays one call per settle. Raced
+        // against the signal like the read, so a wedged app cannot hold a
+        // cancelled run for the call's 1 s timeout.
+        const check = await settleWithin(
+          iosTransitionInFlight(env.registry, env.device, data.foregroundApp),
+          undefined,
+          env.signal
+        );
+        if (env.signal?.aborted) return undefined;
+        inTransition = check.type === "value" && check.value;
+        if (!inTransition) return data;
+      }
       prevFp = fp;
       prevRead = data;
     }
@@ -700,7 +728,8 @@ export async function settleTree(
       }
       return prevRead;
     }
-    if (!(await sleepOrAbort(SETTLE_POLL_MS, env.signal))) return undefined;
+    const pollMs = inTransition ? TRANSITION_POLL_MS : SETTLE_POLL_MS;
+    if (!(await sleepOrAbort(pollMs, env.signal))) return undefined;
   }
 }
 

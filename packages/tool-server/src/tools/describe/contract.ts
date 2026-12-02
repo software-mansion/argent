@@ -205,6 +205,9 @@ export interface DescribeTreeData {
   // only: never matched, never quoted. Set by the iOS simulator and Android
   // flow trees (see `FlowCover`).
   cover?: FlowCover;
+  // The foreground app the iOS simulator flow tree was read from, so that a
+  // settle can ask its injected library whether a transition is in flight.
+  foregroundApp?: string;
 }
 
 /**
