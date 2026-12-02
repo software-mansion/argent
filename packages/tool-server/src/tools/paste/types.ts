@@ -17,6 +17,10 @@ export interface PasteResult {
    * Device Hub has opened.
    */
   via?: "keyboard";
+  /** iOS simulator: the field was empty and now holds the text (true), or does not (false). */
+  verified?: boolean;
+  /** Set with `verified: false`: why the field may not hold the text. */
+  warning?: string;
 }
 
 /**
