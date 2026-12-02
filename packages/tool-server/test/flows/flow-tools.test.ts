@@ -424,7 +424,7 @@ describe("a step the recorder refuses", () => {
       .catch((e: unknown) => e as Error);
 
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("takes no {{output:...}} reference");
+    expect((err as Error).message).toContain("takes no {{output:...}} or {{var:...}} reference");
     expect(parseFlow(await onDisk("poison")).steps).toEqual([{ kind: "echo", message: "one" }]);
 
     await flowInsertEchoTool.execute({}, { name: "poison", project_root: tmpDir, message: "two" });
@@ -453,7 +453,7 @@ describe("a step the recorder refuses", () => {
       .execute({}, { name: "poison", project_root: clientRoot, message: "{{output:user[0]}}" })
       .catch((e: unknown) => e as Error);
 
-    expect((err as Error).message).toContain("takes no {{output:...}} reference");
+    expect((err as Error).message).toContain("takes no {{output:...}} or {{var:...}} reference");
     const session = await getRecordingSession(clientRoot, "poison");
     expect(session?.flow.steps).toEqual([{ kind: "echo", message: "one" }]);
   });

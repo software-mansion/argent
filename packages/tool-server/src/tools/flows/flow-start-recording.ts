@@ -9,8 +9,8 @@ import {
   withFlowFileLock,
   writeNewFlowFile,
   clientFileDirective,
-  envRecordSchema,
-  flowEnvProblem,
+  flowVarsProblem,
+  nameRecordSchema,
   parseRequires,
   RUNTIME_KINDS,
   serializeFlow,
@@ -60,9 +60,11 @@ const zodSchema = z.object({
     })
     .optional()
     .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
-  env: envRecordSchema(z.string())
+  vars: nameRecordSchema(z.string(), "vars")
     .optional()
-    .describe("Top-level script env defaults. Supports `{{secret:NAME}}`."),
+    .describe(
+      "Test inputs to save under `vars:` and read with `{{var:NAME}}`. Use `{{secret:NAME}}` for credentials."
+    ),
 });
 
 export const flowStartRecordingTool: ToolDefinition<
@@ -80,7 +82,7 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start recording a new e2e test, resetting \`.argent/e2e/<name>.yaml\`. Starting over an existing test replaces the whole file, including its \`requires:\` and \`env:\` blocks (pass \`requires\` and \`env\` to keep them), and runs pending fragment cleanup on restart.
+  description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
 Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
 Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-app\`; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
@@ -112,14 +114,14 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
     // The type emerges from the steps: a first `restart-app` becomes a leading
     // `launch` (flow-add-step) and makes it e2e; an executionPrerequisite
     // documents a fragment.
-    if (params.env) {
-      const problem = flowEnvProblem(params.env);
-      if (problem) throw new InvalidToolInputError(`env ${problem}`);
+    if (params.vars) {
+      const problem = flowVarsProblem(params.vars);
+      if (problem) throw new InvalidToolInputError(`vars ${problem}`);
     }
     const flow: FlowFile = {
       executionPrerequisite: params.executionPrerequisite ?? "",
       ...(params.requires ? { requires: parseRequires(params.requires) } : {}),
-      ...(params.env && Object.keys(params.env).length > 0 ? { env: params.env } : {}),
+      ...(params.vars && Object.keys(params.vars).length > 0 ? { vars: params.vars } : {}),
       steps: [],
     };
     validateFlow(flow);
@@ -141,7 +143,7 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
         : getFlowPath(params.project_root, params.name);
     // After the path checks, which refuse a project_root the secret lookup
     // must not search from; before the existing file is replaced.
-    if (params.env) resolveScriptEnv(params.env, params.project_root, ctx?.clientSecrets);
+    if (params.vars) resolveScriptEnv(params.vars, params.project_root, ctx?.clientSecrets);
 
     // Truncate-and-register is one critical section: under the flow-file lock a
     // step from the take being discarded can neither slip in between the reset

@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@argent/registry";
 import { getUpdateState, isUpdateNoteSuppressed } from "../../utils/update-checker";
 import { isUpdateCheckDisabled } from "../../utils/update-check-env";
 import { isReleaseBuild } from "../../utils/release-build";
+import { hasHeldLease } from "../../utils/cloud-android/leases";
 import { getActiveScreenRecordings } from "../../utils/screen-recording-reminder";
 import { listActiveRecordings } from "../flows/flow-utils";
 
@@ -128,7 +129,7 @@ export function isUpdatingAutomatically(version: string | null): boolean {
 const AUTOMATIC_UPDATE_IDLE_MS = 10 * 60_000;
 
 export interface ServerActivity {
-  lastActivityAt: () => number;
+  lastToolCallAt: () => number;
   toolCallsInFlight: () => number;
 }
 
@@ -147,11 +148,12 @@ function msUntilInstall(activity: ServerActivity): number {
   if (
     postponedByUser ||
     busy ||
+    hasHeldLease() ||
     getActiveScreenRecordings().length ||
     listActiveRecordings().length
   )
     return AUTOMATIC_UPDATE_IDLE_MS;
-  return Math.max(0, activity.lastActivityAt() + AUTOMATIC_UPDATE_IDLE_MS - Date.now());
+  return Math.max(0, activity.lastToolCallAt() + AUTOMATIC_UPDATE_IDLE_MS - Date.now());
 }
 
 function scheduleUpdater(updateArgs: string[], cliEntry: string | null, automatic = false): void {

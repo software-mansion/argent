@@ -5,6 +5,11 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import { providers } from "../src/providers.js";
 
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
+  assertPrivateArgentHome: () => {},
+}));
+
 /**
  * Drive the real `argent providers` entry point against a sandboxed home.
  * Nothing below the command layer is mocked. These descriptors go to a real

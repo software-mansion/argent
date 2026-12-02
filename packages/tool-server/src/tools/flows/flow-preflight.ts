@@ -22,12 +22,15 @@ import {
   escapeInline,
   flowNameCasingError,
   flowPathCasingError,
+  holdsReferenceMarker,
   hostFileArgumentStat,
   intoStep,
   parseFlow,
   parseFlowCollecting,
   precedesLeadingLaunch,
   runTargetName,
+  secretVarProblem,
+  unsetVarProblem,
   type FlowFile,
   type FlowStep,
   type Launch,
@@ -40,6 +43,8 @@ import {
   type ResolvedFlowFile,
 } from "./project-access";
 import { locateScript, typeScriptScriptRefusal } from "./flow-script-step";
+import { mergeScriptEnv } from "./script/flow-script-executor";
+import type { FlowVars } from "./flow-vars";
 import { DEVICE_BIND_KEYS, DEVICE_BIND_LIST_KEYS } from "./flow-device-keys";
 import { bindDeviceArgsTo } from "./flow-device";
 
@@ -581,6 +586,41 @@ export async function unrunnableScriptRefusal(
 }
 
 /**
+ * The refusal of the root e2e test `flowName` when a step references a var
+ * that `vars`, the file's defaults under the run's own, does not set. Every
+ * var is known before the first step, so this is an authoring mistake.
+ */
+export function unsetVarRefusal(
+  flow: FlowFile,
+  flowName: string,
+  vars: FlowVars
+): PreflightRefusal | undefined {
+  const problem = unsetVarProblem([...flow.steps, ...(flow.shutdown ?? [])], vars);
+  if (!problem) return undefined;
+  return {
+    code: FAILURE_CODES.FLOW_FILE_INVALID,
+    message: `E2E test "${flowName}" was not run. ${problem}`,
+  };
+}
+
+/**
+ * Why the `run:` fragment `target` is refused when it loads: a step references
+ * a var that `vars`, the fragment's defaults under its callers' and the run's,
+ * does not set.
+ */
+export function fragmentUnsetVarProblem(
+  fragment: FlowFile,
+  target: string,
+  vars: FlowVars
+): string | undefined {
+  return unsetVarProblem(
+    [...fragment.steps, ...(fragment.shutdown ?? [])],
+    vars,
+    `Fragment "${escapeInline(target)}" step`
+  );
+}
+
+/**
  * Does this leading launch declare a chromium target — i.e. would the
  * {@link pinnedToChromium} exemption be any use to the caller staring at the
  * refusal? Pinned to an instance, a launch naming no chromium app doesn't
@@ -637,7 +677,9 @@ const CHECK_DEVICE_ID = "e2e-check-device";
 /**
  * Why `registry.invokeTool` would refuse a `tool:` step's args, with its text,
  * after the runner binds the device keys. A retired key is left to
- * {@link findRetiredToolArg}.
+ * {@link findRetiredToolArg}, and an arg holding a var or output reference is
+ * not judged: its value, and a whole reference's JSON type, are known only
+ * when the step runs.
  */
 function toolArgsRefusal(
   tool: string,
@@ -659,28 +701,64 @@ function toolArgsRefusal(
   args = bindDeviceArgsTo(def.inputSchema, CHECK_DEVICE_ID, args);
   const parsed = def.zodSchema?.safeParse(args);
   if (!parsed || parsed.success) return undefined;
-  const issues = parsed.error.issues.filter((issue) => !BOUND_KEYS.includes(String(issue.path[0])));
+  const issues = parsed.error.issues.filter((issue) => {
+    const key = String(issue.path[0]);
+    if (BOUND_KEYS.includes(key)) return false;
+    const value = args[key];
+    return !holdsReferenceMarker(typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+  });
   if (issues.length === 0) return undefined;
   return `Invalid params for tool "${toolId}": ${describeParamIssues({ issues }, args)}`;
 }
 
 /**
  * Why one step fails when it runs, for what can be told without a device: a
- * tool this tool-server does not offer, args its tool refuses, or a missing
- * script file. `flowDir` is the directory of the file the step is in.
+ * tool this tool-server does not offer, args its tool refuses, a missing
+ * script file, or a var holding a secret where a secret cannot go. `flowDir`
+ * is the directory of the file the step is in.
  */
 async function stepProblem(
   walk: CheckWalk,
   step: FlowStep,
-  flowDir: string
+  flowDir: string,
+  vars: VarScope | undefined
 ): Promise<string | undefined> {
   if (step.kind === "script") {
     const located = await locateScript(flowDir, step.path);
     return "refused" in located ? located.refused.reason : undefined;
   }
-  if (step.kind !== "tool") return undefined;
+  if (step.kind !== "tool") return vars && secretVarProblem(step, scopeVars(vars));
   const def = walk.schemas(step.name);
   return def ? toolArgsRefusal(step.name, def, step.args) : `Tool "${step.name}" not found`;
+}
+
+/**
+ * The vars where a walk is, as a run keeps them: the test files' defaults
+ * (a fragment's own fill only the names its callers leave unset) and the
+ * run's own. A walk has none in a nested test whose `vars` argument is a
+ * reference, known only when the step runs, and judges no var there.
+ */
+interface VarScope {
+  fileVars: FlowVars;
+  runVars: FlowVars;
+}
+
+/** The vars in effect in `scope`: the test files' defaults, under the run's own. */
+function scopeVars(scope: VarScope): FlowVars {
+  return mergeScriptEnv(scope.fileVars, scope.runVars);
+}
+
+/**
+ * The run's own vars of the test a `tool: e2e-execute` step runs: its `vars`
+ * argument, or undefined when the step resolves it from a reference. A value
+ * that holds a reference still sets its name.
+ */
+function nestedRunVars(args: Record<string, unknown>): FlowVars | undefined {
+  const { vars } = args;
+  if (vars === undefined) return {};
+  if (typeof vars !== "object" || vars === null || Array.isArray(vars)) return undefined;
+  if (!Object.values(vars).every((value) => typeof value === "string")) return undefined;
+  return mergeScriptEnv(vars as FlowVars);
 }
 
 /** What one {@link checkFlow} call shares across the files it follows. */
@@ -775,22 +853,26 @@ function isNewRefusal(floor: number | undefined, refusal: RunRefusal): boolean {
  * The checks `e2e-execute` runs on the test it is called for, then the files
  * its steps reach. A nested test's problems go on the step `edge.at` that runs
  * it, without a code: there they fail only that step. A revisit (`floor` set)
- * only follows the references.
+ * only follows the references. `runVars` are the run's own vars, undefined
+ * when they are known only when the step that runs the test does.
  */
 async function checkTest(
   walk: CheckWalk,
   flow: FlowFile,
   flowName: string,
   stack: RunStackEntry[],
+  runVars: FlowVars | undefined,
   edge?: { at: StepLevel[]; prefix: StepLevel[] },
   floor?: number
 ): Promise<void> {
+  const vars = runVars && { fileVars: mergeScriptEnv(flow.vars), runVars };
   if (floor !== undefined) {
-    return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], floor);
+    return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, floor);
   }
   const refusals = [
     retiredArgRefusal(walk.schemas, flow, flowName),
     await unrunnableScriptRefusal(flow, flowName),
+    vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),
     flow.executionPrerequisite
       ? await leadingLaunchRefusal(
           flow,
@@ -804,7 +886,7 @@ async function checkTest(
   for (const refusal of refusals) {
     if (refusal) report(walk, edge?.at, refusal.message, edge ? undefined : refusal.code);
   }
-  await followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], undefined);
+  await followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, undefined);
 }
 
 /**
@@ -818,19 +900,23 @@ async function followReferences(
   stack: RunStackEntry[],
   rootDisplay: string,
   prefix: StepLevel[],
+  vars: VarScope | undefined,
   floor: number | undefined
 ): Promise<void> {
   const flowDir = path.dirname(stack[stack.length - 1]!.canonical);
   for (const { step, at } of walkFlow(flow, "", prefix)) {
     if (floor === undefined) {
-      const problem = await stepProblem(walk, step, flowDir);
+      const problem = await stepProblem(walk, step, flowDir, vars);
       if (problem !== undefined) report(walk, at, problem);
     }
     if (step.kind === "run") {
-      await followRun(walk, step.flow, stack, rootDisplay, at, floor);
+      await followRun(walk, step.flow, stack, rootDisplay, at, vars, floor);
     } else if (step.kind === "tool" && canonicalToolId(step.name) === "e2e-execute") {
       const target = nestedFlowTarget(step.args);
-      if (target) await followNested(walk, step.name, target, stack, at, floor);
+      if (target) {
+        const runVars = nestedRunVars(step.args);
+        await followNested(walk, step.name, target, stack, at, runVars, floor);
+      }
     }
   }
 }
@@ -842,6 +928,7 @@ async function followRun(
   stack: RunStackEntry[],
   rootDisplay: string,
   at: StepLevel[],
+  vars: VarScope | undefined,
   floor: number | undefined
 ): Promise<void> {
   const guarded = await guardRunHop(walk.project, stack, rootDisplay, target);
@@ -867,8 +954,14 @@ async function followRun(
     return;
   }
   if (fragment === undefined) return;
+  const fragmentVars = vars && {
+    fileVars: mergeScriptEnv(fragment.vars, vars.fileVars),
+    runVars: vars.runVars,
+  };
   if (inner === undefined) {
-    const refusal = await fragmentLoadRefusal(walk.schemas, fragment, target);
+    const refusal =
+      (await fragmentLoadRefusal(walk.schemas, fragment, target)) ??
+      (fragmentVars && fragmentUnsetVarProblem(fragment, target, scopeVars(fragmentVars)));
     if (refusal !== undefined) report(walk, at, refusal);
   }
   await followReferences(
@@ -877,6 +970,7 @@ async function followRun(
     [...stack, { canonical: hop.canonical, display }],
     rootDisplay,
     prefix,
+    fragmentVars,
     inner
   );
 }
@@ -888,6 +982,7 @@ async function followNested(
   target: NestedFlowTarget,
   stack: RunStackEntry[],
   at: StepLevel[],
+  runVars: FlowVars | undefined,
   floor: number | undefined
 ): Promise<void> {
   const nested = await readNestedTest(walk.project, target, toolName);
@@ -913,7 +1008,7 @@ async function followNested(
     return;
   }
   if (flow === undefined) return;
-  await checkTest(walk, flow, nested.flowName, [...stack, entry], { at, prefix }, inner);
+  await checkTest(walk, flow, nested.flowName, [...stack, entry], runVars, { at, prefix }, inner);
 }
 
 /**
@@ -994,6 +1089,7 @@ export function parseForCheck(text: string): { flow: FlowFile } | { problems: Ch
  * a device, and those of the `run:` fragments and nested tests its steps
  * reach, collected instead of thrown, plus the steps that would fail (see
  * {@link stepProblem}). `canonical` is the test's path where `project` has it.
+ * `vars` are the run's own, as `e2e-execute` takes them.
  */
 export async function checkFlow(input: {
   flow: FlowFile;
@@ -1001,10 +1097,11 @@ export async function checkFlow(input: {
   canonical: string;
   schemas: ToolSchemaLookup;
   project: ProjectAccess;
+  vars?: FlowVars;
 }): Promise<CheckProblem[]> {
-  const { flow, flowName, canonical, schemas, project } = input;
+  const { flow, flowName, canonical, schemas, project, vars } = input;
   const walk: CheckWalk = { schemas, project, reached: new Map(), problems: [] };
   reach(walk, "test", canonical, 1);
-  await checkTest(walk, flow, flowName, [{ canonical, display: flowName }]);
+  await checkTest(walk, flow, flowName, [{ canonical, display: flowName }], mergeScriptEnv(vars));
   return walk.problems;
 }

@@ -1,3 +1,4 @@
+import { isCloudAndroidSerial } from "./utils/cloud-android/leases";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -113,7 +114,9 @@ export function createPreviewRouter(registry: Registry): Router {
     const ids = new Set<string>();
     for (const d of devices) {
       const id = d.platform === "ios" ? d.udid : d.serial;
-      if (typeof id === "string") ids.add(id);
+      // Lens does not stream leased cloud emulators, as it does not stream
+      // remote simulators: these routes need no auth token.
+      if (typeof id === "string" && !isCloudAndroidSerial(id)) ids.add(id);
     }
     return ids;
   }
@@ -187,7 +190,7 @@ export function createPreviewRouter(registry: Registry): Router {
           ];
         }
         // An AVD that is not running has no serial to stream or boot by.
-        if (d.platform === "android" && d.serial !== undefined) {
+        if (d.platform === "android" && d.serial !== undefined && !isCloudAndroidSerial(d.serial)) {
           return [
             {
               udid: d.serial,

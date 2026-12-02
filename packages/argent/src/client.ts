@@ -11,6 +11,7 @@ import {
   createToolsClient,
   getDeviceIdFromArgs,
   killToolServer,
+  clientCloudProfile,
   materializeArtifacts,
   ToolInvocationError,
 } from "@argent/tools-client";
@@ -187,7 +188,8 @@ export function createArgentClient(): ArgentClient {
   let client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
 
   async function stopServer(): Promise<boolean> {
-    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath);
+    // The server this client reaches, not another session's.
+    const stopped = await killToolServer(BUNDLED_RUNTIME_PATHS.bundlePath, clientCloudProfile());
     // The tools client caches the server it reached; drop it with the server.
     client = createToolsClient({ paths: BUNDLED_RUNTIME_PATHS });
     return stopped;

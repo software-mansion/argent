@@ -25,6 +25,10 @@ vi.mock("@argent/tools-client", async (importOriginal) => {
 
 vi.mock("@argent/telemetry", () => telemetryMock);
 
+vi.mock("../src/run-capture.js", () => ({
+  captureAfterAction: vi.fn(async () => ({ lines: [] })),
+}));
+
 const gestureTap = {
   name: "gesture-tap",
   description: "Tap the screen",
@@ -220,7 +224,7 @@ describe("argent run input validation", () => {
       expect(stdout()).toBe("");
       const envelope = JSON.parse(stderr());
       expect(envelope).toEqual({
-        error: "missing required flags --udid, --x, --y",
+        error: "missing required flags --udid, --x, --y (--udid can come from ARGENT_UDID)",
         missing: ["--udid", "--x", "--y"],
         issues: [],
       });
