@@ -18,7 +18,7 @@ import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
 import type { AXTreeNode } from "../../src/blueprints/ax-service";
 import { adaptAxTree } from "../../src/tools/ui-tree/ios";
 import { adaptIosUiTreeForFlows } from "../../src/tools/flows/flow-ios-tree";
-import { selectorToFrame, type Selector } from "../../src/utils/ui-tree-match";
+import { selectorToFrame, stampKeyboardCovers, type Selector } from "../../src/utils/ui-tree-match";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { summarizeStep } from "../../src/tools/flows/flow-step-definitions";
@@ -51,8 +51,13 @@ function screen(children: DescribeNode[]): DescribeNode {
   return n({ role: "AXGroup", frame: { x: 0, y: 0, width: 1, height: 1 }, children });
 }
 
+// Every tree source stamps the keyboard's covers, as the real ones do.
 function setTree(children: DescribeNode[], source: DescribeTreeData["source"] = "ax-service") {
-  currentTreeData = () => ({ tree: screen(children), source });
+  currentTreeData = () => {
+    const tree = screen(children);
+    stampKeyboardCovers(tree);
+    return { tree, source };
+  };
 }
 
 function mockRegistry(): Registry {

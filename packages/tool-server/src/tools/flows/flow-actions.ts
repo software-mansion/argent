@@ -468,8 +468,9 @@ function flowFindAll(
  * an app element, which wins (a bare `tap: Delete` means the app's "Delete",
  * not the iOS delete key with the id "delete"). Nor does a pick that Android
  * reports as hidden: a later lookup's shown element wins, as in
- * {@link flowFindAll}. The first key picked is the target only when no lookup
- * picks an app element.
+ * {@link flowFindAll}. Nor does a pick that something covers: a later lookup's
+ * free element wins, and the covered one beats a hidden one. The first key
+ * picked is the target only when no lookup picks an app element.
  * `matchFieldValues`: a `type` step's `into`, which may name a text field by
  * the text it holds (see `findAll`).
  */
@@ -489,15 +490,17 @@ function flowSelectorPick(
 ): SelectorPick | undefined {
   let key: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
+  let covered: SelectorPick | undefined;
   for (const alt of selectorAlternatives(sel)) {
     const node = selectorToNode(tree, alt, matchFieldValues);
     const pick = node && { node, alt, tree, matchFieldValues };
     if (pick === undefined) continue;
     if (pick.node.keyboard === true) key ??= pick;
     else if (pick.node.hidden === true) hidden ??= pick;
+    else if (pick.node.coveredBy !== undefined) covered ??= pick;
     else return pick;
   }
-  return hidden ?? key;
+  return covered ?? hidden ?? key;
 }
 
 /** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
@@ -1238,8 +1241,25 @@ async function scrollToVisible(
     if (spentNow && frame && axisCut && frameContains(frame, retryAt.x, retryAt.y)) {
       return cover ? coveredEnd(cover) : found(frame);
     }
-    // The finger goes down at the scroll anchor: on the keyboard it would
-    // press or slide over the keys, not scroll.
+    // The finger goes down at the scroll anchor. At the centre of a `within`
+    // container that something covers, it lands on the cover: a swipe there
+    // can drag a sheet closed. The keyboard is checked by where it draws below.
+    const containerCover = container?.coveredBy;
+    if (
+      containerCover !== undefined &&
+      containerCover !== KEYBOARD_COVER &&
+      (anchorSpent || (anchor === undefined && region === container!.frame))
+    ) {
+      return {
+        reason:
+          `scroll-to swipes at the centre of ${describeSelector(within!)}, which ` +
+          `${containerCover} covers, so the swipe would land on the cover. Add a step before ` +
+          `this one that dismisses the cover, or name in within: a scroll container whose ` +
+          `centre is free`,
+        ...warnedBy(warning, withinWarning),
+      };
+    }
+    // On the keyboard the finger would press or slide over the keys, not scroll.
     if (keyboardDrawsAt(tree, anchorSpent ? scrollAnchor(retry) : scrollAnchor(region, anchor))) {
       return {
         reason:
@@ -1452,8 +1472,7 @@ function notThereRemedy({ scrollTo, waited }: MissContext): string {
  * Why a selector that matched nothing may be stale or covered; undefined when
  * nothing shows it. Off an iOS simulator only a cover the last read found
  * ({@link coverReason}) is looked for. A role the simulator tree never gives needs
- * no read. A cover the last read found is looked for next, for every selector,
- * an `id` too. A miss on an `id` it does not explain pays one more read of the accessibility tree,
+ * no read. A miss on an `id` pays one more read of the accessibility tree,
  * hidden nodes included: the flow tree drops off-screen nodes, so only this
  * read can tell an id that is off the screen from one that is nowhere right
  * now. That still has two causes the read cannot tell apart, a transient
@@ -1471,7 +1490,7 @@ async function staleSelectorReason(
   missed = `no visible element matched selector ${describeSelector(sel)}`,
   context: MissContext = {}
 ): Promise<string | "aborted" | undefined> {
-  const { ignoresKeys = false, scrollTo, waited } = context;
+  const { ignoresKeys = false, scrollTo } = context;
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.
   const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;

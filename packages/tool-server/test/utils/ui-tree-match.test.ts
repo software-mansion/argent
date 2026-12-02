@@ -14,7 +14,6 @@ import {
   textMatches,
   treeFingerprint,
   uiTreeMatchInternals,
-  underKeyboard,
   coverName,
   stampKeyboardCovers,
   KEYBOARD_COVER,
@@ -1812,7 +1811,22 @@ describe("on-screen keyboard", () => {
     expect(nodeAtPoint(screen, { x: 0.7, y: 0.64 })).toBe(search);
   });
 
-  it("underKeyboard covers an app element centred under a key or between keys, never a key", () => {
+  // The keyboard covers an app element where an action touches it, the centre of its frame.
+  const underKeyboard = (tree: DescribeNode, n: DescribeNode): boolean => {
+    const copy = structuredClone(tree);
+    stampKeyboardCovers(copy);
+    const path: number[] = [];
+    const find = (at: DescribeNode, trail: number[]): boolean => {
+      if (at === n) return path.push(...trail) >= 0;
+      return at.children.some((c, i) => find(c, [...trail, i]));
+    };
+    find(tree, []);
+    let hit = copy;
+    for (const i of path) hit = hit.children[i]!;
+    return hit.coveredBy === KEYBOARD_COVER;
+  };
+
+  it("covers an app element centred under a key or between keys, never a key", () => {
     expect(underKeyboard(screen, icon)).toBe(true);
     expect(underKeyboard(screen, row)).toBe(true);
     expect(underKeyboard(screen, keyQ)).toBe(false);
@@ -2196,9 +2210,25 @@ describe("stampKeyboardCovers", () => {
     expect(above.coveredBy).toBe("div");
     expect(offscreen.coveredBy).toBeUndefined();
     for (const k of [keyQ, keyW, space]) expect(k.coveredBy).toBeUndefined();
-    // The same rule refuses a tap there today.
-    expect(underKeyboard(screen, under)).toBe(true);
-    expect(underKeyboard(screen, above)).toBe(false);
+  });
+
+  it("does not draw keys that something covers, so an alert over them is not under the keyboard", () => {
+    // On iOS a system alert covers the app, its keyboard window included.
+    const alert = 'the system alert "Allow"';
+    const keyQ = node({ label: "q", keyboard: true, frame: f(0, 0.7, 0.5, 0.1), coveredBy: alert });
+    const space = node({
+      label: "space",
+      keyboard: true,
+      frame: f(0.2, 0.85, 0.6, 0.1),
+      coveredBy: alert,
+    });
+    const allow = node({ label: "Allow", frame: f(0.1, 0.72, 0.8, 0.06) });
+    const appRow = node({ label: "Row", frame: f(0, 0.86, 1, 0.04), coveredBy: alert });
+    const screen = node({ frame: f(0, 0, 1, 1), children: [keyQ, space, allow, appRow] });
+    stampKeyboardCovers(screen);
+    expect(allow.coveredBy).toBeUndefined();
+    expect(appRow.coveredBy).toBe(alert);
+    expect(keyboardDrawsAt(screen, { x: 0.5, y: 0.75 })).toBe(false);
   });
 
   it("changes nothing on a tree with no key", () => {

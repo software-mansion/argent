@@ -653,7 +653,8 @@ export const KEYBOARD_COVER = "the keyboard";
  * on-screen frame that is not a part of the keyboard and whose center is where
  * the keyboard draws. It replaces a cover the platform found there, since the
  * keyboard is above every app window. An element in `above` is not covered: a
- * window drawn over the keyboard holds it (an Android popup can be). Changes
+ * window drawn over the keyboard holds it (an Android popup can be). Keys that
+ * carry a cover of their own do not draw (see {@link drawnKeyboard}). Changes
  * the nodes of `root` in place.
  */
 export function stampKeyboardCovers(root: DescribeNode, above?: ReadonlySet<DescribeNode>): void {
@@ -846,32 +847,53 @@ function frameArea(frame: DescribeFrame): number {
  * app element behind it (a list row's icon under a key) is smaller than the
  * key: only the keyboard's own elements take part there, not the tall
  * containers of its window. In a gap between them nothing is hit.
+ *
+ * An element with a `coveredBy` (other than the keyboard's) loses to a hit
+ * that does not hold it: one drawn over it, such as the button of the sheet
+ * over a row. When no such hit is there, the tap was on the part of the
+ * element that shows, and the element is the answer.
  */
 export function nodeAtPoint(
   root: DescribeNode,
   point: { x: number; y: number }
 ): DescribeNode | undefined {
   const hits: DescribeNode[] = [];
-  const walk = (node: DescribeNode): void => {
-    if (isVisible(node) && frameContains(node.frame, point.x, point.y)) hits.push(node);
-    for (const child of node.children) walk(child);
+  // The hits that hold each hit: a container is not drawn over what it holds.
+  const holders = new Map<DescribeNode, readonly DescribeNode[]>();
+  const walk = (node: DescribeNode, chain: readonly DescribeNode[]): void => {
+    const hit = isVisible(node) && frameContains(node.frame, point.x, point.y);
+    if (hit) {
+      hits.push(node);
+      holders.set(node, chain);
+    }
+    const next = hit ? [...chain, node] : chain;
+    for (const child of node.children) walk(child, next);
   };
-  for (const child of root.children) walk(child);
+  for (const child of root.children) walk(child, []);
   const drawn = drawnKeyboard(root);
   const onKeyboard = drawsAt(drawn, point);
-  let best: DescribeNode | undefined;
-  for (const node of hits) {
-    if (onKeyboard && !drawn.includes(node)) continue;
-    const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
-    if (
-      best === undefined ||
-      layerDelta > 0 ||
-      (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
-    ) {
-      best = node;
+  const smallest = (nodes: readonly DescribeNode[]): DescribeNode | undefined => {
+    let best: DescribeNode | undefined;
+    for (const node of nodes) {
+      if (onKeyboard && !drawn.includes(node)) continue;
+      const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
+      if (
+        best === undefined ||
+        layerDelta > 0 ||
+        (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
+      ) {
+        best = node;
+      }
     }
-  }
-  return best;
+    return best;
+  };
+  const best = smallest(hits);
+  if (best?.coveredBy === undefined || best.coveredBy === KEYBOARD_COVER) return best;
+  const held = holders.get(best)!;
+  const over = smallest(
+    hits.filter((node) => node.coveredBy === undefined && !held.includes(node))
+  );
+  return over ?? best;
 }
 
 /**
@@ -881,11 +903,15 @@ export function nodeAtPoint(
  * tap above the keys to the app. With gesture navigation, the window also
  * draws its own navigation bar below these containers, so the containers are
  * found by the other elements only. The navigation bar stays in the keyboard.
+ * A key that something covers does not draw: on iOS, a system alert hides the
+ * keyboard of the app under it, and the alert's buttons are not under keys.
  */
 function drawnKeyboard(root: DescribeNode): DescribeNode[] {
   const keyboard: DescribeNode[] = [];
   const walk = (node: DescribeNode): void => {
-    if (node.keyboard === true && isVisible(node)) keyboard.push(node);
+    if (node.keyboard === true && node.coveredBy === undefined && isVisible(node)) {
+      keyboard.push(node);
+    }
     for (const child of node.children) walk(child);
   };
   for (const child of root.children) walk(child);
@@ -924,15 +950,6 @@ function drawsAt(drawn: readonly DescribeNode[], point: { x: number; y: number }
 /** Whether the on-screen keyboard draws at `point` (see {@link drawsAt}). */
 export function keyboardDrawsAt(root: DescribeNode, point: { x: number; y: number }): boolean {
   return drawsAt(drawnKeyboard(root), point);
-}
-
-/**
- * Whether the on-screen keyboard covers an app element where an action touches
- * it, the centre of its frame: a tap there presses a key, not the element. An
- * element of the keyboard is never covered.
- */
-export function underKeyboard(root: DescribeNode, node: DescribeNode): boolean {
-  return node.keyboard !== true && keyboardDrawsAt(root, getDescribeTapPoint(node.frame));
 }
 
 /** The smallest frame holding every given frame; undefined for none. */

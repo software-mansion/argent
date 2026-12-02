@@ -703,8 +703,8 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     expect(warning).not.toContain("WILL fail");
     expect(warning).toContain(
       "Both read the accessibility tree. The runner drops what is scrolled or clipped out of " +
-        "view and what a system alert covers, and keeps unlabelled scrolling containers " +
-        "`describe` does not print. On an iOS simulator, a runner selector does not match a text " +
+        "view, and keeps what an alert, sheet or popover covers and unlabelled scrolling " +
+        "containers, which `describe` does not print. On an iOS simulator, a runner selector does not match a text " +
         "field by the text in the field: check that text with a `text` condition on the field."
     );
     // The admission no tree story rules out, appended per arm.
@@ -712,7 +712,8 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
       "changed between the live wait and this re-probe reads the same way, so rule that out " +
         "first. `describe` " +
         "shows the tree the runner reads on iOS (the runner also drops elements scrolled or " +
-        "clipped out of view and anything a system alert covers)"
+        "clipped out of view, and keeps what an alert, sheet or popover covers, which " +
+        "`describe` leaves out)"
     );
     expect(warning).toContain(
       "retarget the DIRECTIVE at an `id` or text the runner tree carries and prove it with " +

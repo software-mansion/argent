@@ -477,9 +477,8 @@ export function degradedNoAppHint(device: DeviceInfo): string {
  * flows (`AX_TREE_UNSUPPORTED`, also when it serves a tree without
  * `foregroundApp` or `interfaceOrientation`), a simulator the service cannot
  * reach, a read that timed out. Flows on a simulator have no other tree source.
- * `flowTruncated` is `truncated` less a cut of the app a system alert covers:
- * every node of that app is covered, and a covered element takes no action,
- * so a cut there hides nothing a step could reach.
+ * `flowTruncated` is the service's `truncated`: a cut of the app a system alert
+ * covers counts too, since `exists` and `text` conditions read covered elements.
  */
 export async function readIosSimulatorUiTree(
   registry: Registry,

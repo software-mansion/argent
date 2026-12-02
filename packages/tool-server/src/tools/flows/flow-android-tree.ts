@@ -408,7 +408,7 @@ function topWindowCover(
   root: ParsedXmlNode | null,
   screenW: number,
   screenH: number
-): Extract<FlowCover, { kind: "window" }> | undefined {
+): FlowCover | undefined {
   const roots = root ? childNodes(root) : [];
   if (roots.some((c) => Number(c.attrs["window-type"]) === TYPE_SPLIT_SCREEN_DIVIDER)) {
     return undefined;
