@@ -674,7 +674,11 @@ describe("secret values on the Chromium branch", () => {
       status: 200,
       mimeType: "application/json",
       postData: '{"pin":"4821","count":14821}',
-      initiator: { type: "script", url: "https://x.test/app.js?t=stored-token-0123456789" },
+      initiator: {
+        type: "preflight",
+        url: "https://x.test/app.js?t=stored-token-0123456789",
+        requestId: "4821.7",
+      },
     });
     const send = vi.fn(async () => ({ body: '{"pin":"4821"}', base64Encoded: false }));
     const services = {
@@ -687,7 +691,7 @@ describe("secret values on the Chromium branch", () => {
       { artifacts: {}, clientSecrets } as unknown as ToolContext
     )) as {
       requestId: string;
-      initiator: { url: string };
+      initiator: { url: string; requestId: string };
       request: { url: string; postData: string };
       response: { body: string };
     };
@@ -697,6 +701,7 @@ describe("secret values on the Chromium branch", () => {
     expect(details.request.postData).toBe('{"pin":"{{secret:PIN}}","count":14821}');
     expect(details.response.body).toBe('{"pin":"{{secret:PIN}}"}');
     expect(details.initiator.url).toBe("https://x.test/app.js?t={{secret:TOKEN}}");
+    expect(details.initiator.requestId).toBe("4821.7");
     expect(record.initiator?.url).toBe("https://x.test/app.js?t=stored-token-0123456789");
   });
 });

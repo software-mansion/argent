@@ -330,6 +330,7 @@ Returns request/response details, or a not-found message (refresh the log after 
     // Argent's own id and state, which a short secret value must not break.
     return redactNetworkResult(details, redact, [
       "requestId",
+      "initiator.requestId",
       "state",
       "request.postData",
       "response.body",
