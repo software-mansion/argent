@@ -12,9 +12,15 @@ const RELEASES = "https://github.com/software-mansion/sim-remote-releases/releas
 
 const TARGET = "~/.local/bin/sim-remote";
 
+const DOWNLOAD = `${TARGET}.download`;
+
+function installCommand(assetUrl: string): string {
+  return `curl -fL --create-dirs -o ${DOWNLOAD} ${assetUrl} && chmod +x ${DOWNLOAD} && mv ${DOWNLOAD} ${TARGET}`;
+}
+
 const COMMANDS: Record<Platform, string> = {
-  macos: `curl -fL --create-dirs -o ${TARGET} ${RELEASES}/sim-remote-aarch64-apple-darwin && chmod +x ${TARGET}`,
-  linux: `curl -fL --create-dirs -o ${TARGET} "${RELEASES}/sim-remote-$(uname -m)-unknown-linux-gnu" && chmod +x ${TARGET}`,
+  macos: installCommand(`${RELEASES}/sim-remote-aarch64-apple-darwin`),
+  linux: installCommand(`"${RELEASES}/sim-remote-$(uname -m)-unknown-linux-gnu"`),
 };
 
 /*
