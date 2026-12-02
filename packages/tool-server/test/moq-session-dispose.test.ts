@@ -81,7 +81,7 @@ vi.mock("@swmansion/argent-cloud-sdk", () => {
 });
 
 vi.mock("@swmansion/argent-cloud-sdk/node", () => ({
-  installNodeWebTransport: () => Promise.resolve(),
+  installNodeWebTransport: () => Promise.resolve({ available: true }),
 }));
 
 vi.mock("../src/utils/sim-remote", () => ({ moqInfo: () => Promise.resolve({}) }));
