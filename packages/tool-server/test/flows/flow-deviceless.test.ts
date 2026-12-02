@@ -299,6 +299,7 @@ describe("stepRequiresDevice", () => {
       "pinch": true,
       "rotate": true,
       "fold": true,
+      "system-settings": true,
       "snapshot": true,
       "script": false,
       "output-check": false,
@@ -321,6 +322,7 @@ describe("stepRequiresDevice", () => {
       "pinch": { kind: "pinch", scale: 2 },
       "rotate": { kind: "rotate", by: 90 },
       "fold": { kind: "fold", posture: "open" },
+      "system-settings": { kind: "system-settings", settings: { appearance: "dark" } },
       "snapshot": { kind: "snapshot", name: "s" },
       "script": { kind: "script", path: "seed.mjs" },
       "output-check": {

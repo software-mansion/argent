@@ -70,6 +70,15 @@ function foldLabel(step: Extract<FlowStep, { kind: "fold" }>): string {
   return step.posture ?? `${step.angle}°`;
 }
 
+/** `appearance=dark, language=[de-DE, en-US]`, in the order written. */
+function systemSettingsLabel(step: Extract<FlowStep, { kind: "system-settings" }>): string {
+  const value = (v: unknown): string =>
+    Array.isArray(v) ? `[${v.map(value).join(", ")}]` : escapeInline(String(v));
+  return Object.entries(step.settings)
+    .map(([key, v]) => `${key}=${value(v)}`)
+    .join(", ");
+}
+
 /** A UI condition in the summary's spelling, for every step kind that carries one. */
 function yamlConditionLabel(cond: UiCondition): string {
   return cond.condition === "text"
@@ -430,6 +439,10 @@ const FLOW_STEP_DEFINITIONS: {
   "fold": {
     summary: foldLabel,
     target: foldLabel,
+  },
+  "system-settings": {
+    summary: systemSettingsLabel,
+    target: systemSettingsLabel,
   },
   "script": {
     // `path` is the as-written, flow-relative spelling (parseScriptPath rejects

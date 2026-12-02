@@ -40,6 +40,7 @@ import {
   type WaitCondition,
   type TextMatchMode,
 } from "../../utils/ui-tree-match";
+import { settingsSchema } from "../system-settings/schema";
 
 // Re-exported so the flow layer reads the relation list from the same place the
 // match engine defines it.
@@ -943,6 +944,12 @@ export type FlowStep =
    * The `fold` tool's own contract; the runner dispatches it to that tool.
    */
   | { kind: "fold"; posture?: FoldPosture; angle?: number }
+  /**
+   * Change device-wide settings with the `system-settings` tool: at least one
+   * setting, each value valid for its key (`settingsSchema`), in the order
+   * written.
+   */
+  | { kind: "system-settings"; settings: Record<string, unknown> }
   | { kind: "snapshot"; name: string; maxMismatch?: number; cropOn?: FlowSelector }
   | { kind: "script"; path: string; timeout?: number; env?: FlowEnv }
   /** `assert: { output: PATH, … }`: a check on a script's output, with no device. */
@@ -1019,13 +1026,19 @@ export function isBlockStep(step: FlowStep): step is BlockStep {
 
 export function precedesLeadingLaunch(step: FlowStep): boolean {
   switch (step.kind) {
+    // Settings such as `language` reach an app only when it starts, so
+    // `system-settings` belongs before the launch.
     case "echo":
     case "script":
     case "output-check":
+    case "system-settings":
       return true;
+    // A guard that does not read the screen, around steps that all precede the
+    // launch, so a cross-platform test can set a platform-only setting first.
+    case "when":
+      return step.condition.kind !== "ui" && step.steps.every(precedesLeadingLaunch);
     case "launch":
     case "run":
-    case "when":
     case "tool":
     case "tap":
     case "long-press":
@@ -1257,6 +1270,7 @@ type YamlStep =
   | { pinch: { on?: YamlSelector; scale: number } }
   | { rotate: { on?: YamlSelector; by: number } }
   | { fold: YamlFoldBody }
+  | { "system-settings": Record<string, unknown> }
   | { snapshot: string | { name: string; maxMismatch?: number; cropOn?: YamlSelector } }
   | { script: { path: string; timeout?: number; env?: FlowEnv } };
 
@@ -1888,6 +1902,8 @@ function toYamlStep(step: FlowStep): YamlStep {
       if (step.angle !== undefined) body.angle = step.angle;
       return { fold: body };
     }
+    case "system-settings":
+      return { "system-settings": { ...step.settings } };
     case "snapshot": {
       // A name-only snapshot sugars to a bare string.
       if (step.maxMismatch === undefined && step.cropOn === undefined) {
@@ -2723,6 +2739,7 @@ export const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "pinch",
   "rotate",
   "fold",
+  "system-settings",
   "snapshot",
   "script",
 ];
@@ -3121,6 +3138,57 @@ function parseFold(body: unknown, entry: unknown): FlowStep {
 export function foldStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
   try {
     return parseFold(args, { fold: args });
+  } catch {
+    return undefined;
+  }
+}
+
+const SYSTEM_SETTING_KEYS: readonly string[] = Object.keys(settingsSchema.shape);
+
+const SYSTEM_SETTINGS_SHAPE_HINT =
+  "system-settings takes a map of settings to change, e.g. system-settings: { appearance: dark }";
+
+/**
+ * Parse a `system-settings` body: a map naming at least one setting, each
+ * value checked against the `system-settings` tool's own schema so a bad key
+ * or value fails at load time with its name. Keys keep the order written.
+ */
+function parseSystemSettings(body: unknown, entry: unknown): FlowStep {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    badEntry(entry, SYSTEM_SETTINGS_SHAPE_HINT);
+  }
+  const obj = body as Record<string, unknown>;
+  if (Object.keys(obj).length === 0) {
+    badEntry(
+      entry,
+      `system-settings must name at least one setting: ${SYSTEM_SETTING_KEYS.join(", ")}`
+    );
+  }
+  rejectUnknownKeys(entry, obj, SYSTEM_SETTING_KEYS, "system-settings");
+  const parsed = settingsSchema.safeParse(obj);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => {
+      const where = ["system-settings", ...issue.path.map(String)].join(".");
+      return `${where}: ${issue.message}`;
+    });
+    badEntry(entry, problems.join("; "));
+  }
+  const data = parsed.data as Record<string, unknown>;
+  return {
+    kind: "system-settings",
+    settings: Object.fromEntries(Object.keys(obj).map((key) => [key, data[key]])),
+  };
+}
+
+/**
+ * The `system-settings:` step a recorded `system-settings` tool call becomes,
+ * or undefined when the call changed nothing (a read) or its `settings` are
+ * not a valid body.
+ */
+export function systemSettingsStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
+  if (args.settings === undefined) return undefined;
+  try {
+    return parseSystemSettings(args.settings, { "system-settings": args.settings });
   } catch {
     return undefined;
   }
@@ -3940,6 +4008,7 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
     case "idle":
     case "wait":
     case "fold":
+    case "system-settings":
       return;
     default: {
       const unclassified: never = step;
@@ -4429,6 +4498,10 @@ function fromYamlStep(
 
   if ("fold" in raw) return parseFold((raw as { fold: unknown }).fold, raw);
 
+  if ("system-settings" in raw) {
+    return parseSystemSettings((raw as { "system-settings": unknown })["system-settings"], raw);
+  }
+
   if ("snapshot" in raw) {
     const body = (raw as { snapshot: unknown }).snapshot;
     // A misspelled `maxMissmatch` would silently drop the tolerance.
@@ -4571,7 +4644,7 @@ export function validateFlow(flow: FlowFile): void {
   if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
     throw new FailureError(
-      "An e2e test whose first step other than `echo:`/`script:` is a `launch` must not declare executionPrerequisite — it launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
+      "An e2e test whose first step other than `echo:`, `script:`, `system-settings:`, an output check, or a platform or output `when:` holding only those is a `launch` must not declare executionPrerequisite. It launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
       {
         error_code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
         failure_stage: "flow_file_validate",

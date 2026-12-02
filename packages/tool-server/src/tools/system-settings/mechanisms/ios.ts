@@ -26,6 +26,13 @@ async function notify(ctx: IosSettingContext, name: string): Promise<void> {
   await spawn(ctx, ["notifyutil", "-p", name]);
 }
 
+/**
+ * `defaults` on a key or domain that is not set: "The domain/default pair of
+ * (d, k) does not exist" and "Domain (d) not found." up to iOS 26, "Could not
+ * find key 'k' in domain 'd'." on iOS 27.
+ */
+const MISSING_KEY = /does not exist|domain \(.*\) not found|could not find key/i;
+
 /** `defaults read`, or null when the key is not set. */
 async function defaultsRead(
   ctx: IosSettingContext,
@@ -35,7 +42,7 @@ async function defaultsRead(
   try {
     return await spawn(ctx, ["defaults", "read", domain, key]);
   } catch (err) {
-    if (/does not exist/i.test(err instanceof Error ? err.message : String(err))) return null;
+    if (MISSING_KEY.test(err instanceof Error ? err.message : String(err))) return null;
     throw err;
   }
 }
@@ -45,7 +52,7 @@ async function defaultsDelete(ctx: IosSettingContext, domain: string, key: strin
     await spawn(ctx, ["defaults", "delete", domain, key]);
   } catch (err) {
     // Deleting a key that is not set fails; the key is gone either way.
-    if (!/not found|does not exist/i.test(err instanceof Error ? err.message : String(err))) {
+    if (!MISSING_KEY.test(err instanceof Error ? err.message : String(err))) {
       throw err;
     }
   }

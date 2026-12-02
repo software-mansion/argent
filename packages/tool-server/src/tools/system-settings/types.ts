@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 /** When a running app sees the change. */
-export type Applies = "live" | "relaunch" | "reboot";
+export type Applies = "live" | "relaunch";
 
 /**
  * A value the device holds that the setting's schema cannot express, such as an

@@ -3919,7 +3919,7 @@ describe("flow validation", () => {
     } catch (err) {
       message = err instanceof Error ? err.message : String(err);
     }
-    expect(message).toContain("first step other than `echo:`/`script:` is a `launch`");
+    expect(message).toContain("first step other than `echo:`, `script:`, `system-settings:`");
     expect(message).not.toMatch(/starts with a launch step|leading launch/i);
   });
 

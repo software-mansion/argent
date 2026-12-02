@@ -7,6 +7,7 @@ import {
 } from "@argent/registry";
 import { InvalidToolInputError } from "../../utils/capability";
 import { withKeyedLock } from "../../utils/keyed-lock";
+import { SettingDeviceNotReadyError } from "./errors";
 import { SETTINGS } from "./settings";
 import {
   isOtherValue,
@@ -102,6 +103,7 @@ async function readAll<C>(options: EngineOptions<C>): Promise<SystemSettingsRead
 }
 
 function isSettingCommandRefusal(err: unknown): boolean {
+  if (err instanceof SettingDeviceNotReadyError) return false;
   const signal = getFailureSignal(err);
   return (
     (signal?.error_code === FAILURE_CODES.IOS_SYSTEM_SETTING_FAILED ||
@@ -160,9 +162,11 @@ async function writeRequested<C>(
     const value = requested[key];
     let previous: unknown;
     let previousRead = false;
+    let writeStarted = false;
     try {
       previous = await backend.read(options.ctx);
       previousRead = true;
+      writeStarted = true;
       await backend.write(options.ctx, value);
       const readBack = await readBackSettled(backend, options.ctx, value);
       if (!isDeepStrictEqual(readBack, value)) {
@@ -191,7 +195,8 @@ async function writeRequested<C>(
       // values), so its old value belongs in the undo too.
       const undo = { ...restore };
       if (previousRead && !isOtherValue(previous)) undo[key] = previous;
-      throw withAppliedSettings(err, key, touched, undo, options.platform);
+      const failedKey = writeStarted ? key : undefined;
+      throw withAppliedSettings(err, failedKey, touched, undo, options.platform);
     }
   }
 
@@ -215,16 +220,19 @@ async function readBackSettled<C>(
 
 function withAppliedSettings(
   err: unknown,
-  failedKey: string,
+  failedKey: string | undefined,
   touched: string[],
   undo: Record<string, unknown>,
   platform: SettingsPlatform
 ): unknown {
-  if (Object.keys(undo).length === 0) return err;
-  const changed =
-    touched.length > 0
-      ? `Already changed: ${touched.join(", ")}; ${failedKey} may be partly changed.`
-      : `${failedKey} may be partly changed.`;
+  // Nothing was written, so the device is as it was.
+  if (touched.length === 0 && failedKey === undefined) return err;
+  const parts: string[] = [];
+  if (touched.length > 0) parts.push(`Already changed: ${touched.join(", ")}.`);
+  if (failedKey !== undefined) parts.push(`${failedKey} may be partly changed.`);
+  if (Object.keys(undo).length > 0) {
+    parts.push(`To undo, call system-settings with settings ${JSON.stringify(undo)}.`);
+  }
   const signal: FailureSignal = getFailureSignal(err) ?? {
     error_code:
       platform === "ios"
@@ -235,7 +243,7 @@ function withAppliedSettings(
     error_kind: "subprocess",
   };
   return new FailureError(
-    `${errorMessage(err)} ${changed} To undo, call system-settings with settings ${JSON.stringify(undo)}.`,
+    `${errorMessage(err)} ${parts.join(" ")}`,
     signal,
     { cause: err instanceof Error ? err : new Error(String(err)) }
   );

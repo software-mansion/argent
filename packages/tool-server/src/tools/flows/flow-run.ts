@@ -3020,6 +3020,60 @@ async function runFold(
   }
 }
 
+/** A setting value in a report line: `[de-DE, en-US]`, `dark`, `true`. */
+function settingValueLabel(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(settingValueLabel).join(", ")}]`;
+  if (value !== null && typeof value === "object" && "other" in value) {
+    return String((value as { other: unknown }).other);
+  }
+  return escapeInline(String(value));
+}
+
+/**
+ * A `system-settings:` step runs the `system-settings` tool on the run device
+ * with the step's settings. The reason lists each change as the tool read it
+ * back. A setting that reaches an app only when it starts gets a warning once
+ * the run has launched an app, since the running app does not see it yet.
+ */
+async function runSystemSettings(
+  state: ExecState,
+  step: Extract<FlowStep, { kind: "system-settings" }>
+): Promise<DirectiveOutcome> {
+  const { registry, ctx, signal } = state;
+  const device = deviceEnv(state).device;
+  if (signal?.aborted) return ABORTED_OUTCOME;
+  const args = bindDeviceArgs(registry, "system-settings", device.id, {
+    settings: step.settings,
+  });
+  try {
+    const result = (await invokeSubTool(registry, ctx, "system-settings", args)) as {
+      settings?: Record<string, { value?: unknown; previous?: unknown; applies?: string }>;
+      notes?: string[];
+    };
+    const changes = Object.entries(result.settings ?? {});
+    const changed = changes
+      .map(
+        ([key, c]) => `${key}: ${settingValueLabel(c.previous)} -> ${settingValueLabel(c.value)}`
+      )
+      .join(", ");
+    const notes = result.notes?.length ? ` ${result.notes.join(" ")}` : "";
+    const onRestart = changes.filter(([, c]) => c.applies !== "live").map(([key]) => key);
+    const warning =
+      onRestart.length > 0 && state.treeTarget !== undefined
+        ? `${onRestart.join(", ")} take${onRestart.length === 1 ? "s" : ""} effect when the app ` +
+          `starts. Put this step before the launch, or restart the app after it.`
+        : undefined;
+    return {
+      ok: true,
+      reason: `${changed}${notes}`,
+      ...(warning !== undefined ? { warning } : {}),
+    };
+  } catch (err) {
+    if (signal?.aborted) return ABORTED_OUTCOME;
+    return { ok: false, reason: errMsg(err) };
+  }
+}
+
 async function execLeafStep(
   state: ExecState,
   step: LeafStep,
@@ -3111,6 +3165,17 @@ async function execLeafStep(
 
     case "fold": {
       const r = await runFold(state, step);
+      if (r.aborted) return { ...base, status: "skip", reason: r.reason };
+      return {
+        ...base,
+        status: r.ok ? "pass" : "fail",
+        reason: r.reason,
+        ...(r.warning !== undefined ? { warning: r.warning } : {}),
+      };
+    }
+
+    case "system-settings": {
+      const r = await runSystemSettings(state, step);
       if (r.aborted) return { ...base, status: "skip", reason: r.reason };
       return {
         ...base,
