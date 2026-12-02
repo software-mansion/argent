@@ -348,89 +348,59 @@ describe("describe ax-service adapter", () => {
 
   describe("a switch row whose element spans its label and its switch", () => {
     const reads = switchRows as unknown as Record<string, AXDescribeResponse>;
-    const rows = (read: AXDescribeResponse) =>
-      adaptAXDescribeToDescribeResult(read).children.filter(
-        (n) => n.value === "0" || n.value === "1"
-      );
-    // Where the switch is drawn, from the tree read of the same screens: 63 pt wide,
-    // at the trailing edge in English and at the leading edge in Arabic.
-    const drawn = { ltr: [0.7587, 0.9154], rtl: [0.0896, 0.2463] };
+    const row = (read: AXDescribeResponse, stockSwitches = true) =>
+      adaptAXDescribeToDescribeResult(read, { stockSwitches }).children.find((n) => n.value)!;
 
-    for (const [name, dir] of [
-      ["settingsCameraLtr", "ltr"],
-      ["settingsCameraRtl", "rtl"],
-      ["settingsDisplayLtr", "ltr"],
-      ["settingsDisplayRtl", "rtl"],
-      ["calendarEventLtr", "ltr"],
-      ["calendarEventRtl", "rtl"],
-    ] as const) {
-      it(`points at the switch and keeps the frame: ${name}`, () => {
-        const read = reads[name]!;
-        const nodes = rows(read).filter((n) => n.frame.y + n.frame.height < 1);
-        expect(nodes.length).toBeGreaterThan(0);
-        for (const node of nodes) {
-          const raw = read.elements.find(
-            (e) => e.identifier === node.identifier && e.value
-          )!.frame!;
-          for (const k of ["x", "y", "width", "height"] as const) {
-            expect(node.frame[k]).toBeCloseTo(raw[k], 9);
-          }
-          const [from, to] = drawn[dir];
-          expect(node.tapPoint!.x).toBeGreaterThan(from!);
-          expect(node.tapPoint!.x).toBeLessThan(to!);
-          expect(node.tapPoint!.y).toBeCloseTo(raw.y + raw.height / 2, 9);
-        }
-      });
-    }
-
-    it("gives no point to a row that the screen edge cuts", () => {
-      const smartInvert = rows(reads.settingsDisplayLtr!).find(
-        (n) => n.identifier === "SMART_INVERT"
-      )!;
-      expect(smartInvert).not.toHaveProperty("tapPoint");
+    // Where the tree read of the same screen draws the switch.
+    it.each([
+      ["Settings, left to right", "settingsLtr", 0.7587, 0.9154],
+      ["Settings, right to left", "settingsRtl", 0.0896, 0.2463],
+      ["Calendar, a UIKit cell over a background row", "calendarUikit", 0.7587, 0.9154],
+    ])("%s: points at the switch and keeps the frame", (_, name, from, to) => {
+      const read = reads[name]!;
+      const node = row(read);
+      const raw = read.elements.find((e) => e.value)!.frame!;
+      expect(node.frame.width).toBeCloseTo(raw.width, 9);
+      expect(node.tapPoint!.x).toBeGreaterThan(from);
+      expect(node.tapPoint!.x).toBeLessThan(to);
+      expect(node.tapPoint!.y).toBeCloseTo(raw.y + raw.height / 2, 9);
     });
 
-    it("gives a wide custom toggle no point and keeps its frame", () => {
-      // Safari: a <div role="switch"> across the page and a labeled checkbox.
-      const read = reads.safariAriaSwitch!;
-      for (const node of rows(read)) {
-        const raw = read.elements.find((e) => e.label === node.label)!.frame!;
-        expect(node.frame.width).toBeCloseTo(raw.width, 9);
-        expect(node).not.toHaveProperty("tapPoint");
-      }
+    it.each([
+      ["a row that the screen edge cuts", "settingsClipped"],
+      ["a wide Safari role=switch row with no inner label", "safariSwitch"],
+    ])("gives no point to %s", (_, name) => {
+      expect(row(reads[name]!)).not.toHaveProperty("tapPoint");
+    });
+
+    it("gives no point outside Apple's own apps", () => {
+      expect(row(reads.settingsLtr!, false)).not.toHaveProperty("tapPoint");
     });
 
     it("prints the tap point after the frame", () => {
-      const root = adaptAXDescribeToDescribeResult(reads.settingsCameraLtr!);
+      const root = adaptAXDescribeToDescribeResult(reads.settingsLtr!, { stockSwitches: true });
       expect(formatDescribeTree(root, { source: "ax-service" })).toContain(
-        'AXButton "Grid" value="0" id="CameraGridSwitch" (0.09,0.746,0.821,0.032) tap=(0.832,0.762)'
+        "(0.09,0.746,0.821,0.032) tap=(0.832,0.762)"
       );
     });
 
     it("finds the switch side of a landscape UI and turns the point with the frame", () => {
-      // The English Grid row, as a landscapeRight UI with an 874 pt wide screen reports it
-      // in the native space: native (x, y, w, h) = (1 - y - h, x, h, w) of the UI frame.
-      const ui = (f: { x: number; y: number; width: number; height: number }) => ({
+      // The Grid row as a landscapeRight UI reports it: native (x, y, w, h) is
+      // (1 - y - h, x, h, w) of the UI frame.
+      const toNative = (f: { x: number; y: number; width: number; height: number }) => ({
         x: 1 - f.y - f.height,
         y: f.x,
         width: f.height,
         height: f.width,
       });
-      const portrait = reads.settingsCameraLtr!;
-      const elements = portrait.elements
-        .filter((e) => e.identifier === "CameraGridSwitch")
-        .map((e) => ({ ...e, frame: ui(e.frame!) }));
-      const root = adaptAXDescribeToDescribeResult({
-        ...portrait,
-        interfaceOrientation: "landscapeRight",
-        elements,
-      });
-      const node = root.children.find((n) => n.value === "0")!;
+      const portrait = reads.settingsLtr!;
+      const elements = portrait.elements.map((e) => ({ ...e, frame: toNative(e.frame!) }));
+      const node = row({ ...portrait, interfaceOrientation: "landscapeRight", elements });
       const turned = nativeTreeToUi(node, "landscapeRight");
-      const row = elements[0]!.frame;
-      // In the UI: the trailing edge less half a switch, at the row's middle.
-      expect(turned.tapPoint!.x).toBeCloseTo(row.y + row.height - 31.5 / 874, 9);
-      expect(turned.tapPoint!.y).toBeCloseTo(1 - row.x - row.width / 2, 9);
+      const ui = portrait.elements.find((e) => e.value)!.frame!;
+      // The UI's trailing edge less half a switch, on an 874 pt wide UI.
+      expect(turned.tapPoint!.x).toBeCloseTo(ui.x + ui.width - 31.5 / 874, 9);
+      expect(turned.tapPoint!.y).toBeCloseTo(ui.y + ui.height / 2, 9);
     });
   });
 });

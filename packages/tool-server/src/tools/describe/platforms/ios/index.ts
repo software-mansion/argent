@@ -38,7 +38,7 @@ import {
   unknownOrientationNote,
 } from "../../../../utils/ios-ui-orientation";
 import { isTurned, nativeTreeToUi } from "../../../../utils/ui-orientation";
-import { adaptAXDescribeToDescribeResult } from "./ios-ax-adapter";
+import { adaptAXDescribeToDescribeResult, hasSwitchRow } from "./ios-ax-adapter";
 import { adaptNativeDescribeToDescribeResult } from "./ios-native-adapter";
 
 // The local probe checks the configured preferences. The accessibility read
@@ -92,6 +92,26 @@ function isStandingCaveat(hint: string | undefined): boolean {
 
 function isBlindCaveat(hint: string | undefined): boolean {
   return Boolean(hint?.endsWith(DEGRADED_BLIND_HINT) || hint?.endsWith(EXTERNAL_BLIND_BODY));
+}
+
+// Bounds the front-app check, so that it cannot make a describe late.
+const FRONT_APP_TIMEOUT_MS = 1_000;
+// Apple apps whose rows are a web page's, which can draw any control.
+const WEB_CONTENT_APPS = new Set(["com.apple.mobilesafari", "com.apple.SafariViewService"]);
+
+/**
+ * Whether Apple's own app is in front: its switch rows hold a stock switch, which
+ * the switch-row tap point is placed for. Asked only for a read with a switch row.
+ * A failed answer gives no tap points; a daemon crash goes to the read's crash path.
+ */
+async function appleAppInFront(ax: AXServiceApi): Promise<boolean> {
+  try {
+    const { bundleId } = await ax.foregroundApp(FRONT_APP_TIMEOUT_MS);
+    return bundleId?.startsWith("com.apple.") === true && !WEB_CONTENT_APPS.has(bundleId);
+  } catch (err) {
+    if (axDaemonCrashSignal(err) !== undefined) throw err;
+    return false;
+  }
 }
 
 function startFailure(err: unknown): string {
@@ -394,6 +414,9 @@ async function readIos(
       facts.uiOrientation = response.interfaceOrientation;
       noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
       tree = adaptAXDescribeToDescribeResult(response);
+      if (hasSwitchRow(response) && (await appleAppInFront(axApi))) {
+        tree = adaptAXDescribeToDescribeResult(response, { stockSwitches: true });
+      }
     } catch (err) {
       crashSignal = axDaemonCrashSignal(err);
       if (crashSignal === undefined) {

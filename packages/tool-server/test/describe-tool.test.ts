@@ -168,14 +168,23 @@ describe("describe tool", () => {
     expect(result.description).toMatch(/AXButton\s+"General"/);
   });
 
-  it("prints where to tap a switch row from the flat read alone", async () => {
-    const axApi = makeAXServiceApi(switchRows.settingsCameraRtl as unknown as AXDescribeResponse);
-    const tree = vi.spyOn(axApi, "tree");
+  it.each([
+    ["com.apple.Preferences", " tap=(0.823,0.572)"],
+    ["com.example.app", ""],
+    ["com.apple.mobilesafari", ""],
+  ])("prints a switch row's tap point only in Apple's own apps: %s", async (bundleId, tap) => {
+    const axApi = {
+      ...makeAXServiceApi(switchRows.customToggleStyle as AXDescribeResponse),
+      foregroundApp: async () => ({ alertVisible: false, bundleId }),
+      tree: vi.fn(),
+    };
     const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
-    expect(result.description).toContain("(0.09,0.75,0.821,0.032) tap=(0.168,0.766)");
-    expect(tree).not.toHaveBeenCalled();
+    expect(result.description.split("\n")).toContain(
+      `  AXButton "Small check row" value="0" (0.04,0.558,0.861,0.027)${tap}`
+    );
+    expect(axApi.tree).not.toHaveBeenCalled();
   });
 
   it("returns dialog elements when alertVisible is true", async () => {

@@ -39,6 +39,10 @@ function onScreen(f: DescribeFrame): boolean {
  * UIs alike. Only such a row gets a point: an on-screen switch (`toggleButton`,
  * value 0 or 1) wider than a switch, with that label as the one element inside it,
  * and room for a switch beside the label. Its frame stays as read.
+ *
+ * The point is half a stock switch in from the free edge. A custom toggle style
+ * can draw a smaller control there with no element of its own, which the read
+ * cannot tell apart, so the caller asks for points only in Apple's own apps.
  */
 function switchRowTapPoint(
   el: AXDescribeElement,
@@ -109,9 +113,21 @@ export function adaptAXElement(
   };
 }
 
-export function adaptAXDescribeToDescribeResult(response: AXDescribeResponse): DescribeNode {
+/** Whether the read has a switch row that would get a tap point in Apple's own apps. */
+export function hasSwitchRow(response: AXDescribeResponse): boolean {
+  return response.elements.some((el) => switchRowTapPoint(el, response.elements, response));
+}
+
+/**
+ * `stockSwitches`: the app in front is Apple's own, so its switch rows hold a stock
+ * switch and get tap points.
+ */
+export function adaptAXDescribeToDescribeResult(
+  response: AXDescribeResponse,
+  options: { stockSwitches?: boolean } = {}
+): DescribeNode {
   const children = response.elements
-    .map((el) => adaptAXElement(el, response))
+    .map((el) => adaptAXElement(el, options.stockSwitches ? response : undefined))
     .filter((n): n is DescribeNode => n !== null);
 
   return parseDescribeResult({
