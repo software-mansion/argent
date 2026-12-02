@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import pc from "picocolors";
 import { argentHomeDir } from "@argent/configuration-core";
+import { assertPrivateArgentHome } from "@argent/tools-client";
 import {
   descriptorFiles,
   discoverProviders,
@@ -300,6 +301,8 @@ async function runPublish(args: ParsedArgs): Promise<void> {
   if (!parsed.ok) reportFailure(args.json, source, parsed.findings);
 
   const pid = args.pid ?? parsed.record.pid;
+
+  assertPrivateArgentHome();
 
   /**
    * Opportunistic, and why `prune` is load-bearing rather than a convenience.

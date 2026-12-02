@@ -1,0 +1,235 @@
+{
+  "//": "Flat ax-service describe reads, cut to the elements each case needs. From an iPhone 18 Pro simulator (iOS 27.2) with AutomationEnabled cleared, except customToggleStyle: a third-party custom ToggleStyle row read on iOS 27.0 (from review), whose 24 pt control at x 0.841-0.900 has no element of its own.",
+  "settingsLtr": {
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "alertVisible": false,
+    "elements": [
+      {
+        "label": "Grid",
+        "frame": {
+          "y": 0.7463767883161113,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7623950949522669
+        }
+      },
+      {
+        "label": "Grid",
+        "frame": {
+          "y": 0.7505720794701013,
+          "x": 0.08955223880597014,
+          "width": 0.08043117744610281,
+          "height": 0.023264683447749724
+        },
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.12976782752902155,
+          "y": 0.7622044211939761
+        }
+      }
+    ]
+  },
+  "settingsRtl": {
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "alertVisible": false,
+    "elements": [
+      {
+        "label": "شبكة",
+        "frame": {
+          "y": 0.7498092825952875,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.7658275892314431
+        }
+      },
+      {
+        "label": "شبكة",
+        "frame": {
+          "y": 0.7528604089895521,
+          "x": 0.8233830845771144,
+          "width": 0.08706467661691543,
+          "height": 0.025553012967200524
+        },
+        "identifier": "CameraGridSwitch",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.8669154228855721,
+          "y": 0.7656369154731524
+        }
+      }
+    ]
+  },
+  "calendarUikit": {
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "alertVisible": false,
+    "elements": [
+      {
+        "label": "All-day",
+        "frame": {
+          "y": 0.37147214701846754,
+          "x": 0.12935323383084577,
+          "width": 0.7810945273631841,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "all-day-switch-cell",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5199004975124378,
+          "y": 0.38749045365462315
+        }
+      },
+      {
+        "label": "06:00",
+        "frame": {
+          "y": 0.36384439359267734,
+          "x": 0.1575456053067995,
+          "width": 0.8424543946932006,
+          "height": 0.057208237986270026
+        },
+        "tapPoint": {
+          "x": 0.5787728026533998,
+          "y": 0.39244851258581237
+        }
+      },
+      {
+        "label": "All-day",
+        "frame": {
+          "y": 0.37585812356979403,
+          "x": 0.12935323383084577,
+          "width": 0.13432835820895522,
+          "height": 0.023264683447749786
+        },
+        "traits": ["staticText"],
+        "tapPoint": {
+          "x": 0.19651741293532338,
+          "y": 0.38749046529366893
+        }
+      }
+    ]
+  },
+  "settingsClipped": {
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "alertVisible": false,
+    "elements": [
+      {
+        "label": "Smart Invert",
+        "frame": {
+          "y": 0.9839816933638444,
+          "x": 0.08955223880597014,
+          "width": 0.8208955223880597,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 1
+        }
+      },
+      {
+        "label": "Smart Invert",
+        "frame": {
+          "y": 0.9881769605123024,
+          "x": 0.08955223880597014,
+          "width": 0.23134328358208955,
+          "height": 0.023264683447749724
+        },
+        "identifier": "SMART_INVERT",
+        "traits": ["button", "staticText"],
+        "tapPoint": {
+          "x": 0.20522388059701493,
+          "y": 0.9998093022361773
+        }
+      }
+    ]
+  },
+  "safariSwitch": {
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "alertVisible": false,
+    "elements": [
+      {
+        "label": "Small check row",
+        "frame": {
+          "y": 0.07780320366132723,
+          "x": 0.05970149253731343,
+          "width": 0.8805970149253731,
+          "height": 0.032036613272311214
+        },
+        "value": "0",
+        "traits": ["button", "toggleButton"],
+        "tapPoint": {
+          "x": 0.5,
+          "y": 0.09382151029748284
+        }
+      }
+    ]
+  },
+  "customToggleStyle": {
+    "alertVisible": false,
+    "screenFrame": {
+      "width": 402,
+      "height": 874
+    },
+    "interfaceOrientation": "portrait",
+    "elements": [
+      {
+        "label": "Small check row",
+        "value": "0",
+        "frame": {
+          "x": 0.04,
+          "y": 0.558,
+          "width": 0.861,
+          "height": 0.027
+        },
+        "traits": ["button", "toggleButton"]
+      },
+      {
+        "label": "Small check row",
+        "frame": {
+          "x": 0.04,
+          "y": 0.5635,
+          "width": 0.3,
+          "height": 0.016
+        },
+        "traits": ["staticText"]
+      }
+    ]
+  }
+}
