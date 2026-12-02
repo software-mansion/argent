@@ -739,8 +739,10 @@ describe("flow-add-step tap selector capture", () => {
 
   describe("under a sheet", () => {
     // The row's centre (0.5, 0.62) is under the sheet, which covers it there.
+    // The list holding the row is its sibling in the flat runner tree.
     const SHEET = 'AXOther "Share"';
     const tree = () => [
+      n({ identifier: "list", frame: { x: 0, y: 0.1, width: 1, height: 0.8 } }),
       n({ label: "Row 3", frame: { x: 0, y: 0.52, width: 1, height: 0.2 }, coveredBy: SHEET }),
       n({
         label: "Star",

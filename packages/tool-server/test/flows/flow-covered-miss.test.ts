@@ -8,6 +8,7 @@ import { readIosSimulatorUiTree } from "../../src/tools/flows/flow-ios-tree";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
+import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../../src/utils/typed-secrets";
 
 // The reason a step reports when its target is under an alert, a sheet or a
 // dialog, through the REAL runner and the real tree adapters. The only seams
@@ -46,7 +47,7 @@ const frame = (x: number, y: number, width: number, height: number) => ({ x, y, 
  * off the screen, `u99`. With `cover: "app"` an in-app alert covers the grid;
  * with `cover: "system"` a system alert covers the whole app.
  */
-function axTree(cover: "app" | "system"): AXTreeResponse {
+function axTree(cover: "app" | "system", alertLabel = "In-app alert"): AXTreeResponse {
   const app: AXTreeNode[] = [
     { index: 10, label: APP, bundleId: APP, ...(cover === "system" ? { covered: true } : {}) },
     {
@@ -77,7 +78,7 @@ function axTree(cover: "app" | "system"): AXTreeResponse {
     app.push({
       index: 14,
       parentIndex: 10,
-      label: "In-app alert",
+      label: alertLabel,
       traits: ["staticText"],
       frame: frame(0.1, 0.4, 0.8, 0.05),
     });
@@ -226,6 +227,19 @@ describe("a target an in-app alert, sheet or popover covers", () => {
     }
   );
 
+  it("quotes a typed secret in the cover's label by its placeholder", async ({ expect }) => {
+    const deviceId = "00000000-0000-0000-0000-0000000000e2";
+    noteTypedSecrets(deviceId, [{ name: "CODE", value: "tok-4242" }]);
+    try {
+      const sim = device({ ax: axTree("app", "Code tok-4242 rejected") });
+      const reason = await reasonOf(sim, deviceId, tap(U11));
+      expect(reason).toBe(
+        refused('text="u11"', 'AXStaticText "Code {{secret:CODE}} rejected"', DISMISS)
+      );
+    } finally {
+      __resetTypedSecretsForTesting();
+    }
+  }, 20_000);
   it("fails assert visible with the cover's name", async ({ expect }) => {
     const sim = device({ ax: axTree("app") });
     const reason = await reasonOf(sim, "00000000-0000-0000-0000-0000000000e1", {

@@ -116,11 +116,17 @@ describe("ui-tree-match", () => {
         frame: { x: 0, y: 0.52, width: 1, height: 0.2 },
         coveredBy: SHEET,
       });
-      const tree = node({
+      const nested = node({
         frame: { x: 0, y: 0, width: 1, height: 1 },
         children: [list([row]), sheet(), done()],
       });
-      expect(nodeAtPoint(tree, { x: 0.5, y: 0.55 })).toBe(row);
+      expect(nodeAtPoint(nested, { x: 0.5, y: 0.55 })).toBe(row);
+      // A flow tree is flat: the list is the row's sibling, not its parent.
+      const flat = node({
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [list([]), row, sheet(), done()],
+      });
+      expect(nodeAtPoint(flat, { x: 0.5, y: 0.55 })).toBe(row);
     });
   });
 

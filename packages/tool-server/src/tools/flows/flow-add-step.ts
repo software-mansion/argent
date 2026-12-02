@@ -108,6 +108,7 @@ import {
   type TextMatchMode,
   type WaitCondition,
 } from "../../utils/ui-tree-match";
+import { quotedText } from "../../utils/typed-secrets";
 
 // Replay gates on the platform's full-hierarchy source (`treeSourceGate` in
 // flow-run.ts) and refuses to degrade to the fallback tree, so a selector
@@ -903,7 +904,10 @@ async function captureTapSelector(
     // tap on the part of it that shows (above the keys, beside a sticky
     // header) replays as coordinates.
     if (node.coveredBy !== undefined) {
-      const cover = node.coveredBy === KEYBOARD_COVER ? "the on-screen keyboard" : node.coveredBy;
+      const cover =
+        node.coveredBy === KEYBOARD_COVER
+          ? "the on-screen keyboard"
+          : quotedText(data, device.id, node, (n) => n.coveredBy ?? "");
       return {
         warning: `${cover} covers the centre of ${describeSelector(selector)}, where replay taps; kept coordinates (brittle)`,
       };

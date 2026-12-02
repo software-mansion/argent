@@ -849,27 +849,22 @@ function frameArea(frame: DescribeFrame): number {
  * containers of its window. In a gap between them nothing is hit.
  *
  * An element with a `coveredBy` (other than the keyboard's) loses to a hit
- * that does not hold it: one drawn over it, such as the button of the sheet
- * over a row. When no such hit is there, the tap was on the part of the
- * element that shows, and the element is the answer.
+ * whose frame does not hold its frame: one drawn over it, such as the button
+ * of the sheet over a row. A hit that holds it is taken for its container (a
+ * flow tree is flat, so the frame is what tells): a list around the row, or a
+ * scrim over all of it. When no other hit is there, the tap was on the part of
+ * the element that shows, and the element is the answer.
  */
 export function nodeAtPoint(
   root: DescribeNode,
   point: { x: number; y: number }
 ): DescribeNode | undefined {
   const hits: DescribeNode[] = [];
-  // The hits that hold each hit: a container is not drawn over what it holds.
-  const holders = new Map<DescribeNode, readonly DescribeNode[]>();
-  const walk = (node: DescribeNode, chain: readonly DescribeNode[]): void => {
-    const hit = isVisible(node) && frameContains(node.frame, point.x, point.y);
-    if (hit) {
-      hits.push(node);
-      holders.set(node, chain);
-    }
-    const next = hit ? [...chain, node] : chain;
-    for (const child of node.children) walk(child, next);
+  const walk = (node: DescribeNode): void => {
+    if (isVisible(node) && frameContains(node.frame, point.x, point.y)) hits.push(node);
+    for (const child of node.children) walk(child);
   };
-  for (const child of root.children) walk(child, []);
+  for (const child of root.children) walk(child);
   const drawn = drawnKeyboard(root);
   const onKeyboard = drawsAt(drawn, point);
   const smallest = (nodes: readonly DescribeNode[]): DescribeNode | undefined => {
@@ -889,9 +884,8 @@ export function nodeAtPoint(
   };
   const best = smallest(hits);
   if (best?.coveredBy === undefined || best.coveredBy === KEYBOARD_COVER) return best;
-  const held = holders.get(best)!;
   const over = smallest(
-    hits.filter((node) => node.coveredBy === undefined && !held.includes(node))
+    hits.filter((node) => node.coveredBy === undefined && !frameWithin(best.frame, node.frame))
   );
   return over ?? best;
 }

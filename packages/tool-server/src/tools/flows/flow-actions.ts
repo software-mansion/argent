@@ -720,10 +720,25 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * form control, which the browser sends no click. Elsewhere `disabled` comes
  * from accessibility data, which an app can set on a control that still acts.
  */
-type TouchBlock = { kind: "covered"; by: string } | { kind: "disabled" };
+type TouchBlock = { kind: "covered"; by: string; name: string } | { kind: "disabled" };
 
-function touchBlock(env: ActionEnv, node: DescribeNode): TouchBlock | undefined {
-  if (node.coveredBy !== undefined) return { kind: "covered", by: node.coveredBy };
+/**
+ * The `coveredBy` of `node`, a node of `data.tree`, as a reason quotes it: a
+ * cover's label can hold a typed secret (see `quotedText`).
+ */
+function quotedCover(env: ActionEnv, data: DescribeTreeData, node: DescribeNode): string {
+  if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
+  return quotedText(data, env.device.id, node, (n) => n.coveredBy ?? "");
+}
+
+function touchBlock(
+  env: ActionEnv,
+  data: DescribeTreeData,
+  node: DescribeNode
+): TouchBlock | undefined {
+  if (node.coveredBy !== undefined) {
+    return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
+  }
   if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
   return undefined;
 }
@@ -774,7 +789,9 @@ async function waitForFrames(
       const nodes = picks.map((pick) => pick?.node);
       const blockOf = (i: number): TouchBlock | undefined => {
         const node = nodes[i];
-        return touched[i] !== undefined && node !== undefined ? touchBlock(env, node) : undefined;
+        return touched[i] !== undefined && node !== undefined
+          ? touchBlock(env, settled, node)
+          : undefined;
       };
       const missing =
         pending.find(({ i }) => nodes[i] === undefined) ??
@@ -1089,8 +1106,11 @@ async function scrollToVisible(
   // What covers the target where the tap that follows would press it. The
   // keyboard on every device; any cover on a pointer desktop. On iOS and
   // Android another cover does not stop the scroll yet.
-  const coverOf = (node: DescribeNode): string | undefined =>
-    node.coveredBy === KEYBOARD_COVER || isPointerDesktop(env.device) ? node.coveredBy : undefined;
+  const coverOf = (data: DescribeTreeData, node: DescribeNode): string | undefined =>
+    node.coveredBy !== undefined &&
+    (node.coveredBy === KEYBOARD_COVER || isPointerDesktop(env.device))
+      ? quotedCover(env, data, node)
+      : undefined;
   // The scroll stopped with the target where `cover` covers it.
   const coveredEnd = (cover: string): ScrollResolve => ({
     reason:
@@ -1161,7 +1181,7 @@ async function scrollToVisible(
     const targetNode = targetPick?.node;
     partWarning = partMatchWarning(env, settled, target, targetPick);
     const frame = targetNode?.frame;
-    const cover = targetNode && coverOf(targetNode);
+    const cover = targetNode && coverOf(settled, targetNode);
     if (cover !== undefined) lastCover = cover;
     const cut = frame && targetNode.clipBounds;
     const vertical = direction === "up" || direction === "down";
@@ -1244,16 +1264,15 @@ async function scrollToVisible(
     // The finger goes down at the scroll anchor. At the centre of a `within`
     // container that something covers, it lands on the cover: a swipe there
     // can drag a sheet closed. The keyboard is checked by where it draws below.
-    const containerCover = container?.coveredBy;
     if (
-      containerCover !== undefined &&
-      containerCover !== KEYBOARD_COVER &&
-      (anchorSpent || (anchor === undefined && region === container!.frame))
+      container?.coveredBy !== undefined &&
+      container.coveredBy !== KEYBOARD_COVER &&
+      (anchorSpent || (anchor === undefined && region === container.frame))
     ) {
       return {
         reason:
           `scroll-to swipes at the centre of ${describeSelector(within!)}, which ` +
-          `${containerCover} covers, so the swipe would land on the cover. Add a step before ` +
+          `${quotedCover(env, settled, container)} covers, so the swipe would land on the cover. Add a step before ` +
           `this one that dismisses the cover, or name in within: a scroll container whose ` +
           `centre is free`,
         ...warnedBy(warning, withinWarning),
@@ -1606,7 +1625,7 @@ async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<Direc
   }
   return {
     ok: false,
-    reason: `${target} is covered by ${block.by}, so ${notSent}. ${coverRemedy(block.by)}`,
+    reason: `${target} is covered by ${block.name}, so ${notSent}. ${coverRemedy(block.by)}`,
   };
 }
 
