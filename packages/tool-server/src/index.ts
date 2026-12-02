@@ -23,6 +23,9 @@ import { createRegistry } from "./utils/setup-registry";
 import { collectHostDepsReport } from "./utils/host-deps-report";
 import { probeArgentToolServer } from "./utils/probe-argent-tool-server";
 import { startSimulatorWatcher } from "./utils/simulator-watcher";
+import { deviceClaims } from "./utils/device-claims";
+import { deviceLeaseDir } from "./utils/device-leases";
+import { stopDeviceServices } from "./tools/simulator/stop-all-simulator-servers";
 import { startUpdateChecker } from "./utils/update-checker";
 import { scheduleAutomaticUpdate } from "./tools/system/update-argent";
 import { configuredAdbServerPort } from "./utils/adb-server";
@@ -228,6 +231,11 @@ export function start(): void {
   let updateChecker: ReturnType<typeof startUpdateChecker> | undefined;
 
   const { stop: stopWatcher } = startSimulatorWatcher(registry);
+  const leaseDir = deviceLeaseDir();
+  if (leaseDir) {
+    deviceClaims.shareAcrossServers(leaseDir, (device) => stopDeviceServices(registry, device));
+    process.on("exit", () => deviceClaims.stopSharing());
+  }
 
   let server: ReturnType<typeof httpHandle.app.listen> | null = null;
 

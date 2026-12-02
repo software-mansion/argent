@@ -1,0 +1,160 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { DeviceClaims } from "../src/utils/device-claims";
+
+const EMU = "emulator-5554";
+const OTHER_EMU = "emulator-5556";
+const noBoot = async () => null;
+
+interface Server {
+  claims: DeviceClaims;
+  freed: string[];
+  advance: (ms: number) => void;
+}
+
+const servers: Server[] = [];
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.claims.stopSharing();
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function leaseDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lease-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function server(dir: string, freeMs = 0): Server {
+  let time = 0;
+  const freed: string[] = [];
+  const claims = new DeviceClaims(1_000, () => time, noBoot);
+  claims.shareAcrossServers(dir, async (device) => {
+    await new Promise((resolve) => setTimeout(resolve, freeMs));
+    freed.push(device);
+  });
+  const created = { claims, freed, advance: (ms: number) => (time += ms) };
+  servers.push(created);
+  return created;
+}
+
+async function claimAndEnd(target: Server, session: string): Promise<boolean> {
+  const claim = await target.claims.claim(session, [EMU]);
+  if (claim.ok) claim.done(true);
+  return claim.ok;
+}
+
+/** Leaves a socket file that nothing listens on, as a killed tool-server does. */
+async function deadEntry(dir: string, pid: number | "self"): Promise<string> {
+  const script = `
+    const net = require("net");
+    const pid = ${pid === "self" ? "process.pid" : pid};
+    const file = require("path").join(${JSON.stringify(dir)}, pid + "-00000000.sock");
+    net.createServer().listen(file, () => console.log(file));
+  `;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const file = await new Promise<string>((resolve) =>
+    child.stdout.once("data", (data: Buffer) => resolve(data.toString().trim()))
+  );
+  child.kill("SIGKILL");
+  await new Promise((resolve) => child.once("exit", resolve));
+  return file;
+}
+
+describe("device claims across tool-servers", () => {
+  it("refuses another tool-server while a claim is live and says when it ends", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(400);
+
+    const refused = await b.claims.claim("b", [EMU]);
+    expect(refused).toMatchObject({ ok: false, device: EMU, hold: { until: "idle", inMs: 600 } });
+    expect(await b.claims.ownerOf(EMU, "b")).toBe("another session");
+    expect(a.freed).toEqual([]);
+  });
+
+  it("hands an idle device over after the holder stopped its services", async () => {
+    const dir = leaseDir();
+    const a = server(dir, 50);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
+    expect(await claimAndEnd(a, "a")).toBe(false);
+  });
+
+  it("gives a device to exactly one of several tool-servers that take it at once", async () => {
+    for (let round = 0; round < 20; round++) {
+      const dir = leaseDir();
+      const contenders = [server(dir), server(dir), server(dir)];
+      const results = await Promise.all(contenders.map((each, i) => claimAndEnd(each, `s${i}`)));
+      expect(results.filter(Boolean)).toHaveLength(1);
+    }
+  });
+
+  it("makes the holder's own call during a hand-over wait for it", async () => {
+    const dir = leaseDir();
+    const a = server(dir, 200);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+
+    const taking = claimAndEnd(b, "b");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const results = await Promise.all([taking, claimAndEnd(a, "a")]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("keeps a device whose claim is still taking the call's other devices", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    const c = server(dir, 200);
+    const claimC = await c.claims.claim("c", [OTHER_EMU]);
+    if (claimC.ok) claimC.done(true);
+    c.advance(1_001);
+
+    const taking = b.claims.claim("b", [EMU, OTHER_EMU]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(await claimAndEnd(a, "a")).toBe(false);
+    expect((await taking).ok).toBe(true);
+  });
+
+  it("removes the entry of a killed tool-server", async () => {
+    const dir = leaseDir();
+    const file = await deadEntry(dir, "self");
+    expect(await claimAndEnd(server(dir), "b")).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("keeps an entry that refuses while its process lives, as a stopped tool-server's does", async () => {
+    const dir = leaseDir();
+    const file = await deadEntry(dir, process.pid);
+    const refused = await server(dir).claims.claim("b", [EMU]);
+    expect(refused).toMatchObject({ ok: false, hold: { until: "unknown" } });
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it("removes an entry whose pid now names a process that started after it", async () => {
+    const dir = leaseDir();
+    const sleeper = spawn("sleep", ["30"]);
+    try {
+      const file = await deadEntry(dir, sleeper.pid!);
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      fs.utimesSync(file, hourAgo, hourAgo);
+      expect(await claimAndEnd(server(dir), "b")).toBe(true);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      sleeper.kill();
+    }
+  });
+});

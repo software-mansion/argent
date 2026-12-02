@@ -185,3 +185,8 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves
     },
   };
 }
+
+/** Stops what this tool-server runs on `device`, as a scoped call of the tool does. */
+export async function stopDeviceServices(registry: Registry, device: string): Promise<void> {
+  await createStopAllSimulatorServersTool(registry).execute({}, { devices: [device] });
+}
