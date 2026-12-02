@@ -136,7 +136,7 @@ interface WireWebItem {
   focused: boolean;
   checked: boolean;
   normalizedFrame?: NormRect;
-  /** What takes a click at the item's centre, named: a read with `covers` only. */
+  /** What takes a click at the item's center, named: a read with `covers` only. */
   coveredBy?: string;
 }
 
@@ -258,7 +258,7 @@ function asWebItem(v: unknown): WireWebItem | null {
 }
 
 /**
- * The name of what takes a click at an element's centre, from the library's
+ * The name of what takes a click at an element's center, from the library's
  * wire form, as the tree names that element: an accessibility element by
  * `axNode`'s label rule, an identified view by `extraViewNode`'s, and a window
  * with no element there by its kind and title.
@@ -287,7 +287,7 @@ function macosCoverName(c: unknown): string | undefined {
   return coverName({ role: text ? "AXStaticText" : "AXGroup", label: text, identifier });
 }
 
-/** The name of a web element that takes a click at an item's centre, as its own tree line names it. */
+/** The name of a web element that takes a click at an item's center, as its own tree line names it. */
 function webCoverName(c: unknown): string | undefined {
   if (!isRecord(c)) return undefined;
   const item = asWebItem(c);
@@ -673,7 +673,7 @@ function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: bo
 /** What a read asks the library for besides the tree. */
 export interface MacosReadOptions {
   /**
-   * Name, as `coveredBy`, what takes a click at the centre of each element
+   * Name, as `coveredBy`, what takes a click at the center of each element
    * (the flow tree's read). Off for `describe` and the await tools: their
    * output does not change.
    */
