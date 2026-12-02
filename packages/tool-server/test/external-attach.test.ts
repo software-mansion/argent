@@ -18,6 +18,7 @@ import {
   setSimulatorClipboardText,
 } from "../src/utils/simulator-client";
 import { resolveDevice } from "../src/utils/device-info";
+import { gestureCustomTool } from "../src/tools/gesture-custom";
 import { scopeTempHome } from "./helpers/temp-home";
 
 /**
@@ -369,5 +370,52 @@ describe("attaching to a provider's simulator-server", () => {
         /'simulator-server' capability/
       );
     });
+  });
+});
+
+/**
+ * A finger a gesture-custom train left down belongs to the server it went
+ * through. Tearing that server down (stop-simulator-server, an exited server,
+ * the registry recovering a dead one) must try to lift it there, and must not
+ * leave a record that a later server cannot lift, or every later Down on the
+ * device would fail.
+ */
+describe("a held finger when its simulator-server is torn down", () => {
+  const touchesOf = (server: FakeSimulatorServer) =>
+    (server.wsCommands as Array<{ cmd?: string; type?: string }>)
+      .filter((command) => command.cmd === "touch")
+      .map((command) => command.type);
+
+  it("lifts the finger through the server before it goes", async () => {
+    const simulatorServer = await startSimulatorServer();
+    const device = attachTo(simulatorServer);
+    const instance = await simulatorServerBlueprint.factory({}, device, { device });
+    const held = await gestureCustomTool.execute({ simulatorServer: instance.api } as never, {
+      udid: DEVICE_ID,
+      events: [{ type: "Down", x: 0.5, y: 0.5 }],
+    });
+    expect(held).toMatchObject({ held: true });
+
+    await instance.dispose();
+    expect(touchesOf(simulatorServer)).toEqual(["Down", "Up"]);
+  });
+
+  it("drops the finger of a dead server, so the next server's Down is not blocked", async () => {
+    const originalServer = await startSimulatorServer();
+    const device = attachTo(originalServer);
+    const original = await simulatorServerBlueprint.factory({}, device, { device });
+    await gestureCustomTool.execute({ simulatorServer: original.api } as never, {
+      udid: DEVICE_ID,
+      events: [{ type: "Down", x: 0.5, y: 0.5 }],
+    });
+    await originalServer.close();
+    // The Up cannot reach the dead server; the record goes anyway.
+    await original.dispose();
+
+    const restartedServer = await startSimulatorServer();
+    republishAt(restartedServer);
+    const restarted = await simulatorServerBlueprint.factory({}, device, { device });
+    await sendCommand(restarted.api, { cmd: "touch", type: "Down", x: 10, y: 20 });
+    expect(touchesOf(restartedServer)).toEqual(["Down"]);
   });
 });
