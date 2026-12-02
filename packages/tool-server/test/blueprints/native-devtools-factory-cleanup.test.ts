@@ -133,15 +133,24 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
       await instance.api.reverifyEnv();
       expect(execFileMock.mock.calls.length).toBe(callsDuringCooldown);
 
-      // The cause is fixed, but simctl is slow: the first setenv hangs.
-      let setenvCalls = 0;
-      let release: (() => void) | null = null;
+      /**
+       * The cause is fixed, but simctl is slow: the setenvs hang until released.
+       * One attempt writes several variables at once and the endpoint exactly
+       * once, so endpoint writes count attempts.
+       */
+      let attempts = 0;
+      let released = false;
+      const hanging: Array<() => void> = [];
+      const release = () => {
+        released = true;
+        for (const resolve of hanging) resolve();
+      };
       execFileMock.mockImplementation((cmd: string, args: readonly string[]) => {
         if (cmd !== "xcrun" || !args.includes("setenv")) return { stdout: "", stderr: "" };
-        setenvCalls++;
-        if (release) return { stdout: "", stderr: "" };
+        if (args.includes("NATIVE_DEVTOOLS_IOS_CDP_SOCKET")) attempts++;
+        if (released) return { stdout: "", stderr: "" };
         return new Promise<{ stdout: string; stderr: string }>((resolve) => {
-          release = () => resolve({ stdout: "", stderr: "" });
+          hanging.push(() => resolve({ stdout: "", stderr: "" }));
         });
       });
       now.mockReturnValue(start + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS + 1);
@@ -150,12 +159,13 @@ describe("nativeDevtoolsBlueprint factory — failure tolerance", () => {
       await expect(instance.api.ensureEnvReady()).resolves.toBeUndefined();
       expect(instance.api.getInitFailure()?.givenUp).toBe(true);
       await new Promise<void>((r) => setImmediate(r));
-      expect(setenvCalls).toBe(1);
+      expect(attempts).toBe(1);
 
       // retryEnvNow joins the attempt in flight rather than starting another.
       const joined = instance.api.retryEnvNow();
-      release!();
+      release();
       await joined;
+      expect(attempts).toBe(1);
       expect(instance.api.getInitFailure()).toBeNull();
       expect(instance.api.isEnvSetup()).toBe(true);
     } finally {
