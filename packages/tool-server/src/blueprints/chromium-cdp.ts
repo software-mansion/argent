@@ -27,6 +27,8 @@ type ChromiumFactoryOptions = Record<string, unknown> & {
   device: DeviceInfo;
   /** See `answerTimeoutMs` on `createChromiumServer`; applies only when this resolve connects. */
   answerTimeoutMs?: number;
+  /** See `openTabIfNone` on `createChromiumServer`; applies only when this resolve connects. */
+  openTabIfNone?: boolean;
 };
 
 /**
@@ -173,6 +175,7 @@ export const chromiumCdpBlueprint: ServiceBlueprint<ChromiumCdpApi, DeviceInfo> 
       deviceId: device.id,
       port,
       answerTimeoutMs: opts?.answerTimeoutMs,
+      openTabIfNone: opts?.openTabIfNone,
     });
     const rootDomNodeId = await getDocumentNodeId(server.cdp);
 

@@ -95,12 +95,13 @@ const MACOS = "macos-app-com.example.App";
 
 const pressKey = vi.fn((_direction: "Down" | "Up", _keyCode: number) => {});
 const dispatchKeyEvent = vi.fn(async (_event: { type: string; key?: string }) => {});
+const cdpSend = vi.fn(async (_method: string, _params?: unknown) => ({}));
 
 function registry(): Registry {
   const r = new Registry();
   vi.spyOn(r, "resolveService").mockImplementation(async (urn: string) => {
     if (urn.startsWith("AXService:")) return { degraded: true } as never;
-    return { pressKey, dispatchKeyEvent } as never;
+    return { pressKey, dispatchKeyEvent, cdp: { send: cdpSend } } as never;
   });
   return r;
 }
@@ -175,6 +176,15 @@ describe("keyboard — clear option", () => {
     expect(dispatchKeyEvent.mock.calls.filter((c) => c[0].type === "char")).toHaveLength(2);
   });
 
+  it("clears and then inserts text outside ASCII on Chromium", async () => {
+    const tool = createKeyboardTool(registry());
+
+    const res = await tool.execute({}, { udid: CHROMIUM, clear: true, text: "Ż", delayMs: 0 });
+    expect(res).toEqual({ typed: "Ż", keys: 1, cleared: true });
+    expect(fillChromium).toHaveBeenCalledTimes(1);
+    expect(cdpSend).toHaveBeenCalledWith("Input.insertText", { text: "Ż" });
+  });
+
   it("validates untypeable text before clearing so failed calls leave the field intact", async () => {
     const tool = createKeyboardTool(registry());
 
@@ -189,7 +199,7 @@ describe("keyboard — clear option", () => {
     expect(fillIos).not.toHaveBeenCalled();
 
     await expect(
-      tool.execute({}, { udid: CHROMIUM, clear: true, text: "emoji🔥", delayMs: 0 })
+      tool.execute({}, { udid: CHROMIUM, clear: true, text: "esc\u001b", delayMs: 0 })
     ).rejects.toThrow(InvalidToolInputError);
     expect(fillChromium).not.toHaveBeenCalled();
   });
