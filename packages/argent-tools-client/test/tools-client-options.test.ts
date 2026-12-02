@@ -369,9 +369,11 @@ describe("createToolsClient options", () => {
     );
 
     const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/slow"))![1];
-    const declared = Number((init.headers as Record<string, string>)["x-argent-deadline-ms"]);
-    expect(declared).toBeGreaterThan(14_000);
-    expect(declared).toBeLessThanOrEqual(15_000);
+    const declared = (init.headers as Record<string, string>)["x-argent-deadline-ms"];
+    // The tool-server ignores a value that is not a positive integer.
+    expect(declared).toMatch(/^[1-9]\d*$/);
+    expect(Number(declared)).toBeGreaterThan(14_000);
+    expect(Number(declared)).toBeLessThanOrEqual(15_000);
   });
 
   it("sends ARGENT_SESSION as the session header, and a session the caller sets wins", async () => {
