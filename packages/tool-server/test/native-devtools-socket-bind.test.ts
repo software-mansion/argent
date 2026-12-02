@@ -1,9 +1,12 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 
-import { bindNativeDevtoolsUnixSocket } from "../src/blueprints/native-devtools.js";
+import {
+  bindNativeDevtoolsUnixSocket,
+  getNativeDevtoolsSocketPath,
+} from "../src/blueprints/native-devtools.js";
 import { FailureError, FAILURE_CODES, getFailureSignal } from "@argent/registry";
 
 // Regression coverage for the 0.16.0 dominant crash source: the native-devtools
@@ -20,7 +23,7 @@ const track = (s: net.Server) => {
 };
 
 // A unix socket path must fit sun_path (108 bytes on Linux, 104 on macOS), which
-// is why production pins the short `/tmp/argent-nd-<udid8>.sock`
+// is why production pins the short `/tmp/argent-nd-<udid8>-<home id>.sock`
 // (getNativeDevtoolsSocketPath). Root the fixtures at the same short base rather
 // than os.tmpdir(): that honors an ambient $TMPDIR, and a long one — easily
 // reached by a CI workspace path — pushes these fixtures past the limit and
@@ -105,5 +108,18 @@ describe.skipIf(process.platform === "win32")("bindNativeDevtoolsUnixSocket", ()
       /* rejection is an acceptable outcome; an uncaught throw is not */
     });
     expect(second.listening === true || second.listening === false).toBe(true);
+  });
+});
+
+describe("getNativeDevtoolsSocketPath", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("gives the tool-servers of two Argent homes their own socket for one simulator", () => {
+    const udid = "AAEDCFA5-C4DC-481F-8D5A-4973110434E2";
+    vi.stubEnv("ARGENT_HOME_DIR", "/tmp/argent-home-a");
+    const first = getNativeDevtoolsSocketPath(udid);
+    vi.stubEnv("ARGENT_HOME_DIR", "/tmp/argent-home-b");
+
+    expect(getNativeDevtoolsSocketPath(udid)).not.toBe(first);
   });
 });

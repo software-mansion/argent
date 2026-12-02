@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2
 sidebar_label: Installation
-title: Install the MCP server for Claude Code, Codex and Cursor
+title: Install the MCP server for Claude Code, Codex, and Cursor
 description: Install Argent with npx @swmansion/argent init. The wizard installs the package. It registers the MCP server in your editor. It copies the agent skills into your workspace.
 sidebar_custom_props:
   icon: download
@@ -11,7 +11,7 @@ sidebar_custom_props:
 
 ## Prerequisites
 
-- **Node.js 22.18** or later, but not 23.0 to 23.7
+- **Node.js 22.18** or later, except 23.0 to 23.7
 - **iOS / tvOS**: macOS with **Xcode** installed. Apple TV uses tvOS simulators, and Xcode downloads the tvOS runtime on demand.
 - **Android / Android TV**: **Android SDK Platform Tools** (`adb`), plus the **Android Emulator** package to boot AVDs from Argent. Argent finds the SDK on `PATH`, in `$ANDROID_HOME`, or in the default SDK folder. The `android.sdkRoot` config key sets another location. Create AVDs via Android Studio or `avdmanager`.
 - **Fire TV (Vega)**: the **Vega SDK** (`vega` CLI) on `PATH`, plus **Android SDK Platform Tools** (`adb`) on `PATH`. Most Vega tools, including UI inspection and screenshots, run over `adb`.
@@ -26,7 +26,7 @@ sidebar_custom_props:
 npx @swmansion/argent@latest init
 ```
 
-In a pnpm project, where npm's `devEngines` check may refuse to run `npx`:
+In a pnpm project, where npm’s `devEngines` check may refuse to run `npx`:
 
 ```bash
 pnpm dlx @swmansion/argent@latest init
@@ -45,6 +45,10 @@ The installation wizard:
 - installs `@swmansion/argent` globally,
 - detects your editor and registers the MCP server,
 - copies skills into your workspace.
+
+The wizard installs the skills with the `skills` CLI through `npx`. Node.js can be installed without npm, for example when pnpm manages it. Then the wizard tries `pnpm dlx`, `bunx`, and `yarn dlx` (Yarn 2 and later), in that order. `argent update` does the same when it updates the skills.
+
+When none of these is on `PATH`, the wizard says which runners it checked and prints the commands to copy the skills manually. To install the skills automatically, install npm (it comes with Node.js), pnpm, or Bun. Then run `argent init` again, or `argent update` for an existing install.
 
 The MCP server gives the agent its usage guidance in the server instructions. When the wizard configures the MCP server globally, it writes no rule file. When the wizard configures the MCP server for one project, it also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
 
@@ -66,13 +70,14 @@ argent doctor
 The command checks these items:
 
 - the `argent` command and the project install,
+- the Argent home (`~/.argent` or `ARGENT_HOME_DIR`),
 - the Argent MCP entry of each editor,
 - the skills and rules,
 - Xcode and the Android SDK Platform Tools (`adb`).
 
 The command changes nothing. When all checks pass, it prints only the version line and one summary line. When a check fails, it prints a summary, then the failed checks with advice for each. Add `--verbose` to also list the passed checks.
 
-With a local install, run `npx argent doctor` in the project. With a global install, run `argent doctor` directly: under `npx`, the `PATH` check also finds the copy that `npx` started, which your editors may not find.
+With a local install, run `npx argent doctor` in the project. With a global install, run `argent doctor` directly: Under `npx`, the `PATH` check also finds the copy that `npx` started, which your editors may not find.
 
 ## Manual install
 
@@ -83,38 +88,38 @@ argent init
 
 ## Install from a GitHub release
 
-Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset, for example `swmansion-argent-0.34.0.tgz`. It is the same file npm serves. Download it and install it globally:
+Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset, for example `swmansion-argent-0.36.0.tgz`. It is the same file npm serves. Download it and install it globally:
 
 ```bash
-npm install -g ./swmansion-argent-0.34.0.tgz
+npm install -g ./swmansion-argent-0.36.0.tgz
 argent init
 ```
 
-Argent's own dependencies still come from your configured npm registry.
+Argent’s own dependencies still come from your configured npm registry.
 
 ## Share Argent with your team
 
-By default Argent installs **globally**. To version Argent with your repo, so every teammate gets the same setup on `npm install`, choose the local mode:
+By default, Argent installs **globally**. To version Argent with your repo, so every teammate gets the same setup on `npm install`, choose the local mode:
 
 ```bash
 npx @swmansion/argent@latest init --local
 ```
 
-This adds `@swmansion/argent` to your project's `devDependencies` and writes MCP configs that launch the project-local copy. Commit `package.json` and your lockfile, the generated MCP config (`.mcp.json`, `.cursor/mcp.json`, and so on), `.argent/install.json`, and the skills and rules files. Teammates then run `npm install`.
+This adds `@swmansion/argent` to your project’s `devDependencies` and writes MCP configs that launch the project-local copy. Commit `package.json` and your lockfile, the generated MCP config (`.mcp.json`, `.cursor/mcp.json`, and so on), `.argent/install.json`, and the skills and rules files. Teammates then run `npm install`.
 
 Pass `--global` to force the default mode in scripts. `--local` and `--global` are mutually exclusive. A non-interactive (`--yes`) run defaults to global unless the project already opted into local mode.
 
 Add `--no-telemetry` to also commit a telemetry opt-out for the repository. Local mode then writes `.argent/config.json` with `telemetry.enabled: false`, which turns telemetry off on every clone. See [Telemetry and privacy](/docs/reference/telemetry#opt-out-for-a-whole-repository).
 
 :::note
-In local mode the committed MCP config runs the project-local copy, so the bare `argent` command is **not** on teammates' `PATH`. Note that `npm install` builds Argent's native dependencies (`tree-sitter`) on each machine. These are prebuilt for macOS, Linux x64 and Windows x64; other targets compile from source and need a C/C++ toolchain.
+In local mode, the committed MCP config runs the project-local copy, so the bare `argent` command is **not** on teammates’ `PATH`. Note that `npm install` builds Argent’s native dependencies (`tree-sitter`) on each machine. These are prebuilt for macOS, Linux x64, and Windows x64; other targets compile from source and need a C/C++ toolchain.
 :::
 
 ## macOS hosts after an Xcode update
 
 After you install or update Xcode, Xcode must install its system components. Until then, a `simctl` or `devicectl` call can start that install. The install waits for an administrator password, also when nobody sees the prompt.
 
-Argent reads Xcode's files to find if a `simctl` or `devicectl` call starts the install.
+Argent reads Xcode’s files to find if a `simctl` or `devicectl` call starts the install.
 
 If a `simctl` call starts the install:
 
@@ -152,8 +157,8 @@ Argent runs Android emulators on Linux, but a few host-side knobs matter:
   # log out and back in so the new group takes effect
   ```
 
-- **glibc version.** The gesture tools, `screenshot`, `rotate` and `paste` start the bundled `simulator-server` binary. This binary needs glibc 2.39 or newer, for example Ubuntu 24.04 or Debian 13. On an older host, the binary does not start. These tools then fail with ``version `GLIBC_2.39' not found``. Run `ldd --version` to see the glibc version of the host.
+- **glibc version.** The gesture tools, `screenshot`, `rotate`, and `paste` start the bundled `simulator-server` binary. This binary needs glibc 2.39 or newer, for example Ubuntu 24.04 or Debian 13. On an older host, the binary does not start. These tools then fail with ``version `GLIBC_2.39' not found``. Run `ldd --version` to see the glibc version of the host.
 - **GPU mode.** Argent picks `-gpu swiftshader` on Linux for universal compatibility. Override it with `ARGENT_EMULATOR_GPU_MODE=host` if you have verified that hardware GL works on your machine.
 - **System image.** Prefer the `default` or `google_apis` variants of `x86_64` images. Always pick `x86_64` on Intel and AMD hosts, since ARM images run through QEMU translation and are dramatically slower.
-- **AVD resources.** Stock 2 GB / 4 vCPU AVDs can be CPU-starved by a concurrent Gradle build. Bump `hw.ramSize`, `hw.cpu.ncore` and `vm.heapSize` in `~/.android/avd/<name>.avd/config.ini`.
-- **Headless mode.** Export `ARGENT_EMULATOR_NO_WINDOW=1` before starting the tool-server in CI, containers or Wayland-only sessions.
+- **AVD resources.** Stock 2 GB / 4 vCPU AVDs can be CPU-starved by a concurrent Gradle build. Bump `hw.ramSize`, `hw.cpu.ncore`, and `vm.heapSize` in `~/.android/avd/<name>.avd/config.ini`.
+- **Headless mode.** Export `ARGENT_EMULATOR_NO_WINDOW=1` before starting the tool-server in CI, containers, or Wayland-only sessions.

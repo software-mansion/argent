@@ -127,7 +127,9 @@ describe("argent run - a flag the parser refuses", () => {
       const validationEnvelope = JSON.parse(stderr());
 
       expect(Object.keys(validationEnvelope)).toEqual(parseKeys);
-      expect(validationEnvelope.error).toBe("missing required flag --udid");
+      expect(validationEnvelope.error).toBe(
+        "missing required flag --udid (--udid can come from ARGENT_UDID)"
+      );
     });
 
     it("still reports the parse-flags telemetry signal, not the validation one", async () => {

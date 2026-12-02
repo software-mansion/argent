@@ -64,8 +64,9 @@ export async function describeAndroid(
       const device = resolveDevice(serial);
       const ref = androidDevtoolsRef(device);
       const devtools = await registry.resolveService<AndroidDevtoolsApi>(ref.urn, ref.options);
+      // clearCache: a cached node keeps stale text until its app emits a content-change
+      // event; a scrolled Jetpack Compose list still shows the rows from before the scroll.
       const [{ xml }, size] = await Promise.all([
-        // clearCache: a cached node keeps stale text until its app emits a content-change event.
         devtools.getHierarchy({ clearCache: true }),
         devtools.getScreenSize(),
       ]);

@@ -1,6 +1,9 @@
 import * as p from "@clack/prompts";
+import * as path from "node:path";
 import pc from "picocolors";
+import { argentHomeDir } from "@argent/configuration-core";
 import {
+  assertPrivateArgentHome,
   readLinkConfig,
   writeLinkConfig,
   clearLinkConfig,
@@ -10,6 +13,7 @@ import {
 } from "@argent/tools-client";
 import { parsePort, parseOrStartFlagError, StartFlagError } from "./server.js";
 import { parseCommandArgs, type OptionSpecs } from "./command-args.js";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 interface LinkFlags {
   host: string | null;
@@ -123,7 +127,7 @@ function printLinkHelp(): void {
   console.log(`Usage: argent link [<target>] [flags]
 
 Route argent client requests (argent tools / run / mcp) to a remote tool-server
-instead of auto-spawning a local one. The target is persisted to ~/.argent/link.json
+instead of auto-spawning a local one. The target is persisted to <argent-home>/link.json
 and survives shell restarts.
 
 <target> may be:
@@ -140,8 +144,9 @@ For a tunnel, point at its public URL and pass the server's token:
 
 Resolution order for the tool-server URL:
   1. ARGENT_TOOLS_URL environment variable (highest precedence)
-  2. ~/.argent/link.json (this command)
+  2. <argent-home>/link.json (this command)
   3. Auto-spawn a local tool-server (default)
+${ARGENT_HOME_LEGEND}
 
 Flags:
   --host <h>        Remote host or IP to connect to. Prompts interactively if
@@ -186,8 +191,9 @@ Notes:
 function printUnlinkHelp(): void {
   console.log(`Usage: argent unlink [flags]
 
-Remove the persisted remote tool-server link (~/.argent/link.json) and return
+Remove the persisted remote tool-server link (<argent-home>/link.json) and return
 to default local auto-spawn behaviour.
+${ARGENT_HOME_LEGEND}
 
 Flags:
   --yes, -y     Skip the confirmation prompt.
@@ -338,6 +344,7 @@ export async function link(argv: string[]): Promise<void> {
     printLinkHelp();
     return;
   }
+  assertPrivateArgentHome();
 
   if (flags.yes && flags.host === null) {
     console.error("Error: --yes requires --host (port defaults to 3001).\n");
@@ -455,14 +462,24 @@ export async function link(argv: string[]): Promise<void> {
     createdAt: new Date().toISOString(),
     ...(token ? { token } : {}),
   };
-  await writeLinkConfig(cfg);
+  try {
+    await writeLinkConfig(cfg);
+  } catch (err) {
+    const linkFile = path.join(argentHomeDir(), "link.json");
+    const reason = (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+    console.error(`argent: cannot write ${linkFile}: ${reason}`);
+    process.exit(1);
+  }
 
   if (existing && existing.url !== url) {
     console.log(`${pc.green("✓")} Link updated: ${pc.dim(existing.url)} → ${pc.cyan(url)}`);
   } else {
     console.log(`${pc.green("✓")} Linked: ${pc.cyan(url)}`);
   }
-  if (token) console.log(pc.dim("  auth: token stored in ~/.argent/link.json (0600)"));
+  if (token)
+    console.log(
+      pc.dim(`  auth: token stored in ${path.join(argentHomeDir(), "link.json")} (0600)`)
+    );
   printSecurityCaveat(host, token, url);
   if (process.env.ARGENT_TOOLS_URL) {
     console.log(

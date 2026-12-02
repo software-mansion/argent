@@ -130,11 +130,12 @@ export function uprightCaptureRotation(
   }
 }
 
-/** A native-space tree in the UI's own space: every frame through {@link nativeFrameToUi}. */
+/** A native-space tree in the UI's own space: every frame and tap point turned. */
 export function nativeTreeToUi(node: DescribeNode, orientation: UiOrientation): DescribeNode {
   return {
     ...node,
     frame: nativeFrameToUi(node.frame, orientation),
+    ...(node.tapPoint ? { tapPoint: nativePointToUi(node.tapPoint, orientation) } : {}),
     children: node.children.map((child) => nativeTreeToUi(child, orientation)),
   };
 }

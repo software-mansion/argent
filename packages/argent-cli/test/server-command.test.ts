@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 
 const client = vi.hoisted(() => ({
   readToolsServerState: vi.fn(),
@@ -9,6 +11,10 @@ const client = vi.hoisted(() => ({
   killToolServer: vi.fn(async () => true),
   isToolsServerProcessAlive: vi.fn(() => true),
   isToolsServerHealthy: vi.fn(async () => true),
+  spawnToolsServer: vi.fn(async () => ({ port: 51234, pid: 777 })),
+  writeToolsServerState: vi.fn(async () => {}),
+  writeToolsServerStateSync: vi.fn(),
+  otherToolServersOfBundle: vi.fn(async () => [] as unknown[]),
 }));
 
 vi.mock("@argent/tools-client", async (importOriginal) => ({
@@ -23,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...childProcess,
 }));
 
-// LOG_FILE reads homedir() at import, so HOME is set first.
+// LOG_FILE reads the Argent home at import, so HOME is set first.
 let server: typeof import("../src/server.js").server;
 let home: string;
 const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -176,5 +182,150 @@ describe("argent server status / stop / logs", () => {
     }
 
     expect(childProcess.spawn).toHaveBeenCalledWith("tail", ["-f", logFile], { stdio: "inherit" });
+  });
+});
+
+describe("argent server start --json", () => {
+  const paths = {
+    bundlePath: "/bundle/tool-server.cjs",
+    simulatorServerDir: "/bin",
+    nativeDevtoolsDir: "/bin",
+  };
+  const BANNER = "Tools server listening on http://127.0.0.1:51234";
+
+  function fakeChild(): EventEmitter & { pid: number; stdout: PassThrough; kill: () => void } {
+    return Object.assign(new EventEmitter(), { pid: 777, stdout: new PassThrough(), kill() {} });
+  }
+
+  beforeEach(() => {
+    client.readToolsServerState.mockResolvedValue(null);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  });
+
+  it("prints one JSON line with url, port, pid and token for --detach", async () => {
+    await server(["start", "--detach", "--port", "0", "--json"], { paths });
+
+    const ready = JSON.parse(output());
+    expect(ready).toMatchObject({ url: "http://127.0.0.1:51234", port: 51234, pid: 777 });
+    expect(ready.token).toMatch(/^[0-9a-f]+$/);
+  });
+
+  it.each([
+    ["0.0.0.0", "http://127.0.0.1:51234"],
+    ["::", "http://[::1]:51234"],
+  ])("gives a loopback url for the wildcard host %s", async (host, url) => {
+    await server(["start", "--detach", "--json", "--host", host], { paths });
+
+    expect(JSON.parse(output()).url).toBe(url);
+  });
+
+  it("leaves the token out with --no-auth", async () => {
+    await server(["start", "--detach", "--json", "--no-auth"], { paths });
+
+    expect(JSON.parse(output())).toEqual({ url: "http://127.0.0.1:51234", port: 51234, pid: 777 });
+  });
+
+  it("prints the ready line in the foreground once the server is listening", async () => {
+    const child = fakeChild();
+    childProcess.spawn.mockReturnValueOnce(child as never);
+    void server(["start", "--json", "--port", "51234"], { paths });
+    await vi.waitFor(() => expect(childProcess.spawn).toHaveBeenCalled());
+
+    expect(output()).toBe("");
+    child.stdout.write(`${BANNER}\n`);
+
+    await vi.waitFor(() =>
+      expect(JSON.parse(output())).toMatchObject({ url: "http://127.0.0.1:51234", pid: 777 })
+    );
+    expect(process.stderr.write).toHaveBeenCalledWith(`${BANNER}\n`);
+
+    vi.mocked(process.exit).mockImplementation((() => {}) as never);
+    child.emit("exit", 0, null);
+    expect(process.exit).toHaveBeenCalledWith(0);
+  });
+
+  it("exits 1 when the foreground server exits before it is listening", async () => {
+    const exits: unknown[] = [];
+    vi.mocked(process.exit).mockImplementation(((code?: number) => {
+      exits.push(code);
+    }) as never);
+    const child = fakeChild();
+    childProcess.spawn.mockReturnValueOnce(child as never);
+    void server(["start", "--json"], { paths });
+    await vi.waitFor(() => expect(childProcess.spawn).toHaveBeenCalled());
+
+    child.emit("exit", 0, null);
+
+    expect(exits).toEqual([1]);
+    expect(output()).toBe("");
+    expect(errors()).toContain("exited before it was listening");
+  });
+});
+
+// A client with Argent Cloud Android credentials gets a tool-server of its own.
+// `stop` and `status` reach the one their environment names, and point at the rest.
+describe("server stop and status with another client's server", () => {
+  const paths = {
+    bundlePath: "/bundle/tool-server.cjs",
+    simulatorServerDir: "/sim",
+    nativeDevtoolsDir: "/dylibs",
+  };
+  const invited = { ARGENT_CLOUD_URL: "https://cloud.example.test", ARGENT_CLOUD_API_KEY: "k" };
+  let savedCloud: Record<string, string | undefined>;
+  beforeEach(() => {
+    savedCloud = { url: process.env.ARGENT_CLOUD_URL, key: process.env.ARGENT_CLOUD_API_KEY };
+  });
+  afterEach(() => {
+    for (const [name, value] of [
+      ["ARGENT_CLOUD_URL", savedCloud.url],
+      ["ARGENT_CLOUD_API_KEY", savedCloud.key],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it("stops the server of a client with the same credentials", async () => {
+    Object.assign(process.env, invited);
+    const { clientCloudProfile } = await import("@argent/tools-client");
+    const profile = clientCloudProfile(invited);
+
+    await server(["stop"], { paths });
+
+    expect(client.readToolsServerState).toHaveBeenCalledWith(paths.bundlePath, profile);
+    expect(client.killToolServer).toHaveBeenCalledWith(paths.bundlePath, profile);
+    expect(output()).toContain("tool-server stopped (pid 4242)");
+  });
+
+  it("names the other servers when this environment's is not running", async () => {
+    delete process.env.ARGENT_CLOUD_URL;
+    delete process.env.ARGENT_CLOUD_API_KEY;
+    client.readToolsServerState.mockResolvedValue(null);
+    client.otherToolServersOfBundle.mockResolvedValue([
+      { port: 4100, pid: 5151, host: "127.0.0.1", bundlePath: paths.bundlePath },
+    ]);
+
+    await server(["stop"], { paths });
+    await server(["status"], { paths });
+
+    expect(client.killToolServer).not.toHaveBeenCalled();
+    expect(output()).toContain("tool-server(s) for clients with another environment: pid 5151");
+    expect(output()).not.toMatch(/cloud/i);
+  });
+
+  it("replaces only the shared server with start --force", async () => {
+    client.otherToolServersOfBundle.mockResolvedValue([]);
+    await server(["start", "--force", "--detach"], { paths }).catch(() => {});
+
+    for (const call of client.killToolServer.mock.calls as unknown[][]) {
+      expect(call[1]).toBeUndefined();
+    }
+  });
+
+  it("says that start does not pass the credentials on", async () => {
+    Object.assign(process.env, invited);
+    await server(["start", "--detach"], { paths }).catch(() => {});
+
+    expect(errors()).toContain("are not passed to this server");
   });
 });

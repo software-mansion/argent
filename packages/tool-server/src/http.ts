@@ -2,17 +2,26 @@ import express, { Request, Response } from "express";
 import bytesUtil from "bytes";
 import { createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeClientSecrets, isFlagEnabled } from "@argent/configuration-core";
+import {
+  decodeClientSecrets,
+  decodeSecretSourceSummaries,
+  isFlagEnabled,
+} from "@argent/configuration-core";
 import { randomUUID, createHash } from "node:crypto";
 import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
+  CALLER_DEADLINE_HEADER,
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
+  type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
   ToolParamAliasError,
+  callerDeadlineReason,
   canonicalToolArgs,
   describeParamIssues,
   getFailureSignal,
@@ -33,6 +42,7 @@ import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
 import { DependencyMissingError, ensureDeps } from "./utils/check-deps";
 import { formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
+import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
 import {
   buildScreenRecordingNote,
@@ -50,6 +60,9 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
+import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
+import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
+import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -60,6 +73,14 @@ import { canonicalDeviceId, isLogicalKeyedDevice } from "./utils/debugger/device
 import { isProfiling } from "./utils/profiling-devices";
 import { attributeDeviceForTelemetry, type DeviceAttribution } from "./utils/telemetry-platform";
 import { deriveInvalidParams } from "./utils/invalid-params";
+import {
+  DeviceInUseError,
+  RELEASE_DEVICE_TOOL_ID,
+  claimTargets,
+  deviceClaims,
+  deviceInUseMessage,
+  parseSession,
+} from "./utils/device-claims";
 import type { Server as HttpServer } from "node:http";
 import {
   CHROMIUM_CDP_NAMESPACE,
@@ -74,12 +95,21 @@ import { resolveDevice as resolveDeviceForWs } from "./utils/device-info";
 import { RESULT_NOTE_KEY } from "./tools/screenshot/dropped-geometry";
 import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
+import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
+import { noteReceivedSecrets } from "./utils/received-secrets";
 
 const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
+
+// The caller's deadline clock starts before its request arrives, by the time
+// it takes to connect and send the request head.
+const CALLER_DEADLINE_SLACK_MS = 2_000;
 
 const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 const BEARER_PREFIX = "Bearer ";
 const ARTIFACTS_LIST_ENDPOINT_FLAG = "artifacts-list-endpoint";
+
+const TOKEN_FILE_HINT =
+  "tool-server-*.json in the Argent home of the server's machine (~/.argent unless ARGENT_HOME_DIR is set)";
 
 // Constant-time comparison so a leaked token can't be recovered byte-by-byte
 // via response-timing measurements.
@@ -236,6 +266,11 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+function parseCallerDeadlineMs(value: string | undefined): number | undefined {
+  const ms = Number(value);
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : undefined;
+}
+
 // The MCP server (a different process) forwards the coarse AI-client identity as
 // a request header. Re-validated here against the same allowlist the sanitizer
 // enforces, so a misbehaving client can't inject an arbitrary value into
@@ -329,8 +364,9 @@ interface HttpAppOptions {
    * Address the server is bound to (the launcher's `ARGENT_HOST`). Defaults to
    * loopback. A routable bind host (`argent server start --host <ip>`) is added to
    * the Host-header allow-list so legitimate remote clients aren't mistaken for
-   * DNS-rebinding. A wildcard bind (0.0.0.0 / ::) disables the guard entirely: the
-   * reachable addresses can't be enumerated, and the operator opted in.
+   * DNS-rebinding. A wildcard bind (0.0.0.0 / ::) disables the guard for
+   * token-authenticated routes; /preview and the Chromium WebSocket still need a
+   * token or a local client (see checkTokenExemptAccess).
    */
   bindHost?: string;
   /** Max bytes accepted by a single `POST /upload` (tar-upload inputs). Defaults to 2 GiB. */
@@ -352,8 +388,11 @@ export interface HttpAppHandle {
   app: express.Application;
   /** Clears the idle timer. Call on server shutdown. */
   dispose: () => void;
-  /** Timestamp of the last tool invocation (ms since epoch). Exposed for testing. */
-  getLastActivityAt: () => number;
+  /** When a tool call last started or finished (ms since epoch). Unlike the
+   * idle timeout, listing tools (the MCP health check) does not count. */
+  getLastToolCallAt: () => number;
+  /** Tool calls that have started and not yet finished. */
+  getToolCallsInFlight: () => number;
   /** Attach the per-Chromium-device WebSocket upgrade handler to the live
    * http.Server, once it is bound. Split out of `createHttpApp` so construction
    * stays synchronous — the WS upgrade is the only part needing the Node server
@@ -396,25 +435,123 @@ function hostnameFromOrigin(origin: string): string | null {
   return extractHostname(origin.slice(schemeEnd + 3));
 }
 
-// A WS handshake bypasses the Express Host/auth middleware — the `ws` library owns
-// the upgrade — so the same defenses are re-applied here. The browser-loaded
-// preview UI can't carry a Bearer token, so the guard is origin/host-based: the
-// Host allow-list closes the DNS-rebinding bypass, and the Origin check
-// (anti-CSWSH) accepts only our own origin — a non-browser client sends no Origin
-// and is already constrained by the Host guard. A wildcard bind disables both.
+// Host + Origin check for a request that carries no token. The Host allow-list
+// closes the DNS-rebinding bypass, and the Origin check (anti-CSWSH / CSRF)
+// accepts only our own origin — a non-browser client sends no Origin.
 export function isWebsocketUpgradeAllowed(
   headers: { host?: string; origin?: string },
-  policy: { allowedHostnames: ReadonlySet<string>; hostGuardDisabled: boolean }
+  policy: { allowedHostnames: ReadonlySet<string> }
 ): boolean {
-  if (policy.hostGuardDisabled) return true;
-  const host = headers.host;
-  if (!host || !policy.allowedHostnames.has(extractHostname(host))) return false;
-  const origin = headers.origin;
-  if (origin !== undefined) {
-    const originHost = hostnameFromOrigin(origin);
-    if (!originHost || !policy.allowedHostnames.has(originHost)) return false;
+  return isHostAllowed(headers.host, policy.allowedHostnames) && isOriginAllowed(headers, policy);
+}
+
+function isHostAllowed(host: string | undefined, allowed: ReadonlySet<string>): boolean {
+  return host !== undefined && allowed.has(extractHostname(host).toLowerCase());
+}
+
+// The page must come from the origin the request addresses: same host and
+// port as the Host header (so another local server's page on a different port
+// is refused, while an SSH tunnel on another local port still works), with a
+// hostname on the allow-list (so a DNS-rebound Host can't vouch for itself).
+function isOriginAllowed(
+  headers: { host?: string; origin?: string },
+  policy: { allowedHostnames: ReadonlySet<string> }
+): boolean {
+  const { origin, host } = headers;
+  if (origin === undefined) return true;
+  const originHost = hostnameFromOrigin(origin);
+  if (originHost === null || !policy.allowedHostnames.has(originHost.toLowerCase())) return false;
+  if (host === undefined) return false;
+  try {
+    const o = new URL(origin);
+    if (o.protocol !== "http:" && o.protocol !== "https:") return false;
+    return o.host === new URL(`${o.protocol}//${host}`).host;
+  } catch {
+    return false;
   }
-  return true;
+}
+
+// A reverse proxy or tunnel (ngrok, cloudflared) connects from loopback, so a
+// request it forwards looks local. These headers mark it as remote.
+const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-real-ip"];
+
+export interface TokenExemptRequest {
+  headers: { host?: string; origin?: string; authorization?: string } & Record<
+    string,
+    string | string[] | undefined
+  >;
+  socket: { remoteAddress?: string; localAddress?: string };
+}
+
+export type TokenExemptDenial = { status: 401 | 403; error: string };
+
+/**
+ * Gate for the routes a browser loads without a token: `/preview/*` and the
+ * Chromium WebSocket. A cross-origin browser request is always refused. Past
+ * that, a valid Bearer token is enough; without one, the request must come
+ * from this machine (not through a proxy) and address us by an allowed Host.
+ * Returns null when the request may proceed.
+ */
+export function checkTokenExemptAccess(
+  req: TokenExemptRequest,
+  policy: { allowedHostnames: ReadonlySet<string>; expectedToken: string }
+): TokenExemptDenial | null {
+  const { headers } = req;
+  if (!isOriginAllowed(headers, policy)) {
+    return {
+      status: 403,
+      error:
+        `Refusing cross-origin request from Origin "${headers.origin}". /preview and ` +
+        `the Chromium WebSocket accept only pages served by this tool-server.`,
+    };
+  }
+  const provided = extractBearerToken(headers.authorization);
+  if (policy.expectedToken && provided && constantTimeEqual(provided, policy.expectedToken)) {
+    return null;
+  }
+
+  // Without a token (or with auth off), the Host check still applies: a
+  // WebSocket upgrade never passes the Express Host middleware.
+  const forwarded = FORWARDING_HEADERS.some((h) => headers[h] !== undefined);
+  if (!policy.expectedToken || (isLocalConnection(req.socket) && !forwarded)) {
+    if (isHostAllowed(headers.host, policy.allowedHostnames)) return null;
+    return {
+      status: 403,
+      error:
+        `Refusing request with Host "${headers.host ?? ""}" without a token. Open the ` +
+        `preview at http://127.0.0.1:<port>/preview/, or send ` +
+        "`Authorization: Bearer <token>`.",
+    };
+  }
+  const from = forwarded ? "through a proxy" : `from ${req.socket.remoteAddress ?? "the network"}`;
+  return {
+    status: 401,
+    error:
+      `This request came ${from}. Without a token, the tool-server serves /preview ` +
+      `and its WebSocket only to clients on its own machine. Send ` +
+      "`Authorization: Bearer <token>`, or reach the server through an SSH tunnel to " +
+      `127.0.0.1. \`argent server start\` prints the token and saves it to ${TOKEN_FILE_HINT}.`,
+  };
+}
+
+// A wildcard bind is reachable at every local interface address. They can
+// change (DHCP, VPN), so they're listed per request; this machine's own browser
+// may use any of them to reach the preview.
+function interfaceAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) out.push(a.address.split("%")[0]!);
+  }
+  return out;
+}
+
+// This machine's own name, which a local browser may use under a wildcard bind
+// (`http://<name>.local:<port>/preview/`). Lowercase, like the Host check.
+function machineHostnames(): string[] {
+  const name = hostname().toLowerCase();
+  if (!name) return [];
+  const bare = name.endsWith(".local") ? name.slice(0, -".local".length) : name;
+  return [bare, `${bare}.local`];
 }
 
 // The tool call that consumes an upload arrives right after it, so the TTL only
@@ -442,6 +579,12 @@ function takeToolNote(data: unknown): string | undefined {
 
 export function createHttpApp(registry: Registry, options?: HttpAppOptions): HttpAppHandle {
   const app = express();
+  // Before the body is read: a caller's own timer, unlike fetch's, runs while it sends one.
+  const arrivedAt = new WeakMap<Request, number>();
+  app.use((req, _res, next) => {
+    arrivedAt.set(req, performance.now());
+    next();
+  });
   // 48mb: file-input wrappers may inline base64 file content when the client is
   // remote. Bounds the whole encoded request; the decoded per-file ceiling is
   // enforced in file-inputs.ts.
@@ -470,6 +613,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   uploadSweeper.unref();
 
   const idleTimer = createIdleTimer(options?.idleTimeoutMs ?? 0, options?.onIdle);
+  let toolCallsInFlight = 0;
+  // A connected MCP session lists tools every 30 s as a health check, which
+  // keeps the idle timer warm. The automatic update waits for tool calls alone.
+  let lastToolCallAt = Date.now();
 
   // A non-loopback bind host is added so its legitimate clients pass the guard;
   // a wildcard bind disables the guard.
@@ -479,6 +626,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   if (!isLoopbackHost(bindHost) && !isWildcardHost(bindHost)) {
     allowedHostnames.add(bindHost);
   }
+  // The Host guard above can't cover a wildcard bind, but the token-exempt
+  // routes still need an allow-list: under a wildcard it is this machine's own
+  // addresses, so a local browser may use the LAN address the CLI prints.
+  const tokenExemptHostnames = (): ReadonlySet<string> =>
+    hostGuardDisabled
+      ? new Set([...allowedHostnames, ...interfaceAddresses(), ...machineHostnames()])
+      : allowedHostnames;
 
   // Closes the DNS-rebinding bypass, where a public origin's hostname briefly
   // resolves to 127.0.0.1 and the browser forwards that origin's cookies/CSRF
@@ -509,6 +663,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     next();
   });
 
+  // Sent on a 401 too, so the EADDRINUSE probe, which has no token, can tell
+  // whose peer holds the port.
+  const homeId = argentHomeId();
+  app.use((req, res, next) => {
+    if (isLocalConnection(req.socket)) res.setHeader(ARGENT_HOME_HEADER, homeId);
+    next();
+  });
+
   // Snapshotted at startup; the launcher generates it and passes it in via env
   // (see ensureToolsServer). Empty or absent ⇒ auth disabled (`--no-auth`,
   // `bun run dev`), hence the one-shot stderr warning.
@@ -521,15 +683,18 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
   }
 
   // Runs after Host validation and before any handler. The /preview subtree is
-  // exempt because it is the browser-loaded in-process UI, with no token available
-  // client-side. The exemption is an exact `/preview` or `/preview/`-prefixed match
-  // so a future route like `/preview-status` can't be silently un-gated.
+  // the browser-loaded UI, with no token available client-side, so this gate
+  // lets it through and the /preview mount below applies checkTokenExemptAccess
+  // instead. The exemption is an exact `/preview` or `/preview/`-prefixed match
+  // so a future route like `/preview-status` can't be silently un-gated; other
+  // spellings (Express matches mounts case-insensitively) need the token here
+  // and still pass the /preview gate.
   app.use((req, res, next) => {
-    if (!expectedToken) {
+    if (req.path === "/preview" || req.path.startsWith("/preview/")) {
       next();
       return;
     }
-    if (req.path === "/preview" || req.path.startsWith("/preview/")) {
+    if (!expectedToken) {
       next();
       return;
     }
@@ -538,8 +703,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       res.status(401).json({
         error:
           "Missing or invalid Authorization header. Tool-server requires " +
-          "`Authorization: Bearer <token>` where <token> matches the value in " +
-          "~/.argent/tool-server.json.",
+          `\`Authorization: Bearer <token>\` where <token> matches the value in ${TOKEN_FILE_HINT}.`,
       });
       return;
     }
@@ -548,7 +712,23 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
   // Preview UI plus its device/variant endpoints. Not registered as tools, so an
   // agent never sees this subtree.
-  app.use("/preview", createPreviewRouter(registry));
+  // The gate is mounted with the router so Express's own path matching decides
+  // which requests it covers.
+  app.use(
+    "/preview",
+    (req, res, next) => {
+      const denial = checkTokenExemptAccess(req, {
+        allowedHostnames: tokenExemptHostnames(),
+        expectedToken,
+      });
+      if (denial) {
+        res.status(denial.status).json({ error: denial.error });
+        return;
+      }
+      next();
+    },
+    createPreviewRouter(registry)
+  );
 
   // Streams tool-produced files (screenshots, profiler exports) so a remote client
   // can fetch them over TOOLS_URL instead of an unreachable host path.
@@ -732,6 +912,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     "/tools/:name",
     (req, _res, next) => {
       idleTimer.touch();
+      lastToolCallAt = Date.now();
       next();
     },
     async (req: Request, res: Response) => {
@@ -790,17 +971,38 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         return;
       }
 
-      let clientSecrets: Map<string, string> | undefined;
+      const session = parseSession(firstHeader(req.headers[SESSION_HEADER]));
+      if (session === null) {
+        res.status(400).json({
+          error: `The ${SESSION_HEADER} header (ARGENT_SESSION for the CLI and the SDK) must be 1 to 128 printable ASCII characters without spaces.`,
+        });
+        return;
+      }
+
+      let clientSecrets: ClientSecrets | undefined;
       const clientSecretsHeader = firstHeader(req.headers[CLIENT_SECRETS_HEADER]);
       if (clientSecretsHeader !== undefined) {
+        const sourcesHeader = firstHeader(req.headers[CLIENT_SECRET_SOURCES_HEADER]);
+        let header = CLIENT_SECRETS_HEADER;
         try {
-          clientSecrets = decodeClientSecrets(clientSecretsHeader);
+          const values = decodeClientSecrets(clientSecretsHeader);
+          header = CLIENT_SECRET_SOURCES_HEADER;
+          const sources =
+            sourcesHeader === undefined ? undefined : decodeSecretSourceSummaries(sourcesHeader);
+          // Every client since this header existed marks a call it sends over
+          // a link, so an unmarked call with secrets came from a client on
+          // this machine, which looked them up where the call started.
+          clientSecrets = Object.assign(values, {
+            exclusive: firstHeader(req.headers[LINKED_CALL_HEADER]) !== "1",
+            ...(sources ? { sources } : {}),
+          });
         } catch (err) {
           res.status(400).json({
-            error: `The ${CLIENT_SECRETS_HEADER} header ${err instanceof Error ? err.message : String(err)}.`,
+            error: `The ${header} header ${err instanceof Error ? err.message : String(err)}.`,
           });
           return;
         }
+        noteReceivedSecrets(clientSecrets);
       }
 
       // File boundary: turn client file-input wrappers back into plain
@@ -891,6 +1093,25 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `device_id` reach this gate today — `stop-all-simulator-servers`, the one
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
+      const toolId = def.id ?? name;
+      const cloudTargets = cloudCallTargets(toolId, parsedData);
+      // Another tool-server's leased emulator (another credential's, or the
+      // shared server asked about one) is not a device here.
+      if (cloudTargets.some(isForeignCloudAndroidSerial)) {
+        res.status(404).json({ error: "Device not found." });
+        return;
+      }
+      // One of this server's own emulators that ended (another client's
+      // `force`, the idle release): say why, not just that it is gone.
+      const endedTarget = cloudTargets.find((id) => endedCloudAndroidReason(id) !== undefined);
+      if (endedTarget) {
+        res.status(404).json({
+          error:
+            `${endedTarget} was an Argent Cloud emulator of this tool server; it was released: ` +
+            `${endedCloudAndroidReason(endedTarget)}. Call list-devices for the current one.`,
+        });
+        return;
+      }
       if (def.capability && deviceArg) {
         try {
           const device = resolveDevice(deviceArg);
@@ -996,9 +1217,51 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // Nobody is left to read the result.
       if (callerGone) return;
 
+      let endClaim: ((succeeded: boolean, result: unknown) => void) | undefined;
+      if (session && def.id !== RELEASE_DEVICE_TOOL_ID) {
+        const claim = await deviceClaims.claim(
+          session,
+          claimTargets(parsedData),
+          def.id,
+          parsedData
+        );
+        if (!claim.ok) {
+          emitHttpFailure(
+            {
+              error_code: FAILURE_CODES.DEVICE_IN_USE,
+              failure_stage: "http_device_claim",
+              failure_area: "http",
+              error_kind: "validation",
+            },
+            parsedData
+          );
+          res.status(409).json({
+            error: deviceInUseMessage(claim.device),
+            error_code: FAILURE_CODES.DEVICE_IN_USE,
+            error_kind: "validation",
+          });
+          return;
+        }
+        endClaim = claim.done;
+        if (callerGone) {
+          endClaim(false, undefined);
+          return;
+        }
+      }
+
       const controller = new AbortController();
+      const deadlineMs = parseCallerDeadlineMs(firstHeader(req.headers[CALLER_DEADLINE_HEADER]));
+      // The declared deadline counts from the last line written, else from the
+      // request's arrival: Node's fetch times out the wait for the head and
+      // each gap in the body alike, and `writeHead` below sends nothing before
+      // the first line.
+      let lastSentAt = arrivedAt.get(req)!;
       res.on("close", () => {
-        if (!res.writableFinished) controller.abort();
+        if (res.writableFinished) return;
+        const atDeadline =
+          deadlineMs !== undefined &&
+          performance.now() - lastSentAt >= deadlineMs - CALLER_DEADLINE_SLACK_MS;
+        controller.abort(atDeadline ? callerDeadlineReason() : undefined);
       });
 
       // A long-running tool (e.g. await_user_selection) can hold the request open
@@ -1039,6 +1302,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const wantsStream = Boolean(req.headers.accept?.includes("application/x-ndjson"));
       const writeLine = (payload: unknown): void => {
         res.write(`${JSON.stringify(payload)}\n`);
+        lastSentAt = performance.now();
       };
       if (wantsStream) {
         // Every line must reach the client as soon as it is written.
@@ -1052,6 +1316,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         });
       }
 
+      toolCallsInFlight++;
+      const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
+      let succeeded = false;
+      let result: unknown;
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1066,16 +1334,22 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ? {}
             : { legacyE2eDir: true }),
           ...(clientSecrets ? { clientSecrets } : {}),
+          ...(session ? { session } : {}),
           toolInvocationId,
           ...(recordChildInvocation ? { recordChildInvocation } : {}),
           ...(wantsStream
             ? { emitProgress: (event: unknown) => writeLine({ event: "progress", data: event }) }
             : {}),
         });
+        succeeded = true;
+        result = data;
         // Gate on `updateInstallable`, not `updateAvailable`, and advertise the
         // version the resolver would install: both honour the release-age policy.
         const { updateInstallable, currentVersion, installableVersion } = getUpdateState();
-        const shouldNotify = updateInstallable && !isUpdateNoteSuppressed();
+        const shouldNotify =
+          updateInstallable &&
+          !isUpdatingAutomatically(installableVersion) &&
+          !isUpdateNoteSuppressed();
         if (shouldNotify) {
           suppressUpdateNote(AUTO_SUPPRESS_MS);
         }
@@ -1182,6 +1456,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             .json({ error: attribute(unsupportedErr.message), ...errorSignalFields(err) });
           return;
         }
+        const deviceInUseErr = findErrorInCauseChain(err, DeviceInUseError);
+        if (deviceInUseErr) {
+          res
+            .status(409)
+            .json({ error: attribute(deviceInUseErr.message), ...errorSignalFields(err) });
+          return;
+        }
         // A tool rejecting its arguments is a client input error, not an internal
         // fault — 400, matching the zod-validation path, instead of a misleading 500.
         //
@@ -1217,8 +1498,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .status(500)
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
+        toolCallsInFlight--;
+        endCloudCall();
+        lastToolCallAt = Date.now();
+        idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);
         releaseInvocationMeta?.();
+        endClaim?.(succeeded, result);
       }
     }
   );
@@ -1239,7 +1525,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       for (const entry of uploads.values()) rm(entry.tarPath, { force: true }).catch(() => {});
       uploads.clear();
     },
-    getLastActivityAt: () => idleTimer.getLastActivityAt(),
+    getLastToolCallAt: () => lastToolCallAt,
+    getToolCallsInFlight: () => toolCallsInFlight,
     attachChromiumWebsockets: (httpServer: HttpServer) => {
       attachChromiumServerWebsocket(
         httpServer,
@@ -1267,7 +1554,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           if (!api) return null;
           return api.server;
         },
-        (req) => isWebsocketUpgradeAllowed(req.headers, { allowedHostnames, hostGuardDisabled })
+        (req) =>
+          checkTokenExemptAccess(req, { allowedHostnames: tokenExemptHostnames(), expectedToken })
       );
     },
   };

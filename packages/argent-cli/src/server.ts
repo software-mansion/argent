@@ -1,10 +1,13 @@
 import { parseCommandArgs, UsageError, type OptionSpecs } from "./command-args.js";
 import * as fs from "node:fs";
-import * as path from "node:path";
-import { constants, homedir, networkInterfaces } from "node:os";
+import * as readline from "node:readline";
+import { constants, networkInterfaces } from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  assertPrivateArgentHome,
   killToolServer,
+  clientCloudProfile,
+  otherToolServersOfBundle,
   findFreePort,
   resolveToolsServerNode,
   spawnToolsServer,
@@ -19,12 +22,14 @@ import {
   stateFileForBundle,
   formatToolsServerUrl,
   formatLinkUrl,
+  healthCheckHost,
   generateAuthToken,
+  parseListeningPort,
+  STATE_PATHS,
   type ToolsServerPaths,
 } from "@argent/tools-client";
 
-const STATE_DIR = path.join(homedir(), ".argent");
-const LOG_FILE = path.join(STATE_DIR, "tool-server.log");
+const { LOG_FILE } = STATE_PATHS;
 
 // State records are per argent install (per tool-server bundle), so status/stop
 // target THIS install's server, never another's.
@@ -39,14 +44,48 @@ async function describeForeignServers(ownBundlePath?: string): Promise<string | 
   return `Note: ${others.length} tool-server(s) from other argent installs: ${list}`;
 }
 
+/**
+ * The install's other servers, for the one line `status` and `stop` add. A
+ * client whose environment names its own tool-server (see
+ * `clientCloudProfile`) reaches that one; the others serve other clients.
+ * Listed by pid only.
+ */
+async function describeOtherServersOfInstall(paths?: ToolsServerPaths): Promise<{
+  line: string | null;
+  servers: Array<{ pid: number; url: string }>;
+}> {
+  if (!paths) return { line: null, servers: [] };
+  const others = await otherToolServersOfBundle(paths.bundlePath, clientCloudProfile());
+  const servers = others.map((state) => ({
+    pid: state.pid,
+    url: formatToolsServerUrl(state.host ?? "127.0.0.1", state.port),
+  }));
+  if (servers.length === 0) return { line: null, servers };
+  const list = servers.map((s) => `pid ${s.pid}`).join(", ");
+  return {
+    line:
+      `Note: this install also runs ${servers.length} tool-server(s) for clients with another environment: ${list}. ` +
+      "Run this command in that client's environment to reach one.",
+    servers,
+  };
+}
+
 async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void> {
-  const state = await readToolsServerState(paths?.bundlePath);
+  const state = await readToolsServerState(paths?.bundlePath, clientCloudProfile());
+  const others = await describeOtherServersOfInstall(paths);
   if (!state) {
     const foreign = await describeForeignServers(paths?.bundlePath);
     if (json) {
-      console.log(JSON.stringify({ running: false }, null, 2));
+      console.log(
+        JSON.stringify(
+          { running: false, ...(others.servers.length ? { otherServers: others.servers } : {}) },
+          null,
+          2
+        )
+      );
     } else {
       console.log("tool-server: not running (no state file for this install)");
+      if (others.line) console.log(others.line);
       if (foreign) console.log(foreign);
     }
     return;
@@ -59,7 +98,14 @@ async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void>
     const { token, ...publicState } = state;
     console.log(
       JSON.stringify(
-        { running: alive && healthy, ...publicState, hasToken: !!token, alive, healthy },
+        {
+          running: alive && healthy,
+          ...publicState,
+          hasToken: !!token,
+          alive,
+          healthy,
+          ...(others.servers.length ? { otherServers: others.servers } : {}),
+        },
         null,
         2
       )
@@ -75,18 +121,23 @@ async function statusCmd(json: boolean, paths?: ToolsServerPaths): Promise<void>
   if (!alive || !healthy) {
     console.log(`\nState file is stale; next \`argent\` invocation will respawn the server.`);
   }
+  if (others.line) console.log(`\n${others.line}`);
 }
 
 async function stopCmd(paths?: ToolsServerPaths): Promise<void> {
-  const state = await readToolsServerState(paths?.bundlePath);
+  const profile = clientCloudProfile();
+  const state = await readToolsServerState(paths?.bundlePath, profile);
+  const others = await describeOtherServersOfInstall(paths);
   if (!state) {
     console.log("tool-server: not running");
+    if (others.line) console.log(others.line);
     const foreign = await describeForeignServers(paths?.bundlePath);
     if (foreign) console.log(`${foreign}\nStop one with: kill <pid>`);
     return;
   }
-  if (await killToolServer(paths?.bundlePath)) {
+  if (await killToolServer(paths?.bundlePath, profile)) {
     console.log(`tool-server stopped (pid ${state.pid}).`);
+    if (others.line) console.log(others.line);
   } else {
     console.log(
       `tool-server: not running (pid ${state.pid} is gone or not an argent tool-server).`
@@ -100,7 +151,14 @@ function logsCmd(follow: boolean): void {
     return;
   }
   if (!follow) {
-    process.stdout.write(fs.readFileSync(LOG_FILE, "utf8"));
+    let log: string;
+    try {
+      log = fs.readFileSync(LOG_FILE, "utf8");
+    } catch (err) {
+      console.error(`argent server logs: cannot read ${LOG_FILE} (${(err as Error).message}).`);
+      process.exit(1);
+    }
+    process.stdout.write(log);
     return;
   }
   const cannotFollow = (err: Error) => {
@@ -147,6 +205,7 @@ interface StartFlags {
   force: boolean;
   /** No token minted; the server accepts unauthenticated requests. */
   noAuth: boolean;
+  json: boolean;
   help: boolean;
 }
 
@@ -157,6 +216,7 @@ const START_OPTIONS = {
   "detach": { kind: "boolean", alias: "d" },
   "force": { kind: "boolean" },
   "no-auth": { kind: "boolean" },
+  "json": { kind: "boolean" },
   "port": { kind: "value", alias: "p" },
   "host": { kind: "value" },
   "idle-timeout": { kind: "value" },
@@ -187,6 +247,7 @@ export function parseStartFlags(argv: string[]): StartFlags {
     detach: options.detach === true,
     force: options.force === true,
     noAuth: options["no-auth"] === true,
+    json: options.json === true,
     help: options.help === true,
   };
 }
@@ -224,6 +285,8 @@ Flags:
   --force                 If a tool-server is already running, kill it first.
   --no-auth               Disable authentication (no token). Anyone who can
                           reach the port can drive the server. Dev/trusted only.
+  --json                  Once the server is listening, print one JSON line
+                          with its url, port, pid and token.
   --help, -h              Show this help.
 
 Auth:
@@ -237,6 +300,7 @@ Examples:
   argent server start --port 4000
   argent server start --host 0.0.0.0 --port 4000
   argent server start --detach
+  argent server start --port 0 --detach --json
   argent server start --host 0.0.0.0 --no-auth
 `);
 }
@@ -264,6 +328,11 @@ function primaryLanIPv4(): string | null {
 function resolveConnectHost(bindHost: string): string {
   if (isWildcard(bindHost)) return primaryLanIPv4() ?? "127.0.0.1";
   return bindHost;
+}
+
+function printReadyJson(bindHost: string, port: number, pid: number, token?: string): void {
+  const url = formatToolsServerUrl(healthCheckHost(bindHost), port);
+  console.log(JSON.stringify({ url, port, pid, ...(token ? { token } : {}) }));
 }
 
 /** Pairing block: the `argent://` connection string plus an explicit-flags fallback. */
@@ -313,6 +382,13 @@ async function resolvePort(requested: number | null): Promise<number> {
   return requested;
 }
 
+interface RunOptions {
+  port: number;
+  host: string;
+  idleTimeoutMinutes: number;
+  token?: string;
+}
+
 async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Promise<void> {
   if (!paths) {
     console.error("argent server start: bundled runtime paths missing — this build is incomplete.");
@@ -335,6 +411,20 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     printStartHelp();
     return;
   }
+  if (clientCloudProfile()) {
+    // Only a client with both variables, so nobody else ever reads this.
+    console.error(
+      "argent server start: ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY are not passed to this server. " +
+        "A client with them starts and joins a tool-server of its own."
+    );
+  }
+
+  try {
+    assertPrivateArgentHome();
+  } catch (err) {
+    console.error(`argent server start: ${(err as Error).message}`);
+    process.exit(1);
+  }
 
   try {
     await ensureNoExistingServer(flags.force, paths);
@@ -356,7 +446,8 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     if (token) {
       process.stderr.write(
         `Note: tool-server will be reachable on ${flags.host}:${port} over plain HTTP ` +
-          `(bearer-token auth, no TLS). Keep it to a trusted network or VPN.\n`
+          `(bearer-token auth, no TLS). Clients on other machines need the token for ` +
+          `every route, including /preview. Keep it to a trusted network or VPN.\n`
       );
     } else {
       process.stderr.write(
@@ -367,25 +458,25 @@ async function startCmd(argv: string[], paths: ToolsServerPaths | undefined): Pr
     }
   }
 
+  const run = { port, host: flags.host, idleTimeoutMinutes: flags.idleTimeoutMinutes, token };
   if (flags.detach) {
-    await runDetached(paths, port, flags.host, flags.idleTimeoutMinutes, token);
+    await runDetached(paths, run, flags.json);
     return;
   }
 
-  await runForeground(paths, port, flags.host, flags.idleTimeoutMinutes, token);
+  await runForeground(paths, run, flags.json);
 }
 
 async function runDetached(
   paths: ToolsServerPaths,
-  port: number,
-  host: string,
-  idleTimeoutMinutes: number,
-  token?: string
+  { port, host, idleTimeoutMinutes, token }: RunOptions,
+  json: boolean
 ): Promise<void> {
   const { port: actualPort, pid } = await spawnToolsServer(paths, port, {
     host,
     idleTimeoutMinutes,
     token,
+    managed: "cli",
   });
   await writeToolsServerState({
     port: actualPort,
@@ -398,6 +489,10 @@ async function runDetached(
     managed: "cli",
     ...(token ? { token } : {}),
   });
+  if (json) {
+    printReadyJson(host, actualPort, pid, token);
+    return;
+  }
   const url = formatToolsServerUrl(host, actualPort);
   console.log(`tool-server started: ${url} (pid ${pid})`);
   printConnectionInfo(host, actualPort, token);
@@ -409,15 +504,14 @@ async function runDetached(
 
 async function runForeground(
   paths: ToolsServerPaths,
-  port: number,
-  host: string,
-  idleTimeoutMinutes: number,
-  token?: string
+  { port, host, idleTimeoutMinutes, token }: RunOptions,
+  json: boolean
 ): Promise<void> {
   const env = buildToolsServerEnv(paths, port, process.env, {
     host,
     idleTimeoutMinutes,
     token,
+    managed: "cli",
   });
 
   const cannotStart = (err: unknown): never => {
@@ -427,8 +521,10 @@ async function runForeground(
   };
   let child: ReturnType<typeof spawn>;
   try {
+    // With --json, stdout carries only the ready line; the server's own output
+    // moves to stderr.
     child = spawn(resolveToolsServerNode(), [paths.bundlePath, "start"], {
-      stdio: "inherit",
+      stdio: json ? ["inherit", "pipe", "inherit"] : "inherit",
       env,
     });
   } catch (err) {
@@ -477,9 +573,20 @@ async function runForeground(
     }
   }
 
-  // Print before the child's inherited stdout starts streaming its own
-  // "Tools server listening on…" banner and log lines.
-  printConnectionInfo(host, port, token);
+  let ready = false;
+  if (json) {
+    readline.createInterface({ input: child.stdout! }).on("line", (line) => {
+      process.stderr.write(`${line}\n`);
+      const listeningPort = parseListeningPort(line);
+      if (ready || listeningPort === null || childPid === undefined) return;
+      ready = true;
+      printReadyJson(host, listeningPort, childPid, token);
+    });
+  } else {
+    // Print before the child's inherited stdout starts streaming its own
+    // "Tools server listening on…" banner and log lines.
+    printConnectionInfo(host, port, token);
+  }
 
   await new Promise<void>(() => {
     const cleanup = () => {
@@ -508,7 +615,11 @@ async function runForeground(
       cleanup();
       // Mirror the child's exit; signal deaths use the conventional 128+signo code.
       const exitCode = code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 0);
-      process.exit(exitCode);
+      const neverReady = json && !ready;
+      if (neverReady) {
+        console.error("argent server start: tool-server exited before it was listening.");
+      }
+      process.exit(neverReady ? exitCode || 1 : exitCode);
     });
   });
 }
@@ -552,7 +663,7 @@ function parseSubcommandArgs(
   sub: keyof typeof SUBCOMMAND_HELP,
   argv: string[],
   specs: OptionSpecs
-): Record<string, string | boolean | undefined> | null {
+): ReturnType<typeof parseCommandArgs>["options"] | null {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(SUBCOMMAND_HELP[sub]);
     return null;

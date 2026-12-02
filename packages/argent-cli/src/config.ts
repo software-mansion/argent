@@ -24,6 +24,7 @@ import {
   type FlagScope,
   type ConfigEntryView,
 } from "@argent/configuration-core";
+import { ARGENT_HOME_LEGEND } from "./argent-home-help.js";
 
 export function config(argv: string[]): void {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
@@ -347,8 +348,9 @@ function printUsage(): void {
 
 Manage argent configuration. Values are stored at two scopes and merged per the
 configuration's policy:
-  ~/.argent/config.json                 (global, default)
+  <argent-home>/config.json             (global, default)
   <project-root>/.argent/config.json    (project, with --scope project)
+${ARGENT_HOME_LEGEND}
 
 Commands:
   list                 Show all configurations and their values

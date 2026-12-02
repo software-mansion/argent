@@ -34,7 +34,14 @@ import {
 } from "../utils/external-devices";
 import { simctlPbcopy } from "../utils/sim-remote";
 import { registerCaptureOnDemandSender } from "../utils/profiling-devices";
-import { firstSimulatorPoll } from "../utils/simulator-watcher";
+import { armSimulator } from "../utils/simulator-watcher";
+import { discardHeldTouch } from "../utils/held-touch";
+import {
+  detectAgentSocket,
+  listAgentReverseSockets,
+  reapAndroidScreenSharingAgent,
+  trackAgentReap,
+} from "../utils/android-agent-reap";
 
 export const SIMULATOR_SERVER_NAMESPACE = "SimulatorServer";
 
@@ -65,6 +72,28 @@ const getPaths = () => {
 
 const READY_TIMEOUT_MS = 30_000;
 
+/**
+ * How long a dispose gives the binary to exit after SIGTERM before Argent reaps
+ * what it left on the device. About twice the ~1.3 s a healthy device-side
+ * teardown takes, so a binary that cleans up after itself always wins and the
+ * reap log only reports what was really left behind.
+ */
+const EXIT_GRACE_MS = 2_500;
+
+/** Resolve once `proc` has exited or `timeoutMs` elapsed, whichever is first. */
+function waitForExit(proc: ChildProcess, timeoutMs: number): Promise<void> {
+  if (proc.exitCode != null || proc.signalCode != null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      proc.off("exit", done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    proc.once("exit", done);
+  });
+}
+
 // `exit` can fire before the child's stderr is drained, and the last stderr
 // line is usually the reason it exited. Wait this long for the stream to end.
 const STDERR_DRAIN_MS = 250;
@@ -75,17 +104,17 @@ const STDERR_MAX_LINE_CHARS = 500;
 // about why the binary stopped; its errors are printed without that prefix.
 const ROUTINE_LOG_LINE = /^\[\S+\s+(?:INFO|DEBUG|TRACE)\s/;
 
+function describeExit(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === "number") return `exited with code ${code}`;
+  return signal ? `was killed by ${signal}` : "exited";
+}
+
 function exitedBeforeReadyMessage(
   code: number | null,
   signal: NodeJS.Signals | null,
   stderrTail: readonly string[]
 ): string {
-  const how =
-    typeof code === "number"
-      ? `exited with code ${code}`
-      : signal
-        ? `was killed by ${signal}`
-        : "exited";
+  const how = describeExit(code, signal);
   const reason = stderrTail.join("\n");
   return `simulator-server ${how} before becoming ready${reason ? `:\n${reason}` : ""}`;
 }
@@ -134,6 +163,8 @@ export interface SimulatorServerApi {
    * screen 1 as before.
    */
   display?: SimulatorDisplayState;
+  /** Called when the server refuses a command connection: it is gone, and the next call replaces it. */
+  onConnectionRefused?: () => void;
 }
 
 /** Bound on the `GET /api/display` probe a foldable's server gets at attach time. */
@@ -243,8 +274,9 @@ async function buildAttachedInstance(
   /**
    * Read by the caller in this same factory run, which is the whole
    * reconnection story. A restarted simulator-server rebinds an ephemeral port,
-   * the next call gets `ECONNREFUSED`, `recoverable()` disposes, the registry
-   * re-runs this factory and that fresh read picks up the new port.
+   * the next call gets `ECONNREFUSED`, `onConnectionRefused` or `recoverable()`
+   * disposes, the registry re-runs this factory and that fresh read picks up the
+   * new port.
    */
   externalDevice: ExternalDevice
 ): Promise<ServiceInstance<SimulatorServerApi>> {
@@ -258,10 +290,12 @@ async function buildAttachedInstance(
     );
   }
 
+  const events = new TypedEventEmitter<ServiceEvents>();
   const api: SimulatorServerApi = {
     apiUrl: externalDevice.simulatorServer.apiUrl,
     deviceId: device.id,
     external: true,
+    onConnectionRefused: () => events.emit("terminated", connectionRefusedTermination()),
     pressKey: async (direction, code) => {
       await sendCommand(api, { cmd: "key", code, direction }, { ackTimeoutMs: KEY_ACK_TIMEOUT_MS });
     },
@@ -276,8 +310,18 @@ async function buildAttachedInstance(
   return {
     api,
     dispose: async () => {},
-    events: new TypedEventEmitter<ServiceEvents>(),
+    events,
   };
+}
+
+function connectionRefusedTermination(): FailureError {
+  return new FailureError("simulator-server refused the command connection", {
+    error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
+    failure_stage: "simulator_server_connection_refused",
+    failure_area: "tool_server",
+    error_kind: "network",
+    network_failure: "connection_refused",
+  });
 }
 
 // Matches iOS UDIDs and Android serials while rejecting a leading "-" (argv/flag
@@ -337,12 +381,41 @@ async function waitForFirstFrame(streamUrl: string): Promise<void> {
     .finally(() => stream.close());
 }
 
-async function spawnWithEmulatorFallback(
-  device: DeviceInfo
-): ReturnType<typeof spawnSimulatorServerProcess> {
+type SpawnedServer = Awaited<ReturnType<typeof spawnSimulatorServerProcess>> & {
+  /**
+   * The on-device screen-sharing agent's socket, or null when this session
+   * started none or it cannot be told apart from another one. A promise: the
+   * probe runs after ready and is never awaited before the exit listener is
+   * attached, so an exit during it still reaches the registry.
+   */
+  agentSocket: Promise<string | null>;
+};
+
+const NO_AGENT = Promise.resolve(null);
+
+/**
+ * Only `android_device` leaves a process on the device that can outlive the
+ * binary (#1161). The `adb reverse` agent sockets listed before the spawn are
+ * someone else's; the one new entry after ready is this session's. A spawn that
+ * fails before ready reaps nothing: with no live binary to own a socket, a new
+ * entry could just as well be an Android Studio mirror that started meanwhile.
+ */
+async function spawnAndroidDevice(serial: string): Promise<SpawnedServer> {
+  // Hoisted from the spawn sink: the snapshot puts the serial on an adb argv first.
+  if (!SAFE_SIMULATOR_DEVICE_ID.test(serial)) {
+    throw new Error(`Refusing to start simulator-server for unsafe device id "${serial}".`);
+  }
+  const before = await listAgentReverseSockets(serial);
+  const server = await spawnSimulatorServerProcess(serial, "android_device");
+  const agentSocket = before ? detectAgentSocket(serial, before) : NO_AGENT;
+  return { ...server, agentSocket };
+}
+
+async function spawnWithEmulatorFallback(device: DeviceInfo): Promise<SpawnedServer> {
   const subcommand = subcommandForDevice(device);
+  if (subcommand === "android_device") return spawnAndroidDevice(device.id);
   try {
-    return await spawnSimulatorServerProcess(device.id, subcommand);
+    return { ...(await spawnSimulatorServerProcess(device.id, subcommand)), agentSocket: NO_AGENT };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (subcommand !== "android" || !EMULATOR_NOT_DISCOVERED.test(message)) throw err;
@@ -350,7 +423,7 @@ async function spawnWithEmulatorFallback(
       `[sim ${device.id}] emulator not found through gRPC discovery; ` +
         `falling back to the adb screen-sharing controller\n`
     );
-    const server = await spawnSimulatorServerProcess(device.id, "android_device");
+    const server = await spawnAndroidDevice(device.id);
     await waitForFirstFrame(server.streamUrl);
     return server;
   }
@@ -552,6 +625,27 @@ function withCaptureOnDemand(
   };
 }
 
+/**
+ * Before the server goes, lift a finger a gesture-custom train left down
+ * through it, and drop that record either way (utils/held-touch.ts): the next
+ * server for the device cannot lift it, so a record kept past this would make
+ * every later Down on the device fail. Covers stop-simulator-server, a server
+ * that exited, and the registry recovering a dead server before it retries the
+ * tool.
+ */
+function withHeldTouchTeardown(
+  deviceId: string,
+  instance: ServiceInstance<SimulatorServerApi>
+): ServiceInstance<SimulatorServerApi> {
+  return {
+    ...instance,
+    dispose: async () => {
+      await discardHeldTouch(deviceId, instance.api);
+      await instance.dispose();
+    },
+  };
+}
+
 export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, DeviceInfo> = {
   namespace: SIMULATOR_SERVER_NAMESPACE,
   getURN(device: DeviceInfo) {
@@ -609,13 +703,17 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     const claim = externalClaimForAnyId(device.id);
 
     if (claim) {
-      return withCaptureOnDemand(device.id, await buildAttachedInstance(device, claim));
+      return withHeldTouchTeardown(
+        device.id,
+        withCaptureOnDemand(device.id, await buildAttachedInstance(device, claim))
+      );
     }
 
     if (device.platform === "ios-remote") {
-      return buildRemoteInstance(device);
+      return withHeldTouchTeardown(device.id, await buildRemoteInstance(device));
     }
 
+    let arming = Promise.resolve();
     if (device.platform === "ios") {
       // A tvOS sim classifies as platform "ios" by UDID shape, but simulator-server
       // cannot drive the Apple TV focus engine: it accepts a touch and acks it
@@ -632,9 +730,8 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
             "presses, and `keyboard` to type (see the argent-tv-interact skill)"
         );
       }
-      // Input could open an app from the home screen, which must not launch
-      // before the watcher has armed native-devtools injection.
-      await Promise.all([clearAutomationEnabledOrWarn(device.id), firstSimulatorPoll()]);
+      arming = armSimulator(device.id);
+      await clearAutomationEnabledOrWarn(device.id);
     } else if (device.platform === "android") {
       // Both the emulator and the physical-device controller talk to the target
       // through adb (gRPC bridge / screen-sharing agent respectively).
@@ -648,14 +745,18 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
       );
     }
 
-    const { proc, apiUrl, streamUrl } = await spawnWithEmulatorFallback(device);
+    const { proc, apiUrl, streamUrl, agentSocket } = await spawnWithEmulatorFallback(device);
 
     const events = new TypedEventEmitter<ServiceEvents>();
+    let exited: Error | undefined;
+    const terminate = (error: Error) => {
+      exited = error;
+      events.emit("terminated", error);
+    };
 
-    proc.on("exit", (code) => {
-      events.emit(
-        "terminated",
-        new FailureError(`Process exited with code ${code}`, {
+    proc.on("exit", (code, signal) => {
+      terminate(
+        new FailureError(`simulator-server ${describeExit(code, signal)}`, {
           error_code: FAILURE_CODES.SIMULATOR_SERVER_TERMINATED,
           failure_stage: "simulator_server_process_exit",
           failure_area: "tool_server",
@@ -663,14 +764,18 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
         })
       );
     });
-    proc.on("error", (err) => {
-      events.emit("terminated", err);
-    });
+    proc.on("error", terminate);
+
+    // Input could open an app from the home screen, which must not launch
+    // before native-devtools injection is armed.
+    await arming;
+    if (exited) throw exited;
 
     const api: SimulatorServerApi = {
       apiUrl,
       streamUrl,
       deviceId: device.id,
+      onConnectionRefused: () => events.emit("terminated", connectionRefusedTermination()),
       /**
        * Over the WebSocket, not stdin: simulator-server never replies on
        * stdin, so a stdin write resolved at once and a stalled server let keys
@@ -687,10 +792,26 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
         );
       },
     };
+    let disposed = false;
     const instance: ServiceInstance<SimulatorServerApi> = {
       api,
       dispose: async () => {
+        // An explicit stop and a `terminated` teardown can both land here.
+        if (disposed) return;
+        disposed = true;
         proc.kill();
+        // In the background: a phone that stopped answering must not hold the
+        // registry's sequential teardown. Shutdown waits via settleAgentReaps.
+        trackAgentReap(
+          (async () => {
+            const socket = await agentSocket;
+            if (!socket) return;
+            // The binary's own teardown first; then reap unconditionally, for a
+            // binary without one, one wedged past the grace, or a SIGKILL.
+            await waitForExit(proc, EXIT_GRACE_MS);
+            await reapAndroidScreenSharingAgent(device.id, socket);
+          })()
+        );
       },
       events,
     };
@@ -698,6 +819,6 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
     // The first command a foldable gets must already name its live panel, so
     // the probe runs before the instance is handed out.
     await attachFoldableDisplay(instance.api, device);
-    return withCaptureOnDemand(device.id, instance);
+    return withHeldTouchTeardown(device.id, withCaptureOnDemand(device.id, instance));
   },
 };

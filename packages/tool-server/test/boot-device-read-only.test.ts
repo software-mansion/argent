@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { EventEmitter } from "node:events";
-import { getFailureSignal, type Registry } from "@argent/registry";
+import { getFailureSignal, type Registry, type ToolContext } from "@argent/registry";
 
 // `readOnly` and `port` on an Android boot: the emulator args they add, which
 // running emulator a boot may reuse, and the conflicts it refuses before a
@@ -81,6 +81,7 @@ import {
   createBootDeviceTool,
 } from "../src/tools/devices/boot-device";
 import { __restartReadOnlyBootsForTesting } from "../src/utils/android-read-only-boots";
+import { deviceClaims, type ClaimResult } from "../src/utils/device-claims";
 
 const registry: Registry = { resolveService: async () => ({}) } as unknown as Registry;
 const AVD = "Pixel_7_API_34";
@@ -107,6 +108,8 @@ let world: FakeEmulator[] = [];
 let nextPid = 1000;
 /** False: `ps` fails, as when it times out, or as on Windows where there is none. */
 let psAvailable = true;
+let failNextPs = false;
+let blankFrameSerial: string | undefined;
 /** How many `lsof` calls still time out, as under host load. */
 let lsofTimeouts = 0;
 
@@ -158,6 +161,10 @@ function installWorld() {
     if (cmd === "adb" && args[0] === "version")
       return { stdout: "Android Debug Bridge\n", stderr: "" };
     if (args.includes("pid=,command=")) {
+      if (failNextPs) {
+        failNextPs = false;
+        return new Error("ps: timed out");
+      }
       if (!psAvailable) return new Error("ps: timed out");
       return { stdout: world.map(psLine).join(""), stderr: "" };
     }
@@ -194,6 +201,8 @@ function installWorld() {
       if (args[2] === "wait-for-device") return { stdout: "", stderr: "" };
       if (args[2] === "shell") {
         if (!emu) return new Error("error: closed");
+        if (serial === blankFrameSerial && args[3]?.startsWith("screencap"))
+          return { stdout: "0\n", stderr: "" };
         return shell(args[3] ?? "", emu.avdName);
       }
     }
@@ -263,6 +272,8 @@ beforeEach(() => {
   probeMock.mockReset();
   world = [];
   psAvailable = true;
+  failNextPs = false;
+  blankFrameSerial = undefined;
   lsofTimeouts = 0;
   listeningPorts.clear();
   __resetInFlightBootsForTesting();
@@ -276,6 +287,94 @@ beforeEach(() => {
 afterAll(() => __resetInFlightBootsForTesting());
 
 describe("boot-device Android — readOnly and port", () => {
+  it("keeps a force-restarted emulator claimed for its session during the boot", async () => {
+    world = [emulator("emulator-5554")];
+    const spawnEmulator = spawnMock.getMockImplementation()!;
+    let midBoot: Promise<ClaimResult> | undefined;
+    spawnMock.mockImplementation((...args: unknown[]) => {
+      midBoot = deviceClaims.claim("b", ["emulator-5554"]);
+      return spawnEmulator(...args);
+    });
+
+    await createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+      session: "a",
+    } as ToolContext);
+
+    expect((await midBoot)?.ok).toBe(false);
+    deviceClaims.release("a");
+    deviceClaims.release("b");
+  });
+
+  it("boots an emulator for its owner while another session's boot of it is refused", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+    const tool = createBootDeviceTool(registry);
+
+    try {
+      const other = tool.execute!({}, { avdName: AVD }, { session: "a" } as ToolContext);
+      const owner = tool.execute!({}, { avdName: AVD }, { session: "b" } as ToolContext);
+      expect(await failureCode(other)).toBe("DEVICE_IN_USE");
+      expect(await owner).toMatchObject({ serial: "emulator-5554" });
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("refuses to restart an emulator another session holds, before shutting it down", async () => {
+    world = [emulator("emulator-5554")];
+    const held = await deviceClaims.claim("b", ["emulator-5554"]);
+    if (held.ok) held.done();
+
+    try {
+      expect(
+        await failureCode(
+          createBootDeviceTool(registry).execute!({}, { avdName: AVD, force: true }, {
+            session: "a",
+          } as ToolContext)
+        )
+      ).toBe("DEVICE_IN_USE");
+      expect(world.map((e) => e.serial)).toEqual(["emulator-5554"]);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("boots a read-only instance next to one another session holds on its own port", async () => {
+    world = [emulator("emulator-5584", { readOnly: true, portArg: true })];
+    const held = await deviceClaims.claim("b", ["emulator-5584"]);
+    if (held.ok) held.done();
+
+    try {
+      const result = await createBootDeviceTool(registry).execute!(
+        {},
+        { avdName: AVD, readOnly: true, port: 5582 },
+        { session: "a" } as ToolContext
+      );
+      expect(result).toMatchObject({ serial: "emulator-5582" });
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
+  it("boots its own read-only instance next to one another session holds, without a port", async () => {
+    const tool = createBootDeviceTool(registry);
+    const params = { avdName: AVD, readOnly: true };
+
+    try {
+      const first = await tool.execute!({}, params, { session: "a" } as ToolContext);
+      const second = await tool.execute!({}, params, { session: "b" } as ToolContext);
+
+      expect(second).not.toMatchObject({ serial: (first as { serial: string }).serial });
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      deviceClaims.release("a");
+      deviceClaims.release("b");
+    }
+  });
+
   it("passes -read-only and -port to the snapshot probe and the hot-boot spawn", async () => {
     const result = await boot({ readOnly: true, port: 5584 });
 
@@ -355,6 +454,62 @@ describe("boot-device Android — readOnly and port", () => {
     expect(second).toMatchObject({ serial: (first as { serial: string }).serial });
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
+
+  it("reuses a read-only emulator started outside argent without a port, also while lsof times out", async () => {
+    // The process table shows the AVD runs only read-only, so the listener
+    // probe, slow under host load, is not needed.
+    world = [emulator("emulator-5554", { readOnly: true })];
+    lsofTimeouts = 3;
+
+    const result = await boot({ readOnly: true });
+
+    expect(result).toMatchObject({ serial: "emulator-5554" });
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no process of the AVD shows", { inPs: false }, true],
+    ["ps fails", {}, false],
+  ])(
+    "starts its own read-only emulator next to one started outside argent when %s",
+    async (_label, opts, ps) => {
+      world = [emulator("emulator-5554", { readOnly: true, ...opts })];
+      psAvailable = ps;
+
+      const result = await boot({ readOnly: true });
+
+      expect(result).toMatchObject({ serial: "emulator-5556" });
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("reports a blank frame without replacing an external unpinned emulator", async () => {
+    const external = emulator("emulator-5554", { readOnly: true });
+    world = [external];
+    blankFrameSerial = external.serial;
+    vi.useFakeTimers();
+    try {
+      const code = failureCode(boot({ readOnly: true }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await code).toBe("BOOT_ANDROID_HOT_BOOT_FRAME_UNUSABLE");
+      expect(world).toEqual([external]);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])(
+    "leaves a pinned emulator alone after a transient ps failure (force: %s)",
+    async (force) => {
+      const pinned = emulator("emulator-5576", { readOnly: true, portArg: true });
+      world = [pinned];
+      failNextPs = true;
+      const result = await boot({ readOnly: true, force });
+      expect(result).toMatchObject({ serial: "emulator-5554" });
+      expect(world).toContain(pinned);
+    }
+  );
 
   it("leaves a read-only emulator pinned with -port to the calls that name its port", async () => {
     world = [emulator("emulator-5576", { readOnly: true, portArg: true })];
@@ -615,6 +770,19 @@ describe("boot-device Android — readOnly and port", () => {
     expect(spawnMock).toHaveBeenCalledTimes(2);
     expect(spawnArgs(1)).not.toContain("-read-only");
     expect(world.map((e) => e.serial)).toEqual([(first as { serial: string }).serial]);
+  });
+
+  // Unpinned, it is shared: `-port` is what keeps it to its owner.
+  it("on force, replaces a read-only emulator started outside argent without a port", async () => {
+    const theirs = emulator("emulator-5554", { readOnly: true });
+    world = [theirs];
+
+    const forced = await boot({ readOnly: true, force: true });
+
+    expect(forced).toMatchObject({ booted: true });
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(spawnArgs()).toContain("-read-only");
+    expect(world.map((e) => e.pid)).not.toContain(theirs.pid);
   });
 
   it("reports the conflict, not a corrupted AVD, for concurrent boots in different modes", async () => {

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { hostname } from "node:os";
 import supertest from "supertest";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
+import { ARGENT_HOME_HEADER } from "../src/utils/argent-home-id";
 import type { Registry } from "@argent/registry";
 
 vi.mock("../src/utils/update-checker", () => ({
@@ -59,6 +61,7 @@ describe("Host header validation", () => {
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/loopback/i);
     expect(res.body.error).toMatch(/DNS-rebinding/i);
+    expect(res.headers[ARGENT_HOME_HEADER]).toBeUndefined();
   });
 
   it("rejects an IP that is not loopback", async () => {
@@ -118,5 +121,44 @@ describe("Host header validation — wildcard bind disables the guard", () => {
   it("accepts a request with no Host header", async () => {
     const res = await supertest(handle.app).get("/tools");
     expect(res.status).toBe(200);
+  });
+});
+
+describe("Wildcard bind — tokenless /preview keeps its Host guard", () => {
+  let handle: HttpAppHandle;
+  const original = process.env.ARGENT_AUTH_TOKEN;
+
+  beforeEach(() => {
+    process.env.ARGENT_AUTH_TOKEN = "tok";
+    handle = createHttpApp(stubRegistry(), { bindHost: "0.0.0.0" });
+  });
+
+  afterEach(() => {
+    handle?.dispose();
+    if (original === undefined) delete process.env.ARGENT_AUTH_TOKEN;
+    else process.env.ARGENT_AUTH_TOKEN = original;
+  });
+
+  it("refuses a DNS-rebinding Host without a token", async () => {
+    const res = await supertest(handle.app).get("/preview/").set("Host", "evil.example:3001");
+    expect(res.status).toBe(403);
+  });
+
+  it("serves a local browser that uses the machine's hostname", async () => {
+    const name = hostname()
+      .toLowerCase()
+      .replace(/\.local$/, "");
+    const res = await supertest(handle.app)
+      .post("/preview/opened")
+      .set("Host", `${name}.local:3001`)
+      .set("Origin", `http://${name}.local:3001`);
+    expect(res.status).not.toBe(403);
+    expect(res.status).not.toBe(401);
+  });
+
+  it("serves a local client on loopback", async () => {
+    const res = await supertest(handle.app).get("/preview/").set("Host", "127.0.0.1:3001");
+    expect(res.status).not.toBe(403);
+    expect(res.status).not.toBe(401);
   });
 });

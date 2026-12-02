@@ -4,6 +4,20 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.36.0": [
+    "Reduced token usage by over 30% in a typical task through more compact element trees and trimmed MCP tool descriptions and schemas.",
+    "`argent e2e check` validates E2E tests before running them, and E2E tests now support `shutdown:` cleanup blocks, `{{var:NAME}}` variables, `{{output:...}}` script outputs, and `--secrets-file`.",
+    "`await-network-request` checks request and response bodies, headers, and JWT claims, and supports `absent` mode to assert no matching request was sent.",
+    "Hover over points in Mac apps with `gesture-hover` and keep a finger down between custom gesture calls.",
+    "Global Argent installations update automatically, and devices can be claimed per session.",
+  ],
+  "0.35.0": [
+    "UI sessions use less agent context: Argent skips unchanged automatic screenshots and sends just the changed lines for small element tree updates.",
+    "Capture native network requests from iOS and Mac apps and inspect their headers and bodies.",
+    "Run a directory of E2E tests as a suite with `suite.config.yaml`.",
+    "Record the screen of a Mac app or a cabled iPhone.",
+    "`argent doctor` checks your local Argent setup.",
+  ],
   "0.34.0": [
     "Profile Mac apps with the native profiler, and react-native-macos apps with the React profiler.",
     "e2e script steps run TypeScript (.mts, .ts) and .js files.",
