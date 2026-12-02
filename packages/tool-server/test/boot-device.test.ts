@@ -222,7 +222,7 @@ describe("boot-device — iOS path", () => {
         ],
       ],
       ["xcode-select", ["-p"]],
-      ["open", ["-a", SIMULATOR_APP]],
+      ["open", ["-g", "-a", SIMULATOR_APP]],
     ]);
     expect(resolveService).toHaveBeenCalledWith(
       "NativeDevtools:11111111-1111-1111-1111-111111111111",
@@ -326,7 +326,7 @@ describe("boot-device — iOS path", () => {
       await createBootDeviceTool(registry).execute!({}, { udid });
 
       expect(openCalls()).toEqual([
-        ["open", ["-a", DEVICE_HUB_APP, `devices://device/open?id=${udid}`]],
+        ["open", ["-g", "-a", DEVICE_HUB_APP, `devices://device/open?id=${udid}`]],
       ]);
     });
 
@@ -352,7 +352,7 @@ describe("boot-device — iOS path", () => {
       await expect(createBootDeviceTool(registry).execute!({}, { udid })).resolves.toMatchObject({
         booted: true,
       });
-      expect(openCalls()).toEqual([["open", ["-a", SIMULATOR_APP]]]);
+      expect(openCalls()).toEqual([["open", ["-g", "-a", SIMULATOR_APP]]]);
     });
 
     it("does not open a Simulator.app on record as crashing at launch, nor Device Hub", async () => {
@@ -392,7 +392,7 @@ describe("boot-device — iOS path", () => {
       expect(settled).toBe(false);
       finishOpen();
       await launched;
-      expect(openCalls()).toEqual([["open", ["-a", SIMULATOR_APP]]]);
+      expect(openCalls()).toEqual([["open", ["-g", "-a", SIMULATOR_APP]]]);
     });
 
     it("adds no note when the Simulator.app opens", async () => {
