@@ -19,7 +19,7 @@ You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
    export SIM_REMOTE_API_KEY="paste-your-key-here"
    ```
 
-3. Open a new terminal so the key loads. Start your agent in that terminal and paste this prompt:
+3. Open a new terminal (or restart your IDE or desktop app) so the key loads. Start your agent and paste this prompt:
 
 <Prompt label="Paste this prompt into your agent">
 {`
@@ -57,7 +57,7 @@ Check the installation:
 sim-remote --help
 ```
 
-If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (`~/.bashrc` on Linux) and open a new terminal.
 
 ### Step 2: Log in
 
@@ -66,6 +66,8 @@ Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swm
 ```bash
 export SIM_REMOTE_API_KEY="paste-your-key-here"
 ```
+
+If you keep your dotfiles in a repository, do not commit the key.
 
 Open a new terminal so the key loads, and log in:
 
@@ -89,7 +91,7 @@ List the simulators in your session:
 sim-remote simctl list devices available
 ```
 
-A new session usually has one iPhone that is already booted. The list marks it `(Booted)`. Copy the UDID of an iPhone, then boot it and wait for the boot to complete:
+A new session usually has one iPhone that is already booted. The list marks it `(Booted)`. Copy the UDID of an iPhone, then boot it and wait for the boot to complete. The `-b` option boots the simulator if it is not booted yet, so the command is safe for a booted simulator:
 
 ```bash
 sim-remote simctl bootstatus <UDID> -b
