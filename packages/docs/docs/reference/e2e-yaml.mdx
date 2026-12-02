@@ -381,7 +381,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 `tap`, `type` and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
-Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen, for example a sheet, an alert or a pushed screen. iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. The wait stops after 3 seconds, and then the gesture goes out.
+Before a gesture, Argent waits until the UI tree stops changing. On an iOS simulator, Argent also waits while the app opens or closes a screen (for example, a sheet, an alert, or a pushed screen). iOS ignores a touch during this animation, but the UI tree already shows the final positions. Argent gets this state from its library in the app, so the wait does not occur in a system app such as Settings. After 3 seconds, Argent stops waiting and sends the gesture.
 
 An element that another element covers at its center, where a tap there would go, counts as hidden for `assert`, `await`, and `when`. `exists` still finds it. A `text` condition on an element around it does not read its text, unless the on-screen keyboard is the cover. When a `visible` check fails on a covered element, the reason names the cover (for example, `it is covered by dialog id=dlg`).
 

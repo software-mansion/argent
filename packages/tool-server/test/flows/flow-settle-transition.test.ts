@@ -11,7 +11,7 @@ import type { DescribeTreeData } from "../../src/tools/describe/contract";
 // once the tree stops changing, and holds the gesture until it is not.
 const events: string[] = [];
 let reads = 0;
-let inFlight: (check: number) => boolean;
+let inFlight: (check: number) => boolean | Promise<boolean>;
 let checks = 0;
 
 vi.mock("../../src/tools/flows/flow-tree", () => ({
@@ -40,14 +40,14 @@ vi.mock("../../src/tools/flows/flow-ios-hit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-ios-hit")>()),
   iosTransitionInFlight: vi.fn(async (_registry: unknown, _device: unknown, app: unknown) => {
     checks += 1;
-    const answer = inFlight(checks);
+    const answer = await inFlight(checks);
     events.push(`check ${String(app)} ${answer}`);
     return answer;
   }),
 }));
 
 import { SETTLE_TIMEOUT_MS } from "../../src/tools/flows/flow-actions";
-import { createRunFlowTool } from "../../src/tools/flows/flow-run";
+import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
@@ -68,7 +68,7 @@ function mockRegistry(): Registry {
   } as unknown as Registry;
 }
 
-async function runTap(): Promise<boolean> {
+async function runTap(signal?: AbortSignal): Promise<FlowRunResult> {
   const dir = path.join(tmpDir, ".argent", "flows");
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(
@@ -82,10 +82,10 @@ async function runTap(): Promise<boolean> {
   const r = await createRunFlowTool(mockRegistry()).execute(
     {},
     { name: "tap", project_root: tmpDir, device: DEVICE },
-    undefined
+    signal ? ({ signal } as never) : undefined
   );
   if (!("steps" in r)) throw new Error(`expected a run result, got notice: ${r.notice}`);
-  return r.ok;
+  return r;
 }
 
 beforeEach(async () => {
@@ -102,7 +102,7 @@ describe("settleTree waits out a view controller transition", () => {
   it("holds the tap until the app reports no transition in flight", async () => {
     inFlight = (check) => check <= 3;
 
-    expect(await runTap()).toBe(true);
+    expect((await runTap()).ok).toBe(true);
 
     expect(events).toEqual([
       "check com.example.app true",
@@ -116,7 +116,7 @@ describe("settleTree waits out a view controller transition", () => {
   it("asks once on a screen with no transition", async () => {
     inFlight = () => false;
 
-    expect(await runTap()).toBe(true);
+    expect((await runTap()).ok).toBe(true);
 
     expect(events).toEqual(["check com.example.app false", "gesture-tap"]);
     expect(reads).toBe(2);
@@ -126,9 +126,30 @@ describe("settleTree waits out a view controller transition", () => {
     inFlight = () => true;
     const start = Date.now();
 
-    expect(await runTap()).toBe(true);
+    expect((await runTap()).ok).toBe(true);
 
     expect(events.at(-1)).toBe("gesture-tap");
     expect(Date.now() - start).toBeGreaterThanOrEqual(SETTLE_TIMEOUT_MS);
+  });
+
+  it("ends a run cancelled while the check is unanswered", async () => {
+    let asked!: () => void;
+    const checkInFlight = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    inFlight = () => {
+      asked();
+      return new Promise<never>(() => {});
+    };
+    const controller = new AbortController();
+    const running = runTap(controller.signal);
+    await Promise.race([checkInFlight, running]);
+    controller.abort();
+    const result = await running;
+
+    // Nothing but the signal could have ended a check that never answers.
+    expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["tap:skip"]);
+    expect(result.steps[0].reason).toBe("run aborted");
+    expect(events).not.toContain("gesture-tap");
   });
 });

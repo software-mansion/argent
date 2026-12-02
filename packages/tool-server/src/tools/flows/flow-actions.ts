@@ -673,7 +673,6 @@ export async function settleTree(
   let prevRead: DescribeTreeData | undefined;
   let lastError: Error | undefined;
   let reads = 0;
-  let inTransition = false;
   for (;;) {
     if (env.signal?.aborted) return undefined;
     // Inside the loop so the abort above still wins, but only ever true on the
@@ -697,15 +696,22 @@ export async function settleTree(
     // gesture would still be dispatched after cancellation with the step
     // recorded as a pass instead of the uniform aborted skip.
     if (env.signal?.aborted) return undefined;
-    inTransition = false;
+    let inTransition = false;
     if (data !== undefined) {
       const fp = treeFingerprint(data.tree);
       if (prevFp !== undefined && fp === prevFp) {
         // An iOS app presenting or dismissing a controller drops a touch, and
         // its tree already holds the final frames. Asked only once the tree
-        // stopped changing, so a still screen pays one call per settle.
-        inTransition = await iosTransitionInFlight(env.registry, env.device, data.foregroundApp);
+        // stopped changing, so a still screen pays one call per settle. Raced
+        // against the signal like the read, so a wedged app cannot hold a
+        // cancelled run for the call's 1 s timeout.
+        const check = await settleWithin(
+          iosTransitionInFlight(env.registry, env.device, data.foregroundApp),
+          undefined,
+          env.signal
+        );
         if (env.signal?.aborted) return undefined;
+        inTransition = check.type === "value" && check.value;
         if (!inTransition) return data;
       }
       prevFp = fp;
