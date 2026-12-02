@@ -198,6 +198,39 @@ describe("device claims across tool-servers", () => {
     expect(a.freed).toEqual([]);
   });
 
+  it("keeps a device in use while it takes it again after the folder was removed", async () => {
+    for (let round = 0; round < 10; round++) {
+      const dir = leaseDir();
+      const a = server(dir);
+      const b = server(dir);
+      const inFlight = await a.claims.claim("a", [EMU]);
+      fs.rmSync(dir, { recursive: true, force: true });
+
+      const [again, other] = await Promise.all([
+        a.claims.claim("a", [EMU]),
+        b.claims.claim("b", [EMU]),
+      ]);
+      expect([again.ok, other.ok]).toEqual([true, false]);
+      if (inFlight.ok) inFlight.done(true);
+      if (again.ok) again.done(true);
+    }
+  });
+
+  it("stops its services on a device it yields after the folder was removed", async () => {
+    for (let round = 0; round < 10; round++) {
+      const dir = leaseDir();
+      const a = server(dir);
+      const b = server(dir);
+      expect(await claimAndEnd(a, "a")).toBe(true);
+      a.advance(1_001);
+      fs.rmSync(dir, { recursive: true, force: true });
+
+      const results = await Promise.all([claimAndEnd(a, "a"), claimAndEnd(b, "b")]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      if (results[1]) expect(a.freed).toEqual([EMU]);
+    }
+  });
+
   it("removes the entry of a killed tool-server", async () => {
     const dir = leaseDir();
     const file = await deadEntry(dir, "self");

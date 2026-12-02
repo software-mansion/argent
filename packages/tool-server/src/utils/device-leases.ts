@@ -37,6 +37,8 @@ interface Take {
   op: "take";
   device: string;
   nonce: string;
+  /** The asker has a live claim on the device, as after {@link DeviceLeases.listenAgainIfRemoved}. */
+  live: boolean;
 }
 interface Peek {
   op: "peek";
@@ -138,15 +140,19 @@ export class DeviceLeases {
       this.states.delete(device);
       return undefined;
     }
-    const request: Take = { op: "take", device, nonce: this.nonce };
+    const live = this.holder.holdOf(device) !== undefined;
+    const request: Take = { op: "take", device, nonce: this.nonce, live };
     const holds = await Promise.all(this.peers().map((peer) => this.askToTake(peer, request)));
     const refusal =
       holds.find((hold) => hold !== undefined) ??
       (pending.yielded ? ({ until: "call" } as const) : undefined);
     if (this.states.get(device) === pending) {
-      if (refusal) this.states.delete(device);
-      else this.states.set(device, { kind: "held" });
-      if (!refusal) this.dropped.delete(device);
+      if (refusal) {
+        this.states.delete(device);
+      } else {
+        this.states.set(device, { kind: "held" });
+        this.dropped.delete(device);
+      }
     }
     return refusal;
   }
@@ -312,7 +318,15 @@ export class DeviceLeases {
       this.release(device);
       return this.answerTake(request, send);
     }
-    if (state.kind === "pending") return send(this.contend(state, request));
+    if (state.kind === "pending") {
+      if (!this.yieldsTo(request)) {
+        return send({ held: true, hold: this.holder.holdOf(device) ?? { until: "call" } });
+      }
+      state.yielded = true;
+      if (!this.dropped.delete(device)) return send(FREE);
+      this.release(device);
+      return this.answerTake(request, send);
+    }
     if (state.kind === "held") {
       const hold =
         this.holder.holdOf(device) ??
@@ -337,13 +351,10 @@ export class DeviceLeases {
     return { holds };
   }
 
-  /** Two tool-servers taking one device at once: the lower nonce gets it, as both reckon it. */
-  private contend(pending: Pending, request: Take): Answer {
-    if (request.nonce < this.nonce) {
-      pending.yielded = true;
-      return FREE;
-    }
-    return { held: true, hold: { until: "call" } };
+  /** Two tool-servers taking one device at once: a live claim wins, then the lower nonce, as both reckon it. */
+  private yieldsTo(request: Take): boolean {
+    const live = this.holder.holdOf(request.device) !== undefined;
+    return live === request.live ? request.nonce < this.nonce : request.live;
   }
 
   private release(device: string): void {
@@ -406,7 +417,7 @@ function parseRequest(line: string): Take | Peek | undefined {
   const value = parseJson(line);
   if (value?.v !== 1) return undefined;
   if (value.op === "take" && typeof value.device === "string" && typeof value.nonce === "string") {
-    return { op: "take", device: value.device, nonce: value.nonce };
+    return { op: "take", device: value.device, nonce: value.nonce, live: value.live === true };
   }
   const devices = value.devices;
   if (
