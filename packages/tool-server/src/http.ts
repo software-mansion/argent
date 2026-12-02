@@ -57,6 +57,9 @@ import {
   UnsupportedOperationError,
 } from "./utils/capability";
 import { isIosPhysicalDevice, resolveDevice } from "./utils/device-info";
+import { isForeignCloudAndroidSerial } from "./utils/cloud-android/config";
+import { cloudCallTargets, startCloudCall } from "./utils/cloud-android/activity";
+import { endedCloudAndroidReason } from "./utils/cloud-android/leases";
 import {
   enforceExternalDeviceGrant,
   externalProviderLabel,
@@ -1056,6 +1059,25 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // `device_id` reach this gate today — `stop-all-simulator-servers`, the one
       // tool spelling it `devices`, declares no capability.
       const deviceArg = extractDeviceArg(parsedData);
+      const toolId = def.id ?? name;
+      const cloudTargets = cloudCallTargets(toolId, parsedData);
+      // Another tool-server's leased emulator (another credential's, or the
+      // shared server asked about one) is not a device here.
+      if (cloudTargets.some(isForeignCloudAndroidSerial)) {
+        res.status(404).json({ error: "Device not found." });
+        return;
+      }
+      // One of this server's own emulators that ended (another client's
+      // `force`, the idle release): say why, not just that it is gone.
+      const endedTarget = cloudTargets.find((id) => endedCloudAndroidReason(id) !== undefined);
+      if (endedTarget) {
+        res.status(404).json({
+          error:
+            `${endedTarget} was an Argent Cloud emulator of this tool server; it was released: ` +
+            `${endedCloudAndroidReason(endedTarget)}. Call list-devices for the current one.`,
+        });
+        return;
+      }
       if (def.capability && deviceArg) {
         try {
           const device = resolveDevice(deviceArg);
@@ -1218,6 +1240,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       }
 
       toolCallsInFlight++;
+      const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
       try {
         const data = await registry.invokeTool(name, parsedData, {
           signal: controller.signal,
@@ -1387,6 +1410,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
         toolCallsInFlight--;
+        endCloudCall();
         lastToolCallAt = Date.now();
         idleTimer.touch();
         if (keepAlive) clearInterval(keepAlive);

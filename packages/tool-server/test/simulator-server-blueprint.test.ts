@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import {
   FAILURE_CODES,
@@ -8,6 +9,7 @@ import {
   getFailureSignal,
   type DeviceInfo,
 } from "@argent/registry";
+import { WebSocketServer } from "ws";
 import { toSimulatorNetworkError } from "../src/utils/format-error";
 
 // ─── Mocks ───────────────────────────────────────────────────────────
@@ -128,6 +130,13 @@ function signalReady(proc: ReturnType<typeof makeFakeProc>, port: number) {
   });
 }
 
+function spawnReadyAt(proc: ReturnType<typeof makeFakeProc>, port: number) {
+  return () => {
+    signalReady(proc, port);
+    return proc;
+  };
+}
+
 function iosDevice(udid: string): DeviceInfo {
   return { id: udid, platform: "ios", kind: "simulator" };
 }
@@ -160,6 +169,7 @@ describe("simulatorServerBlueprint.factory — receives a pre-resolved DeviceInf
     androidSdkRootMock.mockReturnValue(null);
     clearAutomationEnabledOrWarnMock.mockReset().mockResolvedValue(undefined);
     isFoldableSimulatorMock.mockReset().mockResolvedValue(false);
+    sendCommandMock.mockReset().mockResolvedValue({});
     // Pre-warm the dep cache so the Android branch's `ensureDep('adb')` doesn't
     // shell out to `command -v adb` — CI Linux runners don't have adb on PATH
     // and the real probe would surface as a DependencyMissingError unrelated
@@ -440,6 +450,49 @@ describe("simulatorServerBlueprint.factory — receives a pre-resolved DeviceInf
 
     sendCommandMock.mockRejectedValueOnce(new Error("no ack"));
     await expect(instance.api.pressKey("Down", 0x04)).rejects.toThrow("no ack");
+  });
+
+  it("fails a refused tap without replaying it, and the next tap gets a new server", async () => {
+    const dead = createServer();
+    await new Promise<void>((r) => dead.listen(0, "127.0.0.1", r));
+    const deadPort = (dead.address() as AddressInfo).port;
+    await new Promise<void>((r) => dead.close(() => r()));
+    const live = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((r) => live.once("listening", r));
+    const received: string[] = [];
+    live.on("connection", (socket) =>
+      socket.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as { id: string; type: string };
+        received.push(msg.type);
+        socket.send(JSON.stringify({ id: msg.id, status: "ok" }));
+      })
+    );
+    const first = makeFakeProc();
+    const second = makeFakeProc();
+    spawnMock
+      .mockImplementationOnce(spawnReadyAt(first, deadPort))
+      .mockImplementationOnce(spawnReadyAt(second, (live.address() as AddressInfo).port));
+    const actual = await vi.importActual<typeof import("../src/utils/simulator-client")>(
+      "../src/utils/simulator-client"
+    );
+    sendCommandMock.mockImplementation(actual.sendCommand as typeof sendCommandMock);
+    const { simulatorServerBlueprint } = await import("../src/blueprints/simulator-server");
+    const { gestureTapTool } = await import("../src/tools/gesture-tap");
+    const registry = new Registry();
+    registry.registerBlueprint(simulatorServerBlueprint);
+    registry.registerTool(gestureTapTool);
+    const tap = () => registry.invokeTool("gesture-tap", { udid: "emulator-5554", x: 0.5, y: 0.5 });
+
+    await expect(tap()).rejects.toThrow("The next call connects to a new simulator-server");
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(first.kill).toHaveBeenCalled());
+    await expect(tap()).resolves.toMatchObject({ tapped: true });
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(received).toEqual(["Down", "Up"]);
+
+    await registry.dispose();
+    for (const client of live.clients) client.terminate();
+    await new Promise<void>((r) => live.close(() => r()));
   });
 
   it("sends capture_on_demand while a profiler records, and nothing once disposed", async () => {

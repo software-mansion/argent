@@ -8,6 +8,7 @@ import {
   canonicalToolId,
   assertPrivateArgentHome,
   ensureToolsServer,
+  linkedCloudCredentialNotice,
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
   type ToolsServerPaths,
@@ -136,6 +137,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   if (resolved.url) {
     TOOLS_URL = resolved.url;
     AUTH_TOKEN = resolved.token ?? "";
+    const notice = linkedCloudCredentialNotice();
+    if (notice) process.stderr.write(`${notice}\n`);
   } else {
     try {
       const handle = await ensureToolsServer(options.paths);
