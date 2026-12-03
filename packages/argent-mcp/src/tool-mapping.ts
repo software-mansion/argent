@@ -26,10 +26,9 @@ function toAnnotations(t: ToolMeta): ToolAnnotations | undefined {
   if (typeof t.destructive !== "boolean" || typeof t.openWorld !== "boolean") {
     return t.readOnly ? { readOnlyHint: true } : undefined;
   }
-  const readOnly = t.readOnly === true;
   return {
-    readOnlyHint: readOnly,
-    destructiveHint: !readOnly && t.destructive,
+    readOnlyHint: t.readOnly === true,
+    destructiveHint: t.destructive,
     openWorldHint: t.openWorld,
   };
 }

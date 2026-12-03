@@ -61,11 +61,9 @@ describe("toMcpTool — MCP _meta forwarding", () => {
       destructiveHint: false,
       openWorldHint: true,
     });
-  });
-
-  it("never marks a read-only tool destructive", () => {
-    const result = toMcpTool({ ...base, readOnly: true, destructive: true, openWorld: false });
-    expect(result.annotations).toEqual({
+    expect(
+      toMcpTool({ ...base, readOnly: true, destructive: false, openWorld: false }).annotations
+    ).toEqual({
       readOnlyHint: true,
       destructiveHint: false,
       openWorldHint: false,
