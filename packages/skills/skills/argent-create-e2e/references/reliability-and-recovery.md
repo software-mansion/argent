@@ -86,6 +86,8 @@ Classify before editing:
 | Idle warning       | A readiness step passes without settling       | Read [which of the six warnings](e2e-yaml.md#idle-readiness) it is, then gate the next action on a stable element                                      |
 | Unsettled gesture  | A selector-less gesture passes unsettled       | Do what the warning's quoted error says; the green says [only that the gesture was sent](e2e-yaml.md#directives)                                       |
 
+An iOS step that errors because the Argent library in the app is not connected is an environment error: do what the reason says, then rerun.
+
 Then:
 
 1. Record the first failure or divergence index and message.

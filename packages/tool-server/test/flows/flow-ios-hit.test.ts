@@ -1,8 +1,29 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
 import type { DescribeFrame } from "../../src/tools/describe/contract";
 import type { UiTree, UiTreeNode } from "../../src/tools/ui-tree";
-import { MAX_HIT_POINTS, readIosHitCovers } from "../../src/tools/flows/flow-ios-hit";
+
+vi.mock("../../src/utils/external-devices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/utils/external-devices")>()),
+  externalClaimForAnyId: vi.fn(() => undefined),
+}));
+
+import { externalClaimForAnyId } from "../../src/utils/external-devices";
+import {
+  MAX_HIT_POINTS,
+  readIosHitCovers as readHit,
+  type HitCover,
+} from "../../src/tools/flows/flow-ios-hit";
+
+/** The covers of a read, or undefined when it has none (no answer, or a record). */
+async function readIosHitCovers(
+  ...args: Parameters<typeof readHit>
+): Promise<Map<UiTreeNode, HitCover> | undefined> {
+  const read = await readHit(...args);
+  return read instanceof Map ? read : undefined;
+}
+
+afterEach(() => vi.mocked(externalClaimForAnyId).mockReset());
 
 const UDID = "00000000-0000-0000-0000-0000000000CD";
 const SIMULATOR = { platform: "ios", id: UDID, kind: "simulator" } as DeviceInfo;
@@ -44,10 +65,17 @@ const sent = (points: Point[]) =>
  */
 function rig(
   answer: (point: Point) => Answer,
-  options: { state?: ServiceState; connected?: boolean; fails?: boolean; short?: boolean } = {}
+  options: {
+    state?: ServiceState;
+    connected?: boolean;
+    fails?: boolean;
+    short?: boolean;
+    timesOut?: boolean;
+  } = {}
 ) {
   const query = vi.fn(async (_bundleId: string, _method: string, params: { points: Point[] }) => {
     if (options.fails) throw new Error("Unsupported method: ViewHierarchy.hitTestPoints");
+    if (options.timesOut) throw new Error("native devtools RPC timed out after 1000ms");
     const results = params.points.map(answer);
     return { results: options.short ? results.slice(1) : results };
   });
@@ -139,20 +167,74 @@ describe("readIosHitCovers", () => {
       ],
       ["while a system alert shows", { read: { alertVisible: true } }],
       ["in landscape", { read: { interfaceOrientation: "landscapeLeft" } }],
-      ["when the native devtools service is not running", { state: ServiceState.IDLE }],
-      ["when the app is not connected", { connected: false }],
-      ["when the library has no hitTestPoints", { fails: true }],
       ["when the answer has a different number of points", { short: true }],
+      ["when the call times out", { timesOut: true }],
     ];
     it.each(cases)("%s", async (_name, { device, read, ...options }) => {
       const { window } = tabBarScreen();
+      const { registry } = rig(tabButton, options);
+      const hit = await readHit(registry, device ?? SIMULATOR, { ...READ, ...read }, [window]);
+      expect(hit).toBeUndefined();
+    });
+  });
+
+  describe("records why the library could not answer, when it would be asked", () => {
+    const REMOTE = { platform: "ios-remote", id: "remote:abc", kind: "simulator" } as DeviceInfo;
+    const cases: Array<[string, DeviceInfo, Parameters<typeof rig>[1], object]> = [
+      [
+        "the service is not running",
+        SIMULATOR,
+        { state: ServiceState.IDLE },
+        { cause: "no-service" },
+      ],
+      ["the app is not connected", SIMULATOR, { connected: false }, { cause: "not-connected" }],
+      [
+        "the library has no hitTestPoints",
+        SIMULATOR,
+        { fails: true },
+        { cause: "too-old", error: "Unsupported method: ViewHierarchy.hitTestPoints" },
+      ],
+      [
+        "the app is not connected, on a remote simulator",
+        REMOTE,
+        { connected: false },
+        { cause: "not-connected" },
+      ],
+    ];
+    it.each(cases)("%s", async (_name, device, options, record) => {
+      const { window } = tabBarScreen();
       const { registry, resolveService } = rig(tabButton, options);
-      const covers = await readIosHitCovers(registry, device ?? SIMULATOR, { ...READ, ...read }, [
-        window,
-      ]);
-      expect(covers).toBeUndefined();
+      expect(await readHit(registry, device, READ, [window])).toEqual({ ...record, bundleId: APP });
       // Never starts the service: it is resolved only when it already runs.
-      if (options.state) expect(resolveService).not.toHaveBeenCalled();
+      if (options?.state) expect(resolveService).not.toHaveBeenCalled();
+    });
+
+    it("the service this tool-server never created", async () => {
+      const { window } = tabBarScreen();
+      const { registry } = rig(tabButton);
+      vi.spyOn(registry, "getServiceState").mockImplementation(() => {
+        throw new Error('Service "NativeDevtools:x" not found');
+      });
+      expect(await readHit(registry, SIMULATOR, READ, [window])).toEqual({
+        cause: "no-service",
+        bundleId: APP,
+      });
+    });
+
+    it("not on a provider's device, whose lent agent the runner cannot wait for", async () => {
+      vi.mocked(externalClaimForAnyId).mockReturnValue({} as never);
+      const { window } = tabBarScreen();
+      for (const options of [{ state: ServiceState.IDLE }, { connected: false }, { fails: true }]) {
+        const { registry } = rig(tabButton, options);
+        expect(await readHit(registry, SIMULATOR, READ, [window])).toBeUndefined();
+      }
+    });
+
+    it("not when no point needs the library", async () => {
+      const { free } = tabBarScreen();
+      const { registry } = rig(tabButton, { connected: false });
+      const window = el("AXGroup", frame(0, 0, 1, 1), {}, [free]);
+      expect(await readHit(registry, SIMULATOR, READ, [window])).toBeUndefined();
     });
   });
 

@@ -6,6 +6,7 @@ import {
   type DescribeSource,
   type DescribeTreeData,
   type FlowCover,
+  type HitCheckMissing,
 } from "../describe/contract";
 import { isBlindRead } from "../describe/blind-read";
 import {
@@ -40,7 +41,12 @@ import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
 import { quotedText } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
-import { iosTransitionInFlight } from "./flow-ios-hit";
+import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
+import {
+  buildAppStateMessage,
+  NATIVE_DEVTOOLS_CONNECT_BUDGET_MS,
+  type NativeDevtoolsAppState,
+} from "../../blueprints/native-devtools";
 import { NATIVE_DESCRIBE_ROLES } from "../describe/platforms/ios/ios-native-adapter";
 import type { UiTreeNode } from "../ui-tree";
 import {
@@ -177,6 +183,13 @@ export interface DirectiveOutcome {
    * known-bad.
    */
   indeterminate?: boolean;
+  /**
+   * The step could not act on or judge the app, for a cause outside it (the
+   * Argent library in the app is not connected): reported as `error`, not
+   * `fail`. A condition sets `indeterminate` with it, so a `when:` guard
+   * errors too.
+   */
+  error?: boolean;
   /**
    * The step passed, but the WAY it passed weakens it as proof — carried into
    * the step report.
@@ -379,7 +392,9 @@ const CONDITION_DARK_TAIL_TOLERANCE_MS = POLL_INTERVAL_MS * 2;
  * Both callers want exactly that window: the `when:` block guard, where a
  * skipped block must not add a dead wait to every clean run (unknown → error,
  * unmet → skip), and the recorder's cross-tree re-probe, because that is the
- * window an `assert:` conversion would get.
+ * window an `assert:` conversion would get. The guard, like `assert`, waits
+ * longer for the app's library on an iOS simulator; the re-probe, which has a
+ * budget of its own, does not (`waitForLibrary: false`).
  */
 export function probeWhenCondition(
   env: ActionEnv,
@@ -388,9 +403,10 @@ export function probeWhenCondition(
     selector: FlowSelector;
     expectedText?: string;
     textMatch?: TextMatchMode;
-  }
+  },
+  { waitForLibrary = true }: { waitForLibrary?: boolean } = {}
 ): Promise<DirectiveOutcome> {
-  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS);
+  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS, undefined, waitForLibrary);
 }
 
 /**
@@ -748,8 +764,14 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * (`coveredBy`, the keyboard included), or, on Chromium, that it is a disabled
  * form control, which the browser sends no click. Elsewhere `disabled` comes
  * from accessibility data, which an app can set on a control that still acts.
+ * `no-library`: on an iOS simulator, the read could not ask the app's library
+ * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
+ * there may not reach it; `state` is the remedy measured when the wait ended.
  */
-type TouchBlock = { kind: "covered"; by: string; name: string } | { kind: "disabled" };
+type TouchBlock =
+  | { kind: "covered"; by: string; name: string }
+  | { kind: "disabled" }
+  | { kind: "no-library"; missing: HitCheckMissing; state?: string };
 
 /**
  * The `coveredBy` of `node`, a node of `data.tree`, as a reason quotes it: a
@@ -769,7 +791,93 @@ function touchBlock(
     return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
   }
   if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
+  if (data.hitCheckMissing) return { kind: "no-library", missing: data.hitCheckMissing };
   return undefined;
+}
+
+/**
+ * Measure the app once when a wait for its library ends with it not
+ * connected: "connected" when the dial landed meanwhile (read once more),
+ * else the record with the cause and the remedy found now. Undefined when the
+ * run was cancelled.
+ */
+async function measureLibrary(
+  env: ActionEnv,
+  missing: HitCheckMissing
+): Promise<"connected" | { missing: HitCheckMissing; state?: string } | undefined> {
+  const measured = await settleWithin(
+    measureMissingLibrary(env.registry, env.device, missing.bundleId),
+    undefined,
+    env.signal
+  );
+  if (measured.type !== "value") return undefined;
+  const m = measured.value;
+  if (m === "connected") return "connected";
+  return "cause" in m
+    ? { missing: { ...missing, cause: m.cause } }
+    : // The service may have started since the read said it did not run.
+      {
+        missing: { ...missing, cause: "not-connected" },
+        state: libraryRemedy(missing.bundleId, m.state),
+      };
+}
+
+/**
+ * What to do about the measured state, said for an e2e test: its steps, not
+ * the tools `buildAppStateMessage` names for an agent driving the device. Never
+ * coordinates, which skip the check this error is about.
+ */
+function libraryRemedy(app: string, state: Exclude<NativeDevtoolsAppState, "connected">): string {
+  const relaunch = `Start the e2e test with \`launch: ${app}\`, then run it again.`;
+  switch (state) {
+    case "stale_process":
+      return (
+        `The running ${app} process was started before this tool-server put the library in ` +
+        `place (outside argent, or by another tool-server). ${relaunch}`
+      );
+    case "not_running":
+      return `${app} is not running. ${relaunch}`;
+    case "connecting":
+      return `${app} started moments ago, and its library is still connecting. Run the e2e test again.`;
+    case "unregistered":
+      return (
+        `${app} loaded the library, which never connected to this tool-server. Another ` +
+        `tool-server may hold this simulator. Stop it, run \`argent server stop\`, then run the ` +
+        `e2e test again. If the error stays, the library cannot connect from this app.`
+      );
+    case "indeterminate":
+      return (
+        `The process of ${app} could not be inspected. ${relaunch} If the error stays, run ` +
+        `\`argent server stop\`, then run the e2e test again.`
+      );
+    case "provider_attached":
+      return buildAppStateMessage(app, state);
+  }
+}
+
+/**
+ * Why a step that needs the app's library to tell what covers its target
+ * ended without it. `cannot` says what the runner could not do, from "so".
+ */
+function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: string): string {
+  const app = missing.bundleId;
+  switch (missing.cause) {
+    case "no-service":
+      return (
+        `the Argent library in ${app} is not connected: the native devtools service of this ` +
+        `tool-server is not running for this simulator, ${cannot}. Start the e2e test with ` +
+        `\`launch: ${app}\`, then run it again.`
+      );
+    case "too-old":
+      return (
+        `the Argent library in ${app} is too old for e2e tests (${missing.error}), ${cannot}. ` +
+        `Relaunch the app with a \`launch: ${app}\` step. If the error stays, update argent ` +
+        `(the \`update-argent\` tool or \`npm i -g @swmansion/argent@latest\`), run ` +
+        `\`argent server stop\`, then run the e2e test again.`
+      );
+    case "not-connected":
+      return `the Argent library in ${app} is not connected, ${cannot}.${state ? ` ${state}` : ""}`;
+  }
 }
 
 /**
@@ -784,9 +892,11 @@ function touchBlock(
  *
  * A selector given a gesture in `touched` is one the action presses at the
  * centre of its element. While its match is blocked there ({@link touchBlock}:
- * a cover, the keyboard included, or a disabled Chromium control), the press
- * would not reach it, so the selector stays unresolved, and the timeout result
- * carries the block. The step waits for the block to go and never takes
+ * a cover, the keyboard included, a disabled Chromium control, or no answer
+ * from the app's library about covers), the press would not reach it, so the
+ * selector stays unresolved, and the timeout result carries the block. While
+ * the library is not connected or the service not running, the deadline is
+ * the connect budget; a library too old to answer ends the wait at once. The step waits for the block to go and never takes
  * another match in its place. A selector with no match at all is the miss
  * reported before a blocked one.
  *
@@ -802,7 +912,12 @@ async function waitForFrames(
 ): Promise<{ frames: (DescribeFrame | undefined)[]; warning?: string } | "aborted" | FramesMiss> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
   if (pending.length === 0) return { frames: selectors.map(() => undefined) };
-  const deadline = Date.now() + DEFAULT_ACTION_TIMEOUT_MS;
+  const started = Date.now();
+  const deadline = started + DEFAULT_ACTION_TIMEOUT_MS;
+  // While the app's library is not connected, the wait runs to the connect
+  // budget: the library dials seconds after the app shows.
+  let waitUntil = deadline;
+  let measured = false;
   let unresolved = pending[0].selector;
   let blocked: FramesMiss["blocked"];
   let truncated: boolean | undefined;
@@ -834,11 +949,28 @@ async function waitForFrames(
       unresolved = missing.selector;
       const block = blockOf(missing.i);
       blocked = block && { gesture: touched[missing.i]!, block };
+      if (block?.kind === "no-library") {
+        // No wait updates a library. A service can still start: a fresh
+        // tool-server answers before its simulator watcher creates one.
+        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated };
+        waitUntil = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
+      } else {
+        waitUntil = deadline;
+      }
     } else if (env.signal?.aborted) {
       return "aborted"; // settleTree bailed on the abort, not on a blank read
     }
-    if (Date.now() >= deadline) return { unresolved, blocked, truncated };
-    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
+    if (Date.now() >= waitUntil) {
+      if (blocked?.block.kind === "no-library" && !measured) {
+        measured = true;
+        const m = await measureLibrary(env, blocked.block.missing);
+        if (m === undefined) return "aborted";
+        if (m === "connected") continue;
+        blocked = { ...blocked, block: { kind: "no-library", ...m } };
+      }
+      return { unresolved, blocked, truncated };
+    }
+    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
   }
 }
@@ -1644,6 +1776,17 @@ async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<Direc
   const { gesture, block } = miss.blocked;
   const target = describeSelector(miss.unresolved);
   const notSent = `no ${gesture} was sent`;
+  if (block.kind === "no-library") {
+    return {
+      ok: false,
+      error: true,
+      reason: missingLibraryReason(
+        block.missing,
+        `so the runner cannot check what covers ${target}, and ${notSent}`,
+        block.state
+      ),
+    };
+  }
   if (block.kind === "disabled") {
     return {
       ok: false,
@@ -2505,6 +2648,29 @@ function cutConditionWarning(
 }
 
 /**
+ * Whether the covers the app's library names could change a condition's
+ * result on a read that has none of them. A cover only takes a match off the
+ * screen, so `visible` that fails and `hidden` that passes stand, as does a
+ * `text` with no match; `exists` ignores covers.
+ */
+function coversCouldChange(
+  condition: WaitCondition,
+  result: boolean,
+  matches: readonly DescribeNode[]
+): boolean {
+  switch (condition) {
+    case "exists":
+      return false;
+    case "visible":
+      return result;
+    case "hidden":
+      return !result;
+    case "text":
+      return matches.length > 0;
+  }
+}
+
+/**
  * Poll a condition against the flow tree until it holds or `timeoutMs` passes.
  * One engine behind both conditional directives — they differ only in budget:
  *
@@ -2528,6 +2694,14 @@ function cutConditionWarning(
  * never changes a result. When the part past the cut could change it, the
  * outcome carries a warning ({@link cutConditionWarning}), and a miss of
  * `await`/`assert` says that the element can be past the cut.
+ *
+ * A read with no answer from the app's library about covers
+ * (`hitCheckMissing`) judges only a result that covers could not change
+ * ({@link coversCouldChange}). Otherwise the poll goes on, to the connect
+ * budget while the library is not connected or the service not running (with
+ * an old library, to the condition's own deadline: the element can still
+ * go), and the step errors when the last
+ * read is still such a read: the app was not judged.
  */
 async function waitForCondition(
   env: ActionEnv,
@@ -2540,10 +2714,13 @@ async function waitForCondition(
   timeoutMs: number,
   // Word a stale selector's miss (an extra read): `await` and `assert` only,
   // never a `when:` guard, whose unmet condition is a clean skip.
-  explain?: MissContext
+  explain?: MissContext,
+  // Wait to the connect budget for an app's library that is not connected.
+  waitForLibrary = true
 ): Promise<DirectiveOutcome> {
   const explainMiss = explain !== undefined;
-  const deadline = Date.now() + timeoutMs;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
 
   // The last TRUSTED read's matches.
   let lastMatches: ReturnType<typeof findAll> = [];
@@ -2563,6 +2740,12 @@ async function waitForCondition(
   let fallbackHint: string | undefined;
   let finalPoll = false;
   const macos = env.device.platform === "macos";
+  // The record of the last read that judged nothing for want of the app's
+  // library. Only a judged read clears it: a read that fails or comes back
+  // blind (the app relaunching) says nothing about the library.
+  let unjudged: HitCheckMissing | undefined;
+  let measured = false;
+  let libraryState: string | undefined;
 
   for (;;) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
@@ -2571,7 +2754,21 @@ async function waitForCondition(
       const matches = flowFindAll(data.tree, step.selector);
       everMatched ||= matches.length > 0;
       fetchError = undefined;
-      const blind = isBlindRead(data, everMatched, step.condition);
+      let blind = isBlindRead(data, everMatched, step.condition);
+      if (
+        !blind &&
+        data.hitCheckMissing &&
+        coversCouldChange(
+          step.condition,
+          evaluateCondition(step.condition, step.expectedText, matches, step.textMatch, macos),
+          matches
+        )
+      ) {
+        unjudged = data.hitCheckMissing;
+        blind = true;
+      } else if (!blind) {
+        unjudged = undefined;
+      }
       if (!blind) {
         lastMatches = matches;
         lastData = data;
@@ -2599,15 +2796,45 @@ async function waitForCondition(
       // previous trusted read, which must not pass for current evidence.
       lastReadTrusted = false;
     }
-    if (Date.now() >= deadline) {
-      if (finalPoll) break;
-      finalPoll = true;
-      continue;
+    // The library dials seconds after the app shows: a short `timeout` or the
+    // assert grace waits for it, and is then judged on the first read it
+    // answers. No wait updates a library; a service can still start.
+    const waitUntil =
+      waitForLibrary && unjudged !== undefined && unjudged.cause !== "too-old"
+        ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
+        : deadline;
+    if (Date.now() >= waitUntil) {
+      if (!finalPoll) {
+        finalPoll = true;
+        continue;
+      }
+      if (unjudged !== undefined && unjudged.cause !== "too-old" && waitForLibrary && !measured) {
+        measured = true;
+        const m = await measureLibrary(env, unjudged);
+        if (m === undefined) return ABORTED_OUTCOME;
+        if (m === "connected") continue;
+        unjudged = m.missing;
+        libraryState = m.state;
+      }
+      break;
     }
-    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
+    const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) {
       return ABORTED_OUTCOME;
     }
+  }
+
+  if (unjudged) {
+    return {
+      ok: false,
+      indeterminate: true,
+      error: true,
+      reason: missingLibraryReason(
+        unjudged,
+        `so the runner cannot judge ${step.condition} on ${describeSelector(step.selector)}`,
+        libraryState
+      ),
+    };
   }
 
   // Post-timeout verdict — unknown must not masquerade as false. Three tiers of

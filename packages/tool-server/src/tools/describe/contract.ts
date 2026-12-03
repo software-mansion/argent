@@ -208,6 +208,24 @@ export interface DescribeTreeData {
   // The foreground app the iOS simulator flow tree was read from, so that a
   // settle can ask its injected library whether a transition is in flight.
   foregroundApp?: string;
+  // The iOS simulator flow tree would have asked the app's injected library
+  // what covers its elements, and the library could not answer: the read has
+  // the keyboard's covers only. A runner gate waits on it, then reports
+  // `error`. The describe tool never sets it.
+  hitCheckMissing?: HitCheckMissing;
+}
+
+/**
+ * Why the hit test of an iOS simulator read had no library to ask.
+ * `no-service`: the native devtools service of this tool-server does not run
+ * for the simulator. `not-connected`: it runs, and the app has not connected
+ * (yet). `too-old`: the app's library has no hit test method (`error` is its
+ * refusal).
+ */
+export interface HitCheckMissing {
+  cause: "no-service" | "not-connected" | "too-old";
+  bundleId: string;
+  error?: string;
 }
 
 /**

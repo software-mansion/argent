@@ -3,9 +3,11 @@ import {
   isInjectableBundleId,
   nativeDevtoolsRef,
   type NativeDevtoolsApi,
+  type NativeDevtoolsAppState,
 } from "../../blueprints/native-devtools";
 import { isIosSimulator } from "../../utils/device-info";
-import type { DescribeFrame } from "../describe/contract";
+import { externalClaimForAnyId } from "../../utils/external-devices";
+import type { DescribeFrame, HitCheckMissing } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 
 /**
@@ -228,21 +230,36 @@ function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitC
   };
 }
 
+/** Whether a service runs; false also for one this tool-server never created. */
+function serviceRunning(registry: Registry, urn: string): boolean {
+  try {
+    return registry.getServiceState(urn) === ServiceState.RUNNING;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The native devtools service of a simulator, only when it is already running
  * and the app is connected: a tree read never starts it, since the last
  * tool-server that binds the app's socket takes the app from the others.
+ * Otherwise why not, or undefined on a provider's device (it lends its own
+ * agent, for the apps it chooses, so the runner has nothing to wait for) or
+ * when the service fails to resolve.
  */
 async function connectedApi(
   registry: Registry,
   device: DeviceInfo,
   bundleId: string
-): Promise<NativeDevtoolsApi | undefined> {
+): Promise<NativeDevtoolsApi | HitCheckMissing["cause"] | undefined> {
   const ref = nativeDevtoolsRef(device);
+  // Asked only off the connected path, which every read takes.
+  const lent = () => externalClaimForAnyId(device.id) !== undefined;
+  if (!serviceRunning(registry, ref.urn)) return lent() ? undefined : "no-service";
   try {
-    if (registry.getServiceState(ref.urn) !== ServiceState.RUNNING) return undefined;
     const api = await registry.resolveService<NativeDevtoolsApi>(ref.urn, ref.options);
-    return api.isConnected(bundleId) ? api : undefined;
+    if (api.isConnected(bundleId)) return api;
+    return lent() ? undefined : "not-connected";
   } catch {
     return undefined;
   }
@@ -250,19 +267,26 @@ async function connectedApi(
 
 /**
  * The covers of the nodes of `windows` (the app's windows that are not the
- * keyboard, of the read `tree`), or undefined when the hit test cannot answer
- * for this read: a device that is not an iOS simulator, a foreground app that
- * is not injectable or not connected, a system alert, a UI that is not
- * upright, or a call that fails, times out or answers a different number of
- * points. The keyboard is another process, and the in-app hit test answers as
- * if it were absent, so the keyboard's covers come from the tree instead.
+ * keyboard, of the read `tree`), or undefined when the hit test has nothing to
+ * answer for this read: a device that is not an iOS simulator, a foreground
+ * app that is not injectable, a system alert, a UI that is not upright, no
+ * point to ask about, or a call that times out, fails for another reason or
+ * answers a different number of points (the next read asks again). The
+ * keyboard is another process, and the in-app hit test answers as if it were
+ * absent, so the keyboard's covers come from the tree instead.
+ *
+ * A {@link HitCheckMissing} when the read would ask the app's library and
+ * cannot: the service does not run, the app is not connected, or its library
+ * has no hit test method. The read then has no covers from the app, and a
+ * runner gate decides whether to wait for the library. Never on a provider's
+ * device.
  */
 export async function readIosHitCovers(
   registry: Registry,
   device: DeviceInfo,
   tree: Pick<UiTree, "foregroundApp" | "alertVisible" | "interfaceOrientation">,
   windows: readonly UiTreeNode[]
-): Promise<Map<UiTreeNode, HitCover> | undefined> {
+): Promise<Map<UiTreeNode, HitCover> | HitCheckMissing | undefined> {
   const app = tree.foregroundApp;
   if (
     !isIosSimulator(device) ||
@@ -338,6 +362,7 @@ export async function readIosHitCovers(
   if (targets.length === 0) return undefined;
 
   const api = await connectedApi(registry, device, app);
+  if (typeof api === "string") return { cause: api, bundleId: app };
   if (!api) return undefined;
   let results: unknown;
   try {
@@ -349,9 +374,15 @@ export async function readIosHitCovers(
       ]),
     });
     results = (answer as { results?: unknown } | null)?.results;
-  } catch {
-    // An older library ("Unsupported method"), an app that stopped answering,
-    // or the 1 s limit: the next read asks again.
+  } catch (err) {
+    // The library's own refusal of a method it does not have. A wait cannot
+    // change it. A provider's lent agent is not Argent's to update.
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith("Unsupported method:")) {
+      if (externalClaimForAnyId(device.id) !== undefined) return undefined;
+      return { cause: "too-old", bundleId: app, error: message };
+    }
+    // An app that stopped answering, or the 1 s limit: the next read asks again.
     return undefined;
   }
   if (!Array.isArray(results) || results.length !== targets.length) return undefined;
@@ -387,11 +418,33 @@ export async function iosTransitionInFlight(
 ): Promise<boolean> {
   if (!isIosSimulator(device) || !app || !isInjectableBundleId(app)) return false;
   const api = await connectedApi(registry, device, app);
-  if (!api) return false;
+  if (typeof api !== "object") return false;
   try {
     const answer = await api.queryViewHierarchy(app, "ViewHierarchy.transitionInFlight");
     return (answer as { inFlight?: unknown } | null)?.inFlight === true;
   } catch {
     return false;
   }
+}
+
+/**
+ * The state of an app whose library was not connected, measured once when a
+ * step gives up waiting for it: "connected" when the dial landed meanwhile,
+ * else the measured state. The service may have stopped since the read; then
+ * the `no-service` cause.
+ */
+export async function measureMissingLibrary(
+  registry: Registry,
+  device: DeviceInfo,
+  bundleId: string
+): Promise<
+  "connected" | { cause: "no-service" } | { state: Exclude<NativeDevtoolsAppState, "connected"> }
+> {
+  const ref = nativeDevtoolsRef(device);
+  if (!serviceRunning(registry, ref.urn)) return { cause: "no-service" };
+  const state = await registry
+    .resolveService<NativeDevtoolsApi>(ref.urn, ref.options)
+    .then((api) => api.appConnectionState(bundleId))
+    .catch(() => "indeterminate" as const);
+  return state === "connected" ? "connected" : { state };
 }

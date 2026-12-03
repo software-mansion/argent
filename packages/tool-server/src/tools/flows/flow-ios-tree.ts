@@ -521,7 +521,8 @@ export async function readIosSimulatorUiTree(
  * An element whose center a tap would not reach gets `coveredBy`: from the
  * app's own hit test when the injected library can answer (`flow-ios-hit`),
  * and "the keyboard" where the on-screen keyboard draws, which needs no
- * library.
+ * library. When the hit test would ask the library and cannot, the read says
+ * why in `hitCheckMissing`.
  */
 export async function queryIosSimulatorFlowTree(
   registry: Registry,
@@ -552,7 +553,7 @@ export async function queryIosSimulatorFlowTree(
   }
   // The keyboard is another process: the app's hit test answers as if it
   // were absent, so its windows are left to `stampKeyboardCovers`.
-  const covers = await readIosHitCovers(
+  const hit = await readIosHitCovers(
     registry,
     device,
     tree,
@@ -561,6 +562,7 @@ export async function queryIosSimulatorFlowTree(
       .flatMap((root) => root.children)
       .filter((window) => !holdsKeyboard(window))
   );
+  const covers = hit instanceof Map ? hit : undefined;
   // A field can hold a typed secret in a form no value matches, so once a
   // secret was typed on the device a quote reads a second projection, in which
   // that text is never present (see `utils/typed-secrets`). It carries the
@@ -578,6 +580,7 @@ export async function queryIosSimulatorFlowTree(
     screen: tree.screen,
     ...(tree.foregroundApp ? { foregroundApp: tree.foregroundApp } : {}),
     ...(tree.flowTruncated ? { truncated: true } : {}),
+    ...(hit && !(hit instanceof Map) ? { hitCheckMissing: hit } : {}),
   };
 }
 
