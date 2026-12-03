@@ -1,4 +1,5 @@
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
+import { collapseIosKeyboard } from "./ios-keyboard";
 
 // Token-efficient text rendering of a DescribeNode tree. Most pruning happens
 // in the per-platform adapters (and the Android v2 trimmer in uiautomator-parser);
@@ -298,7 +299,8 @@ function renderFlat(
   source: DescribeSource,
   raw: boolean
 ): string[] {
-  const sorted = root.children
+  const nodes = raw || source !== "ax-service" ? root.children : collapseIosKeyboard(root.children);
+  const sorted = nodes
     .filter((n) => (raw || !isIosScrollBar(n)) && (shouldEmit(n, contentRoles) || hasIosState(n)))
     .slice()
     .sort((a, b) => a.frame.y - b.frame.y || a.frame.x - b.frame.x);

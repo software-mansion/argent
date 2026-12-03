@@ -173,16 +173,14 @@ describe("argent run after an interaction tool", () => {
     expect(errs.at(-1)).toBe(`The disable-auto-screenshot flag is on, so ${out} was not written.`);
   });
 
-  it("names the profiler when describe --out gets no screen while it records", async () => {
+  it("captures no screen after describe, whose result is the tree", async () => {
     const out = path.join(tmp, "after.png");
     client.fetchTool.mockResolvedValue({ ...gestureTap, name: "describe" });
-    client.callTool.mockResolvedValue({ data: { description: "tree" }, profiling: true });
-    mockExit();
+    client.callTool.mockResolvedValue({ data: { description: "tree" } });
 
-    await expect(
-      run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never })
-    ).rejects.toThrow("process.exit:1");
+    await run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never });
 
-    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
+    expect(client.callTool).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(out)).toBe(false);
   });
 });

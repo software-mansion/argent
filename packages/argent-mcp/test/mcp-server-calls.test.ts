@@ -1031,8 +1031,6 @@ describe("startMcpServer screen capture after an interaction", () => {
         text: [
           '{"description":"button Done (0.1,0.2,0.3,0.1)"}',
           `Tree id: ${treeId(described)}`,
-          "--- Screen after action ---",
-          shotNote,
         ].join("\n"),
       },
     ]);
@@ -1140,11 +1138,9 @@ describe("startMcpServer screen capture after an interaction", () => {
 
     const described = await describeScreen();
 
-    // Right after the tree, before the screenshot of the describe call.
-    expect(textOf(described).split("\n").slice(0, 3)).toEqual([
+    expect(textOf(described).split("\n")).toEqual([
       '{"description":"button Done (0.1,0.2,0.3,0.1)"}',
       `Tree id: ${treeId(described)}`,
-      "--- Screen after action ---",
     ]);
     expect(textOf(described)).toContain("button Done");
     expect(treeId(described)).not.toBe(treeId(tapped));
