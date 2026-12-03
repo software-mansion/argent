@@ -10,23 +10,23 @@ Argent Cloud Viewer shows the screen of a hosted simulator live in your browser.
 
 ## Open the viewer
 
-1. Open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) in a current version of Chrome, Edge, or Firefox. The viewer streams the screen over WebTransport. A browser without WebTransport cannot show the stream.
+1. Open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) in a current version of Chrome, Edge, or Firefox.
 2. Log in with your API key. To see the session of `sim-remote login`, use the same key as the CLI.
 3. Under **Session**, select one of your sessions. If you hold no session, click **Acquire session** to reserve one.
 4. Under **Simulators**, select a booted simulator. The viewer shows its screen in the middle of the page.
 
-The viewer shows only the sessions that your API key holds. It does not show the sessions of your teammates. The list of simulators updates every few seconds, so a simulator that your agent boots appears without a reload.
+The viewer shows only the sessions that your API key holds. It does not show the sessions of your teammates. A simulator that your agent boots appears in the list without a reload.
 
 To boot a simulator from the viewer, click **+** next to **Simulators**. Select a simulator that is shut down, or create a new one.
 
 ## Control the simulator
 
-| Action          | How                                                                                      |
-| --------------- | ---------------------------------------------------------------------------------------- |
-| Tap             | Click the screen                                                                         |
-| Swipe or scroll | Drag on the screen, or turn the mouse wheel. The viewer does not send trackpad scrolling |
-| Pinch           | Hold Option and drag. Also hold Shift to move two fingers together instead of pinching   |
-| Type            | Use the keyboard of your computer. The viewer sends the keys to the simulator            |
+| Action          | How                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------- |
+| Tap             | Click the screen                                                                       |
+| Swipe or scroll | Drag on the screen, or turn the mouse wheel. Trackpad scrolling does not work          |
+| Pinch           | Hold Option and drag. Also hold Shift to move two fingers together instead of pinching |
+| Type            | Use the keyboard of your computer                                                      |
 
 The buttons under the screen do these actions:
 
@@ -35,7 +35,7 @@ The buttons under the screen do these actions:
 | Save   | Downloads a screenshot as a PNG file                                                      |
 | Theme  | Switches the simulator between the light and dark appearance                              |
 | Home   | Presses the Home button                                                                   |
-| Reload | Sends Command-R, which reloads the JavaScript bundle of a React Native dev build          |
+| Reload | Reloads the JavaScript bundle of a React Native dev build                                 |
 | Rotate | Turns the simulator to the next orientation: portrait, landscape left, or landscape right |
 
 The panel on the right has more tools for the selected simulator:
@@ -47,11 +47,11 @@ The panel on the right has more tools for the selected simulator:
 
 ## Keep or give back the session
 
-While the viewer shows a session, the viewer also holds that session. The CLI keeps its own hold, so the session returns to your team only after both release it. See [Give a session back](/docs/cloud/guides/sessions#give-a-session-back).
+The viewer and the CLI each keep the session. It returns to your team only after you give it back in both. See [Give a session back](/docs/cloud/guides/sessions#give-a-session-back).
 
-- **Release session** gives back the hold of the viewer. If the CLI still holds the session, the simulators keep running.
+- **Release session** gives the session back from the viewer. If the CLI still uses the session, the simulators keep running.
 - **Log out** does not release the session. Click **Release session** first when you are done.
-- A tab that stays in the background for more than 15 minutes stops keeping the session. The server then releases the hold of the viewer after its idle limit.
+- A tab that stays in the background for more than 15 minutes stops keeping the session.
 
 ## Limits
 
