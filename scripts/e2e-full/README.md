@@ -1,11 +1,9 @@
 # Full Argent E2E harness
 
-A release-gating end-to-end test that starts from **nothing but a
-`swmansion-argent-*.tgz` bundle** and exercises the whole product: the install
-flow, every CLI command, every tool's argument validation, and a happy-path run
-of every tool that applies against real devices.
-
-Run it on the real Linux box and the real Mac before a release.
+Before a release, run the harness on both the Linux and Mac release machines.
+It tests the packaged `swmansion-argent-*.tgz` bundle: installation, every CLI
+command, and argument validation for every tool. Device phases also exercise
+each applicable tool on a running device.
 
 ## Quick start
 
@@ -20,50 +18,50 @@ bash scripts/e2e-full/run-e2e.sh --phase install,introspection,validation
 bash scripts/e2e-full/run-e2e.sh --skip-install --phase introspection,validation
 ```
 
-A markdown report is written to `scripts/e2e-full/results/report-<ts>.md` and the
-raw per-case log to `results/e2e-<ts>.jsonl`. The process exits non-zero if any
-hard assertion failed (skips do not fail the run).
+The harness writes two files to `scripts/e2e-full/results/`: a Markdown report
+(`report-<ts>.md`) and a log of individual test cases (`e2e-<ts>.jsonl`).
+A failed assertion gives the run a nonzero exit code. Skipped tests do not.
 
 ## What it does (phases)
 
-| phase             | needs                                                         | covers                                                                                                                                                                                                                                                                                         |
-| ----------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `install`         | npm + network                                                 | `npm i -g <tgz>`, bundled binaries, `init` (global + `--local`), `update`, `uninstall`, telemetry, MCP-config generation                                                                                                                                                                       |
-| `introspection`   | —                                                             | `--version/--help`, `tools`, `tools describe` for **every published** tool, feature flags, `server start/status/logs/stop`, `link/unlink`                                                                                                                                                      |
-| `validation`      | —                                                             | for every tool: missing-required / bad-enum / bad-type rejection (deterministic, no hardware)                                                                                                                                                                                                  |
-| `android`         | Android emulator                                              | happy-path of every touch/gesture/screenshot/app-lifecycle tool                                                                                                                                                                                                                                |
-| `chromium`        | Electron (bundled optional dep) + a display                   | boots a generated Electron app; drives CDP tools (scroll/drag/tabs/cookies/storage)                                                                                                                                                                                                            |
-| `rn`              | `~/dev/bluesky` + Android device                              | debugger + react/native profiler + network chain against the real Bluesky app                                                                                                                                                                                                                  |
-| `device-provider` | an Android device (or `E2E_PROVIDER_IOS_UDID`)                | the external device provider contract: the harness spawns argent's own `argent-simulator-server`, publishes a descriptor naming it, and drives the resulting `ext:` device — then asserts argent never killed it, refused `boot-device`, honoured capability denial, and reacted to revocation |
-| `ios-duo`         | a booted iPhone Duo with DuoProbe (`E2E_IOS_DUO_UDID`), macOS | `fold` in every posture and between two mid angles, taps and screenshots on the active panel, flow swipes open and closed, a fold made outside argent (`E2E_DUO_HINGE`), a recording across a fold, `fold` in `run-sequence`, and the refusal on a flat simulator (`E2E_IOS_FLAT_UDID`)        |
+| Phase             | Requirements                                                     | What it tests                                                                                                                                                                                                                                                                                                  |
+| ----------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `install`         | npm and network access                                           | `npm i -g <tgz>`, bundled binaries, global and `--local` modes of `init`, `update`, `uninstall`, telemetry, and MCP configuration generation                                                                                                                                                                   |
+| `introspection`   | None beyond the bundle                                           | `--version/--help`, `tools`, `tools describe` for every published tool, feature flags, `server start/status/logs/stop`, and `link/unlink`                                                                                                                                                                      |
+| `validation`      | None beyond the bundle                                           | Checks that each tool rejects missing required arguments, invalid enum values, and incorrect types where applicable.                                                                                                                                                                                           |
+| `android`         | Android emulator                                                 | Exercises touch, gesture, screenshot, and app lifecycle tools.                                                                                                                                                                                                                                                 |
+| `chromium`        | Electron (a bundled optional dependency) and a display           | Starts a generated Electron app and tests scrolling, dragging, tabs, cookies, and storage through CDP.                                                                                                                                                                                                         |
+| `rn`              | `~/dev/bluesky` and an Android device                            | Tests the debugger, React and native profilers, and network capture against the Bluesky app.                                                                                                                                                                                                                   |
+| `device-provider` | An Android device or `E2E_PROVIDER_IOS_UDID`                     | Starts Argent’s `argent-simulator-server`, publishes its descriptor, and drives the `ext:` device. Checks that Argent leaves the server running, refuses `boot-device`, respects denied capabilities, and responds to revocation.                                                                              |
+| `ios-duo`         | macOS and a booted iPhone Duo with DuoProbe (`E2E_IOS_DUO_UDID`) | Tests `fold` in every posture and between two intermediate angles, taps and screenshots on the active panel, flow swipes with the device open and closed, a fold outside Argent (`E2E_DUO_HINGE`), recording across a fold, `fold` in `run-sequence`, and rejection on a flat simulator (`E2E_IOS_FLAT_UDID`). |
 
-Tiers auto-skip (with a recorded reason) when their prerequisites are missing, so
-a partial run still produces a meaningful report. iOS / tvOS / Vega tiers are
-intentionally out of scope. The one exception is the opt-in `ios-duo` tier. It runs
-only when you name it (`--phase ios-duo`) and give it a booted iPhone Duo.
+When a phase lacks a prerequisite, the harness skips it and records the reason.
+The harness has no general iOS, tvOS, or Vega phase. To run the foldable iOS
+tests, pass `--phase ios-duo` and provide a booted iPhone Duo.
 
 ## Isolation
 
-Everything runs under a throwaway `HOME` (the XDG base directories included) and
-npm prefix (`$(mktemp -d)`), so the real machine's `~/.argent`, editor MCP
-configs, and global packages are never touched — safe to run on a shared box.
-Add `--keep` to inspect the sandbox after.
+The harness uses a temporary `HOME`, including separate XDG base directories, so
+it leaves your `~/.argent` and editor MCP configurations alone. By default, it
+also uses a temporary npm prefix. Use `--system` only on a dedicated release
+machine: it installs the package in the real global prefix. Pass `--keep` to
+inspect the sandbox after the run.
 
 ## Providing a device
 
-The device tiers need a booted device. Two ways:
+For Android phases, choose who manages the device:
 
-- **Inject** an already-booted one (recommended on shared/CI machines):
-  `--android-serial emulator-5554` (the harness attaches, doesn't boot/teardown it).
-- **Let the harness boot it**: `--android-avd Pixel_9a` (uses `boot-device`).
-  The booted serial is published to the RN tier, so it runs against the same device,
-  and the emulator is shut down in the cleanup phase — after every tier that uses it,
-  and on an aborted run too.
+- **Use a running device** on a shared machine or in CI. Pass
+  `--android-serial emulator-5554`. The harness attaches to the device and
+  leaves it running.
+- **Let the harness manage an emulator.** Pass `--android-avd Pixel_9a`. The
+  harness starts the emulator with `boot-device` and gives the React Native
+  phase the same serial. Cleanup shuts the emulator down after the last phase
+  that uses it, including when a run stops early.
 
-The Chromium tier needs no device — it generates and boots its own Electron app.
-It requires `DISPLAY`; on a headless Linux box run the whole harness under
-`xvfb-run`, which supplies one. Having `xvfb-run` merely installed is not enough,
-because nothing wraps the Electron spawn in it.
+The Chromium phase starts its own Electron app. On headless Linux, run the
+entire harness under `xvfb-run` to supply `DISPLAY`. Installing `xvfb-run`
+alone does not provide a display.
 
 ## RN (Bluesky) tier
 
@@ -72,11 +70,11 @@ E2E_RN_DIR=~/dev/bluesky E2E_RN_PKG=xyz.blueskyweb.app \
   bash scripts/e2e-full/run-e2e.sh --phase rn --android-serial <serial>
 ```
 
-Assumes the Bluesky dev-client is already built and installed on the device; the
-tier skips itself if the package is absent. Pass `E2E_RN_BUILD=1` to let it run
-`expo run:android` first (slow). It starts Metro if nothing is serving the port
-and tears down only a Metro it started — one you were already running is left
-alone.
+Build and install the Bluesky development client before the run, or set
+`E2E_RN_BUILD=1` to let the harness run `expo run:android` first. The phase
+skips the tests if the package is absent. If the Metro port is free, the
+harness starts Metro and stops it during cleanup. It leaves an existing Metro
+process running.
 
 ## Flags
 
