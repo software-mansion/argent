@@ -18,10 +18,11 @@ function changedKeys(params: SystemSettingsParams): string {
 
 export const systemSettingsTool: ToolDefinition<SystemSettingsParams, SystemSettingsResult> = {
   id: "system-settings",
-  description: `Read or change device-wide settings (dark mode, text size, accessibility, language, clock, Android radios) on an iOS simulator or Android device without the Settings app.
-Use when a test needs a known device state. For one app's permissions use settings-permissions; for slow or offline network use network-conditions.
-Pass settings to change them, or omit it to read every supported setting. Each change is read back before the call succeeds.
-Returns { settings: { <name>: { value, previous, applies } }, restore, notes? }, or { current, unsupported } for a read. applies "relaunch": restart-app before checking. Nothing is undone automatically: call again with restore (in an e2e test, add that step to shutdown:). Fails before any write if a setting is unsupported on the device.`,
+  description: `Read or change device-wide settings like dark mode or text size on a booted local iOS simulator or an Android emulator or device. TV targets are unsupported. Use settings-permissions for app permissions and network-conditions to simulate a slow or offline network.
+
+A read returns \`current\` values and \`unsupported\` settings with reasons. A change returns the verified \`value\`, \`previous\` value, and \`applies\` for each requested setting. If \`applies\` is "relaunch", restart the app before checking.
+
+Changes persist. To undo, pass a nonempty \`restore\` map as \`settings\`. Check \`notes\` for side effects and values the tool cannot restore. Unsupported requests fail before writing, including turning Wi-Fi off or airplane mode on over wireless adb. If a write fails partway through, use any undo arguments in the error.`,
   zodSchema,
   searchHint:
     "system settings dark mode appearance text size font scale accessibility reduce motion bold text contrast language locale region 24-hour clock wifi airplane mode mobile data location do not disturb",

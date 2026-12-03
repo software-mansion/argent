@@ -28,7 +28,7 @@ steps:
   - await: { idle: true }
 ```
 
-A standalone e2e test has a literal `launch:` as its first step that is not `echo:`, `script:`, or `system-settings:`. It cannot declare `executionPrerequisite`. Put the named start state in a leading echo.
+A standalone e2e test starts with `launch:`, optionally preceded by `echo`, `script`, output assertions, or `system-settings`. A `when` block with a platform or output guard can also precede launch if all its nested steps qualify. Omit `executionPrerequisite` and put the named start state in a leading echo.
 
 A leading `run:` does not classify the outer test as standalone, but the runner still follows the chain to the launch it reaches, and on Chromium that launch boots the app before step 1. A test whose `run:` chain reaches a launch is refused an `executionPrerequisite` too: parse accepts the file, then the run rejects it. The one exception is a run pinned to a Chromium instance you brought to the required state yourself (`--device chromium-cdp-<port>`), where that leading launch only attaches.
 
@@ -123,7 +123,7 @@ Directives stop the test on failure and skip later steps. The available directiv
 - iOS: unfolded, the UI is landscape. `swipe` and `scroll-to` directions, the reading order and coordinates stay as the user sees the UI, the space of `describe` frames and screenshots.
 - iOS: a fold between two angles that are not `closed` or `open` can keep the current panel. The step passes, and the report names the panel. To change panels, fold to `closed` or `open`.
 
-`system-settings` takes the tool's `settings` map (`system-settings: { appearance: dark, textSize: extra-large }`). Put it before `launch:`: the test stays standalone, and `language`/`region` reach the app only at launch (after a launch the step warns). A `when: { platform }` block holding only such steps also precedes launch; use it for a platform-only key. Nothing is undone automatically: add a `system-settings` step with the change's `restore` to `shutdown:`.
+`system-settings` takes the tool's `settings` map, for example `system-settings: { appearance: dark }`. Put it before `launch:` so the app starts with the requested settings. If a running app needs a change to `language` or `region`, relaunch it. Use a platform guard for platform-specific keys when both targets support the tool. A guard for `ios` also matches physical iPhones and remote simulators, which cannot run `system-settings`. See [how to record cleanup](live-authoring.md#record-cleanup-after-the-main-steps).
 
 Use the launch map for cross-platform tests. A bare launch applies everywhere and becomes an app path on Chromium. The map takes `native:`, `ios:`, `android:`, `vega:`, `macos:`, and `chromium:`. `native:` is one id shared by iOS, Android, Vega, and macOS, and a per-platform key overrides it for that platform. `macos:` takes a Mac app's bundle id. `chromium:` accepts a relative or absolute app path. `ios:` and `macos:` also accept `{ app, args }`; Argent passes `args` to the app at launch. A launch that declares no id for the run's platform is an error, not a cue to switch platforms. A run on a remote simulator uses the `ios:` id, or the `native:` id when the map has no `ios:` key, so no test needs a key for a remote run. On an iOS simulator, a successful launch also pins later tree reads to that app until the next raw `tool:` step, so read [The runner tree is not the discovery tree](#the-runner-tree-is-not-the-discovery-tree) when a read describes the wrong screen.
 

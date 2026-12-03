@@ -27,13 +27,12 @@ export const settingsSchema = z
   .strict();
 
 export const zodSchema = z.object({
-  udid: z
-    .string()
-    .min(1)
-    .describe("Device id from `list-devices` (iOS simulator UDID or Android serial)."),
+  udid: z.string().min(1).describe("Device ID from `list-devices`."),
   settings: settingsSchema
     .optional()
-    .describe("Settings to change, at least one. Omit to read every setting the device supports."),
+    .describe(
+      "Provide at least one setting to change, or omit `settings` to read the device's settings."
+    ),
 });
 
 export type SystemSettingsParams = z.infer<typeof zodSchema>;

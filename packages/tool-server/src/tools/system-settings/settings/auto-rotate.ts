@@ -5,7 +5,7 @@ import { defineSetting } from "../types";
 export const autoRotate = defineSetting<boolean>({
   key: "autoRotate",
   schema: z.boolean(),
-  summary: "Auto-rotate the screen with the device.",
+  summary: "Rotate the screen with the device. Available on emulators.",
   android: {
     ...settingsFlag({
       namespace: "system",

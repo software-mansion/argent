@@ -27,7 +27,8 @@ const TEXT_SIZE_NAMES = Object.keys(TEXT_SIZES) as [TextSize, ...TextSize[]];
 export const textSize = defineSetting<TextSize>({
   key: "textSize",
   schema: z.enum(TEXT_SIZE_NAMES),
-  summary: "System text size as an iOS Dynamic Type category; large is the default.",
+  summary:
+    "iOS Dynamic Type category or its Android font-scale equivalent. `large` is the standard size.",
   ios: simctlUi<TextSize>("content_size", {
     fromDevice: (raw) => (raw in TEXT_SIZES ? (raw as TextSize) : undefined),
   }),

@@ -5,7 +5,7 @@ import { defineSetting } from "../types";
 export const airplaneMode = defineSetting<boolean>({
   key: "airplaneMode",
   schema: z.boolean(),
-  summary: "Airplane mode.",
+  summary: "Turning airplane mode on also turns Bluetooth off.",
   android: {
     ...shellCommand<boolean>({
       write: (value) => `cmd connectivity airplane-mode ${value ? "enable" : "disable"}`,

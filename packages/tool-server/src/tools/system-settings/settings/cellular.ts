@@ -26,7 +26,7 @@ async function readMobileData(ctx: AndroidSettingContext): Promise<string | null
 export const cellular = defineSetting<boolean>({
   key: "cellular",
   schema: z.boolean(),
-  summary: "Mobile data.",
+  summary: "Mobile data switch on cellular-capable devices.",
   android: {
     applies: "live",
     settleMs: 10_000,

@@ -9,7 +9,7 @@ type Appearance = (typeof APPEARANCES)[number];
 export const appearance = defineSetting<Appearance>({
   key: "appearance",
   schema: z.enum(APPEARANCES),
-  summary: "Light or dark system appearance (dark mode).",
+  summary: "System color scheme.",
   ios: simctlUi<Appearance>("appearance", {
     fromDevice: (raw) =>
       (APPEARANCES as readonly string[]).includes(raw) ? (raw as Appearance) : undefined,

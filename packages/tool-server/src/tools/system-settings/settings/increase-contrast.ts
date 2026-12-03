@@ -6,7 +6,7 @@ import { defineSetting } from "../types";
 export const increaseContrast = defineSetting<boolean>({
   key: "increaseContrast",
   schema: z.boolean(),
-  summary: "Increase contrast. On Android, the contrast level at high or standard.",
+  summary: "Higher display contrast. On Android, changing it recreates the foreground activity.",
   ios: simctlUi<boolean>("increase_contrast", {
     toDevice: (value) => (value ? "enabled" : "disabled"),
     fromDevice: (raw) => (raw === "enabled" ? true : raw === "disabled" ? false : undefined),

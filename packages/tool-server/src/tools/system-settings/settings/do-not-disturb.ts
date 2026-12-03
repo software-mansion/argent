@@ -16,7 +16,7 @@ const ZEN_MODE: Record<string, DndMode> = {
 export const doNotDisturb = defineSetting<DndMode>({
   key: "doNotDisturb",
   schema: z.enum(MODES),
-  summary: "Do Not Disturb: off, priority only, alarms only, or total silence.",
+  summary: "Do Not Disturb filter. `total` is total silence.",
   android: {
     // `cmd notification set_dnd` is missing on API 28.
     minApi: 29,

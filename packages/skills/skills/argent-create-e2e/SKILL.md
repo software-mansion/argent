@@ -38,7 +38,7 @@ During polish, use `within`, `after`, and `next` to disambiguate repeated elemen
 ## Workflow
 
 1. Choose the e2e test type:
-   - **standalone:** the first step that is not `echo:`, `script:`, or `system-settings:` is `launch:`. The test controls process start. Set device state (dark mode, text size, language) with `system-settings` before the launch and undo it in `shutdown:`.
+   - **standalone:** the test starts its own app with a leading `launch:`. See [which setup steps can precede launch](references/e2e-yaml.md#file-shape-and-test-type).
    - **fragment:** there is no leading launch. Declare a precise `executionPrerequisite`.
 
    When a test needs the state that an earlier test leaves, put both in a [suite](references/e2e-yaml.md#suites).

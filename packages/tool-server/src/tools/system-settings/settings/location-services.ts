@@ -9,7 +9,7 @@ const CMD_LOCATION_API = 29;
 export const locationServices = defineSetting<boolean>({
   key: "locationServices",
   schema: z.boolean(),
-  summary: "Location services, the device-wide switch.",
+  summary: "Device-wide location switch. Per-app access is separate.",
   android: {
     applies: "live",
     settleMs: 5_000,

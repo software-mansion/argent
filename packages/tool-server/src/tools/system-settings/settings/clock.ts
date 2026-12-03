@@ -6,7 +6,7 @@ import { defineSetting } from "../types";
 export const clock = defineSetting<ClockFormat>({
   key: "clock",
   schema: z.enum(["12h", "24h", "default"]),
-  summary: "12- or 24-hour time; default follows the region.",
+  summary: "Clock format. Use `default` to follow the region.",
   ios: clockFormat(),
   android: settingsKey<ClockFormat>({
     namespace: "system",

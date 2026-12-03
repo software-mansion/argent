@@ -7,7 +7,7 @@ export const language = defineSetting<string[]>({
   schema: z
     .array(z.string().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/, "a language tag such as de-DE"))
     .min(1),
-  summary: "Preferred languages, most preferred first, as language tags (de-DE).",
+  summary: "Preferred language tags, most preferred first (e.g. `de-DE`).",
   ios: globalPreference<string[]>({
     key: "AppleLanguages",
     type: "-array",

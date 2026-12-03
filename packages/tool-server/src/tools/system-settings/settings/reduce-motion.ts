@@ -6,7 +6,7 @@ import { defineSetting } from "../types";
 export const reduceMotion = defineSetting<boolean>({
   key: "reduceMotion",
   schema: z.boolean(),
-  summary: "Reduce motion. On Android, sets the three animation scales to 0 (off) or 1.",
+  summary: "On Android, `true` turns animations off and `false` resets them to normal speed.",
   ios: accessibilityFlag("ReduceMotionEnabled"),
   android: animationScales(),
 });
