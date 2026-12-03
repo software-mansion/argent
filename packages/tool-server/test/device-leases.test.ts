@@ -117,6 +117,22 @@ describe("device claims across tool-servers", () => {
     }
   });
 
+  it("hands no device over for a call that another tool-server refuses", async () => {
+    const dir = leaseDir();
+    const idle = server(dir);
+    const busy = server(dir);
+    const c = server(dir);
+    expect(await claimAndEnd(idle, "idle")).toBe(true);
+    idle.advance(1_001);
+    const live = await busy.claims.claim("busy", [OTHER_EMU]);
+    expect(live.ok).toBe(true);
+
+    const refused = await c.claims.claim("c", [EMU, OTHER_EMU]);
+    expect(refused).toMatchObject({ ok: false, device: OTHER_EMU });
+    expect(idle.freed).toEqual([]);
+    if (live.ok) live.done(true);
+  });
+
   it("stops its services on a device it held before the folder was removed", async () => {
     const dir = leaseDir();
     const a = server(dir);

@@ -96,8 +96,24 @@ export class DeviceLeases {
   /** Takes `devices` for this tool-server, or names the first one another tool-server holds. */
   async take(devices: readonly string[]): Promise<{ device: string; hold: Hold } | undefined> {
     this.listenAgainIfRemoved();
-    for (const device of [...devices].sort()) {
+    const sorted = [...devices].sort();
+    const refusal = await this.firstHeldElsewhere(sorted);
+    if (refusal) return refusal;
+    for (const device of sorted) {
       const hold = await this.takeOne(device);
+      if (hold) return { device, hold };
+    }
+    return undefined;
+  }
+
+  /** Refuses a call on several devices before any holder hands one of them over. */
+  private async firstHeldElsewhere(
+    devices: readonly string[]
+  ): Promise<{ device: string; hold: Hold } | undefined> {
+    if (devices.length < 2) return undefined;
+    const holds = await Promise.all(devices.map((device) => this.peek(device)));
+    for (const [index, device] of devices.entries()) {
+      const hold = holds[index];
       if (hold) return { device, hold };
     }
     return undefined;
