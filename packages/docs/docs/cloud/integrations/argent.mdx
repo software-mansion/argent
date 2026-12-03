@@ -42,7 +42,13 @@ The commands are for a project install, which `argent init --local` makes. `arge
 
 - **pnpm**: run `pnpm approve-builds @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`. A pnpm version that takes no package name asks you to select the package: run `pnpm approve-builds` or `pnpm approve-builds -g`. You can also allow the package in `pnpm-workspace.yaml` yourself, under `allowBuilds` in pnpm 11 and later or in the `onlyBuiltDependencies` list in pnpm 10. Then run `pnpm rebuild @fails-components/webtransport-transport-http3-quiche`.
 - **bun**: run `bun pm trust @fails-components/webtransport-transport-http3-quiche`. The command adds the package to `trustedDependencies` in your `package.json` and runs the script. For a global install, run `bun pm -g trust @fails-components/webtransport-transport-http3-quiche`.
-- **npm**: run `npm rebuild @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`. If your `.npmrc` has `ignore-scripts=true`, add `--ignore-scripts=false`.
+- **npm**: the commands depend on the npm version.
+  - npm 12 and later, project install: run `npm install-scripts approve @fails-components/webtransport-transport-http3-quiche`, then `npm rebuild @fails-components/webtransport-transport-http3-quiche`.
+  - npm 12 and later, global install: run `npm rebuild -g @fails-components/webtransport-transport-http3-quiche --allow-scripts=@fails-components/webtransport-transport-http3-quiche`.
+  - npm 11 and earlier: run `npm rebuild @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`.
+
+  If your `.npmrc` has `ignore-scripts=true`, add `--ignore-scripts=false` to the `npm rebuild` command.
+
 - **Yarn 1**: run `yarn install --force` without `--ignore-scripts`.
 - **Yarn 2 and later**: if `enableScripts` is `false` in `.yarnrc.yml`, set `built: true` for the package under `dependenciesMeta` in your `package.json`. Then run `yarn rebuild @fails-components/webtransport-transport-http3-quiche`.
 
