@@ -767,6 +767,9 @@ type TouchGesture = "tap" | "long-press" | "text" | "swipe" | "pinch" | "rotate"
  * `no-library`: on an iOS simulator, the read could not ask the app's library
  * what covers the element (`DescribeTreeData.hitCheckMissing`), so a press
  * there may not reach it; `state` is the remedy measured when the wait ended.
+ * Not for a key of the keyboard, which the library does not judge, nor for a
+ * connected library whose call failed: as before it answered at all, a
+ * missed cover only means the next read asks again.
  */
 type TouchBlock =
   | { kind: "covered"; by: string; name: string }
@@ -791,7 +794,10 @@ function touchBlock(
     return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
   }
   if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
-  if (data.hitCheckMissing) return { kind: "no-library", missing: data.hitCheckMissing };
+  const missing = data.hitCheckMissing;
+  if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
+    return { kind: "no-library", missing };
+  }
   return undefined;
 }
 
@@ -877,6 +883,11 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
       );
     case "not-connected":
       return `the Argent library in ${app} is not connected, ${cannot}.${state ? ` ${state}` : ""}`;
+    case "no-answer":
+      return (
+        `the Argent library in ${app} did not answer the runner's reads in time, ${cannot}. ` +
+        `The app may be busy. Run the e2e test again.`
+      );
   }
 }
 
@@ -892,12 +903,13 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  *
  * A selector given a gesture in `touched` is one the action presses at the
  * centre of its element. While its match is blocked there ({@link touchBlock}:
- * a cover, the keyboard included, a disabled Chromium control, or no answer
- * from the app's library about covers), the press would not reach it, so the
- * selector stays unresolved, and the timeout result carries the block. While
- * the library is not connected or the service not running, the deadline is
- * the connect budget; a library too old to answer ends the wait at once. The step waits for the block to go and never takes
- * another match in its place. A selector with no match at all is the miss
+ * a cover, the keyboard included, a disabled Chromium control, or an app's
+ * library that is not connected, not running or too old), the press would not
+ * reach it, so the selector stays unresolved, and the timeout result carries
+ * the block. While the library is not connected or the service not running,
+ * the deadline is the connect budget; a library too old to answer ends the
+ * wait at once. The step waits for the block to go and never takes another
+ * match in its place. A selector with no match at all is the miss
  * reported before a blocked one.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
@@ -921,12 +933,14 @@ async function waitForFrames(
   let unresolved = pending[0].selector;
   let blocked: FramesMiss["blocked"];
   let truncated: boolean | undefined;
+  let noLibrary: HitCheckMissing | undefined;
   for (;;) {
     if (env.signal?.aborted) return "aborted";
     const settled = await settleTree(env);
     if (settled) {
       const tree = settled.tree;
       truncated = settled.truncated === true;
+      noLibrary = settled.hitCheckMissing;
       const picks = selectors.map((s) =>
         s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
       );
@@ -952,7 +966,7 @@ async function waitForFrames(
       if (block?.kind === "no-library") {
         // No wait updates a library. A service can still start: a fresh
         // tool-server answers before its simulator watcher creates one.
-        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated };
+        if (block.missing.cause === "too-old") return { unresolved, blocked, truncated, noLibrary };
         waitUntil = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS;
       } else {
         waitUntil = deadline;
@@ -968,7 +982,7 @@ async function waitForFrames(
         if (m === "connected") continue;
         blocked = { ...blocked, block: { kind: "no-library", ...m } };
       }
-      return { unresolved, blocked, truncated };
+      return { unresolved, blocked, truncated, noLibrary };
     }
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, waitUntil - Date.now()));
     if (!(await sleepOrAbort(sleepMs, env.signal))) return "aborted";
@@ -1003,6 +1017,8 @@ interface FramesMiss {
   blocked?: { gesture: TouchGesture; block: TouchBlock };
   /** The source cut the last tree the miss was judged on. */
   truncated?: boolean;
+  /** The last tree the miss was judged on was read without the app's library. */
+  noLibrary?: HitCheckMissing;
 }
 
 /**
@@ -1256,6 +1272,8 @@ async function scrollToVisible(
   let lastCover: string | undefined;
   // The source cut the tree the loop last judged at a size limit.
   let cutRead = false;
+  // The tree the loop last judged was read without the app's library.
+  let noLibrary: HitCheckMissing | undefined;
   // On a cut tree, the target's text matched only a part of its element.
   let partWarning: string | undefined;
   // The same for the `within` container, kept once a round used it.
@@ -1298,10 +1316,14 @@ async function scrollToVisible(
     const stale = await staleSelectorReason(env, target, reason, {
       ignoresKeys: true,
       scrollTo: { within: within !== undefined, end },
+      noLibrary,
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
-    return { reason: stale ?? (cutRead ? cut : reason), ...warnedBy(warning, withinWarning) };
+    return {
+      reason: stale ?? withNoLibraryControls(cutRead ? cut : reason, noLibrary),
+      ...warnedBy(warning, withinWarning),
+    };
   };
   for (let i = 0; i < MAX_SCROLL_ITERATIONS; i++) {
     if (env.signal?.aborted) return { aborted: true };
@@ -1310,6 +1332,7 @@ async function scrollToVisible(
     if (!settled) return { aborted: true }; // settleTree only returns undefined on abort
     const tree = settled.tree;
     cutRead = settled.truncated === true;
+    noLibrary = settled.hitCheckMissing;
 
     // A target a scroll container cuts along the axis is scrolled inside that
     // scroller, whether or not the tree has a node for it: the gesture is anchored
@@ -1573,6 +1596,12 @@ interface MissContext {
   scrollTo?: { within: boolean; end: boolean };
   /** The miss ends an `await` step, which already waited for the screen to change. */
   waited?: boolean;
+  /**
+   * The miss was judged on a read without an answer from the app's library:
+   * an id the accessibility tree does not have can be a control only the
+   * library finds, so it is not called stale.
+   */
+  noLibrary?: HitCheckMissing;
 }
 
 /**
@@ -1707,7 +1736,7 @@ async function staleSelectorReason(
     collect([{ ...root, children: [] }], false);
     for (const window of root.children) collect([window], holdsKeyboard(window));
   }
-  if (carriers.length === 0 && keyCarrier) return undefined;
+  if (carriers.length === 0 && (keyCarrier || context.noLibrary)) return undefined;
   if (carriers.length === 0) {
     return (
       `${missed}, and no element with this id is in the accessibility tree right now, on ` +
@@ -1747,24 +1776,50 @@ function fieldTextReason(env: ActionEnv, sel: FlowSelector, missed: string): str
  * Why a selector step found no element: the stale reason when one shows (a
  * cover the last read found among them), else, when the tree the miss was
  * judged on was cut at a size limit (`cut`), that the element can be past the
- * cut, else the scroll-to hint. Not the run's last read: when a settle runs
- * out of time, it can be a failed read after the tree that was judged. An
- * action targets keys, so a key that carries the id counts here.
+ * cut, else the scroll-to hint. When that tree was read without the app's
+ * library (`missing`), the reason adds that the element can be a control only
+ * the library finds. `cut` and `missing` come from the judged tree, not the
+ * run's last read: when a settle runs out of time, the last read can be a
+ * failed one after it. An action targets keys, so a key that carries the id
+ * counts here.
  */
 async function selectorMissReason(
   env: ActionEnv,
   sel: FlowSelector,
-  cut: boolean | undefined
+  cut: boolean | undefined,
+  missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  const stale = await staleSelectorReason(env, sel);
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
-  return {
-    ok: false,
-    reason: cut
-      ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
-      : offscreenHint(sel),
-  };
+  const reason = cut
+    ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
+    : offscreenHint(sel);
+  return { ok: false, reason: withNoLibraryControls(reason, missing) };
+}
+
+/** `reason`, and when the miss was judged without the app's library, {@link noLibraryControls}. */
+function withNoLibraryControls(reason: string, missing: HitCheckMissing | undefined): string {
+  if (!missing) return reason;
+  return `${reason.endsWith(".") ? reason : `${reason}.`} ${noLibraryControls(missing)}`;
+}
+
+/**
+ * Why a miss on a read without the app's library can be the library's: the
+ * runner tree then has none of the controls only the library finds (`flow-ios-hit`).
+ */
+function noLibraryControls(missing: HitCheckMissing): string {
+  const app = missing.bundleId;
+  const [state, fix] =
+    missing.cause === "too-old"
+      ? ["is too old", `update argent, then relaunch the app with \`launch: ${app}\``]
+      : missing.cause === "no-answer"
+        ? ["did not answer in time", "run the e2e test again"]
+        : ["is not connected", `start the e2e test with \`launch: ${app}\``];
+  return (
+    `The Argent library in ${app} ${state}, so the runner tree has none of the controls ` +
+    `that only the library finds. If the target is such a control, ${fix}.`
+  );
 }
 
 /**
@@ -1772,7 +1827,9 @@ async function selectorMissReason(
  * {@link waitForFrames}), or {@link selectorMissReason}.
  */
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
-  if (!miss.blocked) return await selectorMissReason(env, miss.unresolved, miss.truncated);
+  if (!miss.blocked) {
+    return await selectorMissReason(env, miss.unresolved, miss.truncated, miss.noLibrary);
+  }
   const { gesture, block } = miss.blocked;
   const target = describeSelector(miss.unresolved);
   const notSent = `no ${gesture} was sent`;
@@ -2695,9 +2752,10 @@ function coversCouldChange(
  * outcome carries a warning ({@link cutConditionWarning}), and a miss of
  * `await`/`assert` says that the element can be past the cut.
  *
- * A read with no answer from the app's library about covers
- * (`hitCheckMissing`) judges only a result that covers could not change
- * ({@link coversCouldChange}). Otherwise the poll goes on, to the connect
+ * A read with no answer from the app's library (`hitCheckMissing`) judges
+ * only a result that covers could not change ({@link coversCouldChange}), and
+ * only with a match: with none, the element may be a control that only the
+ * library adds to the tree. Otherwise the poll goes on, to the connect
  * budget while the library is not connected or the service not running (with
  * an old library, to the condition's own deadline: the element can still
  * go), and the step errors when the last
@@ -2758,11 +2816,13 @@ async function waitForCondition(
       if (
         !blind &&
         data.hitCheckMissing &&
-        coversCouldChange(
-          step.condition,
-          evaluateCondition(step.condition, step.expectedText, matches, step.textMatch, macos),
-          matches
-        )
+        // With no match, the element may be a control only the library adds.
+        (matches.length === 0 ||
+          coversCouldChange(
+            step.condition,
+            evaluateCondition(step.condition, step.expectedText, matches, step.textMatch, macos),
+            matches
+          ))
       ) {
         unjudged = data.hitCheckMissing;
         blind = true;

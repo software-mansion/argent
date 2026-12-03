@@ -7,6 +7,7 @@ import type { AXServiceApi, AXTreeResponse } from "../../src/blueprints/ax-servi
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 useAutoAdvancingClock();
 
@@ -56,7 +57,7 @@ function axTree(app: string): AXTreeResponse {
 function simulator(tapOpens: string): Registry {
   let foreground = SPRINGBOARD;
   const ax = { degraded: false, tree: async () => axTree(foreground) };
-  return {
+  return withConnectedLibrary({
     resolveService: async () => ax as unknown as AXServiceApi,
     invokeTool: async (id: string, args: Record<string, unknown>) => {
       if (id === "list-devices") return { devices: [] };
@@ -66,7 +67,7 @@ function simulator(tapOpens: string): Registry {
       return { ok: true };
     },
     getTool: () => ({ inputSchema: { properties: { udid: {} } } }),
-  } as unknown as Registry;
+  } as unknown as Registry);
 }
 
 async function runFlow(

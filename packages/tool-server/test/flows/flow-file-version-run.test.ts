@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import { ServiceState, type Registry } from "@argent/registry";
 import type { AXTreeResponse } from "../../src/blueprints/ax-service";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
@@ -210,12 +210,17 @@ function device(
     }),
     appConnectionState: async () => (since(opts.connectAfterMs) ? "connected" : "connecting"),
     reverifyEnv: async () => {},
-    queryViewHierarchy: async (id: string, method: string) => {
+    queryViewHierarchy: async (id: string, method: string, params?: { points?: unknown[] }) => {
       d.native.push(`${method}:${id}`);
+      // The hit check: nothing covers an element, and no control is left out.
+      if (method === "ViewHierarchy.hitTestPoints") {
+        return { results: (params?.points ?? []).map(() => ({ self: true })), controls: [] };
+      }
       return viewHierarchy();
     },
   };
   d.registry = {
+    getServiceState: () => ServiceState.RUNNING,
     resolveService: async (urn: string) => {
       const namespace = urn.split(":")[0]!;
       d.services.push(namespace);
@@ -334,7 +339,8 @@ describe("the runner each version runs on", () => {
       expect(statuses(result)).toEqual(["assert:pass"]);
       expect(runners).toEqual(["current"]);
       expect(sources).toEqual(["ax"]);
-      expect(d.services).not.toContain("NativeDevtools");
+      // The library answers the hit check, but the tree is not its view hierarchy.
+      expect(d.native).not.toContain(`ViewHierarchy.getFullHierarchy:${APP}`);
     }
   );
 
@@ -384,7 +390,7 @@ describe("the launch gate", () => {
 
     expect(statuses(result)).toEqual(["launch:pass", "assert:pass"]);
     expect(axGateReads).toBeGreaterThan(0);
-    expect(d.services).not.toContain("NativeDevtools");
+    expect(d.native).not.toContain(`ViewHierarchy.getFullHierarchy:${APP}`);
   });
 });
 

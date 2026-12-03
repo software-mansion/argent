@@ -2,11 +2,12 @@ import { describe, vi, it } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import { ServiceState, type Registry } from "@argent/registry";
 import type { AXTreeNode, AXTreeResponse } from "../../src/blueprints/ax-service";
 import { readIosSimulatorUiTree } from "../../src/tools/flows/flow-ios-tree";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-utils";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 // The reason a selector miss reports, through the REAL runner and the real
 // simulator tree read. The only seams are the services, and a pass-through spy
@@ -68,8 +69,15 @@ interface Sim {
   tools: string[];
 }
 
-/** `extra` as a function gets the swipes dispatched so far, to move the screen. */
-function device(extra: AXTreeNode[] | ((swipes: number) => AXTreeNode[]) = []): Sim {
+/**
+ * `extra` as a function gets the swipes dispatched so far, to move the screen.
+ * `library: false`: the native devtools service does not run, so no read has
+ * an answer from the app's library.
+ */
+function device(
+  extra: AXTreeNode[] | ((swipes: number) => AXTreeNode[]) = [],
+  { library = true } = {}
+): Sim {
   const sim: Sim = { urns: [], tools: [], registry: undefined as unknown as Registry };
   let swipes = 0;
   const ax = {
@@ -80,7 +88,8 @@ function device(extra: AXTreeNode[] | ((swipes: number) => AXTreeNode[]) = []): 
     getHierarchy: async () => ({ xml: ANDROID_XML }),
     getScreenSize: async () => ({ width: 1080, height: 1920 }),
   };
-  sim.registry = {
+  const registry = {
+    getServiceState: () => ServiceState.IDLE,
     resolveService: async (urn: string) => {
       sim.urns.push(urn);
       return urn.startsWith("AndroidDevtools") ? android : ax;
@@ -93,6 +102,7 @@ function device(extra: AXTreeNode[] | ((swipes: number) => AXTreeNode[]) = []): 
     },
     getTool: () => ({ inputSchema: { properties: { udid: {} } } }),
   } as unknown as Registry;
+  sim.registry = library ? withConnectedLibrary(registry) : registry;
   return sim;
 }
 
@@ -416,6 +426,34 @@ describe.concurrent("a selector miss on an id", () => {
 });
 
 // Each case swaps the miss read's implementation, so they run one at a time.
+describe.concurrent("a miss on an id without the app's library", () => {
+  // A control only the library adds is never in the accessibility tree, so
+  // the stale-id text would send the author to re-record the same id.
+  const LIBRARY =
+    "The Argent library in com.example.app is not connected, so the runner tree has none of " +
+    "the controls that only the library finds. If the target is such a control, start the e2e " +
+    "test with `launch: com.example.app`.";
+
+  it("names the library, not a stale id, on an action", async ({ expect }) => {
+    const sim = device([], { library: false });
+    const reason = await stepFails(sim, "00000000-0000-0000-0000-0000000000d1", tap(ID));
+
+    expect(reason).toBe(`${PLAIN}. ${LIBRARY}`);
+  }, 20_000);
+
+  it("names the library, not a stale id, when scroll-to reaches the end", async ({ expect }) => {
+    const sim = device([], { library: false });
+    const result = await run(sim, "00000000-0000-0000-0000-0000000000d2", [
+      { kind: "scroll-to", target: ID, direction: "down" },
+    ]);
+
+    expect(result.steps[0].status).toBe("fail");
+    expect(result.steps[0].reason).toBe(
+      `reached the end of the scroll without finding id="house.fill". ${LIBRARY}`
+    );
+  }, 20_000);
+});
+
 describe("the miss read on an id", () => {
   it("keeps the plain hint when the extra read was cut short", async ({ expect }) => {
     // The flow's own reads are whole; only the miss path's read is truncated,

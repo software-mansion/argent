@@ -777,6 +777,43 @@ describe("flow-add-step tap selector capture", () => {
     });
   });
 
+  it.each([
+    [
+      "not-connected",
+      "is not connected",
+      "relaunch the app with `restart-app`, which connects the library, and record the tap again",
+    ],
+    ["no-answer", "did not answer in time", "record the tap again once the app is idle"],
+    [
+      "too-old",
+      "is too old",
+      "update argent, relaunch the app with `restart-app`, and record the tap again",
+    ],
+  ] as const)(
+    "keeps coordinates when the read had no answer from the app's library (%s)",
+    async (cause, state, fix) => {
+      // The tapped Like button is inside the row, and only the library adds it:
+      // a selector would replay a tap on the row.
+      const row = n({
+        role: "AXButton",
+        label: "Post by Dan",
+        frame: { x: 0, y: 0.4, width: 1, height: 0.2 },
+      });
+      currentTreeData = () => ({
+        tree: screen([row]),
+        source: "ax-service",
+        hitCheckMissing: { cause, bundleId: "com.example.app" },
+      });
+
+      const result = await recordTap({ x: 0.2, y: 0.55 });
+
+      expect(result.message).toContain(
+        `the Argent library in com.example.app ${state}, so the tree may lack the control that was tapped inside text="Post by Dan"; kept coordinates (brittle). For a selector, ${fix}`
+      );
+      expect(await recordedSteps()).toEqual([{ kind: "tap", x: 0.2, y: 0.55 }]);
+    }
+  );
+
   it("does not persist a raw point that replay would reject", async () => {
     setTree([]);
 

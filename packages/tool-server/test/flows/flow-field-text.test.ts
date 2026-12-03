@@ -6,6 +6,7 @@ import type { Registry } from "@argent/registry";
 import type { AXTreeNode, AXTreeResponse } from "../../src/blueprints/ax-service";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 // The text a filled field holds on an iOS simulator, through the REAL runner and
 // the real simulator tree read: only the ax-service is stubbed.
@@ -59,7 +60,7 @@ interface Sim {
 function device(typed: string | undefined, rows: string[], opts: Screen = {}): Sim {
   const sim: Sim = { taps: [], registry: undefined as unknown as Registry };
   const ax = { degraded: false, tree: async () => axTree(typed, rows, opts) };
-  sim.registry = {
+  sim.registry = withConnectedLibrary({
     resolveService: async () => ax,
     invokeTool: async (id: string, args: { x: number; y: number }) => {
       if (id === "list-devices") return { devices: [] };
@@ -67,7 +68,7 @@ function device(typed: string | undefined, rows: string[], opts: Screen = {}): S
       return { ok: true };
     },
     getTool: () => ({ inputSchema: { properties: { udid: {} } } }),
-  } as unknown as Registry;
+  } as unknown as Registry);
   return sim;
 }
 
