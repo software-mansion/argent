@@ -10,9 +10,9 @@ Argent Cloud Viewer shows the screen of a hosted simulator live in your browser.
 
 ## Open the viewer
 
-1. Open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) in a current version of Chrome, Edge, or Firefox.
+1. Open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/).
 2. Log in with your API key. To see the session of `sim-remote login`, use the same key as the CLI.
-3. Under **Session**, select one of your sessions. If you hold no session, click **Acquire session** to reserve one.
+3. Under **Machine**, select one of your sessions. If you hold no session, click **Lease a machine** to reserve one. The viewer calls a session a machine.
 4. Under **Simulators**, select a booted simulator. The viewer shows its screen in the middle of the page.
 
 The viewer shows only the sessions that your API key holds. It does not show the sessions of your teammates. A simulator that your agent boots appears in the list without a reload.
@@ -28,11 +28,11 @@ To boot a simulator from the viewer, click **+** next to **Simulators**. Select 
   caption="Browsing recipes and the shopping list of an app on a hosted iPhone, then switching to dark mode"
 />
 
-Click, drag, and type on the screen as you would on a phone. Two gestures work differently:
+Click, drag, and type on the screen as you would on a phone. Three gestures work differently:
 
-- **Scroll**: drag on the screen. Trackpad scrolling does not work.
-- **Pinch or zoom**: hold Option (Alt on Windows and Linux) and drag. The viewer adds a second finger that mirrors the pointer.
-- **Two-finger drag**: hold Option and Shift (Alt and Shift on Windows and Linux) and drag. Both fingers move together, for example to pan a map. You can press or release Shift during the drag.
+- **Scroll**: Drag on the screen. Trackpad scrolling does not work.
+- **Pinch or zoom**: Hold Option (Alt on Windows and Linux) and drag. The viewer adds a second finger that mirrors the pointer.
+- **Two-finger drag**: Hold Option and Shift (Alt and Shift on Windows and Linux) and drag. Both fingers move together (for example, to pan a map). You can press or release Shift during the drag.
 
 The buttons under the screen and the panel on the right cover the rest: Home, rotate, light and dark appearance, screenshots, installing an app (up to 1 GiB), opening a URL, and the clipboard.
 
@@ -40,8 +40,8 @@ The buttons under the screen and the panel on the right cover the rest: Home, ro
 
 The viewer and the CLI each keep the session. It returns to your team only after you give it back in both. See [Give a session back](/docs/cloud/guides/sessions#give-a-session-back).
 
-- **Release session** gives the session back from the viewer. If the CLI still uses the session, the simulators keep running.
-- **Log out** does not release the session. Click **Release session** first when you are done.
+- **Release** gives the session back from the viewer. Confirm with **Release machine**. If the CLI still uses the session, the simulators keep running.
+- **Log out** does not release the session. Click **Release** first when you are done.
 - A tab that stays in the background for more than 15 minutes stops keeping the session.
 
 ## Limits
