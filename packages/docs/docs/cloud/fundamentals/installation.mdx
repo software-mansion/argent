@@ -12,27 +12,26 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 
 - **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
 - An **API key**. Generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
-- No Xcode. `sim-remote` does not use a local Xcode installation.
 
 ## Install `sim-remote`
 
-Run the command for your platform. It downloads the latest `sim-remote` binary to `~/.local/bin` and makes it executable.
+Run the command for your platform. It downloads the latest `sim-remote` binary to `~/.local/bin`.
 
 <InstallCommand />
 
-If your shell does not find `sim-remote`, add this line to your shell profile:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Confirm the installation:
+Check the installation. The command prints the usage of `sim-remote`.
 
 ```bash
 sim-remote --help
 ```
 
-`sim-remote` is a command-line binary with no installer. The [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest) lists one asset per platform:
+If your shell does not find `sim-remote`, add this line to your shell profile and open a new terminal:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+To download the binary yourself, get the asset for your platform from the [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest) and make it executable:
 
 | Asset                                  | Platform             |
 | -------------------------------------- | -------------------- |
@@ -42,16 +41,24 @@ sim-remote --help
 
 ## Authentication
 
-`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable with `read -s`, so that the key does not show on the screen or go into the shell history. Run the command, paste the key, and press Enter. `read -s` shows no prompt while it waits.
+`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
-read -rs SIM_REMOTE_API_KEY && export SIM_REMOTE_API_KEY
+export SIM_REMOTE_API_KEY="paste-your-key-here"
 ```
 
-Then log in:
+Open a new terminal so the key loads, and log in:
 
 ```bash
 sim-remote login
 ```
 
-To keep the key across shells, load it from a secret manager or a `.envrc` file. Do not put the key in a committed script. In CI, supply it as a secret.
+The command prints `Logged in. Acquired machine <MACHINE_ID>.` when it reserves a session for you.
+
+To keep the key out of your shell profile, skip the `export` line. `sim-remote login` in a terminal then asks for the key and hides the input.
+
+Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+
+## Next step
+
+Boot a simulator and run your app. See [Getting started](/docs/cloud/fundamentals/getting-started#step-3-boot-a-simulator).

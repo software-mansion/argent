@@ -16,6 +16,7 @@ import {
   type SecretSourceSummary,
 } from "@argent/configuration-core";
 import {
+  CALLER_DEADLINE_HEADER,
   CLIENT_SECRETS_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
@@ -57,6 +58,7 @@ import {
   stepForOlderServer,
 } from "./flow-files.js";
 import { ToolInvocationError } from "./errors.js";
+import { signalDeadline } from "./auto-capture.js";
 
 export interface ToolMeta {
   name: string;
@@ -617,6 +619,16 @@ export function secretsTransportRefusal(url: string): string | undefined {
 /** Upper bound of the head bytes fetch adds to a call's own headers and URL. */
 const FETCH_HEAD_BYTES = 256;
 
+/** How long Node's fetch waits for the head and for each chunk of the body (undici's defaults). */
+const FETCH_IDLE_TIMEOUT_MS = 300_000;
+
+/** Fetch's own idle timeout, or the time left of a nearer `withDeadline` on `signal`. */
+function callerDeadlineMs(signal: AbortSignal | undefined): number {
+  const deadline = signal ? signalDeadline(signal) : undefined;
+  if (deadline === undefined) return FETCH_IDLE_TIMEOUT_MS;
+  return Math.max(1, Math.min(FETCH_IDLE_TIMEOUT_MS, Math.ceil(deadline - performance.now())));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -877,6 +889,8 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // Tells the tool-server this client writes recordings under
       // `.argent/e2e/`; an older client writes only `.argent/flows/`.
       [E2E_DIR_CLIENT_HEADER]: "1",
+      // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
+      [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.

@@ -124,6 +124,25 @@ describe("argent run after an interaction tool", () => {
     expect(errs.at(-1)).toBe(`Wrote: ${out}`);
   });
 
+  it("creates a missing directory that `..` in --out steps back out of", async () => {
+    const out = `${tmp}/missing/../after.png`;
+
+    await run([...tapArgs, "--out", out], { paths: {} as never });
+
+    expect(fs.readFileSync(path.join(tmp, "after.png"))).toEqual(SHOT.data);
+    expect(fs.statSync(path.join(tmp, "missing")).isDirectory()).toBe(true);
+  });
+
+  it("refuses an --out that is not a regular file", async () => {
+    mockExit();
+
+    await expect(run([...tapArgs, "--out", tmp], { paths: {} as never })).rejects.toThrow(
+      "process.exit:1"
+    );
+
+    expect(errs.at(-1)).toBe(`Failed to save image: ${tmp} is not a regular file`);
+  });
+
   it("exits 1 when --out was not written because no screen was captured", async () => {
     const out = path.join(tmp, "after.png");
     fs.writeFileSync(out, "stale");
