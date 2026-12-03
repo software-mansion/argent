@@ -33,11 +33,12 @@ A failed assertion gives the run a nonzero exit code. Skipped tests do not.
 | `chromium`        | Electron (a bundled optional dependency) and a display           | Starts a generated Electron app and tests scrolling, dragging, tabs, cookies, and storage through CDP.                                                                                                                                                                                                         |
 | `rn`              | `~/dev/bluesky` and an Android device                            | Tests the debugger, React and native profilers, and network capture against the Bluesky app.                                                                                                                                                                                                                   |
 | `device-provider` | An Android device or `E2E_PROVIDER_IOS_UDID`                     | Starts Argent’s `argent-simulator-server`, publishes its descriptor, and drives the `ext:` device. Checks that Argent leaves the server running, refuses `boot-device`, respects denied capabilities, and responds to revocation.                                                                              |
-| `ios-duo`         | macOS and a booted iPhone Duo with DuoProbe (`E2E_IOS_DUO_UDID`) | Tests `fold` in every posture and between two intermediate angles, taps and screenshots on the active panel, flow swipes with the device open and closed, a fold outside Argent (`E2E_DUO_HINGE`), recording across a fold, `fold` in `run-sequence`, and rejection on a flat simulator (`E2E_IOS_FLAT_UDID`). |
+| `ios-duo`         | A booted iPhone Duo simulator with DuoProbe (`E2E_IOS_DUO_UDID`) | Tests `fold` in every posture and between two intermediate angles, taps and screenshots on the active panel, flow swipes with the device open and closed, a fold outside Argent (`E2E_DUO_HINGE`), recording across a fold, `fold` in `run-sequence`, and rejection on a flat simulator (`E2E_IOS_FLAT_UDID`). |
 
 When a phase lacks a prerequisite, the harness skips it and records the reason.
 The harness has no general iOS, tvOS, or Vega phase. To run the foldable iOS
-tests, pass `--phase ios-duo` and provide a booted iPhone Duo.
+tests, run the harness on macOS with `--phase ios-duo` and set
+`E2E_IOS_DUO_UDID` to the booted simulator’s UDID.
 
 ## Isolation
 
