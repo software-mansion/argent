@@ -390,7 +390,7 @@ In `run-sequence`, Argent waits for the element tree to stop changing after some
 - An enter or escape key, or `keyboard` text that contains a newline.
 - An `await-ui-element` step with a met condition.
 
-Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
+Argent reads the element tree until two reads are equal, for at most 1 second. Then Argent applies the `delayMs` of the step and starts the next step. By default, `delayMs` is 0 after this wait, after a `keyboard` step, and after the last step. After other steps, the default is 100 ms. Argent does not wait when the next step is `await-ui-element`, because that step polls the tree itself. Argent also does not wait between two taps at the same position, so a double tap or a triple tap keeps its timing.
 
 Argent does this wait on a local iOS simulator, an Android device, and Chromium. On Android, the wait reads the tree through the Argent helper app only.
 
@@ -407,6 +407,7 @@ On a screen that keeps changing, each wait adds up to 1 second. Set the top-leve
 
 Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
 
+- After `run-sequence`, Argent waits at most 1.5 seconds for the screen to stop changing, as after a tap.
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
 
