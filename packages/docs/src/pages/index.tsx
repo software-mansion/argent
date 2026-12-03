@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import Head from "@docusaurus/Head";
 import Link from "@docusaurus/Link";
 import useBaseUrl from "@docusaurus/useBaseUrl";
@@ -157,7 +158,7 @@ export default function Home(): React.JSX.Element {
   return (
     <Layout>
       <PageHead />
-      <main className={styles.page}>
+      <main className={clsx("markdown", styles.page)}>
         <Heading as="h1">Argent documentation</Heading>
         <p className={styles.lead}>
           Argent is an agentic toolkit by Software Mansion. It lets AI coding agents control, test,
