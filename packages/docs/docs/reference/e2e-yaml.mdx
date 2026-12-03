@@ -261,8 +261,8 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
 - The runner keeps the unlabeled scrolling containers that `describe` does not show.
 - The runner keeps the unlabeled containers that carry an id. `describe` does not show them.
 - The runner adds the controls that the accessibility tree leaves out, which the Argent library in the app finds. `describe` does not show these controls. There are two kinds:
-  - A control in a view with no size, for example a header button in a React Native view 0 points high.
-  - A control in an element that the accessibility tree shows as one element, for example a button in a list row.
+  - A control in a view with no size (for example, a header button in a React Native view 0 points high).
+  - A control in an element that the accessibility tree shows as one element (for example, a button in a list row).
 
   Select such a control by its id or by its text. In React Native, its id can also be its `nativeID`. The runner does not add a control that has no id and no text, or a control that something covers. When the row shows the control's text, select the control by its id. Without an id, the runner does not add it.
 
@@ -407,7 +407,7 @@ On an iOS simulator, the hit test needs the Argent library in the app. The contr
 - A condition whose selector has no match, because the element can be a control that only the library finds.
 - A `visible`, `hidden`, or `text` condition whose result a cover could change.
 
-A condition waits up to 15000 ms from its start, or to its own `timeout` if that is longer. So an `assert` or a `when:` guard can take longer than its 1000 ms grace. A condition also waits when the library is connected but does not answer in time, for example while the app is busy. A step on an element then continues without the hit test.
+A condition waits up to 15000 ms from its start, or to its own `timeout` if that is longer. So an `assert` or a `when:` guard can take longer than its 1000 ms grace. A condition also waits when the library is connected but does not answer in time (for example, while the app is busy). A step on an element then continues without the hit test.
 
 When the library does not connect in that time, or a condition gets no answer in that time, the step reports `error`, and the reason tells you what to do. A `tap`, `long-press`, `type`, `pinch`, `rotate`, or `swipe` step whose selector has no match does not wait for the library. It fails after 7500 ms. The reason says that the library is not connected, is too old, or did not answer in time, and what to do. When the library in the app is too old for the hit test, a step on an element reports `error` at once, and a condition reports `error` at its own `timeout`. In Apple's own apps, which do not load the library, Argent does not use the hit test.
 
