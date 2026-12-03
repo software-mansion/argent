@@ -53,11 +53,11 @@ After `describe`, `argent run` prints only the screenshot path, since the result
 
 On Android, the capture after an action uses the Argent helper, which holds the UiAutomation connection of the device until 3 minutes pass without a call that uses it. A script that mixes `argent run gesture-tap` and other gestures with its own `uiautomator dump`, instrumented tests, Maestro or Appium should pass `--json`, so `argent run` does not start the helper.
 
-Stdout holds only the result of the tool, so a script can parse it, for example with `jq`.
+Stdout holds only the result of the tool, so a script can parse it (for example, with `jq`).
 
 The `disable-auto-screenshot` and `disable-auto-describe` flags stop these parts (see [Feature flags](/docs/reference/configuration#feature-flags)). With `--json`, `argent run` prints only the result of the tool, does not wait and does not save the screen after the action to the `--out` file. When Argent captures no screenshot, `argent run` leaves the `--out` file unchanged and exits with code `1`.
 
-When the reader of the output closes early, for example `grep -q` or `head -n1`, `argent run` exits with code `0`. It exits with code `1` when the tool reports a failure or when `argent run` leaves the `--out` file unchanged.
+When a command such as `grep -q` or `head -n1` closes the output pipe early, `argent run` exits with code `0`. It exits with code `1` when the tool reports a failure or when `argent run` leaves the `--out` file unchanged.
 
 When you pass `--commit_index` or `--hang_index` to `argent run`, supply an integer.
 The CLI rejects empty or whitespace-only values.
@@ -65,11 +65,11 @@ To send JSON `null`, use `--commit_index-json null` or `--hang_index-json null`.
 
 Set the `ARGENT_UDID` environment variable to give `argent run` a default device.
 When a tool requires `--udid` or `--device_id` and the call does not pass it, `argent run` uses the value of `ARGENT_UDID`.
-The value is a device ID from `list-devices`, for example an iOS simulator UDID or an Android serial.
+The value is a device ID from `list-devices` (for example, an iOS simulator UDID or an Android serial).
 A flag or a field in `--args` takes precedence over the variable.
 If the call passes a common misspelling of the device flag, `argent run` exits with code 2 and does not use the variable.
-It catches `--udid` and `--device_id` in another case or with other separators, for example `--device-id` or `--UDID`, the flags `--device`, `--serial`, `--id` and `--uuid`, and any of these typed with one dash, an en dash or an em dash.
-`argent run` does not use the variable for an optional device field, for example `--udid` of `boot-device`, or for a tool without a device field.
+It catches `--udid` and `--device_id` in another case or with other separators (for example, `--device-id` or `--UDID`), the flags `--device`, `--serial`, `--id`, and `--uuid`, and any of these typed with one dash, an en dash, or an em dash.
+`argent run` does not use the variable for an optional device field (such as `--udid` of `boot-device`) or for a tool without a device field.
 `argent e2e` does not read `ARGENT_UDID`.
 
 ```bash

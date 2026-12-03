@@ -55,8 +55,8 @@ Through the MCP server, `list-devices` returns a shorter text than the SDK and `
 
 - Each device is one line of compact JSON.
 - The text does not include `isEmulator`, which repeats `kind`. It also does not include fields without a value or `runtimeKind: "mobile"`.
-- An iOS runtime is shortened, for example to `iOS 27.0`.
-- The iOS simulators that are shut down come after the JSON object, one line for each simulator. A line gives the platform, the udid, the name, the runtime, the state, and the tags, for example `foldable` or `runtimeKind=tv`. A simulator in another state, for example `Booting`, stays in the JSON object.
+- An iOS runtime is shortened (for example, to `iOS 27.0`).
+- The iOS simulators that are shut down come after the JSON object, one line for each simulator. A line gives the platform, the udid, the name, the runtime, the state, and the tags (for example, `foldable` or `runtimeKind=tv`). A simulator in another state (such as `Booting`) stays in the JSON object.
 
 The SDK and `argent run` return the full JSON object.
 
@@ -81,13 +81,13 @@ On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall
 
 On a local iOS simulator, `boot-device` fails if `simctl list` does not answer within 10 seconds, because Argent cannot read the state of the simulator. In that case, `list-devices` returns a note that says that the list can be incomplete.
 
-On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status, for example 404, does not make the tool fail, also when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
+On Chromium, `open-url` fails when the URL does not load a page, start a download, or run as a `javascript:` URL. Examples are a URL with no scheme, an unknown scheme, `tel:`, `mailto:`, a host that does not resolve, a response with no content, and a navigation that a `beforeunload` handler on the current page cancels. An HTTP error status such as 404 does not make the tool fail, even when Chromium shows its own error page for it. In headless Chrome, a 401 that asks for credentials makes the tool fail.
 
 On Chromium, when every tab or window is closed, `list-devices` still lists the browser or Electron app with an empty title and URL. `open-url` then opens a tab first, and other tools fail with `CHROMIUM_CDP_NO_PAGE_TARGET`. An Electron app cannot open a tab, so `open-url` fails there too.
 
-`stop-metro` returns `stopped: true` when it sends SIGTERM to every listening process it finds, or the process has already exited, and `stopped: false` when it finds none. The tool fails if it cannot read the port, if it finds a listener but not the process that owns it, or if it cannot signal a listener it found, for example with EPERM. On macOS, the tool detects a listener that belongs to another user only when it sees no other listener on the port, so that listener can still hold the port after `stopped: true`.
+`stop-metro` returns `stopped: true` when it sends SIGTERM to every listening process it finds, or the process has already exited, and `stopped: false` when it finds none. The tool fails if it cannot read the port, if it finds a listener but not the process that owns it, or if it cannot signal a listener it found (for example, with EPERM). On macOS, the tool detects a listener that belongs to another user only when it sees no other listener on the port, so that listener can still hold the port after `stopped: true`.
 
-On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time, for example one for each agent:
+On Android, `boot-device` accepts two parameters that let several emulators run one AVD at the same time (for example, one emulator per agent):
 
 | `boot-device` parameter | Description                                                                                                                                                                               |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -96,7 +96,7 @@ On Android, `boot-device` accepts two parameters that let several emulators run 
 
 An Android boot fails with `BOOT_ANDROID_PORT_INVALID` when `port` is not in that range. On other platforms, Argent ignores `port`.
 
-With `port`, Argent also starts the gRPC server of the emulator on the console port plus 3000, for example 8584 for port 5584. Argent needs that server for screenshots and gestures. The boot fails with `BOOT_ANDROID_PORT_IN_USE` when the gRPC port is in use.
+With `port`, Argent also starts the gRPC server of the emulator on the console port plus 3000 (for example, 8584 for port 5584). Argent needs that server for screenshots and gestures. The boot fails with `BOOT_ANDROID_PORT_IN_USE` when the gRPC port is in use.
 
 The emulator runs an AVD writable one time, or read-only any number of times. It never runs both at the same time. Thus:
 
@@ -131,7 +131,7 @@ On Windows, Argent cannot read the command lines of the emulators. There:
 
 On macOS and Linux, the last item also applies to a boot for which `ps` fails.
 
-Argent drives a foldable iOS simulator, for example the iPhone Duo, and a foldable Android emulator, for example a Pixel Fold or a generic foldable AVD. `list-devices` marks a foldable device and a foldable AVD with `foldable: true`. `fold` moves the hinge to a posture (`closed`, `half-open`, or `open`) or to an angle from 0 to 180 degrees.
+Argent drives foldable iOS simulators and Android emulators. Examples include the iPhone Duo simulator, a Pixel Fold emulator, and a generic foldable AVD. `list-devices` marks a foldable device and a foldable AVD with `foldable: true`. `fold` moves the hinge to a posture (`closed`, `half-open`, or `open`) or to an angle from 0 to 180 degrees.
 
 - Closed, the cover panel shows the UI. Half-open and open, the inner panel shows the UI. The panel that shows the UI is the active panel.
 - All tools use the active panel. This is also true after a fold made outside Argent.
@@ -170,7 +170,7 @@ On an Android emulator:
 
 Argent supports physical iPhones. Physical iPads are not supported. `list-devices` shows a physical iPhone as an iOS entry with kind `device`. The state is `connected` when the device is reachable over USB or the network. The state is `paired` when the device is remembered but unreachable. Argent never selects a physical device automatically. Specify its UDID.
 
-For network access, CoreDevice must report `transportType: localNetwork`. Argent brings the tunnel up on the first call and needs its IPv6 address in `fc00::/7`. Argent binds its runner to this address. Processes that can reach the tunnel endpoint can send runner commands. If the runner stops answering on its tunnel address, for example after the address changes, Argent restarts it on the current address and retries the call once.
+For network access, CoreDevice must report `transportType: localNetwork`. Argent brings the tunnel up on the first call and needs its IPv6 address in `fc00::/7`. Argent binds its runner to this address. Processes that can reach the tunnel endpoint can send runner commands. If the runner stops answering on its tunnel address (for example, after the address changes), Argent restarts it on the current address and retries the call once.
 
 See [Physical iOS devices](/docs/features/physical-ios-devices) for signing requirements and the app-scoped interaction contract.
 
@@ -230,14 +230,14 @@ A device claim prevents two sessions of one tool-server from using one device:
 - Each MCP connection is one session. Subagents that use the MCP connection of their editor share its session.
 - A CLI or SDK process is a session when `ARGENT_SESSION` is set. Processes with the same value share one session. This session is different from the session of an MCP connection.
 - A tool call that names a device claims the device for its session. `e2e-execute` without `device` and `native-profiler-launch-analysis` without `device_id` claim the device that they select. `e2e-execute` also claims each Chromium instance that it starts, until the run ends. `boot-device` claims the device that it starts, restarts or reuses, also when the call names an AVD, image or app path. By `avdName`, it claims the running emulator that it reuses or restarts before it does so.
-- A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections, for example two editors or two agent CLIs, cannot use one device at the same time.
+- A call from a different session to a claimed device fails with `DEVICE_IN_USE`. The error names the device and does not name the other session. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time.
 - A call without a session claims no device and is never refused, also when it names a device.
 - `list-devices` adds `claim: "this session"` or `claim: "another session"` to a claimed device.
-- Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server, for example of an install with a different `ARGENT_HOME_DIR`, does not see them.
+- Each tool-server keeps its own claims, and each [Argent home](/docs/reference/configuration#argent-home) starts its own tool-server. A session of a different tool-server (such as one with a different `ARGENT_HOME_DIR`) does not see them.
 
 A claim ends when one of these events occurs:
 
-- The session calls `release-device`. With `udid`, the call releases that device. Without `udid`, for example `argent run release-device`, the call releases all devices of the session. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
+- The session calls `release-device`. With `udid`, the call releases that device. A call without `udid` releases all devices of the session—for example, `argent run release-device`. A device with a call of the session in progress stays claimed until that call ends. A release of a device that the session does not hold does nothing.
 - The MCP connection closes, or the MCP server gets `SIGTERM`, `SIGINT` or `SIGHUP`.
 - No call of the session to the device is in progress, no network capture, screen recording or profiler session that the session started on the device runs, and the last call ended more than 60 seconds ago. This also frees the device of an MCP server that was killed. A capture runs from a successful `network-capture-start`, `screen-recording-start`, `react-profiler-start` or `native-profiler-start`, also one recorded with `e2e-add-step`, until the matching stop call, for at most 30 minutes. A screen recording runs for at most its `timeLimitSeconds`. When a capture reaches its limit, the 60 seconds count from that moment, so the session can still call the stop tool. `stop-all-simulator-servers` ends the captures on the devices that it stops. A `react-profiler-start` that answers `already_running` starts no capture.
 - A different emulator, Chromium instance or boot of a phone now answers on the device id, and the session made no call since that start. Android gives the serial of an emulator that stopped to the next emulator on the same port, and a new Chromium instance can use the port of an old one. Argent checks this when a different session uses or lists the device.
@@ -367,7 +367,7 @@ All agents on one MCP connection share this comparison. An agent that does not h
 
 Argent sends the full element tree again in these cases:
 
-- The diff is more than 60% of the length of the full element tree, for example on a new screen or after a scroll.
+- The diff is more than 60% of the length of the full element tree (for example, on a new screen or after a scroll).
 - The `Hint`, `Source`, or `Mode` header line of `describe` changed.
 - Argent sent 3 short results (notes or diffs) in a row.
 - The last full element tree is more than 5 minutes old.
@@ -431,18 +431,18 @@ Give `debugger-connect` the device ID from `list-devices`. When several devices 
 | Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version | The other devices that adb lists               |
 | Other devices  | No name. Use the `logicalDeviceId`.                                                | Not applicable                                 |
 
-Then the app writes a marker to its device log, and Argent reads the log of the device to confirm that the app runs there. A device that Argent does not list can report the same name, for example a device on another adb server or on the network.
+Then the app writes a marker to its device log, and Argent reads the log of the device to confirm that the app runs there. A device that Argent does not list can report the same name (for example, a device on another adb server or on the network).
 
 A simulator name with `&` or `+` never matches, because Metro lists it differently: `Dev&QA` as `Dev`, and `Pro+Max` as `Pro Max`. Argent also compares the other booted simulators by the names that Metro lists for them.
 
 `debugger-connect` fails with `DEBUGGER_TARGET_DEVICE_MISMATCH` when another device has the same name, when the marker is in the log of another device, or when Argent cannot find the marker. The error lists the `logicalDeviceId` of each device on the Metro, and `debugger-status` and `debugger-log-registry` return `not_connected` with the same list. Give that `logicalDeviceId` as `device_id` in the next calls.
 
-After Argent finds a device by its name, the device ID stays bound to the app on that device. When that app exits, the `debugger-*` tools fail and do not use the other device. After the app starts again, the tools use it again. Argent confirms the app on each connect, so when the device ID names another device later, for example an emulator serial after the emulators restart on other ports, Argent finds the device by its name again.
+After Argent finds a device by its name, the device ID stays bound to the app on that device. When that app exits, the `debugger-*` tools fail and do not use the other device. After the app starts again, the tools use it again. Argent confirms the app on each connection. If the device ID later names another device, Argent finds the device by name again. For example, an emulator serial can change when emulators restart on different ports.
 
 `debugger-log-registry` returns the counts, the clusters, and the path of the log file. The result also contains `entries`: the newest console entries of the session, oldest first. These parameters change `entries`:
 
 - `tail`: the number of entries. The default is 20 and the maximum is 100.
-- `levels`: the console levels to return, for example `["warning", "error"]`. The levels are the CDP names, so `console.warn` is `warning`.
+- `levels`: the console levels to return (for example, `["warning", "error"]`). The levels are the CDP names, so `console.warn` is `warning`.
 
 Argent cuts each message in `entries` to 300 characters. The counts and the clusters do not change with these parameters. Argent stops the capture after 50,000 entries in one session.
 
@@ -1236,7 +1236,7 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 ## E2E
 
-The old `flow-*` names, for example `flow-execute`, still call these tools. See [Record and replay e2e tests](/docs/features/e2e).
+The old `flow-*` names (such as `flow-execute`) still call these tools. See [Record and replay e2e tests](/docs/features/e2e).
 
 | Tool                   | Description                                                                |
 | ---------------------- | -------------------------------------------------------------------------- |
@@ -1295,12 +1295,12 @@ Some agent tools do not always give the same result as the hidden tool:
 
 - `restart-app` always relaunches the app. No agent tool leaves an app stopped. When the app is not installed, `restart-app` fails and `terminate-app` succeeds.
 - `describe` returns pruned text with one line for each element, not the raw tree. On an iOS simulator, the text does not show which element contains which. `describe` does not give the `hidden`, `covered`, `alertVisible`, `keyboardVisible`, or `foregroundApp` fields.
-- `keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time, for example because the app is busy. `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
+- `keyboard` types at the cursor and keeps the text that the field holds. `fill` replaces that text. With no focused field, `keyboard` drops the text and succeeds, and `fill` fails with `FILL_NO_FOCUSED_FIELD`. `fill` reads the field back, except on a physical iPhone. `keyboard` reads the field back only on an iOS simulator, and only when the field is empty before it types. Then `verified: true` tells that the field contains the typed text. A capital that iOS put at the start of a word, and its smart punctuation (curly quotes, guillemets and apostrophes, a dash for two hyphens), still count as the typed text: Both are on by default. `verified` is left out when Argent does not check the field: The field contains text before typing, the text contains Return or Tab, focus moves to another field while typing (as on a code screen that advances one box per digit), or Argent cannot read the field in time (for example, because the app is busy). `verified: false` comes with a `warning`, and the tool does not fail. The field can contain different text for two reasons: The simulator dropped or repeated a key, or the app or iOS changed the text.
 - `native-describe-screen`, `native-find-views`, `native-full-hierarchy`, `native-view-at-point`, `native-user-interactable-view-at-point` and, on iOS after `network-capture-start`, `native-network-logs` return the same `message` as `native-devtools-status` when native devtools are not connected. Their `status` names the remedy, where `native-devtools-status` gives `state`. They fail instead for an Apple system app and for an app that a device provider did not lend. `native-profiler-*` do not use native devtools.
 - `describe` shows the disabled and selected states and the VoiceOver hint on an iOS simulator. `describe` does not show the frames in points, the view class, or some traits, such as `toggleButton`. `native-describe-screen` returns them.
 - `chromium-storage` with no key returns every entry. Through `debugger-evaluate`, a bare `localStorage` returns `{}`, so use `Object.fromEntries(Object.entries(localStorage))`.
 - `profiler-cpu-query` measures each CPU sample with its own interval and does not list idle time as a function. Thus its times can be different from the times of `react-profiler-cpu-summary`. `react-profiler-cpu-summary` lists anonymous functions as `(anonymous)`. `profiler-cpu-query` counts them as idle.
-- `react-profiler-analyze` gives the file and the line of the components in its table that it finds in the project. A library component has no file, and a component that is only in a commit cascade has no file. The report shows the source of the five components with the highest total render time. It can show fewer than five, because it needs the file of each component. For other components, the agent searches the source files. When several files define a name, the report selects one file for the platform of the recording and names up to three other files. The report can select the wrong file for a name that many components share, for example `Content`. The report marks a component that React DevTools records as `Memo(...)` with `[React.memo]`. It does not give `hasUseCallback` or `hasUseMemo`.
+- `react-profiler-analyze` gives the file and the line of the components in its table that it finds in the project. A library component has no file, and a component that is only in a commit cascade has no file. The report shows the source of the five components with the highest total render time. It can show fewer than five, because it needs the file of each component. For other components, the agent searches the source files. When several files define a name, the report selects one file for the platform of the recording and names up to three other files. The report can select the wrong file for a name that many components share (for example, `Content`). The report marks a component that React DevTools records as `Memo(...)` with `[React.memo]`. It does not give `hasUseCallback` or `hasUseMemo`.
 - `react-profiler-component-source` fails when `project_root` is not on the computer of the tool-server. `react-profiler-analyze` returns the report with a `warning`. When no component in the report table is in `project_root`, the `warning` says so. This can mean that all components in the table are library components, or that `project_root` is wrong. When `project_root` holds no components, `react-profiler-analyze` uses the project root that Metro reports, and the `warning` says so.
 - `react-profiler-renders` reads only the top 30 levels of the React fiber tree and counts the mounted components, not the re-renders. For render counts, use `profiler-commit-query` with `mode: "render_counts"` after a profiling session.
 - `e2e-execute` without `prerequisiteAcknowledged` returns the execution prerequisite and runs no step only when the e2e test has a prerequisite. When the e2e test has no prerequisite, `e2e-execute` runs the e2e test.
@@ -1312,7 +1312,7 @@ On Chromium, `fill` fails with `FILL_UNSUPPORTED_FIELD` and changes nothing for:
 - whitespace around an address in an email input
 - focus in a cross-origin frame, a closed shadow root, or an `<embed>`
 
-When a Chromium page does not answer for 10 seconds, for example while it shows a JavaScript dialog, `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
+When a Chromium page does not answer for 10 seconds (for example, while it shows a JavaScript dialog), `fill` fails with `FILL_NOT_VERIFIED`. If the page does not answer before the edit, `fill` changes nothing.
 
 `terminate-app` works on iOS and tvOS simulators, Android emulators and devices, and Vega Virtual Devices. On an iOS simulator it succeeds with `terminated: false` when the app is not running or not installed. Android and Vega always report `terminated: true`. Physical iPhones and Mac apps are not supported yet.
 
@@ -1320,9 +1320,9 @@ In `ui-tree`, fields a platform cannot report yet are listed in `unsupportedFiel
 
 ## Relative paths
 
-The client resolves a relative path in a file input of a tool against its working directory, for example `appPath` of `reinstall-app`. `GET /tools` lists the file inputs of a tool in `fileInputs`. The MCP server refuses such a path in `project_root` or `e2e_test_path`.
+The client resolves relative paths in file inputs against its working directory. One such input is `appPath` of `reinstall-app`. `GET /tools` lists the file inputs of a tool in `fileInputs`. The MCP server refuses such a path in `project_root` or `e2e_test_path`.
 
-On Windows, a path such as `\team\$archive` starts at the root of the client’s current drive. For these MCP inputs, include the drive letter, for example `D:\team\$archive`.
+On Windows, a path such as `\team\$archive` starts at the root of the client’s current drive. For these MCP inputs, include the drive letter (for example, `D:\team\$archive`).
 
 ## Footnotes
 
