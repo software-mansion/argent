@@ -42,7 +42,9 @@ lives in `packages/tool-server/src/utils/ios-device/`.
 1. **Build.** When the tool-server needs the runner, it checks the build for
    the signing team. It runs `xcodebuild build-for-testing` if the build is
    missing or its fingerprint no longer matches the sources, Xcode, and signing
-   configuration. Each team has its own directory, `ios-device-runner/derived/<team>`,
+   configuration. It also rebuilds if the embedded provisioning profile has
+   expired or expires in less than an hour. If the build fails because the
+   profile does not list the phone, it rebuilds for that phone. Each team has its own directory, `ios-device-runner/derived/<team>`,
    under the Argent home (`~/.argent` unless you set `ARGENT_HOME_DIR`).
    Switching teams reuses that team’s build if it is current. The build sets
    `SYMROOT`, `OBJROOT`, and `SHARED_PRECOMPS_DIR` so Xcode’s Build Location
@@ -51,7 +53,9 @@ lives in `packages/tool-server/src/utils/ios-device/`.
    `xcodebuild test-without-building` as a detached process. The `testmanagerd` process
    installs and starts the runner on the device. By default, the runner listens on a
    system-assigned port on loopback for USB or on the CoreDevice tunnel address
-   for a network connection.
+   for a network connection. If launch fails because the profile has expired
+   or does not list the phone, the tool-server rebuilds for that phone and
+   retries the launch once.
 3. **Send commands.** The tool-server reads `ARGENT_RUNNER_LISTENING port=N`
    from the launch log before sending the first command. Each command uses
    one HTTP POST over usbmux for USB or over IPv6 TCP for a CoreDevice network
@@ -75,8 +79,9 @@ keychain:
 3. If it finds no certificate, sign in to Xcode and create one under
    Manage Certificates > + > Apple Development. Then retry the build.
 
-The tool-server caches a successful certificate lookup for the life of the
-process. It checks provisioning profiles each time it selects a team, so the
+The tool-server caches detected signing teams for the life of the process.
+If the keychain lookup fails or finds no team, the next selection reads the
+keychain again. You can retry without restarting the tool-server. It checks provisioning profiles each time it selects a team, so the
 selection can change after a build registers the phone.
 
 **Signing and device setup.** Sign in to Xcode so automatic signing can create
@@ -99,13 +104,16 @@ outside the bundle (for example, with ts-node or in tests), set
 - **XCTest issues:** `record(_:)` suppresses two known forms of the “Failed
   to get matching snapshot” accessibility issue so they do not end the
   session. It still records timeouts for queries that hang.
-- **Watchdog:** Commands run on the main thread with a time limit. XCTest
-  cannot cancel work already in progress. If it runs past the limit, the
-  runner reports `RUNNER_BUSY` and escalates to `RUNNER_WEDGED` if it remains stuck.
+- **Watchdog:** A command that exceeds its main-thread time limit returns
+  `COMMAND_TIMED_OUT`. XCTest cannot cancel work already in progress. While
+  that work continues, new commands that need the main thread receive
+  `RUNNER_BUSY`, then `RUNNER_WEDGED` if the thread remains stuck.
 - **Lost replies:** The runner tracks commands by `commandId`. If a reply
   is lost, the client can ask `status` what happened without repeating the
   command. Duplicate requests for an in-flight command share one execution.
-  Only mutating commands can have their replies retained.
+  The journal omits replies to `snapshot` and `screenshot`. For other
+  journaled commands, including the read-only `viewport`, it retains the
+  reply if the encoded envelope is at most 16 KiB.
 - **App targeting:** App commands require `appBundleId`. The runner never
   redirects a command to its own host app.
 - **Background apps:** A read-only `snapshot` returns `APP_BACKGROUNDED`
