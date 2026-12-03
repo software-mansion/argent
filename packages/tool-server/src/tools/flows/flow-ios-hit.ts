@@ -7,7 +7,8 @@ import {
 } from "../../blueprints/native-devtools";
 import { isIosSimulator } from "../../utils/device-info";
 import { externalClaimForAnyId } from "../../utils/external-devices";
-import type { DescribeFrame, HitCheckMissing } from "../describe/contract";
+import { nativeFrameToUi, uiPointToNative } from "../../utils/ui-orientation";
+import type { DescribeFrame, HitCheckMissing, UiOrientation } from "../describe/contract";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 
 /**
@@ -17,6 +18,11 @@ import type { UiTree, UiTreeNode } from "../ui-tree";
  * `-[UIWindow hitTest:withEvent:]` at each point, front window first. The
  * accessibility tree has no stacking order, so without this a button under a
  * floating tab bar, a header or an in-window composer reads as free.
+ *
+ * The library takes and answers points and frames in the screen's fixed
+ * (portrait-native) space, the tree's frames are in the UI's upright space:
+ * the points are turned on the way in and the answer's frames on the way out
+ * (`ui-orientation.ts`), so a landscape UI gets its covers as a portrait one.
  *
  * Each point carries the id and the label of its element, and the library
  * tells (`self`) when the tap reaches that element or a view inside it, or
@@ -230,6 +236,21 @@ function coverOf(target: Placed, hit: HitPoint, placed: readonly Placed[]): HitC
   };
 }
 
+/** A frame of the library's answer, turned from the fixed space to the UI's upright one. */
+function uprightRect(f: unknown, orientation: UiOrientation): unknown {
+  if (!Array.isArray(f) || f.length !== 4 || !f.every((v) => typeof v === "number")) return f;
+  const r = nativeFrameToUi({ x: f[0], y: f[1], width: f[2], height: f[3] }, orientation);
+  return [r.x, r.y, r.width, r.height];
+}
+
+/** One point's answer with the frames of its views in the UI's upright space. */
+function uprightHit(hit: HitPoint, orientation: UiOrientation): HitPoint {
+  if (orientation === "portrait") return hit;
+  const turn = (view: HitView | undefined): HitView | undefined =>
+    view && { ...view, f: uprightRect(view.f, orientation) as Rect4 | undefined };
+  return { ...hit, view: turn(hit.view), owner: turn(hit.owner) };
+}
+
 /** Whether a service runs; false also for one this tool-server never created. */
 function serviceRunning(registry: Registry, urn: string): boolean {
   try {
@@ -269,8 +290,8 @@ async function connectedApi(
  * The covers of the nodes of `windows` (the app's windows that are not the
  * keyboard, of the read `tree`), or undefined when the hit test has nothing to
  * answer for this read: a device that is not an iOS simulator, a foreground
- * app that is not injectable, a system alert, a UI that is not upright, no
- * point to ask about, or a call that times out, fails for another reason or
+ * app that is not injectable, a system alert, a read that names no interface
+ * orientation, no point to ask about, or a call that times out, fails for another reason or
  * answers a different number of points (the next read asks again). The
  * keyboard is another process, and the in-app hit test answers as if it were
  * absent, so the keyboard's covers come from the tree instead.
@@ -288,14 +309,14 @@ export async function readIosHitCovers(
   windows: readonly UiTreeNode[]
 ): Promise<Map<UiTreeNode, HitCover> | HitCheckMissing | undefined> {
   const app = tree.foregroundApp;
+  const orientation = tree.interfaceOrientation;
   if (
     !isIosSimulator(device) ||
     !app ||
     !isInjectableBundleId(app) ||
     tree.alertVisible === true ||
-    // The library answers in the fixed (portrait) space of the screen, the
-    // tree in the UI's upright space; the two agree only in portrait.
-    tree.interfaceOrientation !== "portrait"
+    // Without it, the tree's frames cannot be put in the library's space.
+    orientation === undefined
   ) {
     return undefined;
   }
@@ -367,11 +388,11 @@ export async function readIosHitCovers(
   let results: unknown;
   try {
     const answer = await api.queryViewHierarchy(app, "ViewHierarchy.hitTestPoints", {
-      points: targets.map(({ node, frame }) => [
-        ...center(frame),
-        node.identifier ?? null,
-        node.label ?? null,
-      ]),
+      points: targets.map(({ node, frame }) => {
+        const [x, y] = center(frame);
+        const fixed = uiPointToNative({ x, y }, orientation);
+        return [fixed.x, fixed.y, node.identifier ?? null, node.label ?? null];
+      }),
     });
     results = (answer as { results?: unknown } | null)?.results;
   } catch (err) {
@@ -391,7 +412,7 @@ export async function readIosHitCovers(
   targets.forEach((target, i) => {
     const hit = results[i];
     if (typeof hit !== "object" || hit === null) return;
-    const cover = coverOf(target, hit as HitPoint, placed);
+    const cover = coverOf(target, uprightHit(hit as HitPoint, orientation), placed);
     if (cover) covers.set(target.node, cover);
   });
   for (const [p, same] of sharing) {
