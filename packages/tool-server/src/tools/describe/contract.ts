@@ -216,14 +216,15 @@ export interface DescribeTreeData {
 }
 
 /**
- * Why the hit test of an iOS simulator read had no library to ask.
+ * Why the hit test of an iOS simulator read had no answer from the app's library.
  * `no-service`: the native devtools service of this tool-server does not run
  * for the simulator. `not-connected`: it runs, and the app has not connected
  * (yet). `too-old`: the app's library has no hit test method (`error` is its
- * refusal).
+ * refusal). `no-answer`: the app is connected, and the call failed or timed
+ * out; the next read asks again.
  */
 export interface HitCheckMissing {
-  cause: "no-service" | "not-connected" | "too-old";
+  cause: "no-service" | "not-connected" | "too-old" | "no-answer";
   bundleId: string;
   error?: string;
 }

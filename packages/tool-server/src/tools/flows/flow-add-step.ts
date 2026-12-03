@@ -722,8 +722,16 @@ async function probeAgainstRunnerTree(
           ? `re-record this step when the device is quieter, or settle the conversion directly by ` +
             `putting the directive in an e2e test and running \`e2e-execute\`, which has no such ` +
             `ceiling`
-          : `re-probe once that tree source is back before trusting the conversion` +
-            indeterminateReasonCaveat(args.udid)),
+          : outcome.error
+            ? // The tree source is up: only the app's library did not answer.
+              // The re-probe does not measure the app, so the reason can
+              // carry no remedy. A run on this screen waits for the library,
+              // and its reason has the remedy.
+              `settle the conversion by running the directive in a scratch e2e test with ` +
+              `\`e2e-execute\` on this screen: it waits for the app's library, and its ` +
+              `reason says what to do if the library does not answer`
+            : `re-probe once that tree source is back before trusting the conversion` +
+              indeterminateReasonCaveat(args.udid)),
     };
   }
   // Determinate: the runner's tree was read, and the condition did not hold on
@@ -912,6 +920,30 @@ async function captureTapSelector(
           : quotedText(data, device.id, node, (n) => n.coveredBy ?? "");
       return {
         warning: `${cover} covers the centre of ${describeSelector(selector)}, where replay taps; kept coordinates (brittle)`,
+      };
+    }
+    // Without the app's library the tree has none of the controls only the
+    // library finds (`flow-ios-hit`), so the node can be the row around the
+    // button that was tapped: a selector would replay a tap on the row.
+    const missing = data.hitCheckMissing;
+    if (missing && node.keyboard !== true) {
+      const [state, fix] =
+        missing.cause === "too-old"
+          ? [
+              "is too old",
+              "update argent, relaunch the app with `restart-app`, and record the tap again",
+            ]
+          : missing.cause === "no-answer"
+            ? ["did not answer in time", "record the tap again once the app is idle"]
+            : [
+                "is not connected",
+                "relaunch the app with `restart-app`, which connects the library, and record the tap again",
+              ];
+      return {
+        warning:
+          `the Argent library in ${missing.bundleId} ${state}, so the tree may lack the control ` +
+          `that was tapped inside ${describeSelector(selector)}; kept coordinates (brittle). For ` +
+          `a selector, ${fix}`,
       };
     }
     // Replay taps the centre. A tap between keys finds the container of the

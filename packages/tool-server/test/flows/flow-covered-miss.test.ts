@@ -9,6 +9,7 @@ import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flo
 import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../../src/utils/typed-secrets";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 // The reason a step reports when its target is under an alert, a sheet or a
 // dialog, through the REAL runner and the real tree adapters. The only seams
@@ -145,7 +146,7 @@ function device(opts: {
     getHierarchy: async () => opts.android,
     getScreenSize: async () => opts.screen ?? { width: 1080, height: 1920 },
   };
-  sim.registry = {
+  sim.registry = withConnectedLibrary({
     resolveService: async (urn: string) => (urn.startsWith("AndroidDevtools") ? android : ax),
     invokeTool: async (id: string) => {
       if (id === "list-devices") return { devices: [] };
@@ -154,7 +155,7 @@ function device(opts: {
       return { ok: true };
     },
     getTool: () => ({ inputSchema: { properties: { udid: {} } } }),
-  } as unknown as Registry;
+  } as unknown as Registry);
   return sim;
 }
 

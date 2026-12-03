@@ -19,7 +19,7 @@ import { tcpArtifactHint } from "../describe/platforms/ios";
 import { adaptAxTree } from "../ui-tree/ios";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 import type { FlowTreeTarget } from "./flow-actions";
-import { readIosHitCovers, type HitCover } from "./flow-ios-hit";
+import { readIosHit, type AddedControl, type HitCover } from "./flow-ios-hit";
 import { flattenHoisting, type FlatNode, type NodeProjection } from "./flow-tree-flatten";
 import {
   type DescribeFrame,
@@ -312,11 +312,16 @@ function daemonCoverName(tree: UiTree, quoted?: (text: string) => string): strin
  * refused and names the cover. Its text never hoists onto an uncovered
  * container. `describe` leaves it out.
  * `covers` gives leaves their `coveredBy` (see {@link projectAxNode}).
+ * `added` are the controls the accessibility tree leaves out, which the app's
+ * library found (see `flow-ios-hit`): each becomes a leaf after the tree's
+ * own, its label quoted like every other. Reading order uses frames, so their
+ * place in the list changes no `next` or `after`.
  */
 export function adaptIosUiTreeForFlows(
   tree: UiTree,
   quoted?: (text: string) => string,
-  covers?: ReadonlyMap<UiTreeNode, HitCover>
+  covers?: ReadonlyMap<UiTreeNode, HitCover>,
+  added: readonly AddedControl[] = []
 ): DescribeNode {
   const children: DescribeNode[] = [];
   let coverText: string | undefined;
@@ -331,6 +336,13 @@ export function adaptIosUiTreeForFlows(
     for (const window of root.children) {
       flattenWindow(window, root.covered ? covered : project, children);
     }
+  }
+  for (const control of added) {
+    children.push({
+      ...control,
+      ...(quoted && control.label !== undefined ? { label: quoted(control.label) } : {}),
+      children: [],
+    });
   }
   return parseDescribeResult({
     role: "AXGroup",
@@ -521,8 +533,9 @@ export async function readIosSimulatorUiTree(
  * An element whose center a tap would not reach gets `coveredBy`: from the
  * app's own hit test when the injected library can answer (`flow-ios-hit`),
  * and "the keyboard" where the on-screen keyboard draws, which needs no
- * library. When the hit test would ask the library and cannot, the read says
- * why in `hitCheckMissing`.
+ * library. The same call adds the controls the accessibility tree leaves out
+ * (see `flow-ios-hit`). When the read would ask the library and cannot, it
+ * says why in `hitCheckMissing`.
  */
 export async function queryIosSimulatorFlowTree(
   registry: Registry,
@@ -553,7 +566,7 @@ export async function queryIosSimulatorFlowTree(
   }
   // The keyboard is another process: the app's hit test answers as if it
   // were absent, so its windows are left to `stampKeyboardCovers`.
-  const hit = await readIosHitCovers(
+  const hit = await readIosHit(
     registry,
     device,
     tree,
@@ -562,15 +575,17 @@ export async function queryIosSimulatorFlowTree(
       .flatMap((root) => root.children)
       .filter((window) => !holdsKeyboard(window))
   );
-  const covers = hit instanceof Map ? hit : undefined;
+  const answered = hit && "covers" in hit ? hit : undefined;
+  const covers = answered?.covers;
+  const added = answered?.controls ?? [];
   // A field can hold a typed secret in a form no value matches, so once a
   // secret was typed on the device a quote reads a second projection, in which
   // that text is never present (see `utils/typed-secrets`). It carries the
   // same covers, which a failed step can quote.
   const quotableTree = secretTypedOn(device.id)
-    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text), covers)
+    ? adaptIosUiTreeForFlows(tree, (text) => redactTypedSecrets(device.id, text), covers, added)
     : undefined;
-  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covers);
+  const flowTree = adaptIosUiTreeForFlows(tree, undefined, covers, added);
   stampKeyboardCovers(flowTree);
   if (quotableTree) stampKeyboardCovers(quotableTree);
   return {
@@ -580,7 +595,7 @@ export async function queryIosSimulatorFlowTree(
     screen: tree.screen,
     ...(tree.foregroundApp ? { foregroundApp: tree.foregroundApp } : {}),
     ...(tree.flowTruncated ? { truncated: true } : {}),
-    ...(hit && !(hit instanceof Map) ? { hitCheckMissing: hit } : {}),
+    ...(hit && "cause" in hit ? { hitCheckMissing: hit } : {}),
   };
 }
 

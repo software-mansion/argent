@@ -27,6 +27,7 @@ import {
 } from "../../src/tools/flows/flow-run";
 import { createKeyboardTool } from "../../src/tools/keyboard";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
+import { withConnectedLibrary } from "../helpers/connected-library";
 import {
   __resetTypedSecretsForTesting,
   noteTypedSecrets,
@@ -186,7 +187,7 @@ let progress: StepReport[];
 
 /** One tool-server: the runs of a test share it, as the tests of a directory run do. */
 function toolServer() {
-  const registry = {
+  const registry = withConnectedLibrary({
     resolveService: async () => axApi,
     // The runner binds its device into each tool's device argument.
     getTool: (id: string) => ({
@@ -212,7 +213,7 @@ function toolServer() {
       }
       return { ok: true };
     }),
-  } as unknown as Registry;
+  } as unknown as Registry);
   const keyboard = createKeyboardTool(registry);
   const runTool = createRunFlowTool(registry);
   return runTool;

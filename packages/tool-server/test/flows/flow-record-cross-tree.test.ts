@@ -1483,6 +1483,30 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     expect(await recordedSteps("threw")).toHaveLength(1);
   });
 
+  it("points to a run on this screen when only the app's library did not answer", async () => {
+    // The re-probe does not wait for or measure the library, so its reason has
+    // no remedy for an app that is not connected; a run's reason has one.
+    fetchRunnerTree = async () => ({
+      tree: iosRunnerTree([iosLabel("Proceed")]),
+      source: "ax-service",
+      hitCheckMissing: { cause: "not-connected", bundleId: "com.example.app" },
+    });
+    await startRecording("nolib");
+
+    const result = await recordWait("nolib", {
+      condition: "visible",
+      selector: { text: "Continue" },
+    });
+    const warning = warningOf(result, "nolib") ?? "";
+
+    expect(warning).toContain("could not be re-verified against the tree the RUNNER reads");
+    expect(warning).toContain("the Argent library in com.example.app is not connected");
+    expect(warning).toContain(
+      "settle the conversion by running the directive in a scratch e2e test with `e2e-execute` on this screen"
+    );
+    expect(warning).not.toContain("re-probe once that tree source is back");
+  });
+
   it("raises no warning for a wait nested inside a recorded run-sequence", async () => {
     // The recorder keys wait warnings off the tool id, so `run-sequence` is never probed.
     const registry = {

@@ -20,6 +20,7 @@ import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
 import { resolveDevice } from "../../src/utils/device-info";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 const IOS = "00000000-0000-0000-0000-0000000000ab";
 const REMOTE = `remote:${IOS}`;
@@ -53,7 +54,9 @@ function axService(resolved: Resolved[]) {
 
 /** The tree a flow reads on `device`, with the launched app pinned. */
 async function readTree(device: DeviceInfo, resolved: Resolved[]) {
-  const registry = { resolveService: axService(resolved) } as unknown as Registry;
+  const registry = withConnectedLibrary({
+    resolveService: axService(resolved),
+  } as unknown as Registry);
   return fetchFlowTree(registry, device, { bundleId: APP, pinned: true });
 }
 
@@ -101,7 +104,7 @@ describe("a flow reads the accessibility tree on a remote simulator", () => {
 // captures on a remote sim writes a selector rather than bare coordinates.
 describe("the recorder reads the runner's tree on a remote simulator", () => {
   function recordingRegistry(): Registry {
-    return {
+    return withConnectedLibrary({
       invokeTool: vi.fn(async (id: string) => {
         if (id === "gesture-tap") return { tapped: true };
         if (id === "await-ui-element") return { success: true, elapsed: 120 };
@@ -109,7 +112,7 @@ describe("the recorder reads the runner's tree on a remote simulator", () => {
       }),
       getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
       resolveService: axService(resolved),
-    } as unknown as Registry;
+    } as unknown as Registry);
   }
 
   async function recordTapOn(device: string) {

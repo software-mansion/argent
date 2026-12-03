@@ -6,6 +6,7 @@ import type { Registry } from "@argent/registry";
 import type { AXServiceApi, AXTreeResponse } from "../../src/blueprints/ax-service";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import { serializeFlow } from "../../src/tools/flows/flow-utils";
+import { withConnectedLibrary } from "../helpers/connected-library";
 
 // A `hidden` assert must not pass against a tree that could not be read. An
 // unreadable read adapts to an empty tree, the element was never seen, so the
@@ -30,11 +31,11 @@ const EMPTY_TREE: AXTreeResponse = {
 
 // The registry's tool surface is inert: the flow has no launch or tool steps.
 function mockRegistry(ax: Pick<AXServiceApi, "degraded" | "tree">): Registry {
-  return {
+  return withConnectedLibrary({
     resolveService: async () => ax,
     invokeTool: async () => ({ ok: true }),
     getTool: () => undefined,
-  } as unknown as Registry;
+  } as unknown as Registry);
 }
 
 async function runHiddenAssert(
