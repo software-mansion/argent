@@ -16,6 +16,30 @@ Argent, the toolkit for AI agents, drives the hosted simulators through `sim-rem
 
 Argent reuses your `sim-remote` login and your session. If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
 
+## The QUIC module
+
+Argent talks to a hosted simulator over QUIC. For that it uses the package `@fails-components/webtransport-transport-http3-quiche`, which Argent installs as a dependency. The package has a native module, and its install script downloads the module for your platform.
+
+Some package managers do not run the install scripts of dependencies. The module is then missing, and the agent cannot see the screen of a hosted simulator or control it. The device list still shows the hosted simulators. Local devices are not affected.
+
+Allow the install script for this package, then run it. A second installation is not enough with every package manager: npm, Yarn 1, and bun do not run the script of a package that is already installed. The commands below do both steps.
+
+The commands are for a project install, which `argent init --local` makes. `argent init` installs Argent globally by default, and the global form follows each command.
+
+- **pnpm**: run `pnpm approve-builds @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`. A pnpm version that takes no package name asks you to select the package: run `pnpm approve-builds` or `pnpm approve-builds -g`. You can also allow the package in `pnpm-workspace.yaml` yourself, under `allowBuilds` in pnpm 11 and later or in the `onlyBuiltDependencies` list in pnpm 10. Then run `pnpm rebuild @fails-components/webtransport-transport-http3-quiche`.
+- **bun**: run `bun pm trust @fails-components/webtransport-transport-http3-quiche`. The command adds the package to `trustedDependencies` in your `package.json` and runs the script. For a global install, run `bun pm -g trust @fails-components/webtransport-transport-http3-quiche`.
+- **npm**: the commands depend on the npm version.
+  - npm 12 and later, project install: run `npm install-scripts approve @fails-components/webtransport-transport-http3-quiche`, then `npm rebuild @fails-components/webtransport-transport-http3-quiche`.
+  - npm 12 and later, global install: run `npm rebuild -g @fails-components/webtransport-transport-http3-quiche --allow-scripts=@fails-components/webtransport-transport-http3-quiche`.
+  - npm 11 and earlier: run `npm rebuild @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`.
+
+  If your `.npmrc` has `ignore-scripts=true`, add `--ignore-scripts=false` to the `npm rebuild` command.
+
+- **Yarn 1**: run `yarn install --force` without `--ignore-scripts`.
+- **Yarn 2 and later**: if `enableScripts` is `false` in `.yarnrc.yml`, set `built: true` for the package under `dependenciesMeta` in your `package.json`. Then run `yarn rebuild @fails-components/webtransport-transport-http3-quiche`.
+
+A running tool server does not load the module after the installation. Run `argent server stop`; Argent starts the tool server again on the next tool call. With a local install, run the command in the project through your package manager: `npx argent server stop`, `pnpm exec argent server stop`, or `bunx argent server stop`.
+
 ## What the agent does on a hosted simulator
 
 On a hosted simulator, the agent can:
