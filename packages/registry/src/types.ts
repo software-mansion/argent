@@ -339,10 +339,10 @@ export interface ToolDefinition<TParams = void, TResult = unknown> {
    */
   readOnly?: boolean;
   /**
-   * Sets the MCP `destructiveHint` annotation. For tools that can delete or
-   * overwrite data, or quit or stop something that is running, with any of their
-   * params, and for tools that run recorded steps or scripts. Ignored when
-   * `readOnly` is set.
+   * Sets the MCP `destructiveHint` annotation. For tools that, with any of their
+   * params, can delete or overwrite data, quit or reload an app, close a tab, shut
+   * down a device, or stop a server or another session, and for tools that run
+   * recorded steps or scripts. Ignored when `readOnly` is set.
    */
   destructive?: boolean;
   /**
