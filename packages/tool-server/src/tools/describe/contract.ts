@@ -53,8 +53,11 @@ export interface DescribeNode {
   // false): it is fully transparent, or behind another window such as the
   // keyboard. It stays in the tree with its frame, so `exists` holds and an
   // action can take it, but the `visible` and `hidden` conditions do not count
-  // it as shown, and an action takes a shown match before it. Set by the
-  // Android flow adapter only; the describe tool leaves it unset.
+  // it as shown, and an action takes a shown match before it. Not set on a
+  // control drawn outside a parent with no height or no width: Android
+  // reports every such control hidden, so the mark does not tell if it is
+  // shown. Set by the Android flow adapter only; the
+  // describe tool leaves it unset.
   hidden?: boolean;
   clickable?: boolean;
   longClickable?: boolean;

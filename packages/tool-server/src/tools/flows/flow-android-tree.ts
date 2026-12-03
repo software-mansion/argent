@@ -25,7 +25,7 @@ import {
   TYPE_INPUT_METHOD,
 } from "../ui-tree/android";
 import { type ClipRect, flattenHoisting, type FlatNode } from "./flow-tree-flatten";
-import { buildStacking, stampCovers } from "./flow-android-hit";
+import { buildStacking, drawnOver, type Stacking, stampCovers } from "./flow-android-hit";
 import { stampKeyboardCovers } from "../../utils/ui-tree-match";
 import {
   type DescribeFrame,
@@ -173,7 +173,8 @@ function projectAndroidNode(
   screenH: number,
   scrollClip: ClipRect | null,
   keepSystem: boolean,
-  leaves: Map<DescribeNode, ParsedXmlNode>
+  leaves: Map<DescribeNode, ParsedXmlNode>,
+  rebuilt: ReadonlyMap<ParsedXmlNode, PixelRect>
 ): FlatNode<ParsedXmlNode> {
   const attrs = node.attrs;
   // System chrome yields false matches (a system "Back"); SVG implementation
@@ -185,7 +186,10 @@ function projectAndroidNode(
   const identifier = (attrs["resource-id"] ?? "").trim();
   const isPassword = attrs.password === "true";
   const isFocused = attrs.focused === "true";
-  const hidden = isHiddenFromUser(attrs);
+  // A rebuilt control (see `rebuildZeroSizeControls`) is reported hidden
+  // because its parent has no size, so the mark does not tell if it is shown.
+  const rebuiltRect = rebuilt.get(node);
+  const hidden = !rebuiltRect && isHiddenFromUser(attrs);
   const ownLabel = isPassword ? "[password]" : labelOf(attrs);
   const rawText = (attrs.text ?? "").trim();
   const hasValue = !isPassword && Boolean(rawText) && rawText !== ownLabel;
@@ -202,8 +206,9 @@ function projectAndroidNode(
   const ownText = [ownLabel, hasValue ? rawText : ""].filter(Boolean).join(" ");
 
   // Unclipped, exactly as `pruneSubtree` compares them: the scroll-clip prune
-  // needs raw bounds for every node, leaf-eligible or not.
-  const rect = parseUiAutomatorBounds(attrs.bounds ?? "");
+  // needs raw bounds for every node, leaf-eligible or not. A rebuilt control's
+  // rect is the one it is drawn at.
+  const rect = rebuiltRect ?? parseUiAutomatorBounds(attrs.bounds ?? "");
   const frame: DescribeFrame | null = rect ? normalizeRect(rect, screenW, screenH) : null;
 
   // A view that takes a tap is what a tap lands on, so it is a leaf whatever
@@ -308,6 +313,10 @@ function adaptParsedHierarchy(
   const windows = root ? childNodes(root) : [];
   // Every leaf the projection made, emitted or not, with its view.
   const leaves = new Map<DescribeNode, ParsedXmlNode>();
+  // The stacking reads only the window roots, so it is built before the
+  // flatten: the rebuild of a control with no size checks what is drawn over it.
+  const stack = buildStacking(windows);
+  const rebuilt = rebuildZeroSizeControls(stack, screenW, screenH);
   // The leaves of the windows listed before the input method's: the dump lists
   // the topmost window first, so these draw over the keyboard.
   const overKeyboard = new Set<DescribeNode>();
@@ -317,7 +326,7 @@ function adaptParsedHierarchy(
     const keepSystem = isOpenedSystemWindow(c.attrs);
     flattenHoisting(
       c,
-      (n, clip) => projectAndroidNode(n, screenW, screenH, clip, keepSystem, leaves),
+      (n, clip) => projectAndroidNode(n, screenW, screenH, clip, keepSystem, leaves, rebuilt),
       children
     );
     if (Number(c.attrs["window-type"]) === TYPE_INPUT_METHOD) {
@@ -330,9 +339,8 @@ function adaptParsedHierarchy(
   // leave out stay in the stacking: the status bar covers an app leaf under it.
   const emitted = new Map<DescribeNode, ParsedXmlNode>();
   for (const leaf of children) emitted.set(leaf, leaves.get(leaf)!);
-  const stack = buildStacking(windows);
   stampCovers(stack, emitted, screenW, screenH);
-  hoistWithoutCovered(windows, children, leaves, screenW, screenH);
+  hoistWithoutCovered(windows, children, leaves, rebuilt, screenW, screenH);
   const screen: DescribeNode = {
     role: "Screen",
     frame: { x: 0, y: 0, width: 1, height: 1 },
@@ -357,6 +365,7 @@ function hoistWithoutCovered(
   windows: ParsedXmlNode[],
   leaves: DescribeNode[],
   views: ReadonlyMap<DescribeNode, ParsedXmlNode>,
+  rebuilt: ReadonlyMap<ParsedXmlNode, PixelRect>,
   screenW: number,
   screenH: number
 ): void {
@@ -370,7 +379,7 @@ function hoistWithoutCovered(
     flattenHoisting(
       c,
       (n, clip) => {
-        const view = projectAndroidNode(n, screenW, screenH, clip, keepSystem, scratch);
+        const view = projectAndroidNode(n, screenW, screenH, clip, keepSystem, scratch, rebuilt);
         return covered.has(n) ? { ...view, ownText: "" } : view;
       },
       again
@@ -382,6 +391,154 @@ function hoistWithoutCovered(
     if (text === undefined) delete leaf.subtreeText;
     else leaf.subtreeText = text;
   });
+}
+
+/** A view's edges as the dump writes them: a clipped axis can end before it starts. */
+interface Edges {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function rawEdges(bounds: string | undefined): Edges | null {
+  const m = bounds?.match(/^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/);
+  return m
+    ? { left: Number(m[1]), top: Number(m[2]), right: Number(m[3]), bottom: Number(m[4]) }
+    : null;
+}
+
+/**
+ * One axis of a view whose screen bounds are empty on it. Android clips the
+ * screen bounds of a view edge by edge to each ancestor (start = max, end =
+ * min), and the parent's own bounds went through the same ancestors, so they
+ * are the clip. An edge off the clip is the view's own; the other is `length`
+ * away. With both on the clip, the view starts where its parent does
+ * (`parentStart`, the parent's own start where the parent was rebuilt too: an
+ * ancestor can clip the parent's start edge, as for a parent above the screen).
+ */
+/**
+ * Whether a view's axis is empty because the app shrank the view, not because
+ * a parent clipped it. Android clips an axis edge by edge to the parent, so a
+ * clipped axis keeps an edge on the parent's (`clipStart`, `clipEnd`). A view
+ * at scale 0 is drawn as a point at its pivot, inside the parent.
+ */
+function shrunk(
+  start: number,
+  end: number,
+  clipStart: number | undefined,
+  clipEnd: number | undefined,
+  length: number
+): boolean {
+  return end <= start && length > 0 && start !== clipStart && end !== clipEnd;
+}
+
+function span(
+  start: number,
+  end: number,
+  clipStart: number,
+  clipEnd: number,
+  length: number,
+  parentStart: number
+): readonly [number, number] {
+  if (start !== clipStart) return [start, start + length];
+  if (end !== clipEnd) return [end - length, end];
+  return [parentStart, parentStart + length];
+}
+
+/**
+ * The rects of the controls an app draws outside a parent with no size, by
+ * view. React Native draws a child outside its parent's bounds (`overflow:
+ * visible`) and sends it the touch, but Android clips its screen bounds to the
+ * parent, so they are empty (Bluesky's image viewer: "Close image" under a
+ * header 0 px high). With `hitData` the helper writes such a view's own
+ * `size`, and its rect is rebuilt from its edges and its parent's. Kept only
+ * for a control a selector can name (`clickable` or `long-clickable`, with a
+ * description, a text or an id) whose center (on the screen, as the runner
+ * taps it) is inside the nearest ancestor with an area (a row scrolled out of
+ * a list is not), and under no content drawn after it (`drawnOver`): a
+ * collapsed section that clips its controls has the content after it drawn
+ * there. A parent that clips with nothing drawn over the control, and a
+ * control at alpha 0, read the same, so they are kept too. A view the app
+ * scaled to 0 (`shrunk`) and every view in it are not rebuilt.
+ */
+function rebuildZeroSizeControls(
+  stack: Stacking,
+  screenW: number,
+  screenH: number
+): Map<ParsedXmlNode, PixelRect> {
+  const out = new Map<ParsedXmlNode, PixelRect>();
+  // Where each view with empty screen bounds lies, a view with no `size` as a
+  // line. `places` is in walk order, so a parent comes before its children.
+  const placed = new Map<ParsedXmlNode, Edges>();
+  const shrunken = new Set<ParsedXmlNode>();
+  for (const [node, place] of stack.places) {
+    const attrs = node.attrs;
+    const own = rawEdges(attrs.bounds);
+    if (!own || (own.right > own.left && own.bottom > own.top)) continue;
+    const size = attrs.size?.match(/^(\d+)x(\d+)$/);
+    const w = size ? Number(size[1]) : 0;
+    const h = size ? Number(size[2]) : 0;
+    const clip = place.parent ? rawEdges(place.parent.attrs.bounds) : null;
+    if (
+      (place.parent && shrunken.has(place.parent)) ||
+      shrunk(own.left, own.right, clip?.left, clip?.right, w) ||
+      shrunk(own.top, own.bottom, clip?.top, clip?.bottom, h)
+    ) {
+      shrunken.add(node);
+      continue;
+    }
+    const parent = (place.parent && placed.get(place.parent)) ?? clip;
+    const [left, right] =
+      own.right > own.left
+        ? [own.left, own.right]
+        : span(
+            own.left,
+            own.right,
+            clip?.left ?? -Infinity,
+            clip?.right ?? Infinity,
+            w,
+            parent?.left ?? own.left
+          );
+    const [top, bottom] =
+      own.bottom > own.top
+        ? [own.top, own.bottom]
+        : span(
+            own.top,
+            own.bottom,
+            clip?.top ?? -Infinity,
+            clip?.bottom ?? Infinity,
+            h,
+            parent?.top ?? own.top
+          );
+    placed.set(node, { left, top, right, bottom });
+    if (!size || !isTappable(attrs)) continue;
+    if (!labelOf(attrs) && !(attrs["resource-id"] ?? "").trim()) continue;
+    const rect = { x: left, y: top, w: right - left, h: bottom - top };
+    // The runner taps the center of the frame on the screen.
+    const shown = clipBoundsToScreen(rect, screenW, screenH);
+    if (shown.w <= 0 || shown.h <= 0) continue;
+    const cx = shown.x + shown.w / 2;
+    const cy = shown.y + shown.h / 2;
+    if (!insideNearestArea(stack, place.parent, cx, cy)) continue;
+    if (drawnOver(stack, node, cx, cy)) continue;
+    out.set(node, rect);
+  }
+  return out;
+}
+
+/** Whether `(x, y)` is in the bounds of `from` or its nearest ancestor whose bounds have an area. */
+function insideNearestArea(
+  stack: Stacking,
+  from: ParsedXmlNode | undefined,
+  x: number,
+  y: number
+): boolean {
+  for (let n = from; n; n = stack.places.get(n)?.parent) {
+    const r = parseUiAutomatorBounds(n.attrs.bounds ?? "");
+    if (r && r.w > 0 && r.h > 0) return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+  }
+  return true;
 }
 
 // AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER.

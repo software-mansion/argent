@@ -382,7 +382,10 @@ function treeDivergenceFor(udid: unknown, condition: WaitCondition): string {
       "inside it, and gives none to a view that holds a text field or a list or covers most of " +
       "the screen. So each holds elements the other drops. The runner also counts a view that " +
       "Android reports as hidden from the user (transparent, or behind another window) as not " +
-      "visible; `describe` does not." +
+      "visible; `describe` does not. The runner also keeps a tappable, named control drawn " +
+      "outside a parent with no height or no width, which `describe` drops, and counts it as " +
+      "visible unless another window covers it, even when the app clipped it or made it " +
+      "transparent." +
       KEYBOARD_CLAUSE +
       SCREEN_MAY_HAVE_MOVED
     );

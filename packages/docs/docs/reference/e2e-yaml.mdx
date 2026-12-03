@@ -280,6 +280,15 @@ On Android, a view that the user can tap is an element of the runner tree. When 
 
 Thus a label copied from `describe` can miss in an e2e test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row.
 
+On Android, the runner keeps a control that the app draws outside a parent with no height or no width. A React Native app can draw a header in such a parent, for example. Android clips the bounds of the control to the parent. Thus the bounds are empty. `describe` does not show a control with empty bounds. The runner gives the control the frame where the app draws it. Android reports the control as hidden from the user, but the runner ignores this report. Another window over the control still hides it. The runner keeps only a control with these properties:
+
+- The user can tap it.
+- It has a label or an id.
+- The center of its part on the screen is inside the nearest ancestor that has a height and a width.
+- No other label or control of its window comes after it at that center, unless Android reports that view as hidden from the user. The runner uses the order in which Android draws the views. When Android does not report that order, the runner uses the order of the tree.
+
+Android does not tell if the parent clips the control, or if the control is transparent. Thus the runner also keeps such a control when the app does not show it. Examples are a button of a collapsed section with no content after it, and a header that the app made transparent. A `hidden` condition on such a control fails. A tap on it goes to the view that the app gives the touch to. This can be the control that the user does not see. If that control takes no touch, the tap goes to the view below it. In an app with plain Android views, a view outside its parent does not get the tap.
+
 On Android, the runner tree does not hold the elements of the app under a dialog, a sheet or a permission window. A step can then miss its target. The reason of the failed step says that a dialog or a sheet is on top of the app. A dialog of the app can hold a list that scrolls, with the target further down. The reason then also suggests a `scroll-to` step, or `within` on a `scroll-to` step. A full-screen sheet of the app looks like a screen, so the reason does not mention it. The same holds for apps side by side, in split screen or in freeform windows.
 
 On a Mac app, the runner keeps the elements that a sheet, a popover, an alert, or another window of the app covers, with a mark. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
@@ -606,6 +615,8 @@ On Android, Argent treats an element that Android reports as hidden from the use
 - still exists;
 - can still be the target of an action, after the matches that the user sees;
 - adds no text to the text of an element around it.
+
+For a control that the app draws outside a parent with no height or no width, Argent ignores the report of Android. See [Runner tree and discovery tree](#runner-tree-and-discovery-tree). Another window over such a control still hides it.
 
 On Chromium, Argent leaves a fully transparent element out of the tree, so `exists` fails there.
 

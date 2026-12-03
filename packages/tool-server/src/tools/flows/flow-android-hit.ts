@@ -67,6 +67,8 @@ interface Place {
 export interface Stacking {
   wins: Win[];
   places: Map<ParsedXmlNode, Place>;
+  /** Every view in the order of the walk: `order[place.start]` is the view. */
+  order: ParsedXmlNode[];
 }
 
 function childNodes(node: ParsedXmlNode): ParsedXmlNode[] {
@@ -167,7 +169,7 @@ function tapOf(node: ParsedXmlNode, start: number): Tap | undefined {
 
 /** The windows of a dump, topmost first, and where each view sits in them. */
 export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
-  const stack: Stacking = { wins: [], places: new Map() };
+  const stack: Stacking = { wins: [], places: new Map(), order: [] };
   let counter = 0;
   windowRoots.forEach((root, z) => {
     const win: Win = { root, z, area: touchArea(root), taps: [] };
@@ -188,6 +190,7 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
         orderKnown: childOrderKnown(childNodes(node), lists),
       };
       stack.places.set(node, place);
+      stack.order.push(node);
       // The outermost web view: its nodes share this object, whose `end` is
       // set once its subtree is walked.
       const ownWeb =
@@ -204,6 +207,27 @@ export function buildStacking(windowRoots: readonly ParsedXmlNode[]): Stacking {
     stack.wins.push(win);
   });
   return stack;
+}
+
+/**
+ * Whether content is drawn over the pixel `(x, y)` after `node`: a view of the
+ * same window that comes later in the walk (drawn later; listed later where
+ * the dump does not tell the draw order), is not inside `node`, the user sees
+ * (no `visible-to-user="false"`), has a text, a description or takes a tap,
+ * and holds the point in its bounds.
+ */
+export function drawnOver(stack: Stacking, node: ParsedXmlNode, x: number, y: number): boolean {
+  const place = stack.places.get(node);
+  if (!place) return false;
+  for (let i = place.end; i < stack.order.length; i++) {
+    const n = stack.order[i]!;
+    if (stack.places.get(n)!.win !== place.win) return false;
+    const a = n.attrs;
+    if (a["visible-to-user"] === "false" || !(labelOf(a) || isTappable(a))) continue;
+    const rect = parseUiAutomatorBounds(a.bounds ?? "");
+    if (rect && inRect(rect, x, y)) return true;
+  }
+  return false;
 }
 
 /** Cells per side of the grid that indexes each window's tappable views. */
