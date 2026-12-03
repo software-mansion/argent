@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServiceState, type DeviceInfo, type Registry } from "@argent/registry";
-import type { DescribeFrame } from "../../src/tools/describe/contract";
+import type { DescribeFrame, UiOrientation } from "../../src/tools/describe/contract";
+import { uiPointToNative } from "../../src/utils/ui-orientation";
 import type { UiTree, UiTreeNode } from "../../src/tools/ui-tree";
 
 vi.mock("../../src/utils/external-devices", async (importOriginal) => ({
@@ -166,7 +167,7 @@ describe("readIosHitCovers", () => {
         { read: { foregroundApp: "com.apple.Preferences" } },
       ],
       ["while a system alert shows", { read: { alertVisible: true } }],
-      ["in landscape", { read: { interfaceOrientation: "landscapeLeft" } }],
+      ["when the read names no interface orientation", { read: { interfaceOrientation: undefined } }],
       ["when the answer has a different number of points", { short: true }],
       ["when the call times out", { timesOut: true }],
     ];
@@ -361,6 +362,74 @@ describe("readIosHitCovers", () => {
       expect(
         (await readIosHitCovers(registry, SIMULATOR, READ, [window]))?.get(icon)
       ).toBeUndefined();
+    });
+  });
+
+  describe("in a UI that is not portrait, which lies turned in the library's fixed space", () => {
+    /** An upright frame as the library frames it: [x, y, w, h] in the fixed space. */
+    const fixedRect = (f: DescribeFrame, o: UiOrientation): number[] => {
+      const a = uiPointToNative({ x: f.x, y: f.y }, o);
+      const b = uiPointToNative({ x: f.x + f.width, y: f.y + f.height }, o);
+      return [
+        Math.min(a.x, b.x),
+        Math.min(a.y, b.y),
+        Math.abs(a.x - b.x),
+        Math.abs(a.y - b.y),
+      ];
+    };
+    const turned: UiOrientation[] = ["landscapeRight", "landscapeLeft", "portraitUpsideDown"];
+
+    it.each(turned)("%s: sends fixed-space points and reads fixed-space frames", async (o) => {
+      const { window, row, title, free, tab } = tabBarScreen();
+      const { registry, query } = rig((p) =>
+        p[2] === "under-tab-btn"
+          ? {
+              view: { cls: "_UITabButton" },
+              owner: {
+                cls: "_UITabButton",
+                id: "tab-form",
+                label: "Form",
+                ax: true,
+                f: fixedRect(tab.frame!, o),
+              },
+            }
+          : { self: true }
+      );
+      const covers = await readIosHitCovers(
+        registry,
+        SIMULATOR,
+        { ...READ, interfaceOrientation: o },
+        [window]
+      );
+      const cover = { role: "AXButton", label: "Form", identifier: "tab-form" };
+      expect(covers?.get(row)).toEqual(cover);
+      expect(covers?.get(title)).toEqual(cover);
+      expect(covers?.has(free)).toBe(false);
+      const native = uiPointToNative({ x: 0.5, y: 0.935 }, o);
+      expect(sent(query.mock.calls[0]![2].points)[0]).toEqual(
+        sent([[native.x, native.y, "under-tab-btn", "Under Tab"]])[0]
+      );
+    });
+
+    it.each(turned)("%s: a wrapper that holds the element is still no cover", async (o) => {
+      // Only with its frame turned does the wrapper hold the row: compared
+      // unturned, its frame lies across the row, and the rules would name it.
+      const { window, row } = tabBarScreen();
+      const { registry } = rig((p) =>
+        p[2] === "under-tab-btn"
+          ? {
+              view: { cls: "UIView" },
+              owner: { cls: "Wrapper", id: "wrap", f: fixedRect(frame(0, 0.85, 1, 0.15), o) },
+            }
+          : { self: true }
+      );
+      const covers = await readIosHitCovers(
+        registry,
+        SIMULATOR,
+        { ...READ, interfaceOrientation: o },
+        [window]
+      );
+      expect(covers?.has(row)).toBe(false);
     });
   });
 
