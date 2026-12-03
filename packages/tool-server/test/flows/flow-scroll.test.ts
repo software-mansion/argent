@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry } from "@argent/registry";
+import type { DeviceInfo, Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
 // The scroll/settle loop reads the flow tree, so it is driven by stubbing the
@@ -22,10 +22,22 @@ import { serializeFlow } from "../../src/tools/flows/flow-utils";
 import { stampKeyboardCovers } from "../../src/utils/ui-tree-match";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
+import type { AXTreeNode } from "../../src/blueprints/ax-service";
+import type { IosDeviceRunnerApi } from "../../src/blueprints/ios-device-runner";
+import { adaptAxTree } from "../../src/tools/ui-tree/ios";
+import {
+  adaptIosUiTreeForFlows,
+  queryIosDeviceFlowTree,
+} from "../../src/tools/flows/flow-ios-tree";
+import { adaptFullAndroidHierarchyToDescribeResult } from "../../src/tools/flows/flow-android-tree";
+import type { RunnerSnapshotNode } from "../../src/utils/ios-device/runner-commands";
+import { setCurrentIosDeviceApp } from "../../src/utils/ios-device/app-session";
 
 useAutoAdvancingClock();
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab"; // iOS UDID shape
+// Where the cut a scroll-to reads comes from the walker's hit tests.
+const CHROMIUM = "chromium-cdp-9222";
 let tmpDir: string;
 
 function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
@@ -48,6 +60,20 @@ function mockRegistry(swipes: SwipeCall[], onSwipe?: () => void): Registry {
   return {
     invokeTool: vi.fn(async (id: string, args: Record<string, unknown>) => {
       if (id === "list-devices") return { devices: [] };
+      // A wheel, recorded as the swipe that would scroll the same way.
+      if (id === "gesture-scroll") {
+        const x = args.x as number;
+        const y = args.y as number;
+        swipes.push({
+          fromX: x,
+          fromY: y,
+          toX: x - ((args.deltaX as number | undefined) ?? 0),
+          toY: y - ((args.deltaY as number | undefined) ?? 0),
+          momentum: undefined,
+        });
+        onSwipe?.();
+        return { ok: true };
+      }
       if (id === "gesture-swipe") {
         swipes.push({
           fromX: args.fromX as number,
@@ -61,9 +87,11 @@ function mockRegistry(swipes: SwipeCall[], onSwipe?: () => void): Registry {
       }
       return { ok: true };
     }),
-    // Declare a udid input on gesture-swipe so bindDeviceArgs injects the device.
+    // Declare a udid input on the gestures so bindDeviceArgs injects the device.
     getTool: vi.fn((id: string) =>
-      id === "gesture-swipe" ? { inputSchema: { properties: { udid: {} } } } : undefined
+      id === "gesture-swipe" || id === "gesture-scroll"
+        ? { inputSchema: { properties: { udid: {} } } }
+        : undefined
     ),
   } as unknown as Registry;
 }
@@ -271,8 +299,8 @@ describe("scroll-to directive", () => {
   });
 
   it("keeps scrolling a target flush at the viewport edge until it clears the fold", async () => {
-    // Every adapter clips a partly-scrolled element's frame to the viewport, so a
-    // half-revealed row sits flush against the entry edge (bottom, here) — its
+    // A flow tree clamps a partly-scrolled element's frame to the screen, so a
+    // row half-revealed at the screen's edge sits flush against it (bottom, here) — its
     // frame is in-bounds and indistinguishable from fully-visible by area. The
     // axis check treats "flush at the bottom" as clipped and keeps scrolling
     // until the frame clears the edge, so a following tap doesn't hit a sliver.
@@ -386,7 +414,8 @@ describe("scroll-to directive", () => {
   async function scrollTo(
     name: string,
     nodes: (scrolled: boolean) => DescribeNode[],
-    step: Record<string, unknown>
+    step: Record<string, unknown>,
+    device = DEVICE
   ): Promise<SwipeCall[]> {
     let scrolled = false;
     currentTree = () => screen(nodes(scrolled));
@@ -399,7 +428,7 @@ describe("scroll-to directive", () => {
       steps: [{ kind: "scroll-to", direction: "down", ...step } as never],
     });
     const result = asRun(
-      await createRunFlowTool(registry).execute({}, { name, project_root: tmpDir, device: DEVICE })
+      await createRunFlowTool(registry).execute({}, { name, project_root: tmpDir, device })
     );
     expect(result.steps[0].status).toBe("pass");
     return swipes;
@@ -494,12 +523,21 @@ describe("scroll-to directive", () => {
         }),
         cutRow(false),
       ],
-      { target: { identifier: "row" } }
+      { target: { identifier: "row" } },
+      CHROMIUM
     );
     // One retry at the centre of the window, which the row's cut survives too.
     expect(swipes).toHaveLength(2);
     expect(swipes[1].fromX).toBeCloseTo(0.75);
     expect(swipes[1].fromY).toBeCloseTo(0.6);
+  });
+
+  it("accepts a cut the anchor's swipe left in place off Chromium, with no retry", async () => {
+    // The anchor is the centre of the window already: a retry would swipe there again.
+    const swipes = await scrollTo("stuck-cut-touch", () => [cutRow(false)], {
+      target: { identifier: "row" },
+    });
+    expect(swipes).toHaveLength(1);
   });
 
   it("ends the scroll on a cut that moves once and then stalls while a clock outside it ticks", async () => {
@@ -529,7 +567,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => wheels++)).execute(
         {},
-        { name: "moved-then-stuck-cut", project_root: tmpDir, device: DEVICE }
+        { name: "moved-then-stuck-cut", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -556,7 +594,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => ticks++)).execute(
         {},
-        { name: "ticking-stuck-cut", project_root: tmpDir, device: DEVICE }
+        { name: "ticking-stuck-cut", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -622,7 +660,7 @@ describe("scroll-to directive", () => {
       const result = asRun(
         await createRunFlowTool(registry).execute(
           {},
-          { name: "hidden-taker", project_root: tmpDir, device: DEVICE }
+          { name: "hidden-taker", project_root: tmpDir, device: CHROMIUM }
         )
       );
       expect(result.steps[0].status).toBe("pass");
@@ -667,7 +705,7 @@ describe("scroll-to directive", () => {
       const result = asRun(
         await createRunFlowTool(mockRegistry(swipes, () => {})).execute(
           {},
-          { name: "target-under-retry", project_root: tmpDir, device: DEVICE }
+          { name: "target-under-retry", project_root: tmpDir, device: CHROMIUM }
         )
       );
       expect(result.steps[0].status).toBe("pass");
@@ -701,7 +739,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(registry).execute(
         {},
-        { name: "tall-card", project_root: tmpDir, device: DEVICE }
+        { name: "tall-card", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -737,7 +775,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => {})).execute(
         {},
-        { name: "target-under-within", project_root: tmpDir, device: DEVICE }
+        { name: "target-under-within", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -768,7 +806,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => wheels++)).execute(
         {},
-        { name: "uncut-then-offscreen", project_root: tmpDir, device: DEVICE }
+        { name: "uncut-then-offscreen", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -796,7 +834,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => wheels++)).execute(
         {},
-        { name: "vanishing-target", project_root: tmpDir, device: DEVICE }
+        { name: "vanishing-target", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("fail");
@@ -993,7 +1031,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(registry).execute(
         {},
-        { name: "pinned-cut", project_root: tmpDir, device: DEVICE }
+        { name: "pinned-cut", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -1025,7 +1063,7 @@ describe("scroll-to directive", () => {
     const result = asRun(
       await createRunFlowTool(mockRegistry(swipes, () => pageScrolls++)).execute(
         {},
-        { name: "carried-off-screen", project_root: tmpDir, device: DEVICE }
+        { name: "carried-off-screen", project_root: tmpDir, device: CHROMIUM }
       )
     );
     expect(result.steps[0].status).toBe("pass");
@@ -1348,10 +1386,49 @@ describe("scroll-to directive", () => {
           clipAnchors: scrolled ? undefined : { y: { x: 0.75, y: 0.45 } },
         }),
       ],
-      { target: { identifier: "card" } }
+      { target: { identifier: "card" } },
+      CHROMIUM
     );
     expect(swipes).toHaveLength(1);
     expect(swipes[0].fromY - swipes[0].toY).toBeCloseTo(0.02, 5);
+  });
+
+  it("accepts a cut target with less room than a swipe registers on a touch screen", async () => {
+    // The same card: a 0.02 swipe could land as a tap.
+    const swipes = await scrollTo(
+      "room-sliver-touch",
+      () => [
+        n({
+          identifier: "card",
+          frame: { x: 0.6, y: 0.42, width: 0.3, height: 0.38 },
+          clipBounds: { x: 0, y: 0.4, width: 1, height: 0.4 },
+          clipAnchors: { y: { x: 0.75, y: 0.45 } },
+        }),
+      ],
+      { target: { identifier: "card" } }
+    );
+    expect(swipes).toHaveLength(0);
+  });
+
+  it("wheels a covered target its window cuts on both edges by more than nothing", async () => {
+    // The card runs past both edges of its 0.4-0.8 window, so it has no room
+    // left; only the banner over it keeps the scroll going.
+    const swipes = await scrollTo(
+      "covered-no-room",
+      (scrolled) => [
+        n({
+          identifier: "card",
+          frame: { x: 0.6, y: 0.35, width: 0.3, height: 0.5 },
+          clipBounds: { x: 0, y: 0.4, width: 1, height: 0.4 },
+          clipAnchors: { y: { x: 0.75, y: 0.45 } },
+          ...(scrolled ? {} : { coveredBy: "div id=banner" }),
+        }),
+      ],
+      { target: { identifier: "card" } },
+      CHROMIUM
+    );
+    expect(swipes).toHaveLength(1);
+    expect(swipes[0].fromY - swipes[0].toY).toBeGreaterThan(0);
   });
 
   it("measures a `within` target against an inner scroller cutting it, not the container's window", async () => {
@@ -1736,6 +1813,32 @@ describe("scroll-to with the on-screen keyboard up", () => {
     expect(swipes).toHaveLength(1);
   });
 
+  it("scrolls a cut target from the screen's centre when the keys cover its window's", async () => {
+    // A list's window, 0.55-1, centred on the keys; the row runs past its bottom edge.
+    let scrolled = false;
+    currentTree = () =>
+      withKeys([
+        scrolled
+          ? n({ label: "Order #9", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } })
+          : n({
+              label: "Order #9",
+              frame: { x: 0, y: 0.95, width: 1, height: 0.1 },
+              clipBounds: { x: 0, y: 0.55, width: 1, height: 0.45 },
+              clipAnchors: { y: { x: 0.5, y: 0.775 } },
+            }),
+      ]);
+    const swipes: SwipeCall[] = [];
+    const step = {
+      kind: "scroll-to" as const,
+      target: { text: "Order #9" },
+      direction: "down" as const,
+    };
+    const result = await runScroll(step, swipes, () => (scrolled = true));
+    expect(result.steps[0].status).toBe("pass");
+    expect(swipes).toHaveLength(1);
+    expect(swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.5 });
+  });
+
   it("fails when the end of the scroll leaves its target under the keyboard", async () => {
     // The last row: the list cannot scroll it above the keys.
     const row = n({ label: "Order #9", frame: { x: 0, y: 0.8, width: 1, height: 0.1 } });
@@ -1905,4 +2008,205 @@ describe("scroll-to on a touch device while a cover other than the keyboard is o
     expect(result.steps[1].reason).toContain(`is covered by ${TAB_BAR}, so no tap was sent`);
     expect(swipes).toHaveLength(0);
   });
+});
+
+// Each platform's flow tree, built by its adapter from what the platform
+// reports: a list whose window spans y 0.1-0.5, rows 0.06 high, and a "Pay"
+// button below it at 0.6. `offset` is how far the list has scrolled. At 0,
+// "Row 6" (0.47-0.53) hangs out of the window's bottom edge; on iOS its frame
+// runs on past the window, on Android its bounds end on the window's edge.
+describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
+  const rowY = (i: number, offset: number) => 0.11 + 0.06 * i - offset;
+  const ROWS = Array.from({ length: 10 }, (_, i) => i);
+
+  function iosSimulatorTree(offset: number): DescribeNode {
+    const nodes: AXTreeNode[] = [
+      { index: 0, label: "App", bundleId: "com.example.app" },
+      // A ScrollView, with no id: no `within` can name it.
+      { index: 1, parentIndex: 0, elementType: 46, frame: { x: 0, y: 0.1, width: 1, height: 0.4 } },
+      ...ROWS.map((i) => ({
+        index: 2 + i,
+        parentIndex: 1,
+        label: `Row ${i}`,
+        frame: { x: 0, y: rowY(i, offset), width: 1, height: 0.06 },
+      })),
+      {
+        index: 20,
+        parentIndex: 0,
+        elementType: 9,
+        label: "Pay",
+        frame: { x: 0.1, y: 0.6, width: 0.8, height: 0.06 },
+      },
+    ];
+    return adaptIosUiTreeForFlows(
+      adaptAxTree({
+        alertVisible: false,
+        screenFrame: { width: 402, height: 874 },
+        nodes,
+        truncated: false,
+        foregroundApp: "com.example.app",
+        interfaceOrientation: "portrait",
+        treeVersion: 3,
+      })
+    );
+  }
+
+  function androidTree(offset: number): DescribeNode {
+    const W = 1080;
+    const H = 2400;
+    const top = 0.1 * H;
+    const bottom = 0.5 * H;
+    // uiautomator reports the part of a row its list shows, and no row it hides.
+    const rows = ROWS.flatMap((i) => {
+      const y1 = Math.max(top, Math.round(rowY(i, offset) * H));
+      const y2 = Math.min(bottom, Math.round((rowY(i, offset) + 0.06) * H));
+      return y2 <= y1
+        ? []
+        : [
+            `<node class="android.widget.TextView" resource-id="row-${i}" text="Row ${i}" package="com.acme.app" bounds="[0,${y1}][${W},${y2}]" />`,
+          ];
+    });
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][${W},${H}]">
+    <node class="androidx.recyclerview.widget.RecyclerView" package="com.acme.app" scrollable="true" bounds="[0,${top}][${W},${bottom}]">
+      ${rows.join("\n      ")}
+    </node>
+    <node class="android.widget.Button" text="Pay" package="com.acme.app" clickable="true" bounds="[108,${0.6 * H}][972,${0.66 * H}]" />
+  </node>
+</hierarchy>`;
+    return adaptFullAndroidHierarchyToDescribeResult(xml, W, H);
+  }
+
+  const IPHONE = "00008110-000978540290401E";
+
+  async function iosDeviceTree(offset: number): Promise<DescribeNode> {
+    const W = 390;
+    const H = 844;
+    const node = (
+      partial: Partial<RunnerSnapshotNode> & { index: number; depth: number }
+    ): RunnerSnapshotNode => ({
+      type: "Other",
+      label: null,
+      identifier: null,
+      value: null,
+      rect: { x: 0, y: 0, width: W, height: H },
+      enabled: true,
+      focused: null,
+      selected: null,
+      parentIndex: null,
+      ...partial,
+    });
+    const nodes = [
+      node({ index: 0, depth: 0, type: "Application" }),
+      node({
+        index: 1,
+        depth: 1,
+        parentIndex: 0,
+        type: "ScrollView",
+        rect: { x: 0, y: 0.1 * H, width: W, height: 0.4 * H },
+      }),
+      ...ROWS.map((i) =>
+        node({
+          index: 2 + i,
+          depth: 2,
+          parentIndex: 1,
+          type: "StaticText",
+          label: `Row ${i}`,
+          rect: { x: 0, y: rowY(i, offset) * H, width: W, height: 0.06 * H },
+        })
+      ),
+      node({
+        index: 20,
+        depth: 1,
+        parentIndex: 0,
+        type: "Button",
+        label: "Pay",
+        rect: { x: 0.1 * W, y: 0.6 * H, width: 0.8 * W, height: 0.06 * H },
+      }),
+    ];
+    setCurrentIosDeviceApp(IPHONE, "com.example.app");
+    const api = { udid: IPHONE, run: vi.fn(async () => ({ nodes, quality: null })) };
+    const { tree } = await queryIosDeviceFlowTree(
+      { resolveService: async () => api as unknown as IosDeviceRunnerApi } as unknown as Registry,
+      { id: IPHONE, platform: "ios", kind: "device" } as unknown as DeviceInfo
+    );
+    return tree;
+  }
+
+  /**
+   * Run a `scroll-to` of `target` on `device`, the screen `tree(offset)`; each
+   * swipe scrolls the list by the finger's travel. The trees are built ahead,
+   * at offsets 0 and 0.2 (one swipe of half the window): reading any other
+   * throws.
+   */
+  async function scrollList(
+    device: string,
+    tree: (offset: number) => DescribeNode | Promise<DescribeNode>,
+    target: string
+  ): Promise<{ status: string; swipes: SwipeCall[] }> {
+    const trees = new Map([
+      [0, await tree(0)],
+      [0.2, await tree(0.2)],
+    ]);
+    let offset = 0;
+    currentTree = () => {
+      const built = trees.get(offset);
+      if (!built) throw new Error(`no tree for a list scrolled by ${offset}`);
+      return built;
+    };
+    const swipes: SwipeCall[] = [];
+    const registry = mockRegistry(swipes, () => {
+      const last = swipes[swipes.length - 1]!;
+      offset = Math.round((offset + last.fromY - last.toY) * 1e6) / 1e6;
+    });
+    await writeFlow("cut-list", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", target: { text: target }, direction: "down" }],
+    });
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "cut-list", project_root: tmpDir, device }
+      )
+    );
+    return { status: result.steps[0].status, swipes };
+  }
+
+  it.each([
+    ["an iOS simulator", DEVICE, iosSimulatorTree],
+    ["an Android device", "emulator-5554", androidTree],
+    ["an iPhone", IPHONE, iosDeviceTree],
+  ] as const)(
+    "scrolls a row hanging out of its list's bottom edge from the list's center, on %s",
+    async (_name, device, tree) => {
+      const r = await scrollList(device, tree, "Row 6");
+      expect(r.status).toBe("pass");
+      // One swipe at the center of the list's window, not the screen's: the row
+      // shows in full after it, 0.27-0.33.
+      expect(r.swipes).toHaveLength(1);
+      expect(r.swipes[0]!.fromX).toBeCloseTo(0.5);
+      expect(r.swipes[0]!.fromY).toBeCloseTo(0.3);
+      expect(r.swipes[0]!.fromY - r.swipes[0]!.toY).toBeCloseTo(0.2);
+    }
+  );
+
+  it("accepts a row its list cuts at the top edge on a scroll down, without a swipe", async () => {
+    // Row 0 at 0.07-0.13 under the window's top edge (0.1): a scroll down
+    // would only hide more of it.
+    const r = await scrollList(DEVICE, (offset) => iosSimulatorTree(offset + 0.04), "Row 0");
+    expect(r).toEqual({ status: "pass", swipes: [] });
+  });
+
+  it.each([
+    ["an iOS simulator", DEVICE, iosSimulatorTree],
+    ["an iPhone", IPHONE, iosDeviceTree],
+  ] as const)(
+    "accepts a whole row flush on its list's bottom edge without a swipe, on %s",
+    async (_name, device, tree) => {
+      // Row 6 at 0.44-0.50: its frame ends on the window's edge, so it shows in full.
+      const r = await scrollList(device, (offset) => tree(offset + 0.03), "Row 6");
+      expect(r).toEqual({ status: "pass", swipes: [] });
+    }
+  );
 });

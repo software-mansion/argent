@@ -183,6 +183,12 @@ export interface MacosNode {
   /** Children that the library did not read because a scroll area scrolled them out of view. */
   scrolledOutRows?: number;
   /**
+   * Inside a scroll area or a web view: the rects of those around the node
+   * within its sheet or popover, outermost first, which a scroll there moves
+   * `rect` against. The flow tree reads them; `describe` does not.
+   */
+  scrollers?: readonly { x: number; y: number; w: number; h: number }[];
+  /**
    * The text the library collected below a web item or an identified view,
    * whose descendants are not nodes here. Never set on a password.
    */
@@ -651,11 +657,23 @@ function isContent({ d }: MacosNode): boolean {
  * Set `visible` on every node: its rect clipped by `clip`, the window square
  * intersected with the rects of the enclosing windows, scroll areas and web
  * views. `scrolled` says a scroll area or a web view encloses the node, and
- * `marked` that an ancestor already carries `offscreen`.
+ * `marked` that an ancestor already carries `offscreen`. `scrollers` are the
+ * rects of the scroll areas and web views around the node within its own sheet
+ * or popover (its `scrollers`).
  */
-function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: boolean): void {
+function clipTree(
+  node: MacosNode,
+  clip: NormRect,
+  scrolled: boolean,
+  marked: boolean,
+  scrollers: readonly { x: number; y: number; w: number; h: number }[] = []
+): void {
   // A sheet or a popover hangs over its window and can reach past it.
-  if (node.d.role === "AXSheet" || node.d.role === "AXPopover") clip = WINDOW_SQUARE;
+  if (node.d.role === "AXSheet" || node.d.role === "AXPopover") {
+    clip = WINDOW_SQUARE;
+    scrollers = [];
+  }
+  if (scrollers.length > 0) node.scrollers = scrollers;
   if (node.rect) {
     const v = intersect(node.rect, clip);
     node.visible = hasArea(v) ? v : null;
@@ -665,8 +683,17 @@ function clipTree(node: MacosNode, clip: NormRect, scrolled: boolean, marked: bo
     }
   }
   const childClip = node.clips && node.rect ? intersect(node.rect, clip) : clip;
+  const r = node.rect;
+  const childScrollers =
+    node.scrolls && r ? [...scrollers, { x: r.x, y: r.y, w: r.width, h: r.height }] : scrollers;
   for (const child of node.children) {
-    clipTree(child, childClip, scrolled || node.scrolls, marked || node.offscreen !== undefined);
+    clipTree(
+      child,
+      childClip,
+      scrolled || node.scrolls,
+      marked || node.offscreen !== undefined,
+      childScrollers
+    );
   }
 }
 

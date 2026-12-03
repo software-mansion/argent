@@ -65,12 +65,14 @@ export interface DescribeNode {
   // A scroll container's content window: `frame` less borders and scrollbars,
   // where the source measures it (Chromium). Its content is clipped to this.
   clipFrame?: DescribeFrame;
-  // Where scroll containers cut the element by more than a pixel (Chromium): the
-  // part of their window the clips above them leave showing, along each axis they
-  // cut it, and the whole screen along the other.
+  // Where scroll containers cut the element, along each axis they cut it, and the
+  // whole screen along the other: on Chromium the part of their window the clips
+  // above them leave showing; in the other flow trees the part that shows of the
+  // innermost scroller that cuts it along the axis (see `scrollCut`).
   clipBounds?: DescribeFrame;
-  // Per axis a scroll container cuts the element along, where a wheel scrolls it
-  // against that scroller: a point hit-tested on screen, else the window's centre.
+  // Per axis a scroll container cuts the element along, where a scroll moves it
+  // against that scroller: on Chromium a point hit-tested on screen, else the
+  // window's center, which the other flow trees use too.
   clipAnchors?: { x?: DescribePoint; y?: DescribePoint };
   checkable?: boolean;
   checked?: boolean;

@@ -335,12 +335,13 @@ const EDGE_EPS = 0.005;
  * True in either of two shapes:
  *
  * 1. Fully within the clip, with its *entry* edge (set by the direction: `down`
- *    reveals from the bottom) strictly inside by `EDGE_EPS`. Every describe
- *    adapter clips a partly-scrolled element's frame to the viewport
- *    (iOS/Chromium clamp their rects to [0,1]; Android uiautomator reports
- *    bounds already clipped to the scroll container), so a half-revealed
- *    element sits exactly flush against the edge it is being revealed from —
- *    clearing that edge means the whole element has cleared the fold.
+ *    reveals from the bottom) strictly inside by `EDGE_EPS`. A half-revealed
+ *    element sits exactly flush against the edge it is being revealed from:
+ *    every flow tree clamps frames to the screen, Android, Chromium and Mac
+ *    apps clip them to their scroll containers too, and the caller clips a
+ *    target its scroll window cuts (`clipBounds`, set by every flow tree but
+ *    Vega's) to that window, since an iOS frame runs on past it. Clearing that
+ *    edge means the whole element has cleared the fold.
  * 2. Spanning the whole clip along the axis (both edges covered, with
  *    `EDGE_EPS` slack). A target at least as large as the clip can never fit
  *    both edges inside it, so shape 1 is arithmetically unsatisfiable for it,
@@ -1156,6 +1157,18 @@ function leadingRoom(
   }
 }
 
+/** The part of `frame` inside `clip` along the axis (`vertical` or not); unchanged across it. */
+function shownAlong(frame: DescribeFrame, clip: DescribeFrame, vertical: boolean): DescribeFrame {
+  if (vertical) {
+    const y = Math.max(frame.y, clip.y);
+    const end = Math.min(frame.y + frame.height, clip.y + clip.height);
+    return { ...frame, y, height: Math.max(0, end - y) };
+  }
+  const x = Math.max(frame.x, clip.x);
+  const end = Math.min(frame.x + frame.width, clip.x + clip.width);
+  return { ...frame, x, width: Math.max(0, end - x) };
+}
+
 /** Where a scroll increment goes down: `anchor`, else the centre of `region`, on the screen. */
 function scrollAnchor(
   region: DescribeFrame,
@@ -1265,7 +1278,7 @@ async function scrollToVisible(
 ): Promise<ScrollResolve> {
   let prevFp: string | undefined;
   let prevShown: number | undefined;
-  // Whether the walker's anchor is spent: a wheel there left the cut in place.
+  // Whether the cut's anchor is spent: a scroll there left the cut in place.
   let anchorSpent = false;
   let warning: string | undefined;
   // What covered the target the last time it showed covered (see `coverOf`).
@@ -1336,7 +1349,7 @@ async function scrollToVisible(
 
     // A target a scroll container cuts along the axis is scrolled inside that
     // scroller, whether or not the tree has a node for it: the gesture is anchored
-    // where the walker found a wheel moves it against a cutting scroller (`clipAnchors`),
+    // where a scroll moves it against a cutting scroller (`clipAnchors`),
     // and its region is the cutting window along the axis. A gesture anchored
     // elsewhere moves another scroller, or what holds this one, carrying the cut
     // along. Any other gesture is anchored inside the
@@ -1374,7 +1387,11 @@ async function scrollToVisible(
       container &&
       axisFullyInside(frame, direction, cut) &&
       !axisFullyInside(frame, direction, container.clipFrame ?? container.frame);
-    const anchor = cut && !withinCut ? targetNode.clipAnchors?.[vertical ? "y" : "x"] : undefined;
+    const cutAnchor =
+      cut && !withinCut ? targetNode.clipAnchors?.[vertical ? "y" : "x"] : undefined;
+    // A cut whose anchor is on the keyboard is scrolled as an uncut target: a
+    // swipe there would press keys.
+    const anchor = cutAnchor && !keyboardDrawsAt(tree, cutAnchor) ? cutAnchor : undefined;
     const axisCut = anchor ? cut : undefined;
     const region =
       frame && axisCut
@@ -1382,9 +1399,13 @@ async function scrollToVisible(
           ? { x: frame.x, y: axisCut.y, width: frame.width, height: axisCut.height }
           : { x: axisCut.x, y: frame.y, width: axisCut.width, height: frame.height }
         : (container?.frame ?? FULL_SCREEN);
+    // A cut target is judged by the part its window shows. An iOS frame runs on
+    // past the window: one cut at the exit edge would otherwise never pass, and
+    // its leading room would be negative.
+    const judged = frame && axisCut ? shownAlong(frame, axisCut, vertical) : frame;
     if (
       frame &&
-      axisFullyInside(frame, direction, axisCut ?? container?.clipFrame ?? region) &&
+      axisFullyInside(judged!, direction, axisCut ?? container?.clipFrame ?? region) &&
       cover === undefined
     ) {
       return found(frame);
@@ -1393,22 +1414,36 @@ async function scrollToVisible(
     // when its scroller moves, not when a wheel carries the window along (the page, a
     // scroller holding the cutter). A cut the last increment left in place is one a
     // wheel at the anchor cannot scroll away (its scroller is at its end, or a wheel
-    // taker the walker cannot see holds the anchor, such as a page's wheel listener):
-    // it is accepted where it is, after one more increment at the centre of the
+    // taker the walker cannot see holds the anchor, such as a page's wheel listener).
+    // On Chromium it is accepted where it is, after one more increment at the centre of the
     // `within` container, else of the window that cuts it. A cut that one leaves in
     // place too is accepted, so the page takes at most two wheels. So is a cut whose
     // target lies under that centre on the round its anchor is spent: a wheel there
     // could scroll the target's own content instead of its window. Later increments
     // go there regardless, so a scrollable target the retry carries under it can
     // still take one.
-    const room = frame && axisCut ? leadingRoom(frame, axisCut, direction) : undefined;
+    // Elsewhere the anchor is the centre of the cutting window, not a hit-tested
+    // point a hidden wheel taker can hold, so the cut is accepted at once.
+    const room = judged && axisCut ? leadingRoom(judged, axisCut, direction) : undefined;
     const shown = room === undefined ? undefined : (vertical ? region.height : region.width) - room;
     let spentNow = false;
     if (shown !== undefined && prevShown !== undefined && Math.abs(shown - prevShown) < 1e-4) {
-      if (anchorSpent) return cover ? coveredEnd(cover) : found(frame!);
+      if (anchorSpent || env.device.platform !== "chromium") {
+        return cover ? coveredEnd(cover) : found(frame!);
+      }
       anchorSpent = spentNow = true;
     }
     prevShown = shown;
+    // A swipe shorter than MIN_SCROLL_INCREMENT can land as a tap, so an uncovered
+    // target with less room than that left on a touch screen is as far in as it gets.
+    const touch = !isPointerDesktop(env.device);
+    if (room !== undefined && touch && room < MIN_SCROLL_INCREMENT && cover === undefined) {
+      return found(frame!);
+    }
+    // Room too small to move by (a covered target that would otherwise pass) does
+    // not limit the increment.
+    const limit =
+      room !== undefined && room >= (touch ? MIN_SCROLL_INCREMENT : EDGE_EPS) ? room : Infinity;
 
     // Fingerprint only the scrolled content: a continuously-animating node
     // outside it (a spinner, a ticking clock) would keep a wider fingerprint
@@ -1475,8 +1510,8 @@ async function scrollToVisible(
     }
     try {
       const sent = anchorSpent
-        ? await scrollIncrement(env, direction, retry, room)
-        : await scrollIncrement(env, direction, region, room, anchor);
+        ? await scrollIncrement(env, direction, retry, limit)
+        : await scrollIncrement(env, direction, region, limit, anchor);
       warning ??= sent;
     } catch (err) {
       if (!(err instanceof Error && NO_SCROLLABLE_VIEW.test(err.message))) throw err;
