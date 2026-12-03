@@ -391,6 +391,16 @@ const CASES = {
     { step: { kind: "fold", posture: "open" }, summary: "1. fold: open", target: "open" },
     { step: { kind: "fold", angle: 120 }, summary: "1. fold: 120°", target: "120°" },
   ],
+  "system-settings": [
+    {
+      step: {
+        kind: "system-settings",
+        settings: { appearance: "dark", language: ["de-DE", "en-US"], boldText: true },
+      },
+      summary: "1. system-settings: appearance=dark, language=[de-DE, en-US], boldText=true",
+      target: "appearance=dark, language=[de-DE, en-US], boldText=true",
+    },
+  ],
   "snapshot": [
     { step: { kind: "snapshot", name: "home" }, summary: "1. snapshot: home", target: '"home"' },
     {

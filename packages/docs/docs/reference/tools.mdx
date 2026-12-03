@@ -23,6 +23,7 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 | `reinstall-app`              | Install or reinstall an app, clearing app data and runtime permissions                                                                                                 |
 | `open-url`                   | Open a URL or URL scheme on the device                                                                                                                                 |
 | `settings-permissions`       | Grant, deny, or reset a runtime permission without navigating the Settings UI                                                                                          |
+| `system-settings`            | Read or change [device-wide settings](#system-settings)                                                                                                                |
 | `rotate`                     | Set the device orientation to portrait or either landscape                                                                                                             |
 | `fold`                       | Fold or unfold a foldable iOS simulator or Android emulator to a posture or a hinge angle                                                                              |
 | `shake`                      | Shake the device                                                                                                                                                       |
@@ -222,6 +223,59 @@ Argent leaves an existing third-party proxy in place and rejects shaping on that
 On Android, offline mode removes Argent’s proxy and turns off Wi-Fi and mobile data. Ethernet, including on Android TV, can prevent offline mode. While offline, `adb reverse` ports remain reachable, but Metro at `10.0.2.2` does not. Offline mode survives tool-server shutdown. A reset restores Wi-Fi and mobile data when needed. If Android cannot confirm the connectivity change within 15 seconds, it reports a timeout. Retry the call.
 
 **Chromium and Electron (`tab`).** Conditions apply to the active page. Workers and cross-site iframes remain outside its scope. Argent reapplies settings when `chromium-tabs` changes the active tab. Reapply the settings if the tab closes outside Argent or another DevTools client detaches.
+
+### System settings
+
+`system-settings` reads or changes device-wide settings on a booted local iOS simulator or an Android emulator or device. TV targets are unsupported. For app permissions, use `settings-permissions`. To simulate a slow or offline network, use `network-conditions`.
+
+Pass the `udid` from `list-devices`. Omit `settings` to read the device’s settings, or pass one or more key-value pairs to change them.
+
+| Key                  | Value                                                                           | iOS simulator | Android                  |
+| -------------------- | ------------------------------------------------------------------------------- | ------------- | ------------------------ |
+| `appearance`         | `light`, `dark`                                                                 | Yes           | Yes                      |
+| `textSize`           | A text size category (see below)                                                | Yes           | Yes                      |
+| `boldText`           | `true`, `false`                                                                 | Yes           | API 31 and later         |
+| `reduceMotion`       | `true`, `false`                                                                 | Yes           | Yes                      |
+| `increaseContrast`   | `true`, `false`                                                                 | Yes           | API 34 and later         |
+| `reduceTransparency` | `true`, `false`                                                                 | Yes           | No                       |
+| `language`           | Language tags in preference order (for example, `["de-DE", "en"]`)              | Yes           | No                       |
+| `region`             | Locale identifier for date, number, and currency formats (for example, `en_US`) | Yes           | No                       |
+| `clock`              | `12h`, `24h`, or `default` to follow the region                                 | Yes           | Yes                      |
+| `airplaneMode`       | `true`, `false`                                                                 | No            | Yes                      |
+| `wifi`               | `true`, `false`                                                                 | No            | Yes                      |
+| `cellular`           | `true`, `false`                                                                 | No            | Devices with mobile data |
+| `locationServices`   | `true`, `false`                                                                 | No            | Yes                      |
+| `autoRotate`         | `true`, `false`                                                                 | No            | Emulators only           |
+| `doNotDisturb`       | `off`, `priority`, `alarms`, `total`                                            | No            | API 29 and later         |
+
+`textSize` uses iOS Dynamic Type names on both platforms. Android maps them to font scales from 0.82 to 3.12.
+
+- Standard sizes include `extra-small`, `small`, `medium`, `large` (the default size), `extra-large`, `extra-extra-large`, and `extra-extra-extra-large`.
+- Accessibility sizes include `accessibility-medium`, `accessibility-large`, `accessibility-extra-large`, `accessibility-extra-extra-large`, and `accessibility-extra-extra-extra-large`.
+
+On Android, `reduceMotion: true` turns animations off, and `false` resets them to normal speed. `increaseContrast` switches between high and standard contrast. The change recreates the foreground activity.
+
+#### Read, verify, and restore settings
+
+A read returns `current` with the available values and `unsupported` with the reasons Argent cannot read the other settings. The read can fail if the device disconnects or times out.
+
+A change returns `settings` with the verified `value`, the `previous` value, and `applies` for each requested key. `applies: "live"` means no manual relaunch is needed. For `language` and `region`, Argent returns `applies: "relaunch"`. Apply those settings before launch, or call `restart-app` before checking the running app.
+
+Changes persist across tests and tool-server restarts. If the returned `restore` map has entries, pass it as `settings` in another call to restore those values. In an e2e test, use a [shutdown step](/docs/reference/e2e-yaml#system-settings). Argent reports values it cannot set as `{ "other": "<raw value>" }`. Check `notes` for side effects and any values that `restore` omits.
+
+On Android, turning on airplane mode also turns off Bluetooth. If one call sets airplane mode and Wi-Fi or mobile data, Argent applies airplane mode first. Include any Wi-Fi or mobile data settings you need to restore in the original call. Turning location services off can open a dialog on devices with Google Play services. Dismiss it before continuing.
+
+#### Recover from a failed change
+
+Argent checks support for every requested setting before writing. `SYSTEM_SETTING_UNSUPPORTED` means the request was refused before any setting changed. With wireless Android debugging, use USB before turning Wi-Fi off or turning airplane mode on.
+
+| Error code                      | Cause                                                                                     |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `SYSTEM_SETTING_NOT_APPLIED`    | The device accepted the command, but the verified value differs from the requested value. |
+| `IOS_SYSTEM_SETTING_FAILED`     | An iOS settings command failed. If the simulator is shut down, boot it and retry.         |
+| `ANDROID_SYSTEM_SETTING_FAILED` | An Android settings command failed. Check the device error in the result.                 |
+
+A failure during a change can leave some settings changed. Use the undo arguments in the error, when available, before retrying.
 
 ### Device claims
 
@@ -1079,19 +1133,19 @@ For JavaScript and native request logs, see [Network capture](#network-capture-o
 
 See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types and features.
 
-| Area                      | Limitation or workaround                                                                                                                                                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Background windows        | Hiding the app does not pause automation. The next action shows it again without activating it.                                                                                                                                |
-| Multiple windows          | Input and menu commands target the agent’s current window. Panels beside that window may be inaccessible; panels over it can be controlled.                                                                                    |
-| Menus                     | Context and pop-up menus can bring the window forward temporarily. Only one menu can stay open on the Mac; another click can close it.                                                                                         |
-| Title-bar document menu   | Unavailable while the app runs in the background.                                                                                                                                                                              |
-| Drag and drop             | Cannot cross app boundaries or transfer file promises.                                                                                                                                                                         |
-| Gestures                  | Use `gesture-drag`, `gesture-scroll`, and [hover](#hover). `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                   |
-| Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                   |
-| SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                 |
-| SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                            |
-| Protected windows         | Capture protection blocks screenshots, screenshot diffs, e2e snapshots, and screen recordings. Inspection and input still work.                                                                                                |
-| Other tools               | Hardware buttons, device rotation, shake, fold, TV remote, permission settings, Chromium tools, and `native-devtools-status` are unsupported. See [Network capture](#network-capture-on-ios-android-and-mac-apps) for traffic. |
+| Area                      | Limitation or workaround                                                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Background windows        | Hiding the app does not pause automation. The next action shows it again without activating it.                                                                                                                                                                     |
+| Multiple windows          | Input and menu commands target the agent’s current window. Panels beside that window may be inaccessible; panels over it can be controlled.                                                                                                                         |
+| Menus                     | Context and pop-up menus can bring the window forward temporarily. Only one menu can stay open on the Mac; another click can close it.                                                                                                                              |
+| Title-bar document menu   | Unavailable while the app runs in the background.                                                                                                                                                                                                                   |
+| Drag and drop             | Cannot cross app boundaries or transfer file promises.                                                                                                                                                                                                              |
+| Gestures                  | Use `gesture-drag`, `gesture-scroll`, and [hover](#hover). `gesture-swipe`, custom touch sequences, pinch, and rotate tools are unsupported.                                                                                                                        |
+| Keyboard layout           | Mac Catalyst uses the current keyboard layout for the key codes of typed characters. Other Mac apps receive US-layout codes.                                                                                                                                        |
+| SwiftUI disclosure groups | Click the chevron. Clicking the group’s center may do nothing.                                                                                                                                                                                                      |
+| SwiftUI focused commands  | Commands using `@FocusedValue` can target the wrong window after a second window opens. Restart the app to recover.                                                                                                                                                 |
+| Protected windows         | Capture protection blocks screenshots, screenshot diffs, e2e snapshots, and screen recordings. Inspection and input still work.                                                                                                                                     |
+| Other tools               | Hardware buttons, device rotation, shake, fold, TV remote, permission settings, [system settings](#system-settings), Chromium tools, and `native-devtools-status` are unsupported. See [Network capture](#network-capture-on-ios-android-and-mac-apps) for traffic. |
 
 ## Profiling
 

@@ -9,16 +9,17 @@ description: Grant, deny, or reset app runtime permissions out-of-band on an iOS
 
 The first matching row wins.
 
-| Situation                                                                                                                             | Do this                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| The app has an **in-app control** for the permission (a toggle in its own settings screen)                                            | **Tap it in the app** (`describe` → `gesture-tap`); it exercises the flow you're testing               |
-| The app asked and the **system permission dialog is on screen**                                                                       | **Tap the dialog** (`Allow` / `Don't Allow` / `Allow While Using App`); `describe` exposes its buttons |
-| The permission must be **granted/denied before the app runs**, so no dialog interrupts the flow                                       | **Use this tool** (`grant` / `deny`) before `launch-app`                                               |
-| The user **already denied** it and you need it **on** again                                                                           | **Use this tool** (`grant`): iOS never re-shows a dialog once denied                                   |
-| You need the **first-run dialog to appear again**                                                                                     | **Use this tool** (`reset`)                                                                            |
-| The permission is unsupported on the target platform, or it isn't one of the 11 runtime permissions (Wi-Fi, dark mode, VPN, Focus, …) | **Do NOT use this tool**: answer the app's dialog, or drive the Settings app or the app's own UI       |
+| Situation                                                                                       | Do this                                                                                                |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The app has an **in-app control** for the permission (a toggle in its own settings screen)      | **Tap it in the app** (`describe` → `gesture-tap`); it exercises the flow you're testing               |
+| The app asked and the **system permission dialog is on screen**                                 | **Tap the dialog** (`Allow` / `Don't Allow` / `Allow While Using App`); `describe` exposes its buttons |
+| The permission must be **granted/denied before the app runs**, so no dialog interrupts the flow | **Use this tool** (`grant` / `deny`) before `launch-app`                                               |
+| The user **already denied** it and you need it **on** again                                     | **Use this tool** (`grant`): iOS never re-shows a dialog once denied                                   |
+| You need the **first-run dialog to appear again**                                               | **Use this tool** (`reset`)                                                                            |
+| You need a device-wide setting such as dark mode or Wi-Fi                                       | Use `system-settings` where supported, or use the device's Settings app                                |
+| The tool cannot set the permission on this device                                               | Answer the app's dialog, or use the app's UI or the Settings app                                       |
 
-**Rule of thumb:** if a human tester could flip it _inside the app_, do that. Reach for `settings-permissions` only for a change a human would otherwise make in the **system Settings app**.
+**Rule of thumb:** if a human tester could flip it _inside the app_, do that. Reach for `settings-permissions` only for an app's permission that a human would otherwise change in the **system Settings app**.
 
 ## Gotchas
 
