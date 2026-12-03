@@ -59,11 +59,12 @@ function fileNameForRoute(baseUrl, routePath) {
 
 /**
  * Reads the page title out of a built HTML file: Docusaurus renders
- * `<title>Page | Argent</title>`, and `<title>Argent</title>` on the home page.
+ * `<title>Page | Argent docs by Software Mansion</title>`, with the site title
+ * from `docusaurus.config.js` as the suffix.
  *
- * `null` means a card with the logo alone: the home page, whose title is the
- * site title the logo already shows, and the search page, whose title the
- * search theme renders as `[object Object]`.
+ * `null` means a card with the logo alone: a page whose title is the site
+ * title, and the search page, whose title the search theme renders as
+ * `[object Object]`.
  *
  * @param {string} html
  * @param {string} siteTitle
@@ -202,7 +203,7 @@ module.exports = function ogImagePlugin() {
           continue;
         }
 
-        const title = titleFromHtml(html, siteConfig.title);
+        const title = routePath === baseUrl ? null : titleFromHtml(html, siteConfig.title);
 
         // Satori takes the React element shape, which is a plain object, so
         // the card is described as an object literal rather than JSX.

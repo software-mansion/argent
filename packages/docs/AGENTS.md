@@ -118,7 +118,8 @@ that follow it.
 
 The card is `static/img/og-background.png` with a frosted glass panel in the middle, the white
 Argent logo centered on the panel, and the page title centered underneath. The title comes from
-the `<title>` of the built page, with the ` | Argent` suffix removed.
+the `<title>` of the built page, with the site title suffix (` | Argent docs by Software Mansion`,
+from `title` in `docusaurus.config.js`) removed. The root page gets the logo alone.
 
 Satori lays out the logo and the title and embeds every glyph as a path. resvg rasterizes the
 result. The font is vendored in `scripts/og-assets/`, so the cards do not depend on the fonts

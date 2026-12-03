@@ -11,7 +11,7 @@ const execFileAsync = promisify(execFile);
 
 export const MIN_ARGENT_CLOUD_VERSION = "1.1.0";
 export const ARGENT_CLOUD_INSTALL_DOCS_URL =
-  "https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation";
+  "https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/";
 
 const LEGACY_NAME = "sim-remote";
 const VERSION_TIMEOUT_MS = 5_000;

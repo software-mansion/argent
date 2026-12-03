@@ -31,7 +31,7 @@ const docsOptions = {
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
-  title: "Argent",
+  title: "Argent docs by Software Mansion",
   tagline:
     "An agentic toolkit that gives your AI assistant direct access to simulators, emulators, devices, TVs and desktop apps.",
   favicon: "img/favicon.png",
@@ -100,6 +100,7 @@ const config = {
         sitemap: {
           // The search page carries `noindex`, so listing it only adds a warning in Search Console.
           ignorePatterns: ["/argent/search/"],
+          lastmod: "date",
         },
       }),
     ],
@@ -131,7 +132,7 @@ const config = {
       },
       footer: {
         style: "light",
-        links: [],
+        links: [{ label: "Argent website", href: "https://argent.swmansion.com" }],
         copyright: "All trademarks and copyrights belong to their respective owners.",
       },
       // Algolia DocSearch, see https://docusaurus.io/docs/search. The search API key
@@ -158,7 +159,8 @@ const config = {
       "@docusaurus/plugin-content-docs",
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
-    // Pages moved by renames: Argent flows to Argent e2e, Argent Cloud machines to sessions.
+    // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions),
+    // and the docs root, which has no page of its own.
     [
       "@docusaurus/plugin-client-redirects",
       {
@@ -166,6 +168,7 @@ const config = {
           { from: "/docs/features/flows", to: "/docs/features/e2e" },
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          { from: "/docs", to: "/docs/fundamentals/getting-started" },
         ],
       },
     ],
