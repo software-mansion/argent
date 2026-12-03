@@ -4,19 +4,16 @@ Each folder here defines MCP tools as `ToolDefinition`s (see `@argent/registry`)
 
 ## What reaches the agent
 
-Only part of a definition reaches the agent, and each file keeps that part in one place:
+Keep the schema directly above the tool definition or the factory function that returns it. If the definition imports its `zodSchema`, follow the import to find the schema. For example, `network-conditions` imports its schema from `schema.ts`. Clients can see the parameter names and order, the `.describe()` text, and keywords such as `default`, `minimum`, and `enum`, including those in nested schemas.
 
-- The zod schema: param names and order, `.describe()` text, and keywords such as `default`,
-  `minimum` or `enum`, with any sub-schemas it uses. It sits directly above the definition, or
-  above the factory function that returns it (`paste` and `shake` keep theirs in `schema.ts`).
-- The first keys of the definition, in the order of an MCP `tools/list` entry: `id`,
-  `description` and `zodSchema`; then `alwaysLoad` and `searchHint`, which only Claude Code
-  reads, and `readOnly`, `destructive`, and `openWorld`, sent as the `readOnlyHint`,
-  `destructiveHint`, and `openWorldHint` annotations; then `hideFromMcp`, `featureFlag`,
-  and `hideWhen`, which decide whether the tool is listed at all.
+Put the fields that affect the MCP listing first, in this order:
 
-The rest of the definition (`interaction`, `capability`, `services`, `execute`, ...) never
-reaches the agent. Messages from `.refine()` and thrown errors reach it only when a call fails.
+1. `id`, `description`, and `zodSchema` supply the tool name, description, and input schema in `tools/list`.
+2. `alwaysLoad` and `searchHint` apply only to Claude Code.
+3. `readOnly`, `destructive`, and `openWorld` supply the `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations.
+4. `hideFromMcp`, `featureFlag`, and `hideWhen` determine whether the tool appears in the list.
+
+Implementation fields such as `interaction`, `capability`, `services`, and `execute` stay on the server. The agent sees messages from `.refine()` and thrown errors only when a call fails.
 
 ## Seeing what agents receive
 
@@ -24,11 +21,9 @@ reaches the agent. Messages from `.refine()` and thrown errors reach it only whe
 bun run render:agent-context
 ```
 
-This renders what `@argent/mcp` sends for the current source into
-`packages/tool-server/agent-context/` (not committed): one markdown file per tool, one for the
-server instructions, and a README that explains how clients pass all of it on to their model.
-It runs the real registry, `GET /tools` route and MCP mapping, with every feature flag at its
-default. Run it after you change a description, a schema or the server instructions.
+Run this command after changing a description, a schema, or the server instructions. It uses the registry, the `GET /tools` route, and the MCP mapping from your checkout, with each feature flag at its default.
 
-- To render with a flag on: `bun run render:agent-context --out <dir> --enable <flag>`.
-- To review a change: render `main` and your branch into two folders with `--out`, and diff them.
+The command writes to `packages/tool-server/agent-context/`, which Git ignores. The directory contains a Markdown file for each tool, a file with the server instructions, and a README explaining what clients pass to their models.
+
+- To enable a flag for the render, run `bun run render:agent-context --out <dir> --enable <flag>`.
+- To review a change, use `--out` to render `main` and your branch into separate directories. Compare the files from the two directories.

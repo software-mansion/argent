@@ -7,6 +7,7 @@ import {
   type Registry,
 } from "@argent/registry";
 import {
+  nativeDevtoolsLaunchEnv,
   nativeDevtoolsRef,
   precheckNativeDevtools,
   type NativeDevtoolsApi,
@@ -17,7 +18,7 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
-import { awaitIosAppInFront } from "../../../utils/ios-front-app";
+import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { settleWithin } from "../../../utils/timing";
 import type { RestartAppParams, RestartAppResult } from "../types";
 
@@ -32,6 +33,7 @@ export function makeIosImpl(
   return {
     requires: ["xcrun"],
     handler: async (_services, params, device, options) => {
+      startIosFrontAppReader(registry, device);
       const { udid, bundleId } = params;
       /**
        * Same reasoning as launch-app. native-devtools is a granted mechanism,
@@ -79,7 +81,11 @@ export function makeIosImpl(
         await execFileAsync(
           "xcrun",
           await simctlArgsForUdid(udid, ["launch", udid, bundleId, ...(params.launchArgs ?? [])]),
-          { timeout: 30_000, killSignal: SIMCTL_KILL_SIGNAL }
+          {
+            timeout: 30_000,
+            killSignal: SIMCTL_KILL_SIGNAL,
+            env: nativeDevtoolsLaunchEnv(nativeDevtools),
+          }
         );
       } catch (err) {
         // Its message says what to do, and a flow step reports only the thrown message.

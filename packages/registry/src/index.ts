@@ -1,8 +1,12 @@
 export { TypedEventEmitter } from "./event-emitter";
 export {
+  CALLER_DEADLINE_HEADER,
   CLIENT_SECRETS_HEADER,
+  CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
+  isValidSession,
   ServiceState,
   isLiveServiceState,
 } from "./types";
@@ -18,6 +22,8 @@ export type {
   ServiceRef,
   InvokeToolOptions,
   ToolContext,
+  ClientSecrets,
+  ClientSecretSourceSummary,
   Platform,
   DeviceKind,
   DeviceInfo,
@@ -109,6 +115,7 @@ export {
   FAILURE_SIGNAL_NAMES,
   FAILURE_SPAWN_CODES,
   NETWORK_FAILURES,
+  callerDeadlineReason,
   failureSignal,
   subprocessFailureMetadata,
   withFailureSignal,

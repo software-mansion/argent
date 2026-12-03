@@ -142,7 +142,7 @@ describe("argent secrets", () => {
   it("documents where to add a secret in --help", async () => {
     await secrets(["--help"]);
     const out = output();
-    expect(out).toContain("~/.argent/secrets.env");
+    expect(out).toContain("<argent-home>/secrets.env");
     expect(out).toContain("ARGENT_SECRET_");
     expect(out).toContain("gitignore this file");
   });
@@ -195,6 +195,42 @@ describe("argent secrets", () => {
     expect(output()).toContain(
       "of this machine: NODE_TLS_REJECT_UNAUTHORIZED=0 turns off the certificate check of https://192.0.2.10:3001. Unset it"
     );
+  });
+
+  it("lists a --secrets-file first, before or after the subcommand", async () => {
+    const runFile = path.join(projectDir, "run-42.env");
+    write(runFile, "ARGENT_SECRET_APP_USER=run-user\n");
+    write(path.join(projectDir, ".argent", "secrets.env"), "APP_USER=project-user\nAPI_KEY=k\n");
+    for (const argv of [
+      ["--json", "--secrets-file", "run-42.env"],
+      ["--secrets-file", "run-42.env", "list", "--json"],
+      ["list", "--secrets-file", runFile, "--json"],
+    ]) {
+      logSpy.mockClear();
+      await secrets(argv);
+      const listed = JSON.parse(output()) as { secrets: string[]; sources: { source: string }[] };
+      expect(listed.secrets).toEqual(["API_KEY", "APP_USER"]);
+      expect(listed.sources[0]!.source).toBe(`${runFile} (--secrets-file)`);
+    }
+    expect(output()).not.toContain("run-user");
+  });
+
+  it("rejects a --secrets-file it cannot read with exit 2", async () => {
+    await expect(secrets(["--secrets-file", "missing.env"])).rejects.toThrow(ExitError);
+    expect(process.exit).toHaveBeenCalledWith(2);
+    expect(errSpy.mock.calls.join(" ")).toContain(
+      `Cannot read the secrets file ${path.join(projectDir, "missing.env")}: no such file`
+    );
+  });
+
+  it("says a link gets the --secrets-file values with forward-secrets off", async () => {
+    write(path.join(projectDir, "run-42.env"), "ARGENT_SECRET_APP_USER=run-user\n");
+    linked.url = "https://192.0.2.10:3001";
+    await secrets(["--secrets-file", "run-42.env"]);
+    expect(output()).toContain("A call sends it the value in run-42.env for each placeholder");
+    linked.url = "http://192.0.2.10:3001";
+    await secrets(["--secrets-file", "run-42.env"]);
+    expect(output()).toContain("A call that names a secret in run-42.env is refused");
   });
 
   it("rejects an unknown subcommand", async () => {

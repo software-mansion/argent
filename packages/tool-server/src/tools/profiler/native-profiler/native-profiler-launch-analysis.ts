@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../../utils/bundle-id";
+import { claimPickedDevice } from "../../../utils/device-claims";
 import { measureLaunch } from "./launch-analysis/measure";
 import { DEFAULT_PROFILE_SECONDS, profileLaunch } from "./launch-analysis/profile";
 
@@ -77,15 +78,24 @@ Returns \`samplesCollected\` (\`measure\`) or \`launchMs\` + \`profilerSession\`
   destructive: true,
   services: () => ({}),
   async execute(_services, params, ctx) {
-    switch (params.mode) {
-      case "measure":
-        return measureLaunch(params, ctx);
-      case "profile":
-        return profileLaunch(params, ctx);
-      default: {
-        const mode: never = params.mode;
-        throw new Error(`Unknown mode: ${String(mode)}`);
+    let endClaim = () => {};
+    const claimDevice = async (deviceId: string) => {
+      if (params.device_id === undefined)
+        endClaim = await claimPickedDevice(ctx?.session, deviceId);
+    };
+    try {
+      switch (params.mode) {
+        case "measure":
+          return await measureLaunch(params, ctx, claimDevice);
+        case "profile":
+          return await profileLaunch(params, ctx, claimDevice);
+        default: {
+          const mode: never = params.mode;
+          throw new Error(`Unknown mode: ${String(mode)}`);
+        }
       }
+    } finally {
+      endClaim();
     }
   },
 };

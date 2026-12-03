@@ -238,6 +238,20 @@ describe("sendCommand on a foldable", () => {
   });
 });
 
+describe("a foldable's simulator-server that refuses the connection", () => {
+  it("fails the touch at once, though the refusal lands while the live panel is read", async () => {
+    const server = await startWs();
+    await server.close();
+    livePanelMock.mockImplementation(() => new Promise((r) => setTimeout(() => r(3), 100)));
+    const api = { ...foldableApi(server.port), onConnectionRefused: vi.fn() };
+
+    await expect(sendCommand(api, TOUCH, { ackTimeoutMs: 2_000 })).rejects.toThrow(
+      "The next call connects to a new simulator-server"
+    );
+    expect(api.onConnectionRefused).toHaveBeenCalled();
+  });
+});
+
 describe("httpScreenshot on a foldable", () => {
   function captureFetch() {
     const fetchMock = vi.fn(
