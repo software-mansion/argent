@@ -55,6 +55,8 @@ sim-remote login
 
 The command prints `Logged in. Acquired machine <MACHINE_ID>.` when it reserves a session for you.
 
+To keep the key out of your shell profile, skip the `export` line. `sim-remote login` in a terminal then asks for the key and hides the input.
+
 Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
 
 ## Next step
