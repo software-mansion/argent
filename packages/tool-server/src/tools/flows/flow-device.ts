@@ -407,6 +407,7 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
     case "pinch":
     case "rotate":
     case "fold":
+    case "system-settings":
     case "snapshot":
       return true;
     default: {

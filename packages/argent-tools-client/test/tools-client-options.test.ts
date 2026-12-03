@@ -339,6 +339,43 @@ describe("createToolsClient options", () => {
     }
   });
 
+  it("declares fetch's own 300 s on a buffered and a streamed call", async () => {
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+    });
+
+    await callTool("slow", {});
+    await callTool("slow", {}, { onProgress: () => {} });
+
+    const sent = fetchImpl.mock.calls
+      .filter(([u]) => u.endsWith("/tools/slow"))
+      .map(([, init]) => init.headers as Record<string, string>);
+    expect(sent.map((headers) => headers.Accept)).toEqual([undefined, "application/x-ndjson"]);
+    for (const headers of sent) expect(headers["x-argent-deadline-ms"]).toBe("300000");
+  });
+
+  it("declares the time left of a withDeadline signal", async () => {
+    const { withDeadline } = await import("../src/auto-capture.js");
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+    });
+
+    await withDeadline(new AbortController().signal, 15_000, (signal) =>
+      callTool("slow", {}, { signal })
+    );
+
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/slow"))![1];
+    const declared = (init.headers as Record<string, string>)["x-argent-deadline-ms"];
+    // The tool-server ignores a value that is not a positive integer.
+    expect(declared).toMatch(/^[1-9]\d*$/);
+    expect(Number(declared)).toBeGreaterThan(14_000);
+    expect(Number(declared)).toBeLessThanOrEqual(15_000);
+  });
+
   it("sends ARGENT_SESSION as the session header, and a session the caller sets wins", async () => {
     const sessionOf = async (headers?: () => Record<string, string>) => {
       const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));

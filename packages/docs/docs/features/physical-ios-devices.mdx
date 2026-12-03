@@ -57,7 +57,7 @@ A web URL opens in Safari, not in the app that owns the link. The agent names th
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The device is missing from the device list        | Connect the device in Xcode, unlock the phone, then list again. After an Xcode update, see [macOS hosts after an Xcode update](/docs/fundamentals/installation#macos-hosts-after-an-xcode-update). |
 | The CoreDevice tunnel is unavailable              | Keep the device unlocked and connected in Xcode, then retry.                                                                                                                                       |
-| A launch fails on an unlocked device              | Check the screen of the phone. A pending system prompt, for example a default-app choice, blocks it.                                                                                               |
+| A launch fails on an unlocked device              | Check the screen of the phone. A pending system prompt can block the launch (for example, a prompt to choose a default app).                                                                       |
 | The runner does not become ready on the first run | Trust the developer on the device: Settings > General > VPN & Device Management.                                                                                                                   |
 | Signing fails without a certificate               | Sign in to Xcode (Settings > Accounts), then Manage Certificates > + > Apple Development.                                                                                                          |
 | The runner exits twice for the same app           | The current screen of the app is likely crashing the runner. Restart the app and retry.                                                                                                            |
@@ -76,6 +76,7 @@ Each tool that does not exist on hardware fails with a `not supported on ios dev
 - The agent presses the home, volume, and action buttons only. The power button and the app switcher are not available.
 - The agent types text, Enter, and Backspace only. Other named keys are not available.
 - The agent changes an app permission in the Settings app of the phone, not with the permissions tool.
+- Use the phone’s Settings app to change device-wide settings such as dark mode or text size.
 - JavaScript debugging, React and native profiling, native view inspection, screen recording, and paste work on a simulator only. The exception is [iOS launch performance](/docs/features/ios-launch-performance), which works on a physical iPhone and prefers it.
 
 The device appears in the device list as an iOS entry with kind `device`, with state `connected` while the cable is attached. Argent drives the device with the same interaction tools it uses on simulators. The [tools reference](/docs/reference/tools#devices-and-apps) contains all tools and describes how a physical device appears in `list-devices`.
