@@ -67,6 +67,7 @@ Returns \`{ tabs: [{ tabId, targetId, title, url, active, label? }] }\`. Fails o
   zodSchema,
   searchHint: "tab tabs window windows switch select close new open multi-tab chromium electron",
   destructive: true,
+  openWorld: true,
   interaction: {
     startedMsg: ({ params }) => tabAction[params.action].started(params),
     completedMsg: ({ params, result }) => tabAction[params.action].completed(params, result),
