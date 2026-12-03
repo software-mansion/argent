@@ -1491,7 +1491,8 @@ describe("covers in the runner tree", () => {
    */
   function registryWithHit(
     response: AXTreeResponse,
-    answer?: (point: unknown[]) => unknown
+    answer?: (point: unknown[]) => unknown,
+    controls?: unknown[]
   ): { registry: Registry; points: unknown[][] } {
     const points: unknown[][] = [];
     const ax = { degraded: false, tree: async () => response };
@@ -1500,7 +1501,7 @@ describe("covers in the runner tree", () => {
       queryViewHierarchy: async (_b: string, _m: string, params: { points: unknown[][] }) => {
         points.push(...params.points);
         if (!answer) throw new Error("Unsupported method: ViewHierarchy.hitTestPoints");
-        return { results: params.points.map(answer) };
+        return { results: params.points.map(answer), controls: controls ?? [] };
       },
     };
     const registry = {
@@ -1592,5 +1593,97 @@ describe("covers in the runner tree", () => {
       expect(cover("q")).toBeUndefined();
       expect(points.map((p) => p[3])).not.toContain("q");
     }
+  });
+  describe("the controls the accessibility tree leaves out", () => {
+    const app = () =>
+      reply([
+        { index: 0, label: "App", bundleId: "com.example.app" },
+        {
+          index: 1,
+          parentIndex: 0,
+          identifier: "postRow",
+          label: "Post by Dan",
+          traits: ["button"],
+          frame: frame(0, 0.3, 1, 0.2),
+        },
+      ]);
+    const zero = {
+      kind: "absent",
+      cls: "UIButton",
+      id: "zeroBtn",
+      label: "Zero Back tok-review-4242",
+      traits: ["button"],
+      f: [0.1, 0.1, 0.5, 0.05],
+    };
+    const reply_ = {
+      kind: "nested",
+      cls: "UIButton",
+      label: "Reply",
+      traits: ["button"],
+      f: [0.6, 0.4, 0.3, 0.05],
+    };
+
+    it("are leaves after the tree's own, which a selector finds by id and by exact text", async () => {
+      const { registry } = registryWithHit(app(), () => ({ self: true }), [zero, reply_]);
+      const data = await queryIosSimulatorFlowTree(registry, device);
+
+      expect(leaves(data.tree)).toEqual(["Post by Dan", "Zero Back tok-review-4242", "Reply"]);
+      const [byId] = findAll(data.tree, { identifier: "zeroBtn" });
+      expect(byId!.role).toBe("AXButton");
+      const at = selectorToFrame(data.tree, { identifier: "zeroBtn" })!;
+      for (const [k, v] of Object.entries(frame(0.1, 0.1, 0.5, 0.05))) {
+        expect(at[k as keyof typeof at]).toBeCloseTo(v, 9);
+      }
+      const [reply] = findAll(data.tree, { text: "Reply" });
+      expect(reply).toMatchObject({ frame: { x: 0.6, y: 0.4 } });
+      expect(evaluateCondition("visible", undefined, [reply!])).toBe(true);
+      expect(data).not.toHaveProperty("hitCheckMissing");
+    });
+
+    it("quote their labels like the tree's own once a secret was typed", async () => {
+      noteTypedSecrets(UDID, [{ name: "TOKEN", value: "tok-review-4242" }]);
+      const { registry } = registryWithHit(app(), () => ({ self: true }), [zero]);
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      const [leaf] = findAll(data.tree, { identifier: "zeroBtn" });
+      expect(quotedText(data, UDID, leaf!, (n) => n.label ?? "")).toBe(
+        "Zero Back {{secret:TOKEN}}"
+      );
+    });
+
+    it("are covered by the keyboard where its keys draw", async () => {
+      const screen = reply([
+        { index: 0, label: "App", bundleId: "com.example.app" },
+        { index: 1, parentIndex: 0, elementType: 4, frame: frame(0, 0, 1, 1) },
+        {
+          index: 2,
+          parentIndex: 1,
+          label: "Done",
+          traits: ["button"],
+          frame: frame(0, 0.1, 1, 0.1),
+        },
+        { index: 3, parentIndex: 0, elementType: 4, frame: frame(0, 0.6, 1, 0.4) },
+        { index: 4, parentIndex: 3, elementType: 19, frame: frame(0, 0.65, 1, 0.35) },
+        { index: 5, parentIndex: 4, label: "q", elementType: 20, frame: frame(0, 0.9, 0.5, 0.1) },
+        { index: 6, parentIndex: 4, label: "w", elementType: 20, frame: frame(0.5, 0.9, 0.5, 0.1) },
+      ]);
+      const under = { kind: "absent", id: "send", label: "Send", f: [0, 0.9, 1, 0.05] };
+      const { registry } = registryWithHit(screen, () => ({ self: true }), [under]);
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      expect(findAll(data.tree, { identifier: "send" })[0]!.coveredBy).toBe("the keyboard");
+    });
+
+    it("are none, with the record, when the library is not connected", async () => {
+      const registry = {
+        getServiceState: () => ServiceState.RUNNING,
+        resolveService: vi.fn(async (urn: string) =>
+          urn.startsWith("NativeDevtools")
+            ? { isConnected: () => false }
+            : { degraded: false, tree: async () => app() }
+        ),
+      } as unknown as Registry;
+      const data = await queryIosSimulatorFlowTree(registry, device);
+      expect(leaves(data.tree)).toEqual(["Post by Dan"]);
+      expect(data.hitCheckMissing).toEqual({ cause: "not-connected", bundleId: "com.example.app" });
+    });
   });
 });

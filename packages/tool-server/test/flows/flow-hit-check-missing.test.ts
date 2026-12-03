@@ -33,7 +33,9 @@ const TOO_OLD: HitCheckMissing = {
   bundleId: APP,
   error: "Unsupported method: ViewHierarchy.hitTestPoints",
 };
+const NO_ANSWER: HitCheckMissing = { cause: "no-answer", bundleId: APP };
 const BUDGET_MS = 15_000;
+const ACTION_MS = 7_500;
 
 let tmpDir: string;
 let calls: string[];
@@ -236,12 +238,48 @@ describe("a gesture on an element when the app's library cannot say what covers 
     expect(calls).toContain("gesture-tap");
   });
 
-  it("keeps the selector miss, and its 7.5 s, for a selector with no match", async () => {
-    serve(screen(save()), NOT_CONNECTED);
+  it.each([
+    [NOT_CONNECTED, "is not connected", "start the e2e test with `launch: com.example.app`"],
+    [TOO_OLD, "is too old", "update argent, then relaunch the app with `launch: com.example.app`"],
+    [NO_ANSWER, "did not answer in time", "run the e2e test again"],
+  ])(
+    "fails a selector with no match after 7.5 s, and names the library (%o)",
+    async (missing, state, fix) => {
+      serve(screen(save()), missing);
+      const r = await run("  - tap: Cancel\n");
+      expect(r.steps[0]).toMatchObject({ status: "fail" });
+      expect(r.steps[0]!.reason).toBe(
+        'no visible element matched selector text="Cancel" — if it is off-screen, add a ' +
+          `scroll-to step before this one. The Argent library in com.example.app ${state}, so ` +
+          "the runner tree has none of the controls that only the library finds. If the target " +
+          `is such a control, ${fix}.`
+      );
+      expect(r.elapsed).toBeGreaterThanOrEqual(ACTION_MS);
+      expect(r.elapsed).toBeLessThan(ACTION_MS + 2000);
+    }
+  );
+
+  it("taps a key of the keyboard, which the library does not judge, at once", async () => {
+    serve(screen(save(), node({ label: "Search", keyboard: true })), NOT_CONNECTED);
+    const r = await run("  - tap: Search\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls).toContain("gesture-tap");
+    expect(r.elapsed).toBeLessThan(1000);
+  });
+
+  it("taps on a read whose library call failed: a missed cover only means the next read asks", async () => {
+    serve(screen(save()), NO_ANSWER);
+    const r = await run("  - tap: Save\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls).toContain("gesture-tap");
+    expect(r.elapsed).toBeLessThan(1000);
+  });
+
+  it("does not name the library in a miss on a read the library answered", async () => {
+    serve(screen(save()), undefined);
     const r = await run("  - tap: Cancel\n");
     expect(r.steps[0]).toMatchObject({ status: "fail" });
     expect(r.steps[0]!.reason).not.toContain("Argent library");
-    expect(r.elapsed).toBeLessThan(BUDGET_MS);
   });
 
   it("is a skip when the run is cancelled during the wait", async () => {
@@ -325,22 +363,69 @@ describe("a condition when the app's library cannot say what covers an element",
     expect(r.elapsed).toBeGreaterThanOrEqual(2000);
   });
 
-  it.each([
-    ["exists, which covers do not change", "  - assert: { exists: Save }\n", save()],
-    ["hidden on a gone element", "  - assert: { hidden: Save }\n", node({ label: "Other" })],
-  ])("passes %s at once", async (_name, step, child) => {
-    serve(screen(child), NOT_CONNECTED);
-    const r = await run(step);
+  it("passes exists, which covers do not change, at once", async () => {
+    serve(screen(save()), NOT_CONNECTED);
+    const r = await run("  - assert: { exists: Save }\n");
     expect(r.steps[0]).toMatchObject({ status: "pass" });
     expect(r.elapsed).toBeLessThan(1000);
   });
 
-  it("fails visible on an absent element as before: no cover makes it visible", async () => {
-    serve(screen(node({ label: "Other" })), NOT_CONNECTED);
-    const r = await run("  - assert: { visible: Save }\n");
+  // With no match, the element may be a control only the library adds.
+  it.each(["visible", "hidden", "exists"])(
+    "does not judge %s with no match, and errors after the connect budget",
+    async (condition) => {
+      serve(screen(node({ label: "Other" })), NOT_CONNECTED);
+      const r = await run(`  - assert: { ${condition}: Save }\n`);
+      expect(r.steps[0]).toMatchObject({ status: "error" });
+      expect(r.steps[0]!.reason).toMatch(
+        new RegExp(
+          `^the Argent library in com\\.example\\.app is not connected, so the runner cannot judge ${condition} on text="Save"\\.`
+        )
+      );
+      expect(r.elapsed).toBeGreaterThanOrEqual(BUDGET_MS);
+    }
+  );
+
+  it("does not pass hidden on a read whose library call failed, and judges the next answered read", async () => {
+    // The control the condition names is one only the library adds: a failed
+    // call leaves it out of the read.
+    serve(screen(node({ label: "Other" })), NO_ANSWER, 2000, screen(save()));
+    const r = await run("  - assert: { hidden: Save }\n");
     expect(r.steps[0]).toMatchObject({ status: "fail" });
-    expect(r.steps[0]!.reason).not.toContain("Argent library");
+    expect(r.elapsed).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("errors a condition with no match when the library never answers", async () => {
+    measuredState = "connected";
+    serve(screen(node({ label: "Other" })), NO_ANSWER);
+    const r = await run("  - assert: { hidden: Save }\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toBe(
+      'the Argent library in com.example.app did not answer the runner\'s reads in time, so the runner cannot judge hidden on text="Save". The app may be busy. Run the e2e test again.'
+    );
+    expect(r.elapsed).toBeGreaterThanOrEqual(BUDGET_MS);
+  });
+
+  it("waits to its own deadline with an old library and no match, then errors", async () => {
+    serve(screen(node({ label: "Other" })), TOO_OLD);
+    const r = await run("  - await: { hidden: Save, timeout: 3000 }\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toContain("is too old for e2e tests");
+    expect(r.elapsed).toBeGreaterThanOrEqual(3000);
     expect(r.elapsed).toBeLessThan(BUDGET_MS);
+    expect(measures).toBe(0);
+  });
+
+  it("judges a condition with no match on the first read the library answers", async () => {
+    serve(screen(node({ label: "Other" })), NOT_CONNECTED, 3000);
+    const hidden = await run("  - assert: { hidden: Save }\n");
+    expect(hidden.steps[0]).toMatchObject({ status: "pass" });
+    expect(hidden.elapsed).toBeGreaterThanOrEqual(3000);
+    serve(screen(node({ label: "Other" })), NOT_CONNECTED, 3000);
+    const visible = await run("  - assert: { visible: Save }\n");
+    expect(visible.steps[0]).toMatchObject({ status: "fail" });
+    expect(visible.steps[0]!.reason).not.toContain("Argent library");
+    expect(visible.elapsed).toBeLessThan(BUDGET_MS);
   });
 
   it("waits on hidden and text while a match shows", async () => {
