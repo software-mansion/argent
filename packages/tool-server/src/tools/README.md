@@ -4,7 +4,7 @@ Each folder here defines MCP tools as `ToolDefinition`s (see `@argent/registry`)
 
 ## What reaches the agent
 
-Keep the schema directly above the tool definition or the factory function that returns it. The `paste` and `shake` tools keep their schemas in `schema.ts`. Clients can see the parameter names and order, the `.describe()` text, and keywords such as `default`, `minimum`, and `enum`, including those in nested schemas.
+Keep the schema directly above the tool definition or the factory function that returns it. If the definition imports its `zodSchema`, follow the import to find the schema. For example, `network-conditions` imports its schema from `schema.ts`. Clients can see the parameter names and order, the `.describe()` text, and keywords such as `default`, `minimum`, and `enum`, including those in nested schemas.
 
 Put the fields that affect the MCP listing first, in this order:
 

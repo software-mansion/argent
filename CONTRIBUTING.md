@@ -69,7 +69,7 @@ Use this guide to build Argent from source, test your changes, and open a pull r
    PORT=4000 bun run dev
    ```
 
-   > **Physical iPhones:** The tool-server builds the on-device XCUITest runner from `packages/ios-device-runner/ArgentRunner/ArgentRunner.xcodeproj`. A packaged tool-server finds the project next to its bundle. When you use `bun run dev`, `bun run start`, or `node packages/tool-server/dist/index.js start`, set the project path yourself. Without it, the first runner tool fails (for example, `describe`, a gesture, or `screenshot`). If the error starts with `Could not locate the ios-device-runner Xcode project`, start the server with the path:
+   > **Physical iPhones:** The tool-server builds the on-device XCUITest runner from `packages/ios-device-runner/ArgentRunner/ArgentRunner.xcodeproj`. A packaged tool-server finds the project next to its bundle. To drive a physical iPhone from a checkout, set `ARGENT_IOS_RUNNER_PROJECT` when you start the server with `bun run dev`, `bun run start`, or `node packages/tool-server/dist/index.js start`. For example, from the repository root:
    >
    > ```bash
    > ARGENT_IOS_RUNNER_PROJECT="$PWD/packages/ios-device-runner/ArgentRunner/ArgentRunner.xcodeproj" bun run dev
