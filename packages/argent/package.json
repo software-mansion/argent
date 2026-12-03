@@ -2,7 +2,7 @@
   "name": "@swmansion/argent",
   "version": "0.36.0",
   "mcpName": "io.github.software-mansion/argent",
-  "description": "Agentic toolkit by Software Mansion that lets AI coding agents control, test, debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and desktop apps",
+  "description": "MCP server, CLI, and skills by Software Mansion that let AI coding agents control, test, debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and desktop apps",
   "license": "Apache-2.0",
   "homepage": "https://docs.swmansion.com/argent/",
   "repository": {
