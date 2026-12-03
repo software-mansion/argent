@@ -230,6 +230,21 @@ The runner resolves a selector against a different tree than the `describe` tool
 
 On an iOS simulator and Android, an id absent from `describe` can still resolve in an e2e test. On Chromium, an element absent from `describe` cannot resolve. On an iOS simulator, do not copy a `role` from `describe` into a selector: the runner derives the role from the view class, `describe` from the accessibility traits. On a physical iPhone, the runner and `describe` read one tree: Copy ids and roles from `describe`.
 
+### Accessibility tree selectors
+
+Wrap a selector in `{ ax: <selector> }` to resolve it against the accessibility tree:
+
+```yaml
+- tap: { ax: { text: Allow } }
+- type: { into: { ax: { id: swiftui-email } }, text: user@example.com }
+- await: { visible: { ax: { text: Web Article Heading } } }
+- tap: { ax: { text: Delete, within: { text: Alert } } }
+```
+
+On an iOS simulator, the default runner tree is the native UIView hierarchy. It omits SwiftUI views, `WKWebView` content, and SpringBoard UI such as system alerts, permission prompts, and native context menus. An `ax` selector reads the `ax-service` tree that `describe` uses, so it reaches those elements. Roles in an `ax` selector match the roles that `describe` prints.
+
+`ax` wraps the entire selector, including any relational scope. Do not place `ax` inside `within`, `after`, or `next`, and do not combine `ax` with sibling keys. On a physical iPhone, Android, Chromium, Vega, and a Mac app, the default runner tree already uses the accessibility or `describe` tree, so an `ax` selector resolves against that same tree.
+
 ### Selectors on Mac apps
 
 Copy control identifiers and `AX` roles from `describe`. The runner uses the same app tree.

@@ -827,10 +827,17 @@ export type GestureTarget = { selector: FlowSelector } | { x: number; y: number 
  * it — a selector with no own fields already matches every node — so it stays
  * on this flow-side type and is dropped before the engine sees the selector
  * (see `selectorAlternatives`).
+ *
+ * `ax` opts a selector into the accessibility tree instead of the platform's
+ * default view hierarchy (on iOS simulators: `ax-service`, which sees SwiftUI
+ * views, `WKWebView` content, and SpringBoard dialogs that the injected UIView
+ * hierarchy does not carry). Spelled `{ ax: <selector> }` in YAML and set only
+ * on the root selector of a relation tree.
  */
 export type FlowSelector = Omit<Selector, "within" | "after" | "next"> & {
   loose?: boolean;
   any?: boolean;
+  ax?: boolean;
   within?: FlowSelector;
   after?: FlowSelector;
   next?: FlowSelector;
@@ -1142,17 +1149,22 @@ export function chromiumLaunchSpec(
  *
  * `any: true` is the CSS `*` universal selector — no own constraint, so it is
  * accepted only alongside a relation, and never alongside `text`/`id`/`role`.
+ *
+ * `{ ax: <selector> }` resolves the entire selector against the accessibility
+ * tree (iOS simulator: `ax-service`).
  */
-type YamlSelector =
+type YamlSelectorBase =
   | string
   | (Omit<Selector, "identifier" | "text" | "textMatches" | "within" | "after" | "next"> & {
       id?: string;
       any?: boolean;
       text?: string | { matches: string };
-      within?: YamlSelector;
-      after?: YamlSelector;
-      next?: YamlSelector;
+      within?: YamlSelectorBase;
+      after?: YamlSelectorBase;
+      next?: YamlSelectorBase;
     });
+
+type YamlSelector = YamlSelectorBase | { ax: YamlSelectorBase };
 
 /**
  * A gesture target: an element (selector, possibly a bare string) or a raw
@@ -1282,6 +1294,33 @@ type YamlFlowFile = {
  * on screen.
  */
 export function selectorToYaml(sel: FlowSelector): YamlSelector {
+  if (sel.ax !== undefined) {
+    if (sel.ax !== true) {
+      throw new Error(
+        "Cannot serialize e2e test selector: `ax` takes only `true` — omit it to resolve " +
+          "against the default UI tree."
+      );
+    }
+    const { ax: _ax, ...inner } = sel;
+    if (
+      inner.text === undefined &&
+      inner.textMatches === undefined &&
+      !inner.identifier &&
+      !inner.role &&
+      inner.any === undefined &&
+      SELECTOR_RELATIONS.every((relation) => inner[relation] === undefined)
+    ) {
+      throw new Error(
+        "Cannot serialize e2e test selector: `ax` needs an inner selector (text, id, role, or " +
+          "`any: true` with a scope)."
+      );
+    }
+    return { ax: selectorBaseToYaml(inner) };
+  }
+  return selectorBaseToYaml(sel);
+}
+
+function selectorBaseToYaml(sel: FlowSelector): YamlSelectorBase {
   // `parseSelector` accepts a closed key set, so anything else serializes into a
   // flow the parser refuses - or, on the bare-string path below, is lost silently.
   const unknown = Object.keys(sel).filter((key) => !WRITABLE_SELECTOR_KEYS.includes(key));
@@ -1289,6 +1328,12 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     throw new Error(
       `Cannot serialize e2e test selector: ${describeUnknownKeys(unknown, WRITABLE_SELECTOR_KEYS)} - ` +
         `allowed keys: ${WRITABLE_SELECTOR_KEYS.join(", ")}.`
+    );
+  }
+  if (sel.ax !== undefined) {
+    throw new Error(
+      "Cannot serialize e2e test selector: `ax` wraps the whole selector and cannot be set on " +
+        "a nested scope."
     );
   }
 
@@ -1396,15 +1441,25 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // YAML spells the identifier field `id` (parseSelector maps it back), and the
   // internal `textMatches` field spells `text: { matches }`. A relational scope
   // recurses — each level keeps its own bare-string/map spelling.
-  const { loose: _loose, any, identifier, textMatches, within, after, next, ...rest } = sel;
+  const {
+    loose: _loose,
+    ax: _ax,
+    any,
+    identifier,
+    textMatches,
+    within,
+    after,
+    next,
+    ...rest
+  } = sel;
   const scopes = { within, after, next };
-  const out: Exclude<YamlSelector, string> = { ...rest };
+  const out: Exclude<YamlSelectorBase, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
   if (identifier !== undefined) out.id = identifier;
   for (const relation of SELECTOR_RELATIONS) {
     const scope = scopes[relation];
-    if (scope !== undefined) out[relation] = selectorToYaml(scope);
+    if (scope !== undefined) out[relation] = selectorBaseToYaml(scope);
   }
   return out;
 }
@@ -1440,9 +1495,13 @@ export function escapeInline(value: string): string {
  * warnings). The internal `loose` flag is dropped.
  */
 export function describeSelector(s: FlowSelector): string {
+  if (s.ax) {
+    const { ax: _ax, ...inner } = s;
+    return `ax (${describeSelector(inner)})`;
+  }
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, within, after, next, ...rest } = s;
+  const { loose: _loose, ax: _ax, any, within, after, next, ...rest } = s;
   const scopes = { within, after, next };
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
@@ -2078,6 +2137,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   identifier: true,
   role: true,
   any: true,
+  ax: true,
   loose: true,
   within: true,
   after: true,
@@ -2100,7 +2160,8 @@ const MAX_SELECTOR_SCOPES = 6;
 function parseSelector(
   raw: unknown,
   where: string,
-  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES }
+  budget: { scopes: number } = { scopes: MAX_SELECTOR_SCOPES },
+  axContext: "root" | "ax" | "scope" = "root"
 ): FlowSelector {
   if (budget.scopes < 0) {
     badEntry(
@@ -2115,6 +2176,35 @@ function parseSelector(
     const r = selectorSchema.safeParse({ text: raw });
     if (!r.success) badEntry(raw, `${where}: ${r.error.issues[0]?.message ?? "invalid selector"}`);
     return { ...r.data, loose: true };
+  }
+  // `{ ax: <selector> }` wraps the entire selector so every field and
+  // relational scope resolves against the accessibility tree (iOS simulator:
+  // `ax-service`). Check before unknown-key / field parsing so sibling keys
+  // and nested `ax` wrappers get pointed guidance.
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw) && "ax" in raw) {
+    const obj = raw as Record<string, unknown>;
+    if (axContext === "ax") {
+      badEntry(raw, `${where}: \`ax\` cannot be nested inside \`ax\``);
+    }
+    if (axContext === "scope") {
+      badEntry(
+        raw,
+        `${where}: \`ax\` wraps the whole selector, not a nested scope — e.g. \`{ ax: { text: "Delete", within: { text: "Alert" } } }\``
+      );
+    }
+    if (Object.keys(obj).length > 1) {
+      badEntry(
+        raw,
+        `${where}: \`ax\` wraps the whole selector and cannot be combined with sibling keys — e.g. \`{ ax: { text: "Allow" } }\``
+      );
+    }
+    if (typeof obj.ax === "boolean") {
+      badEntry(
+        raw,
+        `${where}: \`ax\` wraps a selector (not a boolean) — e.g. \`{ ax: { text: "Allow" } }\``
+      );
+    }
+    return { ...parseSelector(obj.ax, `${where}.ax`, budget, "ax"), ax: true };
   }
   // Reject unknown keys here so flow errors can name the YAML selector and list
   // its accepted spellings.
@@ -2135,7 +2225,12 @@ function parseSelector(
       // One shared budget across the whole tree: sibling branches spend from it
       // too, so three-way nesting cannot multiply.
       budget.scopes--;
-      scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
+      scopes[relation] = parseSelector(
+        restRaw[relation],
+        `${where}.${relation}`,
+        budget,
+        axContext === "ax" ? "ax" : "scope"
+      );
       delete restRaw[relation];
     }
     if ("any" in restRaw) {
@@ -2856,6 +2951,7 @@ function hasSelectorField(obj: Record<string, unknown>): boolean {
     obj.identifier !== undefined ||
     obj.role !== undefined ||
     obj.any !== undefined ||
+    obj.ax !== undefined ||
     SELECTOR_RELATIONS.some((relation) => obj[relation] !== undefined)
   );
 }
@@ -3048,12 +3144,7 @@ function parseRotate(body: unknown, entry: unknown): FlowStep {
     );
   }
   const obj = body as Record<string, unknown>;
-  if (
-    obj.text !== undefined ||
-    obj.id !== undefined ||
-    obj.identifier !== undefined ||
-    obj.role !== undefined
-  ) {
+  if (hasSelectorField(obj)) {
     badEntry(entry, 'rotate takes a nested selector — e.g. rotate: { on: "Map", by: 90 }');
   }
   rejectUnknownKeys(entry, obj, ["on", "by"], "rotate");
@@ -3689,9 +3780,10 @@ interface StepField {
 
 /** A selector's own string leaves, addressed by their YAML spellings. */
 function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
+  const base = sel.ax ? `${where}.ax` : where;
   if (sel.text !== undefined) {
     yield {
-      where: `${where}.text`,
+      where: `${base}.text`,
       value: sel.text,
       set: (v) => (sel.text = v as string),
       required: "visible",
@@ -3699,10 +3791,10 @@ function* selectorFields(sel: FlowSelector, where: string): Generator<StepField>
   }
   // `textMatches` spells `text: { matches }` in the file (see selectorToYaml).
   if (sel.textMatches !== undefined)
-    yield { where: `${where}.text.matches`, value: sel.textMatches };
+    yield { where: `${base}.text.matches`, value: sel.textMatches };
   if (sel.identifier !== undefined) {
     yield {
-      where: `${where}.id`,
+      where: `${base}.id`,
       value: sel.identifier,
       set: (v) => (sel.identifier = v as string),
       required: "visible",
@@ -3710,7 +3802,7 @@ function* selectorFields(sel: FlowSelector, where: string): Generator<StepField>
   }
   if (sel.role !== undefined) {
     yield {
-      where: `${where}.role`,
+      where: `${base}.role`,
       value: sel.role,
       set: (v) => (sel.role = v as string),
       required: "visible",
@@ -3718,7 +3810,7 @@ function* selectorFields(sel: FlowSelector, where: string): Generator<StepField>
   }
   for (const relation of SELECTOR_RELATIONS) {
     const nested = sel[relation];
-    if (nested !== undefined) yield* selectorFields(nested, `${where}.${relation}`);
+    if (nested !== undefined) yield* selectorFields(nested, `${base}.${relation}`);
   }
 }
 

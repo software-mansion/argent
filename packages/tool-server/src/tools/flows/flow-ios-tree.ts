@@ -8,13 +8,16 @@ import {
   type NativeAppState,
   type NativeDevtoolsApi,
 } from "../../blueprints/native-devtools";
+import { axServiceRef, type AXServiceApi } from "../../blueprints/ax-service";
 import { chooseFrontmostConnectedApp, resolveNativeTargetApp } from "../../utils/native-target-app";
 import { stripRemotePrefix } from "../../utils/device-info";
 import { simctlTargetForUdid } from "../../utils/ios-device-sets";
 import { nodeText } from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { isTurned, nativeTreeToUi, uiScreenSize } from "../../utils/ui-orientation";
+import { noteUiOrientation } from "../../utils/ios-ui-orientation";
 import { describeIosDevice } from "../describe/platforms/ios-device";
+import { adaptAXDescribeToDescribeResult } from "../describe/platforms/ios/ios-ax-adapter";
 import type { FlowTreeTarget } from "./flow-actions";
 import { flattenHoisting, type FlatNode } from "./flow-tree-flatten";
 import {
@@ -973,4 +976,85 @@ export async function queryIosDeviceFlowTree(
     );
   }
   return { ...data, tree: adaptIosDeviceTreeForFlows(data.tree) };
+}
+
+function redactAxTreeForQuote(node: DescribeNode, deviceId: string): DescribeNode {
+  return {
+    ...node,
+    ...(node.label !== undefined ? { label: redactTypedSecrets(deviceId, node.label) } : {}),
+    ...(node.value !== undefined
+      ? {
+          value:
+            node.role === IOS_TEXT_INPUT_ROLE
+              ? WITHHELD_INPUT_TEXT
+              : redactTypedSecrets(deviceId, node.value),
+        }
+      : {}),
+    children: node.children.map((child) => redactAxTreeForQuote(child, deviceId)),
+  };
+}
+
+/**
+ * Simulator accessibility tree for `{ ax: <selector> }` steps, read directly
+ * from `ax-service` with no native-devtools fallback. Reaches SwiftUI views,
+ * `WKWebView` content, and SpringBoard UI (alerts, permission prompts, context
+ * menus) that the injected UIView hierarchy does not carry.
+ *
+ * Honors the same throw-on-blind-read contract as {@link queryFullHierarchyTree}:
+ * if the simulator lacks pre-boot accessibility settings and the read comes back
+ * empty, throws with the `boot-device` remediation instead of letting a `hidden`
+ * assertion falsely pass.
+ */
+export async function queryIosAxFlowTree(
+  registry: Registry,
+  device: DeviceInfo
+): Promise<DescribeTreeData> {
+  let axApi: AXServiceApi;
+  try {
+    const axRef = axServiceRef(device);
+    axApi = await registry.resolveService<AXServiceApi>(axRef.urn, axRef.options);
+  } catch (err) {
+    throw wrapPreservingFailure(
+      `the accessibility service (ax-service) is unavailable (${errMsg(err)}) — \`ax\` selectors resolve against the iOS accessibility tree`,
+      err
+    );
+  }
+
+  let response: Awaited<ReturnType<AXServiceApi["describe"]>>;
+  try {
+    response = await axApi.describe();
+  } catch (err) {
+    throw wrapPreservingFailure(
+      `the accessibility service (ax-service) read failed (${errMsg(err)}) — \`ax\` selectors resolve against the iOS accessibility tree`,
+      err
+    );
+  }
+
+  noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
+  const adapted = adaptAXDescribeToDescribeResult(response);
+  if (adapted.children.length === 0 && axApi.degraded) {
+    throw new Error(
+      "the accessibility tree returned no elements because the simulator lacks the required " +
+        "pre-boot accessibility settings — call `boot-device` with `force=true` to restart the " +
+        "simulator with those settings so `ax` selectors can read the accessibility tree"
+    );
+  }
+
+  const orientation = response.interfaceOrientation;
+  const turned = isTurned(orientation);
+  const tree = turned ? nativeTreeToUi(adapted, orientation) : adapted;
+  const screen =
+    response.screenFrame && response.screenFrame.width > 0 && response.screenFrame.height > 0
+      ? turned
+        ? uiScreenSize(response.screenFrame, orientation)
+        : { width: response.screenFrame.width, height: response.screenFrame.height }
+      : undefined;
+  const quotableTree = secretTypedOn(device.id) ? redactAxTreeForQuote(tree, device.id) : undefined;
+
+  return {
+    tree,
+    ...(quotableTree ? { quotableTree } : {}),
+    source: "ax-service",
+    ...(screen ? { screen } : {}),
+  };
 }

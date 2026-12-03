@@ -1,11 +1,26 @@
 import type { DeviceInfo, Platform, Registry } from "@argent/registry";
 import type { FlowTreeTarget } from "./flow-actions";
-import { queryFullHierarchyTree, queryIosDeviceFlowTree } from "./flow-ios-tree";
+import {
+  queryFullHierarchyTree,
+  queryIosAxFlowTree,
+  queryIosDeviceFlowTree,
+} from "./flow-ios-tree";
 import { queryAndroidFullHierarchy } from "./flow-android-tree";
 import { queryChromiumTree } from "./flow-chromium-tree";
 import { queryVegaTree } from "./flow-vega-tree";
 import { queryMacosTree } from "./flow-macos-tree";
 import type { DescribeTreeData } from "../describe/contract";
+
+/**
+ * Which tree a flow selector resolves against:
+ * - `"default"` — the platform's primary flow tree (injected UIView hierarchy
+ *   on iOS simulators).
+ * - `"ax"` — opted in via `{ ax: <selector> }`; on iOS simulators reads
+ *   `ax-service` so selectors can reach SwiftUI views, `WKWebView` content,
+ *   and SpringBoard UI. On other platforms the default flow tree is already
+ *   their accessibility or `describe` tree.
+ */
+export type FlowTreeSourceKind = "default" | "ax";
 
 /**
  * Fetch the tree a flow resolves selectors against: on iOS/Android the full
@@ -28,35 +43,40 @@ import type { DescribeTreeData } from "../describe/contract";
 export async function fetchFlowTree(
   registry: Registry,
   device: DeviceInfo,
-  target?: FlowTreeTarget
+  target?: FlowTreeTarget,
+  sourceKind: FlowTreeSourceKind = "default"
 ): Promise<DescribeTreeData> {
   const source = FLOW_TREE_SOURCES[device.platform];
   if (!source) {
     throw new Error(`ui-tree matching is not supported on platform "${device.platform}"`);
   }
-  return source(registry, device, target);
+  return source(registry, device, target, sourceKind);
 }
 
 type FlowTreeSource = (
   registry: Registry,
   device: DeviceInfo,
-  target?: FlowTreeTarget
+  target: FlowTreeTarget | undefined,
+  sourceKind: FlowTreeSourceKind
 ) => Promise<DescribeTreeData>;
 
 /** Per-platform source; `null` where flows have none. */
 const FLOW_TREE_SOURCES: Record<Platform, FlowTreeSource | null> = {
-  // Simulator iOS uses the injected hierarchy and an optional target.
-  // Physical devices use the XCUITest runner tree.
-  "ios": (registry, device, target) =>
+  // Simulator iOS uses the injected hierarchy by default, or `ax-service` when
+  // opted in via `{ ax: <selector> }`. Physical devices always use the
+  // XCUITest runner accessibility snapshot.
+  "ios": (registry, device, target, sourceKind) =>
     device.kind === "device"
       ? queryIosDeviceFlowTree(registry, device)
-      : queryFullHierarchyTree(registry, device, target),
+      : sourceKind === "ax"
+        ? queryIosAxFlowTree(registry, device)
+        : queryFullHierarchyTree(registry, device, target),
   // A remote sim is an iOS simulator reached over the sim-remote tunnel, and
-  // the native-devtools blueprint routes `getFullHierarchy` over TCP for one.
-  // So it is the local simulator source with no `kind === "device"` arm:
-  // `ios-remote` is always kind "simulator" (utils/device-info.ts) and has no
-  // physical-device variant.
-  "ios-remote": (registry, device, target) => queryFullHierarchyTree(registry, device, target),
+  // both native-devtools and ax-service route over TCP for one.
+  "ios-remote": (registry, device, target, sourceKind) =>
+    sourceKind === "ax"
+      ? queryIosAxFlowTree(registry, device)
+      : queryFullHierarchyTree(registry, device, target),
   "android": (registry, device) => queryAndroidFullHierarchy(registry, device),
   "chromium": (registry, device) => queryChromiumTree(registry, device),
   "vega": (_registry, device) => queryVegaTree(device),

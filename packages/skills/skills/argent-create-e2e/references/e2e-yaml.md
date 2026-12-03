@@ -89,6 +89,8 @@ So on an iOS simulator, recording and replay can read different apps, not only d
 
 **On an iOS simulator, never copy a `role` from `describe` into a YAML selector.** The runner derives iOS roles from the UIView class name and `describe` from accessibility traits, so a React Native `Pressable` (class `RCTView`) is `AXGroup` to the runner and `AXButton` to `describe`. Select on `id`/`text`, or confirm the role against the runner's own tree.
 
+**To reach SwiftUI views, `WKWebView` content, or SpringBoard UI (alerts, permission prompts, context menus) on an iOS simulator, wrap the selector in `{ ax: <selector> }`.** For example: `tap: { ax: { text: Allow } }`, `type: { into: { ax: { id: email } }, text: "a@b.com" }`, or `await: { visible: { ax: { text: "Terms" } } }`. An `ax` selector reads `ax-service` (the same tree and roles `describe` reports) and works in every selector directive, including relational scopes inside `{ ax: { ..., within: ... } }`. On other platforms, `{ ax: ... }` resolves against the platform's existing runner tree.
+
 When several nodes match, the directive decides:
 
 - **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: exact text/id beats substring, then the smallest frame, then reading order.

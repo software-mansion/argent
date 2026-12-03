@@ -37,13 +37,19 @@ interface UiCondition {
 // selector would then render differently and drop every verdict in the
 // recording. `deriveSelector` returns a single-field selector on every branch
 // today, so sorting removes a dependency rather than fixes a live bug.
+function sortYamlKeys(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => [k, sortYamlKeys(v)])
+  );
+}
+
 function yamlSelectorLabel(sel: FlowSelector): string {
   const yaml = selectorToYaml(sel);
   if (typeof yaml !== "object" || yaml === null) return escapeInline(JSON.stringify(yaml));
-  const sorted = Object.fromEntries(
-    Object.entries(yaml).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  );
-  return escapeInline(JSON.stringify(sorted));
+  return escapeInline(JSON.stringify(sortYamlKeys(yaml)));
 }
 
 // Render a text condition for the summary: the comparator is preserved — regex
@@ -81,6 +87,10 @@ function yamlConditionLabel(cond: UiCondition): string {
 // ── Run-report spellings ──
 
 function selectorLabel(sel: FlowSelector): string {
+  if (sel.ax) {
+    const { ax: _ax, ...inner } = sel;
+    return `ax (${selectorLabel(inner)})`;
+  }
   const parts: string[] = [];
   // The universal selector prints as CSS spells it, so a scope-only target
   // never renders as an empty label.

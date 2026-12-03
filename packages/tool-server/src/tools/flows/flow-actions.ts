@@ -27,7 +27,7 @@ import { invokeSubTool } from "../../utils/sub-invoke";
 import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
-import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
+import { fetchFlowTree, supportsFlowTree, type FlowTreeSourceKind } from "./flow-tree";
 import { quotedText } from "../../utils/typed-secrets";
 import {
   capturePixelsWithin,
@@ -397,8 +397,12 @@ export function probeWhenCondition(
  * `any` is dropped here: a field-less selector is already what the match engine
  * reads as "every element".
  */
+function selectorSourceKind(sel: FlowSelector | undefined): FlowTreeSourceKind {
+  return sel?.ax ? "ax" : "default";
+}
+
 function selectorAlternatives(sel: FlowSelector): Selector[] {
-  const { loose, any: _any, within, after, next, ...own } = sel;
+  const { loose, any: _any, ax: _ax, within, after, next, ...own } = sel;
   const scopes = { within, after, next };
   let alts: Selector[] =
     loose && own.text !== undefined ? [{ identifier: own.text }, { text: own.text }] : [own];
@@ -463,9 +467,12 @@ function provenTreeOutage(env: ActionEnv): Error | undefined {
  * that clears a verdict: it runs only after {@link waitForFrame} resolved a
  * frame, and the settle that took already cleared it.
  */
-function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
-  return fetchFlowTree(env.registry, env.device, env.treeTarget).then((data) => {
-    if (env.treeOutage) env.treeOutage.proven = undefined;
+function readFlowTree(
+  env: ActionEnv,
+  sourceKind: FlowTreeSourceKind = "default"
+): Promise<DescribeTreeData> {
+  return fetchFlowTree(env.registry, env.device, env.treeTarget, sourceKind).then((data) => {
+    if (env.treeOutage && sourceKind === "default") env.treeOutage.proven = undefined;
     return data;
   });
 }
@@ -501,8 +508,9 @@ function readFlowTree(env: ActionEnv): Promise<DescribeTreeData> {
  */
 export async function settleTree(
   env: ActionEnv,
-  opts: { skipProvenOutage?: boolean } = {}
+  opts: { skipProvenOutage?: boolean; sourceKind?: FlowTreeSourceKind } = {}
 ): Promise<DescribeNode | undefined> {
+  const sourceKind = opts.sourceKind ?? "default";
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let prevFp: string | undefined;
   let prevTree: DescribeNode | undefined;
@@ -512,12 +520,12 @@ export async function settleTree(
     if (env.signal?.aborted) return undefined;
     // Inside the loop so the abort above still wins, but only ever true on the
     // first pass: the memo is written by the throw below, which leaves the loop.
-    const proven = provenTreeOutage(env);
+    const proven = sourceKind === "default" ? provenTreeOutage(env) : undefined;
     if (opts.skipProvenOutage && proven) throw proven;
     // The signal bounds the wait; nothing else does. A budget of what is left
     // of the window would fail the slow cold start #778 raised
     // `ViewHierarchy.getFullHierarchy` to a 15s RPC tier to ride out.
-    const read = await settleWithin(readFlowTree(env), undefined, env.signal);
+    const read = await settleWithin(readFlowTree(env, sourceKind), undefined, env.signal);
     let tree: DescribeNode | undefined;
     if (read.type === "value") {
       tree = read.value.tree;
@@ -543,7 +551,9 @@ export async function settleTree(
       // poll does the same). Bounded — `reads` rises on every pass.
       if (reads < SETTLE_MIN_READS) continue;
       if (prevTree === undefined && lastError !== undefined) {
-        if (env.treeOutage) env.treeOutage.proven = { deviceId: env.device.id, error: lastError };
+        if (env.treeOutage && sourceKind === "default") {
+          env.treeOutage.proven = { deviceId: env.device.id, error: lastError };
+        }
         throw lastError;
       }
       return prevTree;
@@ -568,18 +578,25 @@ async function waitForFrames(
 ): Promise<(DescribeFrame | undefined)[] | "aborted" | { unresolved: FlowSelector }> {
   const pending = selectors.flatMap((selector, i) => (selector ? [{ i, selector }] : []));
   if (pending.length === 0) return selectors.map(() => undefined);
+  const needsDefault = pending.some(({ selector }) => !selector.ax);
+  const needsAx = pending.some(({ selector }) => Boolean(selector.ax));
   const deadline = Date.now() + DEFAULT_ACTION_TIMEOUT_MS;
   let unresolved = pending[0].selector;
   for (;;) {
     if (env.signal?.aborted) return "aborted";
-    const tree = await settleTree(env);
-    if (tree) {
-      const frames = selectors.map((s) => (s ? flowSelectorToFrame(tree, s) : undefined));
+    const defaultTree = needsDefault ? await settleTree(env, { sourceKind: "default" }) : undefined;
+    if (needsDefault && !defaultTree && env.signal?.aborted) return "aborted";
+    const axTree = needsAx ? await settleTree(env, { sourceKind: "ax" }) : undefined;
+    if (needsAx && !axTree && env.signal?.aborted) return "aborted";
+    if ((!needsDefault || defaultTree) && (!needsAx || axTree)) {
+      const frames = selectors.map((s) => {
+        if (!s) return undefined;
+        const tree = s.ax ? axTree : defaultTree;
+        return tree ? flowSelectorToFrame(tree, s) : undefined;
+      });
       const missing = pending.find(({ i }) => frames[i] === undefined);
       if (!missing) return frames;
       unresolved = missing.selector;
-    } else if (env.signal?.aborted) {
-      return "aborted"; // settleTree bailed on the abort, not on a blank read
     }
     if (Date.now() >= deadline) return { unresolved };
     const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()));
@@ -671,11 +688,12 @@ async function waitForFocus(
   into: FlowSelector,
   tappedFrame: DescribeFrame
 ): Promise<void> {
+  const sourceKind = selectorSourceKind(into);
   const deadline = Date.now() + TYPE_FOCUS_TIMEOUT_MS;
   for (;;) {
     if (env.signal?.aborted) return;
     try {
-      const { tree, source } = await readFlowTree(env);
+      const { tree, source } = await readFlowTree(env, sourceKind);
       if (!FOCUS_REPORTING_SOURCES.has(source)) return;
       const target = flowSelectorToFrame(tree, into) ?? tappedFrame;
       if (collectFocused(tree, []).some((n) => framesOverlap(n.frame, target))) return;
@@ -816,6 +834,8 @@ async function scrollToVisible(
   direction: ScrollDirection,
   within: FlowSelector | undefined
 ): Promise<ScrollResolve> {
+  const targetKind = selectorSourceKind(target);
+  const withinKind = within ? selectorSourceKind(within) : targetKind;
   let prevFp: string | undefined;
   let prevShown: number | undefined;
   // Whether the walker's anchor is spent: a wheel there left the cut in place.
@@ -824,8 +844,11 @@ async function scrollToVisible(
   for (let i = 0; i < MAX_SCROLL_ITERATIONS; i++) {
     if (env.signal?.aborted) return { aborted: true };
 
-    const tree = await settleTree(env);
+    const tree = await settleTree(env, { sourceKind: targetKind });
     if (!tree) return { aborted: true }; // settleTree only returns undefined on abort
+    const withinTree =
+      withinKind === targetKind ? tree : await settleTree(env, { sourceKind: withinKind });
+    if (!withinTree) return { aborted: true };
 
     // A target a scroll container cuts along the axis is scrolled inside that
     // scroller, whether or not the tree has a node for it: the gesture is anchored
@@ -840,7 +863,7 @@ async function scrollToVisible(
     // container still cuts is scrolled as an uncut one: the window leaves out boxes
     // inside its scroller that clip without scrolling natively (one moved by its own
     // wheel listener), and a wheel at the anchor carries such a box along.
-    const container = within ? flowSelectorToNode(tree, within) : undefined;
+    const container = within ? flowSelectorToNode(withinTree, within) : undefined;
     if (within && !container) {
       return { reason: `scroll container ${describeSelector(within)} is not visible` };
     }
@@ -1360,9 +1383,12 @@ async function runPinch(
  * exactly as it degrades past a skip — but this read carries no budget and no
  * signal, so on iOS it is the 15s hierarchy tier.
  */
-async function fetchScreenAspect(env: ActionEnv): Promise<number | undefined> {
+async function fetchScreenAspect(
+  env: ActionEnv,
+  sourceKind: FlowTreeSourceKind = "default"
+): Promise<number | undefined> {
   try {
-    const { screen } = await readFlowTree(env);
+    const { screen } = await readFlowTree(env, sourceKind);
     return screen && screen.width > 0 && screen.height > 0
       ? screen.width / screen.height
       : undefined;
@@ -1404,7 +1430,7 @@ async function runRotate(
   // Unknown aspect (source without dimensions, or a failed read) degrades to
   // aspect 1: the legacy normalized-space orbit — a physical ellipse — rather
   // than a hard error.
-  const aspect = await fetchScreenAspect(env);
+  const aspect = await fetchScreenAspect(env, selectorSourceKind(step.selector));
 
   // Resolved once per directive; geometry only ever receives guards as data.
   const guards = systemEdgeGuards(env.device);
@@ -1682,8 +1708,10 @@ async function runSwipe(
   // `momentum: false` zeroes the finger's release velocity, not the app's
   // animations.
   if (supportsFlowTree(env.device.platform)) {
+    const postSwipeSource: FlowTreeSourceKind =
+      selectors.some(Boolean) && selectors.every((s) => !s || s.ax) ? "ax" : "default";
     try {
-      await settleTree(env);
+      await settleTree(env, { sourceKind: postSwipeSource });
     } catch {
       // Tree-source outage AFTER the gesture landed: proceed as runSnapshot's
       // settle does rather than fail a swipe that happened.
@@ -1787,10 +1815,11 @@ async function waitForCondition(
   let fallbackHint: string | undefined;
   let finalPoll = false;
 
+  const sourceKind = selectorSourceKind(step.selector);
   for (;;) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
     try {
-      const data = await readFlowTree(env);
+      const data = await readFlowTree(env, sourceKind);
       const matches = flowFindAll(data.tree, step.selector);
       fetchError = undefined;
       everMatched ||= matches.length > 0;

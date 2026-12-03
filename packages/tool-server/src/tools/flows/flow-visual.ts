@@ -98,7 +98,8 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);
   });
-  return scopes.every((scope) => scope === null) ? own : [...own, s.any ?? false, ...scopes];
+  const base = scopes.every((scope) => scope === null) ? own : [...own, s.any ?? false, ...scopes];
+  return s.ax ? ["ax", ...base] : base;
 }
 
 function cropIdentity(s: FlowSelector): string {
