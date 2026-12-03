@@ -788,6 +788,8 @@ describe("startMcpServer screen capture after an interaction", () => {
   let events: string[];
   let settled: boolean;
   let idleStatus: number;
+  let idleTree: string | undefined;
+  let idleRejectsTree: boolean;
   let screenshotStatus: number;
   let describeHint: string | undefined;
   let describeText: string;
@@ -816,6 +818,8 @@ describe("startMcpServer screen capture after an interaction", () => {
     events = [];
     settled = true;
     idleStatus = 200;
+    idleTree = undefined;
+    idleRejectsTree = false;
     screenshotStatus = 200;
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
@@ -836,8 +840,15 @@ describe("startMcpServer screen capture after an interaction", () => {
         "/tools/await-ui-element": (res) => send(res, 200, { data: waitResult }),
         "/tools/await-screen-idle": (res) => {
           if (idleHangs) return;
-          if (idleStatus === 200) send(res, 200, { data: { settled, waitedMs: 1, polls: 1 } });
-          else send(res, idleStatus, { error: "await-screen-idle is not supported" });
+          const asked = JSON.parse(stub.requests.at(-1)!.body) as { includeTree?: boolean };
+          if (idleRejectsTree && asked.includeTree) {
+            send(res, 400, { error: "unknown parameter `includeTree`" });
+          } else if (idleStatus === 200) {
+            const tree = asked.includeTree && idleTree ? { description: idleTree } : {};
+            send(res, 200, { data: { settled, waitedMs: 1, polls: 1, ...tree } });
+          } else {
+            send(res, idleStatus, { error: "await-screen-idle is not supported" });
+          }
         },
         "/tools/screenshot": slow("screenshot", (res) =>
           screenshotStatus !== 200
@@ -967,6 +978,28 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(content.at(-1)!.text).toContain("button Done");
   });
 
+  it("uses the tree the settle wait settled on instead of reading it again", async () => {
+    idleTree = "button Settled (0.1,0.2,0.3,0.1)";
+
+    const result = await tap();
+
+    expect(lastText(result)).toBe(fullTree(result, idleTree));
+    expect(toolCalls()).not.toContain("/tools/describe");
+  });
+
+  it("asks a tool-server that predates includeTree again without it", async () => {
+    idleRejectsTree = true;
+
+    const result = await tap();
+
+    const idle = stub.requests.filter((r) => r.url === "/tools/await-screen-idle");
+    expect(idle.map((r) => JSON.parse(r.body))).toEqual([
+      { udid: "u", timeoutMs: 1500, includeTree: true },
+      { udid: "u", timeoutMs: 1500 },
+    ]);
+    expect(lastText(result)).toBe(fullTree(result, describeText));
+  });
+
   it("appends the screenshot and the focus view after a TV remote press", async () => {
     vi.stubEnv("ARGENT_AUTO_SCREENSHOT_DELAY_MS", "");
     const result = await client.callTool({
@@ -976,7 +1009,7 @@ describe("startMcpServer screen capture after an interaction", () => {
 
     expect(result.isError).toBeFalsy();
     const idle = stub.requests.find((r) => r.url === "/tools/await-screen-idle");
-    expect(JSON.parse(idle!.body)).toEqual({ udid: "u", timeoutMs: 1500 });
+    expect(JSON.parse(idle!.body)).toEqual({ udid: "u", timeoutMs: 1500, includeTree: true });
     const text = textOf(result);
     expect(text).toContain('"pressed"');
     expect(text).toContain("--- Screen after action ---");

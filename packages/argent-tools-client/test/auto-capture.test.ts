@@ -404,6 +404,32 @@ describe("awaitScreenSettled", () => {
     expect(result.settled).toBe(true);
   });
 
+  it("returns the settled tree apart from the readiness it logs", async () => {
+    const call = async () => ({
+      settled: true,
+      waitedMs: 300,
+      polls: 5,
+      description: "button Done (0.1,0.2,0.3,0.1)",
+      source: "ax-service",
+      hint: "1 omitted.",
+    });
+
+    const result = await awaitScreenSettled(
+      call,
+      "SIM-1",
+      "gesture-tap",
+      new AbortController().signal,
+      1000,
+      true
+    );
+
+    expect(result).toEqual({
+      settled: true,
+      readiness: { maxWaitMs: 1500, settled: true, waitedMs: 300, polls: 5, withTree: true },
+      tree: "Hint: 1 omitted.\nbutton Done (0.1,0.2,0.3,0.1)",
+    });
+  });
+
   it("does not wait for a launching app before describe's screenshot", async () => {
     const calls: unknown[] = [];
     const call = async (name: string, args: Record<string, unknown>) => {

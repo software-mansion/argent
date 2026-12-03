@@ -249,12 +249,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   async function captureTreeBlocks(
     udid: string,
     toolName: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    settledTree: string | undefined
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool("describe", { udid }, { signal });
-      const tree = describedTree(d.result);
+      const tree =
+        settledTree ?? describedTree((await callTool("describe", { udid }, { signal })).result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
       await spyLog({
         ts: new Date().toISOString(),
@@ -267,6 +268,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // `identical` is the repeat rate; `note` is what the agent was spared.
         identical: shown?.identical ?? false,
         note: shown?.note ?? false,
+        ...(settledTree !== undefined ? { fromSettle: true } : {}),
       });
       if (shown === undefined) return [];
       return [{ type: "text" as const, text: `${AUTO_DESCRIBE_HEADER}\n${shown.text}` }];
@@ -450,7 +452,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
           screenshot: wantScreenshot
             ? (s) => captureScreenshotBlocks(udid, params.name, s)
             : undefined,
-          tree: wantTree ? (s) => captureTreeBlocks(udid, params.name, s) : undefined,
+          tree: wantTree
+            ? (s, settledTree) => captureTreeBlocks(udid, params.name, s, settledTree)
+            : undefined,
           onSettled: (settled) => logReadiness(params.name, settled),
         });
         content = [...content, ...captured];

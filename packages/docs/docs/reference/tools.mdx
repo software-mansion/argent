@@ -308,6 +308,8 @@ The claims are in the memory of the tool-server. A restart of the tool-server re
 | `await-screen-idle` | Block until the screen has rendered content and held it for `minStableMs`        |
 | `await-ui-element`  | Block until a UI element reaches an expected state, instead of polling in a loop |
 
+`await-screen-idle` reads the element tree every 50 ms, and every 200 ms on an Apple TV simulator. The screen is settled when the tree stays the same for `minStableMs` (250 ms by default). Pass `includeTree: true` to also get the settled element tree as `describe` gives it, in `description`, `source`, and `hint`. Argent does not return the tree on TV targets, Mac apps, and HarmonyOS.
+
 On an Apple TV simulator, `await-screen-idle` checks focus during keyboard transitions. tvOS can still report the old control after the keyboard opens or closes.
 
 On Android, `await-screen-idle` does not settle while an app's splash screen is showing, and returns `launching: true`. The screenshot and element tree after an action then wait up to 3 more seconds for the app to draw.
@@ -405,7 +407,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
+Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. Argent waits with `await-screen-idle` and returns the element tree that the wait settled on, without a second read. These limits apply:
 
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
