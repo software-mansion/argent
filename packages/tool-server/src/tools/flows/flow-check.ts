@@ -6,6 +6,7 @@ import {
   type ToolDefinition,
 } from "@argent/registry";
 import { isFlagOffered } from "../../utils/capability";
+import { flowVarsProblem } from "./flow-utils";
 import { displayFlowName, E2E_TEST_FILE_INPUTS, readRootTest, rootTestCanonical } from "./flow-run";
 import {
   checkFlow,
@@ -35,8 +36,16 @@ const zodSchema = z
       .string()
       .optional()
       .describe("Absolute path to an e2e test .yaml on the client."),
+    vars: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe("The vars the run would set, as e2e-execute takes them."),
   })
   .superRefine((params, ctx) => {
+    const varsProblem = params.vars === undefined ? undefined : flowVarsProblem(params.vars);
+    if (varsProblem) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: varsProblem, path: ["vars"] });
+    }
     if ((params.name === undefined) === (params.e2e_test_path === undefined)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -63,7 +72,8 @@ export function createCheckFlowTool(
     description: `Check an e2e test without a device and without running a step.
 Returns { problems }: each problem that makes e2e-execute refuse the e2e test before its first step, and
 each step that fails when it runs for a reason a device does not change, in this e2e test and in the
-run: fragments and nested e2e tests its steps reach. Each problem holds at?, code? and message.
+run: fragments and nested e2e tests its steps reach. Pass vars to check with the vars a run would set.
+Each problem holds at?, code? and message.
 at lists the steps from the e2e test to the problem, each { step, run?, e2e?, when? }.
 Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
     zodSchema,
@@ -103,6 +113,7 @@ Pass exactly one e2e test source: name (under project_root) or e2e_test_path.`,
         canonical,
         schemas: callableSchemas(registry),
         project: root.project,
+        vars: params.vars,
       });
       return { problems };
     },

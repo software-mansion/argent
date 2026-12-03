@@ -48,7 +48,6 @@ import {
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
-  unsetVarProblem,
   type BlockStep,
   type FlowFile,
   type FlowStep,
@@ -76,6 +75,7 @@ import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import { runFlowScriptStep } from "./flow-script-step";
 import {
   fragmentLoadRefusal,
+  fragmentUnsetVarProblem,
   guardRunHop,
   leadingLaunch,
   leadingLaunchRefusal,
@@ -85,6 +85,7 @@ import {
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
+  unsetVarRefusal,
   walkSteps,
   type PreflightRefusal,
   type RunStackEntry,
@@ -138,6 +139,7 @@ import {
 } from "../../blueprints/chromium-cdp";
 import { bootElectronApp, killChromiumByPortAndWait } from "../devices/boot-electron";
 import { untrackChromiumPort } from "../../utils/chromium-discovery";
+import { isChromiumWindowHidden } from "../../utils/chromium-visibility";
 import {
   isIosPhysicalDevice,
   isMacosBundleId,
@@ -1613,18 +1615,8 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       resolveScriptEnv(runVars, params.project_root, ctx?.clientSecrets);
       // Every var is known now, so a reference to one nobody sets is an
       // authoring mistake, refused before step 1 rather than halfway through.
-      const unsetVar = unsetVarProblem(
-        [...flow.steps, ...(flow.shutdown ?? [])],
-        mergeScriptEnv(flow.vars, runVars)
-      );
-      if (unsetVar) {
-        throw new FailureError(`E2E test "${flowName}" was not run. ${unsetVar}`, {
-          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-          failure_stage: "flow_run_validate",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      }
+      const unsetVar = unsetVarRefusal(flow, flowName, mergeScriptEnv(flow.vars, runVars));
+      if (unsetVar) throw preflightFailure(unsetVar);
       // A nested run continues the run stack of the flows that run it
       // (`ctx.flowStack`, from the `tool:` step that started it), so the cycle
       // and depth guards of execRunStep cover `run:` fragments and nested runs
@@ -1731,7 +1723,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         void warmSnapshotCapture(registry, device);
       }
 
-      // The chromium equivalent: front the page so a backgrounded window doesn't
+      // The chromium equivalent: front a hidden page so a backgrounded window doesn't
       // throttle rendering — wheel-event acks (scroll steps) stall on a throttled
       // compositor. Covers the instance the run starts on; a launch that boots
       // one fronts it itself. Best-effort: whether bringToFront un-minimizes is
@@ -2241,14 +2233,17 @@ async function teardownBootedChromium(registry: Registry, booted: BootedChromium
 }
 
 /**
- * Focus the chromium page for the run. Best-effort: a flow must never fail
- * over focus housekeeping, so resolution/CDP errors are swallowed — any
- * genuinely blocked step reports its own failure.
+ * Front the chromium page for the run when it is hidden. A visible page is left
+ * alone, because Page.bringToFront activates the app and takes the user's
+ * keyboard focus. Best-effort: a flow must never fail over focus housekeeping,
+ * so resolution/CDP errors are swallowed — any genuinely blocked step reports
+ * its own failure.
  */
 async function frontChromiumPage(registry: Registry, device: DeviceInfo): Promise<void> {
   try {
     const ref = chromiumCdpRef(device);
     const api = await registry.resolveService<ChromiumCdpApi>(ref.urn, ref.options);
+    if (!(await isChromiumWindowHidden(api))) return;
     await api.cdp.send("Page.bringToFront");
   } catch {
     /* focus is best-effort */
@@ -2282,7 +2277,8 @@ function summarize(
     e2eTest: flowName,
     flow: flowName,
     device: deviceId,
-    executionPrerequisite,
+    // Flow-file text, printed on one line (`assumes:`, `Prerequisite:`).
+    executionPrerequisite: escapeInline(executionPrerequisite),
     // A cancelled run must never read as PASS — it may contain skips alone
     // (no fail/error report), so the verdict folds the abort in directly. A
     // skip by itself is NOT a failure: an unmet `when:` guard skips its block
@@ -2307,9 +2303,21 @@ function summarize(
  */
 function pushReport(state: ExecState, report: StepReport): void {
   if (report.e2eTest !== undefined) report.flow = report.e2eTest;
+  // Renderers print it in the target's place, on one line.
+  if (report.tool !== undefined) report.tool = escapeInline(String(report.tool));
+  // A reason quotes foreign text (a tool's error, a flow's tool name); a
+  // script's log is nothing else. Renderers break both at newlines, so those
+  // stay; any other control character could move the cursor off its line.
+  if (report.reason !== undefined) report.reason = escapeLines(report.reason);
+  if (report.scriptLog !== undefined) report.scriptLog = escapeLines(report.scriptLog);
   if (state.inShutdown) report.shutdown = true;
   state.reports.push(report);
   state.onStepReport?.(report);
+}
+
+function escapeLines(text: string): string {
+  // A CRLF is a Windows line break, not a cursor move.
+  return text.split(/\r?\n/).map(escapeInline).join("\n");
 }
 
 /**
@@ -2876,10 +2884,10 @@ async function execRunStep(
   }
 
   const fileVars = mergeScriptEnv(fragment.vars, scope.fileVars);
-  const unsetVar = unsetVarProblem(
-    [...fragment.steps, ...(fragment.shutdown ?? [])],
-    mergeScriptEnv(fileVars, state.runVars),
-    `Fragment "${shown}" step`
+  const unsetVar = fragmentUnsetVarProblem(
+    fragment,
+    target,
+    mergeScriptEnv(fileVars, state.runVars)
   );
   if (unsetVar) return fail(unsetVar);
 
@@ -2914,18 +2922,18 @@ async function execRunStep(
 type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "scriptLogTruncated">;
 
 /**
- * A `script` step is the one step whose `reason` is written by something other
- * than this server: the child's own `throw` message crosses into it verbatim,
- * and a multi-line message is the ordinary shape of a rethrown API error. Every
- * surface that renders a step is one line per step and interpolates the reason
- * raw — the CLI's step line, `flowRunToMcpContent`, and the lift in
- * `flow-nested-outcome.ts` — so a newline in it puts script-controlled text at
- * column 0, below a `✗` line and above the real summary. A forged
- * "PASS — 3 passed, 0 failed" reads there as the run's own verdict.
+ * A `script` step's `reason` is written by the child: its own `throw` message
+ * crosses into it verbatim, and a multi-line message is the ordinary shape of a
+ * rethrown API error. The CLI's step line and `flowRunToMcpContent` indent a
+ * reason's later lines, but only at `\n`: a `\r` or an escape sequence reaching
+ * the CLI's terminal moves the cursor itself, so script-controlled text could
+ * overprint its `✗` line with a forged "PASS — 3 passed, 0 failed". So every
+ * control character is spelled the way `escapeInline` spells it, `\n` too
+ * (which `pushReport` leaves in other reasons), and the reason keeps to its
+ * step's own line.
  *
  * Escaped rather than stripped, and here rather than in each renderer: the
- * original characters stay recoverable, and the one step whose reason is not
- * server-composed is the one that pays for it. `describe`'s tree renderer takes
+ * original characters stay recoverable. `describe`'s tree renderer takes
  * the same measure for the same reason (`format-tree.ts`), on labels read off a
  * device — a less hostile source than a local process's uncaught throw.
  *
@@ -2943,11 +2951,8 @@ type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "s
  * decision anywhere a reader can find it.
  */
 function oneLineReason(text: string): string {
-  return text
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t");
+  // Doubled first, so an escape can be told from a backslash the script wrote.
+  return escapeInline(text.replace(/\\/g, "\\\\"));
 }
 
 async function runScriptStep(

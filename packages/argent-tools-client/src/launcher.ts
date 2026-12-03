@@ -563,6 +563,20 @@ function isWritable(dir: string): boolean {
   }
 }
 
+function homeRefusal(stat: fs.Stats, uid: number): string | null {
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
+    return `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
+  }
+  // A home made under umask 002 is group-writable on Linux systems that give
+  // each user a private primary group. On macOS every user shares `staff`.
+  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
+  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
+    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
+  }
+  return null;
+}
+
 /**
  * Refuses a home that another user owns or can write: it holds the auth token,
  * the server records and the link that clients trust. Root may own a home that
@@ -573,19 +587,18 @@ export function assertPrivateArgentHome(): void {
   if (uid === undefined) return;
   const stat = statHome();
   if (!stat) return;
-  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
-    throw new UnsafeArgentHomeError(
-      `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`
-    );
-  }
-  // A home made under umask 002 is group-writable on Linux systems that give
-  // each user a private primary group. On macOS every user shares `staff`.
-  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
-  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
-  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
-    throw new UnsafeArgentHomeError(
-      `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`
-    );
+  const refusal = homeRefusal(stat, uid);
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
+}
+
+/** The refusal `assertPrivateArgentHome` would raise, without creating the home. */
+export function argentHomeRefusal(): string | null {
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  try {
+    return homeRefusal(fs.statSync(STATE_DIR), uid);
+  } catch {
+    return null;
   }
 }
 
