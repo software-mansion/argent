@@ -45,9 +45,11 @@ describe("a MoQ connect without the native QUIC module", () => {
     sdk.quic = { available: false, cause: MISSING };
     sdk.connect = NO_TRANSPORT;
 
-    await expect(openMoqClient("remote:AAAA")).rejects.toThrow(
-      /no transport available\. QUIC is unavailable: .* install script/
-    );
+    const failure = openMoqClient("remote:AAAA");
+
+    await expect(failure).rejects.toThrow(/no transport available\. QUIC is unavailable: /);
+    // A fixed installation does not help a running tool server.
+    await expect(failure).rejects.toThrow(/argent server stop/);
   });
 
   it("still connects when the endpoint offers another transport", async () => {
