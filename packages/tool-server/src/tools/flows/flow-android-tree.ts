@@ -417,6 +417,22 @@ function rawEdges(bounds: string | undefined): Edges | null {
  * (`parentStart`, the parent's own start where the parent was rebuilt too: an
  * ancestor can clip the parent's start edge, as for a parent above the screen).
  */
+/**
+ * Whether a view's axis is empty because the app shrank the view, not because
+ * a parent clipped it. Android clips an axis edge by edge to the parent, so a
+ * clipped axis keeps an edge on the parent's (`clipStart`, `clipEnd`). A view
+ * at scale 0 is drawn as a point at its pivot, inside the parent.
+ */
+function shrunk(
+  start: number,
+  end: number,
+  clipStart: number | undefined,
+  clipEnd: number | undefined,
+  length: number
+): boolean {
+  return end <= start && length > 0 && start !== clipStart && end !== clipEnd;
+}
+
 function span(
   start: number,
   end: number,
@@ -443,7 +459,8 @@ function span(
  * a list is not), and under no content drawn after it (`drawnOver`): a
  * collapsed section that clips its controls has the content after it drawn
  * there. A parent that clips with nothing drawn over the control, and a
- * control at alpha 0, read the same, so they are kept too.
+ * control at alpha 0, read the same, so they are kept too. A view the app
+ * scaled to 0 (`shrunk`) and every view in it are not rebuilt.
  */
 function rebuildZeroSizeControls(
   stack: Stacking,
@@ -454,6 +471,7 @@ function rebuildZeroSizeControls(
   // Where each view with empty screen bounds lies, a view with no `size` as a
   // line. `places` is in walk order, so a parent comes before its children.
   const placed = new Map<ParsedXmlNode, Edges>();
+  const shrunken = new Set<ParsedXmlNode>();
   for (const [node, place] of stack.places) {
     const attrs = node.attrs;
     const own = rawEdges(attrs.bounds);
@@ -462,6 +480,14 @@ function rebuildZeroSizeControls(
     const w = size ? Number(size[1]) : 0;
     const h = size ? Number(size[2]) : 0;
     const clip = place.parent ? rawEdges(place.parent.attrs.bounds) : null;
+    if (
+      (place.parent && shrunken.has(place.parent)) ||
+      shrunk(own.left, own.right, clip?.left, clip?.right, w) ||
+      shrunk(own.top, own.bottom, clip?.top, clip?.bottom, h)
+    ) {
+      shrunken.add(node);
+      continue;
+    }
     const parent = (place.parent && placed.get(place.parent)) ?? clip;
     const [left, right] =
       own.right > own.left

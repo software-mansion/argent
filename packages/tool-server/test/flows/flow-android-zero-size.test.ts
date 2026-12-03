@@ -235,6 +235,53 @@ describe("an Android control drawn outside a parent with no size", () => {
     expect(find(xml, "Close image")).toBeUndefined();
   });
 
+  it("is no leaf when the app scaled it, or a view around it, to 0", () => {
+    // The shapes of an API 36 dump: a view at scale 0 is a point at its pivot,
+    // inside its parent, and keeps its size.
+    const xml = dump(
+      appWindow(
+        closeButton({
+          "content-desc": "Scaled button",
+          "bounds": "[790,1875][790,1875]",
+          "size": "460x150",
+        }),
+        node(
+          {
+            "class": "android.widget.FrameLayout",
+            "bounds": "[300,2100][300,2100]",
+            "visible-to-user": "false",
+            "size": "400x200",
+          },
+          closeButton({
+            "content-desc": "Scaled child",
+            "bounds": "[300,2100][300,2100]",
+            "size": "300x150",
+          })
+        ),
+        group(
+          "[0,520][1080,520]",
+          closeButton({
+            "content-desc": "Flat button",
+            "bounds": "[270,520][270,520]",
+            "size": "460x150",
+          }),
+          closeButton({
+            "content-desc": "Overflow visible",
+            "bounds": "[560,520][1020,520]",
+            "size": "460x150",
+          })
+        )
+      )
+    );
+    const labels = (adaptFullAndroidHierarchyToDescribeResult(xml, W, H).children ?? []).map(
+      (c) => c.label
+    );
+    expect(labels).toContain("Overflow visible");
+    expect(labels).not.toContain("Scaled button");
+    expect(labels).not.toContain("Scaled child");
+    expect(labels).not.toContain("Flat button");
+  });
+
   it("is no leaf when it takes no tap, or has no description, text or id", () => {
     const xml = dump(
       appWindow(
