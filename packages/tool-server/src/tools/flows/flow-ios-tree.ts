@@ -185,6 +185,8 @@ function projectAxNode(
       ...(node.checked !== undefined ? { checked: node.checked } : {}),
       ...(scrollable ? { scrollable: true } : {}),
       ...(cover ? { coveredBy: cover } : {}),
+      // The accessibility service's cover is an alert, a sheet, or a popover.
+      ...(coveredBy ? { coverWindow: true } : {}),
       ...(rect && clip ? scrollCut(rect, clip.scrollers) : {}),
     };
   }

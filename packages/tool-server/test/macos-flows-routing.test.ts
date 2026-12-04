@@ -135,6 +135,29 @@ describe("scroll-to on a Mac app", () => {
     expect(args.deltaY).toBeCloseTo(0.11865);
   });
 
+  it("fails at once under a sheet, which the wheel cannot move, and sends no wheel", async () => {
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXRow",
+          label: "row 15",
+          frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 },
+          coveredBy: "the sheet",
+          coverWindow: true,
+        }),
+      ]);
+    const result = await runSteps([
+      { kind: "scroll-to", target: { text: "row 15" }, direction: "down" },
+    ]);
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason:
+        'text="row 15" is covered by the sheet, which scrolling cannot move, so no scroll was ' +
+        "sent. Add a step before this one that dismisses it.",
+    });
+    expect(result.calls.map((c) => c.tool)).toEqual([]);
+  });
+
   it("ends the scroll over nothing that scrolls, and says to name the container", async () => {
     currentTree = () =>
       screen([

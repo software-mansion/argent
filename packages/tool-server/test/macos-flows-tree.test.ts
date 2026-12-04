@@ -862,6 +862,11 @@ describe("macOS covers", () => {
     expect(coverOf("by.automatic")).toBe('AXButton "OK"');
     expect(coverOf("web-under")).toBe('AXStaticText "Web overlay" id=web-overlay');
     expect(coverOf("web-sheeted")).toBe('the alert "Delete the file?"');
+    // A window, a sheet, the open menu or an alert does not move with the list.
+    const windowCovers = ["by.owner", "by.window", "by.sheet", "by.menu", "by.view"]
+      .concat(["by.automatic", "web-under", "web-sheeted"])
+      .filter((id) => leaf(flow, byId(id))?.coverWindow);
+    expect(windowCovers).toEqual(["by.window", "by.sheet", "by.menu", "web-sheeted"]);
     // A covered item's text stays its own: no `subtreeText` that repeats its label.
     expect(leaf(flow, byId("web-under"))?.subtreeText).toBeUndefined();
     expect(coverOf("appkit.field")).toBeUndefined();

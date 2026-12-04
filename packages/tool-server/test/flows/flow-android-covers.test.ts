@@ -59,6 +59,13 @@ function appWindow(...children: string[]): string {
   );
 }
 
+/** The leaves whose cover is a window of its own (`coverWindow`). */
+function windowCovered(xml: string): string[] {
+  return adaptFullAndroidHierarchyToDescribeResult(xml, W, H)
+    .children.filter((leaf) => leaf.coverWindow)
+    .map((leaf) => leaf.label ?? leaf.identifier ?? leaf.role);
+}
+
 function covers(xml: string): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const leaf of adaptFullAndroidHierarchyToDescribeResult(xml, W, H).children) {
@@ -178,6 +185,8 @@ describe("Android covers in the runner tree", () => {
       "Base 2": 'StaticText "Confirm"',
       "Confirm": undefined,
     });
+    // Both covers are the dialog's window, which no scroll of the base moves.
+    expect(windowCovered(xml)).toEqual(["Base 1", "Base 2"]);
     // The window first in the dump is on top; the other order covers nothing.
     const below = covers(dump(appWindow(...BASE_BUTTONS), dialog));
     expect(below["Base 2"]).toBeUndefined();
@@ -206,6 +215,8 @@ describe("Android covers in the runner tree", () => {
       "Base 1": undefined,
       "Base 2": undefined,
     });
+    // A system window (a status or navigation bar) is a bar a scroll gets past.
+    expect(windowCovered(dump(headsUp, appWindow(...BASE_BUTTONS)))).toEqual([]);
   });
 
   it("names the keyboard where the keys draw, also with no region or window bounds", () => {

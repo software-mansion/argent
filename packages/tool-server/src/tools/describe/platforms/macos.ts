@@ -138,6 +138,8 @@ interface WireWebItem {
   normalizedFrame?: NormRect;
   /** What takes a click at the item's center, named: a read with `covers` only. */
   coveredBy?: string;
+  /** `coveredBy` is a window, a sheet, a popover, an alert, or the open menu. */
+  coverWindow?: boolean;
 }
 
 /** The describe fields of a node; a flag is present only when true. */
@@ -157,6 +159,7 @@ type MacosFields = Pick<
   | "password"
   | "layer"
   | "coveredBy"
+  | "coverWindow"
 >;
 
 /** One element of the app, in the shape both trees project from. */
@@ -259,8 +262,15 @@ function asWebItem(v: unknown): WireWebItem | null {
     checked: v.checked === true,
     normalizedFrame: asRect(v.normalizedFrame),
     // The library's native cover (a window or a view in front of the web view) wins over the page's.
-    coveredBy: macosCoverName(v.coveredBy) ?? webCoverName(v.cover),
+    ...(macosCover(v.coveredBy) ?? { coveredBy: webCoverName(v.cover) }),
   };
+}
+
+/** {@link macosCoverName} with `coverWindow` when the cover is a window or the open menu. */
+function macosCover(c: unknown): Pick<MacosFields, "coveredBy" | "coverWindow"> | undefined {
+  const coveredBy = macosCoverName(c);
+  if (coveredBy === undefined) return undefined;
+  return isRecord(c) && isRecord(c.window) ? { coveredBy, coverWindow: true } : { coveredBy };
 }
 
 /**
@@ -504,6 +514,7 @@ function webNode(item: WireWebItem): MacosNode {
       // Set only while the web view has keyboard focus.
       focused: item.focused,
       coveredBy: item.coveredBy,
+      coverWindow: item.coverWindow,
     },
     item.normalizedFrame
   );
@@ -566,7 +577,7 @@ function axNode(
       focused: r.focused === true && !UNFOCUSED_ROLES.has(role),
       selected: r.selected === true,
       layer,
-      coveredBy: macosCoverName(r.coveredBy),
+      ...macosCover(r.coveredBy),
     },
     asRect(r.normalizedFrame)
   );
@@ -627,7 +638,7 @@ function extraViewNode(v: Record<string, unknown>): MacosNode | null {
       identifier,
       password: secure,
       label,
-      coveredBy: macosCoverName(v.coveredBy),
+      ...macosCover(v.coveredBy),
     },
     visible
   );

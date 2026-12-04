@@ -182,6 +182,8 @@ describe("iOS simulator flow tree projection", () => {
     );
     expect(tree.children.find((c) => c.identifier === "card")!.subtreeText).toBe("Row Beta");
     expect(findAll(tree, { text: "Row Alpha" })[0]!.coveredBy).toBe("AXButton id=toast");
+    // A view the app's hit test finds can move with the list.
+    expect(findAll(tree, { text: "Row Alpha" })[0]!.coverWindow).toBeUndefined();
   });
 
   it("keeps a button hanging outside a non-scrolling container's frame", () => {
@@ -538,9 +540,10 @@ describe("iOS simulator flow tree projection", () => {
     );
     const tree = adaptIosUiTreeForFlows(adaptAxTree(reply(nodes)));
 
-    expect(findAll(tree, { text: "Fixed in block" })[0]!.coveredBy).toBe(
-      "an alert, sheet or popover"
-    );
+    expect(findAll(tree, { text: "Fixed in block" })[0]).toMatchObject({
+      coveredBy: "an alert, sheet or popover",
+      coverWindow: true,
+    });
     expect(findAll(tree, { text: "Top block" })).toEqual([]);
     expect(findAll(tree, { text: "Paragraph 155" })[0]!.coveredBy).toBeUndefined();
   });

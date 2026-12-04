@@ -652,7 +652,9 @@ export const KEYBOARD_COVER = "the keyboard";
  * Give `coveredBy: "the keyboard"` to each element of `root` with an
  * on-screen frame that is not a part of the keyboard and whose center is where
  * the keyboard draws. It replaces a cover the platform found there, since the
- * keyboard is above every app window. An element in `above` is not covered: a
+ * keyboard is above every app window. `coverWindow` stays: a sheet under the
+ * keyboard still covers the element when the keyboard closes, and a scroll
+ * cannot move it. An element in `above` is not covered: a
  * window drawn over the keyboard holds it (an Android popup can be). Keys that
  * carry a cover of their own do not draw (see {@link drawnKeyboard}). Changes
  * the nodes of `root` in place.

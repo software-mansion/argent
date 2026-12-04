@@ -106,6 +106,11 @@ export interface DescribeNode {
   // the element as shown. Set by the e2e runner's tree sources only; the
   // describe tool leaves it unset.
   coveredBy?: string;
+  // With `coveredBy`: the cover is a presentation of its own above the
+  // element's (a sheet, a dialog, an alert, a popover, a menu, another window
+  // of the app), which a scroll of the element's list cannot move. Not the
+  // keyboard, and never on Chromium. Set by the e2e runner's tree sources only.
+  coverWindow?: boolean;
 }
 
 export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
@@ -142,6 +147,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       keyboard: z.boolean().optional(),
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),
+      coverWindow: z.boolean().optional(),
     })
     .passthrough()
 );
