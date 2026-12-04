@@ -124,19 +124,25 @@ export function probeGlobalInstallTarget(pm: PackageManager): GlobalInstallTarge
   return { dir: parent, blocked: false, nixStore: isNixStorePath(parent) };
 }
 
-/** `localInit` is the per-project command as the user can run it from here. */
+/**
+ * `localInit` is the per-project command as the user can run it from here.
+ * `continuingWith` is the installed version a run that does not stop here keeps using.
+ */
 export function unwritableGlobalTargetMessage(
   target: GlobalInstallTarget,
   pm: PackageManager,
   verb: "install" | "update",
-  localInit = "argent init --local"
+  opts: { localInit?: string; continuingWith?: string } = {}
 ): string {
+  const { localInit = "argent init --local", continuingWith } = opts;
   const cause = target.nixStore
     ? "its global package directory is inside the read-only Nix store"
     : "its global package directory is not writable by this user";
   const note = target.nixStore
     ? `Nix store paths are meant to be immutable — do not install into them with ${pc.cyan("sudo")}.`
-    : "Nothing was installed or changed.";
+    : continuingWith === undefined
+      ? "Nothing was installed or changed."
+      : null;
 
   const remedies: string[] = [
     pm === "npm"
@@ -151,7 +157,8 @@ export function unwritableGlobalTargetMessage(
   return (
     `${pc.cyan(pm)} cannot ${verb} ${PACKAGE_NAME} globally: ${cause}.\n` +
     `  ${pc.dim(target.dir)}\n` +
-    `${note}\n\n` +
-    remedies.join("\n\n")
+    (note === null ? "" : `${note}\n`) +
+    `\n${remedies.join("\n\n")}` +
+    (continuingWith === undefined ? "" : `\n\nContinuing setup with v${continuingWith}.`)
   );
 }

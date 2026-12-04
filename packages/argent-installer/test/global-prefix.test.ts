@@ -309,14 +309,26 @@ describe("unwritableGlobalTargetMessage", () => {
   it("prints the per-project command it is given", () => {
     expect(
       plain(
-        unwritableGlobalTargetMessage(
-          nixTarget,
-          "npm",
-          "install",
-          "npx @swmansion/argent init --local"
-        )
+        unwritableGlobalTargetMessage(nixTarget, "npm", "install", {
+          localInit: "npx @swmansion/argent init --local",
+        })
       )
     ).toContain("    npx @swmansion/argent init --local");
+  });
+
+  it("ends on the version a continuing run keeps, not on nothing having changed", () => {
+    const stopping = plain(unwritableGlobalTargetMessage(plainTarget, "npm", "update"));
+    const continuing = plain(
+      unwritableGlobalTargetMessage(plainTarget, "npm", "update", { continuingWith: "1.2.3" })
+    );
+
+    expect(stopping).toContain("Nothing was installed or changed.");
+    expect(stopping).not.toContain("Continuing setup");
+    expect(continuing).not.toContain("Nothing was installed or changed.");
+    expect(continuing.endsWith("\n\nContinuing setup with v1.2.3.")).toBe(true);
+    expect(
+      plain(unwritableGlobalTargetMessage(nixTarget, "npm", "update", { continuingWith: "1.2.3" }))
+    ).toMatch(/do not install into them with sudo\.\n[\s\S]*\n\nContinuing setup with v1\.2\.3\.$/);
   });
 
   it("offers the writable-prefix fix for npm only", () => {

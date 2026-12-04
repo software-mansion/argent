@@ -637,12 +637,9 @@ export async function update(args: string[]): Promise<void> {
           p.log.error(
             isInstalledForMode
               ? unwritableGlobalTargetMessage(globalTarget, pm, "update")
-              : unwritableGlobalTargetMessage(
-                  globalTarget,
-                  pm,
-                  "install",
-                  `npx ${PACKAGE_NAME} init --local`
-                )
+              : unwritableGlobalTargetMessage(globalTarget, pm, "install", {
+                  localInit: `npx ${PACKAGE_NAME} init --local`,
+                })
           );
           return { failed: UPDATE_GLOBAL_PREFIX_UNWRITABLE };
         }
