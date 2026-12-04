@@ -372,6 +372,8 @@ async function checkStatus(): Promise<void> {
         }
         continue;
       }
+      // A force boot can replace a lease while the status command is running.
+      const tracked = leasesOf(config);
       let held: CliLease[] | null;
       try {
         held = await cli.heldAndroidLeases(config);
@@ -380,8 +382,8 @@ async function checkStatus(): Promise<void> {
         continue;
       }
       const ids = new Set((held ?? []).map((l) => l.lease_id));
-      for (const lease of leasesOf(config)) {
-        if (!ids.has(lease.leaseId)) {
+      for (const lease of tracked) {
+        if (leases.get(lease.serial) === lease && !ids.has(lease.leaseId)) {
           void endLease(
             lease,
             "the Argent Cloud client released it (15 minutes without adb or screen traffic, or released by hand)",

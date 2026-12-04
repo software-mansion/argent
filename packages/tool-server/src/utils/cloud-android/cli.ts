@@ -92,6 +92,7 @@ async function run(
   return new Promise((resolve, reject) => {
     // Named `argent-cloud` whatever the file is called: a `sim-remote` binary
     // serves the lease verbs only under that name.
+    options.signal?.throwIfAborted();
     const child = spawn(bin, args, {
       argv0: "argent-cloud",
       env,

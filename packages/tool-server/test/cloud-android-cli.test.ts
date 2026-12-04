@@ -111,6 +111,19 @@ describe("the Argent Cloud client's lease verbs", () => {
     expect(new Set(calls().map((c) => c.session))).toEqual(new Set([cloudAndroidSession(CONFIG)]));
   });
 
+  it("does not spawn the client if the acquire was cancelled before launch", async () => {
+    const reason = new Error("boot cancelled");
+    await expect(
+      acquire(CONFIG, {
+        adbKeyPath: "/k",
+        timeoutSecs: 0,
+        timeoutMs: 10_000,
+        signal: AbortSignal.abort(reason),
+      })
+    ).rejects.toBe(reason);
+    expect(calls()).toEqual([]);
+  });
+
   it("asks once without waiting for a zero timeout", async () => {
     fs.writeFileSync(loggedIn, "1");
     await acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 });

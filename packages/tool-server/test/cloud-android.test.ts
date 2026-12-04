@@ -367,6 +367,26 @@ describe("Argent Cloud Android leases", () => {
     expect(cloudAndroidLeases()).toEqual([]);
   });
 
+  it("keeps a replacement emulator when an earlier status request finishes", async () => {
+    __setCloudAndroidTimingForTesting({ statusMs: 20 });
+    useKey("invited-android-only");
+    await leaseCloudAndroidEmulator({ timeoutMs: 10_000 });
+
+    const snapshot = [...client.held];
+    let finishStatus!: () => void;
+    const statusReply = new Promise<typeof snapshot>((resolve) => {
+      finishStatus = () => resolve(snapshot);
+    });
+    const status = vi.spyOn(client.cli, "heldAndroidLeases").mockReturnValueOnce(statusReply);
+    await until(() => status.mock.calls.length > 0);
+    const replacement = (await leaseCloudAndroidEmulator({ timeoutMs: 10_000, force: true }))!;
+
+    finishStatus();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(cloudAndroidLeases().map((lease) => lease.serial)).toEqual([replacement.serial]);
+    expect(adbCalls).not.toContain(`disconnect ${replacement.serial}`);
+  });
+
   it("forgets a lease the client released on its own, without releasing it", async () => {
     __setCloudAndroidTimingForTesting({ statusMs: 20 });
     useKey("invited-android-only");
