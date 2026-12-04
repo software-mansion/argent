@@ -24,7 +24,7 @@ import {
   TYPE_APPLICATION,
   TYPE_INPUT_METHOD,
 } from "../ui-tree/android";
-import { type ClipRect, flattenHoisting, type FlatNode } from "./flow-tree-flatten";
+import { flattenHoisting, type FlatNode, scrollCut, type ScrollClip } from "./flow-tree-flatten";
 import { buildStacking, drawnOver, type Stacking, stampCovers } from "./flow-android-hit";
 import { stampKeyboardCovers } from "../../utils/ui-tree-match";
 import {
@@ -129,7 +129,7 @@ function borrowedLabel(
   node: ParsedXmlNode,
   screenW: number,
   screenH: number,
-  scrollClip: ClipRect | null,
+  scrollClip: ScrollClip | null,
   keepSystem: boolean
 ): string {
   const texts: string[] = [];
@@ -171,7 +171,7 @@ function projectAndroidNode(
   node: ParsedXmlNode,
   screenW: number,
   screenH: number,
-  scrollClip: ClipRect | null,
+  scrollClip: ScrollClip | null,
   keepSystem: boolean,
   leaves: Map<DescribeNode, ParsedXmlNode>,
   rebuilt: ReadonlyMap<ParsedXmlNode, PixelRect>
@@ -205,7 +205,7 @@ function projectAndroidNode(
   // changes and none is counted twice.
   const ownText = [ownLabel, hasValue ? rawText : ""].filter(Boolean).join(" ");
 
-  // Unclipped, exactly as `pruneSubtree` compares them: the scroll-clip prune
+  // Not clamped to the screen, exactly as `pruneSubtree` compares them: the scroll-clip prune
   // needs raw bounds for every node, leaf-eligible or not. A rebuilt control's
   // rect is the one it is drawn at.
   const rect = rebuiltRect ?? parseUiAutomatorBounds(attrs.bounds ?? "");
@@ -253,6 +253,10 @@ function projectAndroidNode(
       if (isPassword) leaf.password = true;
       if (isFocused) leaf.focused = true;
       if (hidden) leaf.hidden = true;
+      // Android clips the bounds to what shows, so a row a list cuts ends on its edge.
+      if (rect && scrollClip) {
+        Object.assign(leaf, scrollCut(rect, scrollClip.scrollers, screenW, screenH, true));
+      }
       leaves.set(leaf, node);
     }
   }

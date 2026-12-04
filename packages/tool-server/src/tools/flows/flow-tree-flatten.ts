@@ -105,19 +105,178 @@ export type Unbounded = "no" | "under" | "belowOutside";
  */
 export type NodeProjection<T> = (
   node: T,
-  scrollClip: ClipRect | null,
+  scrollClip: ScrollClip | null,
   unbounded: Unbounded
 ) => FlatNode<T>;
 
-// Intersection of a scroller's rect with the clip inherited from any outer
-// scrollers (null = unclipped).
-function intersectClip(rect: ClipRect, clip: ClipRect | null): ClipRect {
-  if (!clip) return rect;
+// How far (normalized) a frame must cross a scroll window's edge to count as
+// cut there, about a point: the Chromium walk's "more than a pixel".
+const CROSS_EPS = 0.001;
+// How near a clipped frame's edge must come to the window's edge to count as
+// cut: Android reports only the part that shows, so a cut row ends flush on
+// the edge, the same as a row that just fits.
+const FLUSH_EPS = 0.005;
+
+/**
+ * A scroll clip: the intersection of the enclosing scrollers' rects, and those
+ * rects themselves, outermost first.
+ */
+export interface ScrollClip extends ClipRect {
+  scrollers: readonly ClipRect[];
+}
+
+// The near (`lo`) and far (`hi`) edge of `s` along an axis, normalized by `scale`.
+function lo(s: ClipRect, vertical: boolean, scale: number): number {
+  return (vertical ? s.y : s.x) / scale;
+}
+function hi(s: ClipRect, vertical: boolean, scale: number): number {
+  return (vertical ? s.y + s.h : s.x + s.w) / scale;
+}
+
+// Whether scroller `i`'s edge at `v` (its far one when `high`) lies on the
+// same edge of a scroller around it. Android clips a scroller's bounds there,
+// so the edge may not be the scroller's own. On the screen's edge, where
+// Android clips every scroller that reaches it, any other scroller there
+// counts, inside or around: the edge is the scroller's only where it alone
+// reaches the screen's edge, and else the screen cuts what is flush there.
+function clippedEdge(
+  scrollers: readonly ClipRect[],
+  i: number,
+  v: number,
+  vertical: boolean,
+  high: boolean,
+  scale: number
+): boolean {
+  const onScreenEdge = high ? v >= 1 - FLUSH_EPS : v <= FLUSH_EPS;
+  const end = onScreenEdge ? scrollers.length : i;
+  for (let j = 0; j < end; j++) {
+    if (j === i) continue;
+    const o = high ? hi(scrollers[j], vertical, scale) : lo(scrollers[j], vertical, scale);
+    if (Math.abs(v - o) <= FLUSH_EPS) return true;
+  }
+  return false;
+}
+
+interface Window {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+}
+
+// The part that shows of the innermost scroller that cuts `rect` along the
+// axis: it and the scrollers around it, clamped to the screen. Undefined when
+// none cuts it, or nothing of it shows (see `scrollCut`).
+function cuttingWindow(
+  rect: ClipRect,
+  scrollers: readonly ClipRect[],
+  vertical: boolean,
+  scaleX: number,
+  scaleY: number,
+  clipped: boolean
+): Window | undefined {
+  const scale = vertical ? scaleY : scaleX;
+  const r1 = lo(rect, vertical, scale);
+  const r2 = hi(rect, vertical, scale);
+  // Clipped across the whole screen (a full-width row, a pager's page): the
+  // screen cuts it, which needs no stamp.
+  if (clipped && r1 <= FLUSH_EPS && r2 >= 1 - FLUSH_EPS) return undefined;
+  let inner = -1;
+  for (let i = scrollers.length - 1; i >= 0 && inner < 0; i--) {
+    const s1 = lo(scrollers[i], vertical, scale);
+    const s2 = hi(scrollers[i], vertical, scale);
+    const near = r1 <= s1 + FLUSH_EPS;
+    const far = r2 >= s2 - FLUSH_EPS;
+    // A clipped rect that fills the scroller from edge to edge shows all this
+    // scroller can show of it: what cuts it is around the scroller.
+    const cuts = clipped
+      ? !(near && far) &&
+        ((near && !clippedEdge(scrollers, i, s1, vertical, false, scale)) ||
+          (far && !clippedEdge(scrollers, i, s2, vertical, true, scale)))
+      : r1 < s1 - CROSS_EPS || r2 > s2 + CROSS_EPS;
+    if (cuts) inner = i;
+  }
+  if (inner < 0) return undefined;
+  const win = { x1: 0, x2: 1, y1: 0, y2: 1 };
+  for (let j = 0; j <= inner; j++) {
+    const s = scrollers[j];
+    win.x1 = Math.max(win.x1, s.x / scaleX);
+    win.x2 = Math.min(win.x2, (s.x + s.w) / scaleX);
+    win.y1 = Math.max(win.y1, s.y / scaleY);
+    win.y2 = Math.min(win.y2, (s.y + s.h) / scaleY);
+  }
+  if (win.x2 <= win.x1 || win.y2 <= win.y1) return undefined;
+  // A clipped rect a scroller filling the screen cuts: the screen cuts it as
+  // much, and the runner scrolls that from the screen's center already.
+  const wholeScreen =
+    win.x1 <= FLUSH_EPS &&
+    win.y1 <= FLUSH_EPS &&
+    win.x2 >= 1 - FLUSH_EPS &&
+    win.y2 >= 1 - FLUSH_EPS;
+  return clipped && wholeScreen ? undefined : win;
+}
+
+const centerOf = (w: Window) => ({ x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 });
+
+/**
+ * The `clipBounds` and `clipAnchors` of a leaf whose `rect` an enclosing
+ * scroller cuts (see `DescribeNode`), or undefined. A scroller cuts an
+ * unclipped rect along an axis where the rect crosses its edge by more than
+ * `CROSS_EPS`. A `clipped` rect, already cut to what shows, is cut where it
+ * comes within `FLUSH_EPS` of a scroller's edge that is not on the same edge
+ * of a scroller around it, where the scroller's bounds are clipped too and the
+ * cut is the outer one's, unless it fills the scroller from edge to edge. On
+ * the screen's edge, a scroller cuts it only where no other scroller around it
+ * reaches that edge too. A
+ * clipped rect is not stamped along an axis where it spans the screen, or where
+ * its window is the whole screen: the runner sees the screen cut it. Along each cut axis,
+ * the window is the part that shows of the innermost scroller that cuts the
+ * rect along it: that scroller and the ones around it, clamped to the screen.
+ * Scrollers inside it are left out: a carousel that holds a card whole along y
+ * is not part of the card's y window, though the list around it is.
+ * `clipBounds` is that window along each cut axis and the screen along the
+ * other; each cut axis anchors its scroll at the center of its window, which
+ * shows. Rects are in the adapter's space; dividing by `scaleX` and `scaleY`
+ * makes them normalized. For a scroll container's own leaf, `scrollers` are
+ * those around it. Runs for every leaf in a scroller, so it allocates nothing
+ * until it finds a cut.
+ */
+export function scrollCut(
+  rect: ClipRect,
+  scrollers: readonly ClipRect[],
+  scaleX = 1,
+  scaleY = 1,
+  clipped = false
+): Pick<DescribeNode, "clipBounds" | "clipAnchors"> | undefined {
+  const wx = cuttingWindow(rect, scrollers, false, scaleX, scaleY, clipped);
+  const wy = cuttingWindow(rect, scrollers, true, scaleX, scaleY, clipped);
+  if (!wx && !wy) return undefined;
+  return {
+    clipBounds: {
+      x: wx ? wx.x1 : 0,
+      y: wy ? wy.y1 : 0,
+      width: wx ? wx.x2 - wx.x1 : 1,
+      height: wy ? wy.y2 - wy.y1 : 1,
+    },
+    clipAnchors: { ...(wx ? { x: centerOf(wx) } : {}), ...(wy ? { y: centerOf(wy) } : {}) },
+  };
+}
+
+// A scroller's clip for its content: its rect intersected with the clip of the
+// scrollers around it (null = none), with its rect added to theirs.
+function intersectClip(rect: ClipRect, clip: ScrollClip | null): ScrollClip {
+  if (!clip) return { ...rect, scrollers: [rect] };
   const x1 = Math.max(rect.x, clip.x);
   const y1 = Math.max(rect.y, clip.y);
   const x2 = Math.min(rect.x + rect.w, clip.x + clip.w);
   const y2 = Math.min(rect.y + rect.h, clip.y + clip.h);
-  return { x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+  return {
+    x: x1,
+    y: y1,
+    w: Math.max(0, x2 - x1),
+    h: Math.max(0, y2 - y1),
+    scrollers: [...clip.scrollers, rect],
+  };
 }
 
 // Whole-word, case-insensitive `includes`, for the own-label dedup in
@@ -155,7 +314,7 @@ export function flattenHoisting<T>(
   node: T,
   project: NodeProjection<T>,
   out: DescribeNode[],
-  scrollClip: ClipRect | null = null,
+  scrollClip: ScrollClip | null = null,
   unbounded: Unbounded = "no"
 ): string {
   const view = project(node, scrollClip, unbounded);

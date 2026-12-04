@@ -8,7 +8,7 @@ import {
   type MacosReadOptions,
   type MacosTreeRead,
 } from "../describe/platforms/macos";
-import { flattenHoisting, type FlatNode } from "./flow-tree-flatten";
+import { flattenHoisting, type FlatNode, scrollCut } from "./flow-tree-flatten";
 import { resolveMacosApp } from "../../utils/macos-input";
 import {
   parseDescribeResult,
@@ -26,7 +26,9 @@ import {
  * A leaf when the element shows and has something a selector can address
  * (identifier, label, value, a clickable role) or input focus, which the type
  * directive's focus wait reads: the Chromium rule. `visible` is already clipped
- * by every scroll area, so the flatten's own scroll prune gets no rects.
+ * by every scroll area, so the flatten's own scroll prune gets no rects. A
+ * leaf the window of its scroll areas cuts gets `clipBounds` and `clipAnchors`
+ * from its unclipped `rect` (see `scrollCut`).
  */
 function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   const { d } = node;
@@ -40,6 +42,13 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   let leaf: DescribeNode | null = null;
   if (shows && (d.identifier || d.label || d.value || d.clickable || d.focused)) {
     leaf = { ...d, frame: node.visible!, children: [] };
+    const { rect, scrollers } = node;
+    if (rect && scrollers) {
+      Object.assign(
+        leaf,
+        scrollCut({ x: rect.x, y: rect.y, w: rect.width, h: rect.height }, scrollers)
+      );
+    }
     // A failing text check echoes a leaf's text; `[password]` mirrors the
     // Chromium and Android adapters. The value never arrives.
     if (d.password) leaf.label = "[password]";

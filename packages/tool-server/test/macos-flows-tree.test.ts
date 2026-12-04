@@ -387,6 +387,24 @@ describe("macOS describe and flow trees of one read", () => {
     expect(walk(counted).find((n) => n.children.some(byId("web-button")))!.scrollHidden).toBe(3);
   });
 
+  it("marks the row a scroll area cuts in the flow tree only", async () => {
+    const { describe, flow } = await bothTrees();
+    // Row 8 (0.4935-0.5185) crosses the bottom edge of appkit.scroll (0.269-0.5063).
+    const row8 = leaf(flow, byText("row 8"))!;
+    expect(row8).toMatchObject({
+      clipBounds: { y: expect.closeTo(0.269, 6), height: expect.closeTo(0.2373, 6) },
+      // At the center of the scroll area.
+      clipAnchors: { y: { x: expect.closeTo(0.244, 6), y: expect.closeTo(0.38765, 6) } },
+    });
+    // Row 4 shows whole, clear of both edges along y.
+    expect(leaf(flow, byText("row 4"))!.clipAnchors?.y).toBeUndefined();
+    // Outside every scroll area.
+    expect(leaf(flow, byId("appkit.button"))!.clipBounds).toBeUndefined();
+    const described = JSON.stringify(describe);
+    expect(described).toContain('"row 8"');
+    expect(described).not.toMatch(/clipBounds|clipAnchors|scrollWindow/);
+  });
+
   it("counts what a dropped scroll area hides in the scroller around it", async () => {
     const tree = probeTree();
     const group = findWireNode(windowRoot(tree), byWireId("settings.scroll"))!.children as Json[];

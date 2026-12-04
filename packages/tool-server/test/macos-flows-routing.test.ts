@@ -23,6 +23,14 @@ vi.mock("../src/tools/flows/flow-tree", async (importOriginal) => ({
 import { useMacosAppsFlag } from "./helpers/macos-apps-flag";
 import { createFlowTestHarness, n, screen } from "./flows/harness";
 import { useAutoAdvancingClock } from "./helpers/auto-clock";
+import { readMacosTree } from "../src/tools/describe/platforms/macos";
+import { adaptMacosTreeForFlows } from "../src/tools/flows/flow-macos-tree";
+import {
+  fakeMacosLibrary,
+  findWireNode,
+  probeTree,
+  windowRoot,
+} from "./helpers/macos-tree-fixture";
 
 useAutoAdvancingClock();
 
@@ -95,6 +103,37 @@ describe("scroll-to on a Mac app", () => {
       }
     }
   );
+
+  it("wheels a row its scroll area cuts at the center of that scroll area", async () => {
+    // The probe app's flow tree, its table scrolled by `dy`: at 0, row 8
+    // crosses the bottom edge of appkit.scroll (0.269-0.5063).
+    const flowAt = async (dy: number) => {
+      const tree = probeTree();
+      const shift = (node: Record<string, unknown>) => {
+        const f = node.normalizedFrame as { y: number };
+        node.normalizedFrame = { ...f, y: f.y - dy };
+        for (const c of node.children as Record<string, unknown>[]) shift(c);
+      };
+      shift(findWireNode(windowRoot(tree), (node) => node.identifier === "appkit.table")!);
+      return adaptMacosTreeForFlows(await readMacosTree(fakeMacosLibrary({ trees: [tree] }).api));
+    };
+    const [cut, scrolled] = [await flowAt(0), await flowAt(0.11865)];
+    let wheels = 0;
+    currentTree = () => (wheels === 0 ? cut : scrolled);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 8" }, direction: "down" }],
+      (call) => {
+        if (call.tool === "gesture-scroll") wheels++;
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll"]);
+    const args = result.calls[0]!.args as Record<string, number>;
+    // The scroll area's center, half its height: not the window's center.
+    expect(args.x).toBeCloseTo(0.244);
+    expect(args.y).toBeCloseTo(0.38765);
+    expect(args.deltaY).toBeCloseTo(0.11865);
+  });
 
   it("ends the scroll over nothing that scrolls, and says to name the container", async () => {
     currentTree = () =>

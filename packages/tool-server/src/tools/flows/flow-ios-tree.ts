@@ -14,13 +14,19 @@ import {
 import { coverName, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
-import { describeIosDevice } from "../describe/platforms/ios-device";
+import { clampToScreen, describeIosDevice } from "../describe/platforms/ios-device";
 import { tcpArtifactHint } from "../describe/platforms/ios";
 import { adaptAxTree } from "../ui-tree/ios";
 import type { UiTree, UiTreeNode } from "../ui-tree";
 import type { FlowTreeTarget } from "./flow-actions";
 import { readIosHit, type AddedControl, type HitCover } from "./flow-ios-hit";
-import { flattenHoisting, type FlatNode, type NodeProjection } from "./flow-tree-flatten";
+import {
+  type ScrollClip,
+  flattenHoisting,
+  type FlatNode,
+  type NodeProjection,
+  scrollCut,
+} from "./flow-tree-flatten";
 import {
   type DescribeFrame,
   type DescribeNode,
@@ -123,9 +129,15 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
  * like every other. `coveredBy` gives every leaf of the subtree that name
  * instead: what the accessibility service marks covered (see
  * {@link adaptIosUiTreeForFlows}).
+ *
+ * `clip` is the window of the scrollers around the node (see
+ * `flattenHoisting`); a leaf it cuts gets `clipBounds` and `clipAnchors`
+ * ({@link scrollCut}). The frame stays unclipped past the window, so a cut row
+ * hangs out of its list.
  */
 function projectAxNode(
   node: UiTreeNode,
+  clip: ScrollClip | null,
   quoted?: (text: string) => string,
   covers?: ReadonlyMap<UiTreeNode, HitCover>,
   coveredBy?: string
@@ -146,6 +158,13 @@ function projectAxNode(
     coveredBy ??
     (hit &&
       coverName(quoted && hit.label !== undefined ? { ...hit, label: quoted(hit.label) } : hit));
+  // Scroll-clip inputs, unclamped and in the tree's normalized space.
+  const rect = node.frame && {
+    x: node.frame.x,
+    y: node.frame.y,
+    w: node.frame.width,
+    h: node.frame.height,
+  };
   let leaf: DescribeNode | null = null;
   if (frame && addressable) {
     leaf = {
@@ -166,6 +185,7 @@ function projectAxNode(
       ...(node.checked !== undefined ? { checked: node.checked } : {}),
       ...(scrollable ? { scrollable: true } : {}),
       ...(cover ? { coveredBy: cover } : {}),
+      ...(rect && clip ? scrollCut(rect, clip.scrollers) : {}),
     };
   }
   return {
@@ -178,13 +198,7 @@ function projectAxNode(
       leaf && !cover ? nodeText(isToggleState(node) ? { ...leaf, value: undefined } : leaf) : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
-    // Scroll-clip inputs, unclamped and in the tree's normalized space.
-    rect: node.frame && {
-      x: node.frame.x,
-      y: node.frame.y,
-      w: node.frame.width,
-      h: node.frame.height,
-    },
+    rect,
     scrolls: scrollable,
     unboundedDescendants: node.type === "WebView",
     obscured: node.obscured === true,
@@ -325,10 +339,10 @@ export function adaptIosUiTreeForFlows(
 ): DescribeNode {
   const children: DescribeNode[] = [];
   let coverText: string | undefined;
-  const covered = (node: UiTreeNode): FlatNode<UiTreeNode> =>
-    projectAxNode(node, quoted, undefined, (coverText ??= daemonCoverName(tree, quoted)));
+  const covered: NodeProjection<UiTreeNode> = (node, clip) =>
+    projectAxNode(node, clip, quoted, undefined, (coverText ??= daemonCoverName(tree, quoted)));
   const project: NodeProjection<UiTreeNode> = (node, clip, unbounded) => {
-    if (!node.covered) return projectAxNode(node, quoted, covers);
+    if (!node.covered) return projectAxNode(node, clip, quoted, covers);
     flattenHoisting(node, covered, children, clip, unbounded);
     return SKIPPED;
   };
@@ -602,21 +616,28 @@ export async function queryIosSimulatorFlowTree(
 /**
  * Project a runner node for the shared flatten (see `flow-tree-flatten`).
  */
-function projectIosDeviceNode(node: DescribeNode): FlatNode<DescribeNode> {
-  const onScreen = node.frame.width > 0 && node.frame.height > 0;
+function projectIosDeviceNode(node: DescribeNode, clip: ScrollClip | null): FlatNode<DescribeNode> {
+  // The runner's frame runs on past the screen (see `queryIosDeviceFlowTree`),
+  // as on the simulator: the leaf and the hoisted text take the part on the
+  // screen, and the scroll clip and the cut the whole, so a list ending on the
+  // screen's edge cuts the row hanging past it.
+  const frame = clampToScreen(node.frame);
+  const onScreen = frame.width > 0 && frame.height > 0;
+  const rect = { x: node.frame.x, y: node.frame.y, w: node.frame.width, h: node.frame.height };
+  const shown = { ...node, frame, children: [] };
   return {
     skip: false,
     children: node.children,
     // Off-screen text must not hoist.
-    ownText: onScreen ? nodeText(node) : "",
-    leaf: { ...node, children: [] },
+    ownText: onScreen ? nodeText(shown) : "",
+    leaf: { ...shown, ...(clip ? scrollCut(rect, clip.scrollers) : {}) },
     shield: Boolean(node.identifier),
     // Scroll-clip inputs (see `flattenHoisting`), in the adapter's normalized
     // space. The runner drops only what lies outside the Application frame: a
     // row scrolled out of a nested ScrollView whose own frame is still on
     // screen arrives with its raw frame, so the scroller's frame must clip its
     // subtree exactly as the simulator and Android projections do.
-    rect: { x: node.frame.x, y: node.frame.y, w: node.frame.width, h: node.frame.height },
+    rect,
     scrolls: node.scrollable === true,
     // No `unboundedDescendants` for a web view here, unlike the simulator: the
     // runner never sends WebKit's off-screen node at the top of a scrolled
@@ -657,7 +678,7 @@ export async function queryIosDeviceFlowTree(
   registry: Registry,
   device: DeviceInfo
 ): Promise<DescribeTreeData> {
-  const data = await describeIosDevice(registry, device, { markKeyboard: true });
+  const data = await describeIosDevice(registry, device, { markKeyboard: true, unclamped: true });
   // Empty children plus a hint is the describe blind-read shape. A quality
   // hint on a non-empty tree still has nodes.
   if (data.tree.children.length === 0 && data.hint) {

@@ -432,7 +432,7 @@ On Chromium, the step also fails when its target is a disabled form control, for
 
 On Chromium and on a Mac app, `scroll-to` does not stop on a covered target. When the scroll ends and the target is still covered, the step fails and names the cover. On an iOS simulator and on Android, only the keyboard makes `scroll-to` go on.
 
-On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
+A scroll container can cut the `scroll-to` target at the edge that the scroll reveals. Argent then scrolls inside that container, also with no `within`, until the target is fully inside it. When the scrolls stop moving the target, the step passes with the target still cut. Android reports only the part of an element that shows, so a whole target that ends exactly on the container's edge reads as cut, and the step scrolls once before it passes. At the top of a list, that scroll can trigger pull-to-refresh. This rule applies on iOS, Android, Chromium, and Mac apps. It does not apply to `version: 1` e2e tests.
 
 The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click, for example to open a context menu. Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`. A recorded `gesture-tap` with `button: "right"` becomes a `tap` with `button: right`.
 
