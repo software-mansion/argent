@@ -204,6 +204,8 @@ const usedSessions = new Map<string, CloudAndroidConfig>();
  * is leased for one until {@linkcode releaseUntracked} confirms.
  */
 const unclean = new Set<string>();
+// Only confirmed grants belong to Argent in a shared CLI session.
+const pendingReleases = new Map<string, CloudAndroidConfig>();
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let checking = false;
 
@@ -247,6 +249,8 @@ function describe(err: unknown): string {
 }
 
 function sameConfig(a: CloudAndroidConfig, b: CloudAndroidConfig): boolean {
+  if ("session" in a || "session" in b)
+    return "session" in a && "session" in b && a.session === b.session;
   return a.baseUrl === b.baseUrl && a.apiKey === b.apiKey;
 }
 
@@ -312,6 +316,7 @@ function endLease(lease: Lease, reason: string, releaseOnClient: boolean): Promi
           lease.released = true;
         },
         (err: unknown) => {
+          if ("session" in lease.config) pendingReleases.set(leaseId, lease.config);
           unclean.add(cloudAndroidConfigKey(lease.config));
           log(`could not release ${lease.instanceId}: ${describe(err)}`);
         }
@@ -402,6 +407,7 @@ async function checkStatus(): Promise<void> {
  * per credential. A session nobody logged in to holds none.
  */
 function adopt(config: CloudAndroidConfig): Promise<void> {
+  if ("session" in config) return Promise.resolve();
   const key = cloudAndroidConfigKey(config);
   let adoption = adoptions.get(key);
   if (!adoption) {
@@ -432,6 +438,19 @@ function adopt(config: CloudAndroidConfig): Promise<void> {
  */
 async function releaseUntracked(config: CloudAndroidConfig): Promise<boolean> {
   const key = cloudAndroidConfigKey(config);
+  if ("session" in config) {
+    for (const [id, owner] of pendingReleases) {
+      if (!sameConfig(config, owner)) continue;
+      try {
+        await cli.release(config, id, { timeoutMs: RELEASE_TIMEOUT_MS });
+        pendingReleases.delete(id);
+      } catch {
+        return false;
+      }
+    }
+    unclean.delete(key);
+    return true;
+  }
   let held: CliLease[] | null;
   try {
     held = await cli.heldAndroidLeases(config);
@@ -676,7 +695,7 @@ async function leaseWithin(
   let access: Awaited<ReturnType<typeof cloudAndroidAccess>>;
   try {
     access = await untilAborted(cloudAndroidAccess({ config, budgetMs: budget() }), signal);
-    if (!access.granted && !access.denied) {
+    if (!("session" in config) && !access.granted && !access.denied) {
       // An answer cached through a brief outage; ask again before refusing.
       access = await untilAborted(
         cloudAndroidAccess({ config, fresh: true, budgetMs: budget() }),
@@ -694,7 +713,7 @@ async function leaseWithin(
   if (!access.granted) {
     if (access.keyRefused) return null;
     if (!held) {
-      if (access.denied) return null;
+      if (access.denied || "session" in config) return null;
       // This server has a credential, so its client knows about Argent Cloud:
       // say the router could not be asked rather than answer as for an unknown id.
       throw unreachable("check this API key's Android access");
@@ -767,8 +786,9 @@ async function leaseWithin(
         throw acquireFailure(err);
       }
       if (signal.aborted || closing) {
+        if ("session" in config) pendingReleases.set(granted.lease_id, config);
         unclean.add(key);
-        void releaseUntracked(config);
+        await releaseUntracked(config);
         signal.throwIfAborted();
         throw shutdown.signal.reason as Error;
       }
@@ -776,6 +796,7 @@ async function leaseWithin(
       try {
         lease = track(config, granted);
       } catch (err) {
+        if ("session" in config) pendingReleases.set(granted.lease_id, config);
         // Unmarked, the emulator would be visible to every other tool-server
         // of this account: give it back instead.
         unclean.add(key);
@@ -912,22 +933,26 @@ function sweepOrphans(): void {
 }
 
 /**
- * Releases every lease of the sessions this process used, for the
- * tool-server's shutdown, grants that came back after their caller gave up
- * included. Waits at most `SHUTDOWN_BUDGET_MS`, and never for adb.
+ * Releases this process's grants by ID in a shared login, or the whole
+ * daemon session when the credential belongs exclusively to this server. Waits at most `SHUTDOWN_BUDGET_MS`, and never for adb.
  */
 export async function releaseCloudAndroidLeases(): Promise<void> {
   closing = true;
   shutdown.abort(new Error("the tool server is stopping"));
   const held = [...leases.values()];
-  for (const lease of held) void endLease(lease, "the tool server stopped", false);
-  const work = Promise.all(
-    [...usedSessions.values()].map((config) =>
-      cli
-        .releaseAll(config, { timeoutMs: SHUTDOWN_BUDGET_MS })
-        .catch((err: unknown) => log(`could not release the session's leases: ${describe(err)}`))
-    )
-  );
+  const work = Promise.all([
+    ...acquireLocks.values(),
+    ...held.map((lease) => endLease(lease, "the tool server stopped", "session" in lease.config)),
+    ...[...usedSessions.values()].map((config) =>
+      "session" in config
+        ? releaseUntracked(config)
+        : cli
+            .releaseAll(config, { timeoutMs: SHUTDOWN_BUDGET_MS })
+            .catch((err: unknown) =>
+              log(`could not release the session's leases: ${describe(err)}`)
+            )
+    ),
+  ]);
   await Promise.race([work, delay(SHUTDOWN_BUDGET_MS, undefined, { ref: false })]);
 }
 
@@ -940,6 +965,7 @@ export function __reopenCloudAndroidForTesting(): void {
   adoptions.clear();
   usedSessions.clear();
   unclean.clear();
+  pendingReleases.clear();
   leases.clear();
   endedSerials.clear();
   if (statusTimer) clearInterval(statusTimer);

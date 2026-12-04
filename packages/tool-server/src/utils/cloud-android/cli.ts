@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeDir, type CloudAndroidCredential } from "@argent/configuration-core";
 import {
   ARGENT_CLOUD_INSTALL_DOCS_URL,
   MIN_ARGENT_CLOUD_ANDROID_VERSION,
@@ -20,12 +20,8 @@ import type { CloudAndroidConfig } from "./config";
  * | `release --lease <id> --json` | ends the lease |
  * | `status --json` | the leases this login holds |
  *
- * Every call runs in a session of its own per credential and Argent home
- * (`ARGENT_CLOUD_SESSION`), the same scope as the tool-server that holds the
- * credential, so every lease of the session is that tool-server's. The user's
- * own `argent-cloud` login, and its iOS machine, are never touched. The daemon heartbeats the lease and
- * releases it after 15 minutes without adb or screen traffic; should it stop,
- * the router ends the lease about two minutes later.
+ * Use the selected CLI session for an existing login. Explicit pilot credentials
+ * instead use a private session, which can log itself in without changing the user's login.
  *
  * Errors are `error: <message>` on stderr with exit code 1; a command line
  * the client does not know exits with 2.
@@ -60,11 +56,17 @@ export class ArgentCloudCliError extends Error {
  * the Argent home, short enough for the daemon's socket path
  * (`~/.sim-remote-daemon-<name>.sock`).
  */
-export function cloudAndroidSession(config: CloudAndroidConfig): string {
+export function cloudAndroidSession(config: CloudAndroidCredential): string {
   const digest = createHash("sha256")
     .update(`${config.baseUrl}\u0000${config.apiKey}\u0000${argentHomeDir()}`)
     .digest("hex");
-  return `argent-a-${digest.slice(0, 12)}`;
+  const selected = process.env.ARGENT_CLOUD_SESSION || process.env.SIM_REMOTE_SESSION;
+  const scoped = selected
+    ? createHash("sha256")
+        .update(digest + "\u0000" + selected)
+        .digest("hex")
+    : digest;
+  return `argent-a-${scoped.slice(0, 12)}`;
 }
 
 function errorLine(stderr: string): string {
@@ -83,9 +85,12 @@ async function run(
   options: { timeoutMs?: number; signal?: AbortSignal; withCredential?: boolean } = {}
 ): Promise<string> {
   const bin = await argentCloudBin();
-  const env: NodeJS.ProcessEnv = { ...process.env, [SESSION_ENV]: cloudAndroidSession(config) };
+  const env = { ...process.env };
+  const session = "session" in config ? config.session : cloudAndroidSession(config);
+  if (session) env[SESSION_ENV] = session;
+  else delete env[SESSION_ENV];
   delete env.SIM_REMOTE_SESSION;
-  if (options.withCredential) {
+  if (options.withCredential && "apiKey" in config) {
     env.ARGENT_CLOUD_URL = config.baseUrl;
     env.ARGENT_CLOUD_API_KEY = config.apiKey;
   }
@@ -103,12 +108,15 @@ async function run(
     let timedOut = false;
     child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
     child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
+    // A grant can race with cancellation. In a shared session, keep reading
+    // its ID so the caller can release that lease without guessing ownership.
+    const finishAcquire = "session" in config && args[0] === "acquire";
     const kill = () => child.kill("SIGTERM");
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
     }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    options.signal?.addEventListener("abort", kill, { once: true });
+    if (!finishAcquire) options.signal?.addEventListener("abort", kill, { once: true });
     const done = () => {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", kill);
@@ -126,7 +134,7 @@ async function run(
     });
     child.on("close", (code) => {
       done();
-      if (options.signal?.aborted) {
+      if (options.signal?.aborted && !(finishAcquire && code === 0)) {
         reject(options.signal.reason as Error);
         return;
       }
@@ -172,7 +180,12 @@ async function runLoggedIn(
   try {
     return await run(config, args, options);
   } catch (err) {
-    if (!(err instanceof ArgentCloudCliError) || err.kind !== "not_logged_in") throw err;
+    if (
+      "session" in config ||
+      !(err instanceof ArgentCloudCliError) ||
+      err.kind !== "not_logged_in"
+    )
+      throw err;
   }
   await run(config, ["login"], {
     withCredential: true,
@@ -235,11 +248,22 @@ export async function heldAndroidLeases(config: CloudAndroidConfig): Promise<Cli
   return (leases ?? []).filter((l) => l.platform === "android" && l.held_here && l.adb_serial);
 }
 
+/** Discovery is read-only. Older clients omit platforms and offer no shared Android target. */
+export async function sessionAllowsAndroid(
+  config: { session: string },
+  timeoutMs: number
+): Promise<boolean> {
+  const stdout = await run(config, ["status", "--json"], { timeoutMs });
+  const { platforms } = parse<{ platforms?: unknown }>(stdout, "status");
+  return Array.isArray(platforms) && platforms.includes("android");
+}
+
 /** Ends every lease of the session. */
 export async function releaseAll(
   config: CloudAndroidConfig,
   options: { timeoutMs?: number } = {}
 ): Promise<void> {
+  if ("session" in config) throw new Error("Cannot release all leases in a shared CLI session");
   try {
     await run(config, ["release", "--all", "--json"], options);
   } catch (err) {

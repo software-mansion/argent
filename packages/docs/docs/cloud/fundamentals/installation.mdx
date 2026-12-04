@@ -42,6 +42,23 @@ To download the binary yourself, get the asset for your platform from the [relea
 | `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
 | `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
 
+## Use an existing login with Argent
+
+Use Argent Cloud CLI 1.3.1 or newer. If you installed the binary as `sim-remote`, give it the unified command name:
+
+```bash
+ln -s "$HOME/.local/bin/sim-remote" "$HOME/.local/bin/argent-cloud"
+```
+
+Log in and check which platforms your account can use:
+
+```bash
+argent-cloud login
+argent-cloud status --json
+```
+
+The login prompts for your API key without reserving a device. For iOS, run `argent-cloud acquire --platform ios` to reserve a session. Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent.
+
 ## Authentication
 
 `sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:

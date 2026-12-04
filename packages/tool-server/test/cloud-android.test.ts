@@ -126,6 +126,36 @@ afterEach(async () => {
 });
 
 describe("Argent Cloud Android access", () => {
+  it("releases only its own Android grant in a shared login", async () => {
+    vi.stubEnv("ARGENT_USE_CLOUD_LOGIN", "1");
+    const status = vi
+      .spyOn(await import("../src/utils/cloud-android/cli"), "sessionAllowsAndroid")
+      .mockResolvedValue(true);
+    try {
+      const others = [
+        { lease_id: "ios-manual", platform: "ios" as const, held_here: true },
+        {
+          lease_id: "android-manual",
+          platform: "android" as const,
+          instance_id: "manual",
+          adb_serial: "127.0.0.1:18000",
+          held_here: true,
+        },
+      ];
+      client.held.push(...others);
+      expect((await cloudAndroidListing()).offer).toBe(true);
+      const acquired = await leaseCloudAndroidEmulator({ timeoutMs: 10000 });
+      expect(acquired?.serial).toBe(FIRST_SERIAL);
+      await releaseCloudAndroidLeases();
+      expect(releases()).toEqual(["release lease-1"]);
+      expect(client.held).toEqual(others);
+      expect(router.requests).toEqual([]);
+    } finally {
+      status.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("makes no request without a configured router and key", async () => {
     process.env.ARGENT_CLOUD_URL = router.url;
     forgetCloudAndroidAccess();
