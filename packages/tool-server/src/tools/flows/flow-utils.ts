@@ -853,7 +853,14 @@ export type FlowStep =
    */
   | { kind: "idle"; timeout?: number; stableFor?: number }
   | { kind: "wait"; ms: number }
-  | { kind: "scroll-to"; target: FlowSelector; direction: ScrollDirection; within?: FlowSelector }
+  | {
+      kind: "scroll-to";
+      target: FlowSelector;
+      direction: ScrollDirection;
+      within?: FlowSelector;
+      /** Where each increment goes down, instead of the point the runner picks. */
+      from?: GestureTarget;
+    }
   | { kind: "pinch"; selector?: FlowSelector; scale: number }
   | { kind: "rotate"; selector?: FlowSelector; by: number }
   /**
@@ -1143,7 +1150,8 @@ type YamlIdleCondition = { idle: true; stableFor?: number; timeout?: number };
 
 /** `scroll-to` body: a bare target (scrolls down), or a map with options. */
 type YamlScrollBody =
-  YamlSelector | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector };
+  | YamlSelector
+  | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector; from?: YamlTarget };
 
 /**
  * A `when:` guard body: exactly one UI condition key (the await/assert shapes,
@@ -1770,7 +1778,7 @@ function toYamlStep(step: FlowStep): YamlStep {
     case "scroll-to": {
       const target = selectorToYaml(step.target);
       // Sugar the common case back to a bare target: default direction, no container.
-      if (typeof target === "string" && step.direction === "down" && !step.within) {
+      if (typeof target === "string" && step.direction === "down" && !step.within && !step.from) {
         return { "scroll-to": target };
       }
       return {
@@ -1778,6 +1786,7 @@ function toYamlStep(step: FlowStep): YamlStep {
           target,
           direction: step.direction,
           ...(step.within ? { within: selectorToYaml(step.within) } : {}),
+          ...(step.from ? { from: swipeTargetToYaml(step.from, "scroll-to.from") } : {}),
         },
       };
     }
@@ -3739,6 +3748,9 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
     case "scroll-to":
       yield* selectorFields(step.target, "scroll-to.target");
       if (step.within) yield* selectorFields(step.within, "scroll-to.within");
+      if (step.from && "selector" in step.from) {
+        yield* selectorFields(step.from.selector, "scroll-to.from");
+      }
       return;
     case "snapshot":
       // The baseline is keyed by the crop selector, so it is spelled in the file.
@@ -4142,13 +4154,13 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
       };
     }
     if (body === null || typeof body !== "object") {
-      badEntry(raw, "scroll-to needs a target selector or { target, direction?, within? }");
+      badEntry(raw, "scroll-to needs a target selector or { target, direction?, within?, from? }");
     }
     const b = body as Record<string, unknown>;
     // A misspelled `directon` would silently fall back to the default and
     // scroll the opposite way.
     if (!Array.isArray(b)) {
-      rejectUnknownKeys(raw, b, ["target", "direction", "within"], "scroll-to");
+      rejectUnknownKeys(raw, b, ["target", "direction", "within", "from"], "scroll-to");
     }
     if (
       b.direction !== undefined &&
@@ -4175,6 +4187,7 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
       direction: (b.direction as ScrollDirection | undefined) ?? "down",
     };
     if (b.within !== undefined) step.within = parseSelector(b.within, "scroll-to.within");
+    if (b.from !== undefined) step.from = parseTarget(b.from, "scroll-to.from");
     return step;
   }
 
@@ -4472,6 +4485,23 @@ export function parseFlow(content: string): FlowFile {
     ...(shutdown.length > 0 ? { shutdown } : {}),
   };
   validateFlow(flow);
+  // `scroll-to.from` came with version 2: an iOS simulator runs an older file
+  // on the runner from before it, which would drop it.
+  const fromIn = (list: FlowStep[]): boolean =>
+    list.some(
+      (s) => (s.kind === "scroll-to" && s.from !== undefined) || fromIn(blockSteps(s) ?? [])
+    );
+  if (version < FLOW_FILE_VERSION && fromIn([...steps, ...shutdown])) {
+    throw new FailureError(
+      "Invalid e2e test file: scroll-to.from needs `version: 2` at the top of the file",
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
   return flow;
 }

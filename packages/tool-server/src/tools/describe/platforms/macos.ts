@@ -266,11 +266,7 @@ function asWebItem(v: unknown): WireWebItem | null {
   };
 }
 
-/**
- * {@link macosCoverName} with `coverWindow` when the cover is a window or the open
- * menu. An element named inside a popover or another window that is not modal
- * gets no `coverWindow`, so a `scroll-to` scrolls on and ends on that cover.
- */
+/** {@link macosCoverName} with `coverWindow` when the cover is a window or the open menu. */
 function macosCover(c: unknown): Pick<MacosFields, "coveredBy" | "coverWindow"> | undefined {
   const coveredBy = macosCoverName(c);
   if (coveredBy === undefined) return undefined;

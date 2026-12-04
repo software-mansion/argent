@@ -109,8 +109,7 @@ export interface DescribeNode {
   // With `coveredBy`: the cover is a presentation of its own above the
   // element's (a sheet, a dialog, an alert, a popover, a menu, another window
   // of the app), which a scroll of the element's list cannot move. Not the
-  // keyboard, and never on Chromium. On a Mac app, only where the cover is named
-  // as a window or the open menu. Set by the e2e runner's tree sources only.
+  // keyboard, and never on Chromium. Set by the e2e runner's tree sources only.
   coverWindow?: boolean;
   // Where a scroller's content shows, for the end check of `scroll-to`
   // (`treeFingerprint`'s `positions`). No selector reads them and no tree text
@@ -232,9 +231,9 @@ export interface DescribeTreeData {
   // simulator a cut of the app under a system alert is not in it: every
   // element of that app is covered.
   truncated?: boolean;
-  // What may hide a selector's target from `tree`, for the wording of a miss
-  // only: never matched, never quoted. Set by the Android flow tree (see
-  // `FlowCover`).
+  // What may hide a selector's target from `tree`, for the wording of a miss,
+  // and the region `scroll-to` swipes in under an app's dialog: never matched,
+  // never quoted. Set by the Android flow tree (see `FlowCover`).
   cover?: FlowCover;
   // The foreground app the iOS simulator flow tree was read from, so that a
   // settle can ask its injected library whether a transition is in flight.
@@ -272,7 +271,7 @@ export interface HitCheckMissing {
  */
 export type FlowCover =
   | { kind: "window"; system: true; package: string }
-  | { kind: "window"; system: false; package: string; scrolls: boolean };
+  | { kind: "window"; system: false; package: string; scrolls: boolean; frame?: DescribeFrame };
 
 /** Interface orientation as UIKit names it, relative to the portrait-native screen. */
 export type UiOrientation = "portrait" | "landscapeLeft" | "landscapeRight" | "portraitUpsideDown";

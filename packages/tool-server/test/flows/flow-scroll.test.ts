@@ -3,17 +3,20 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { DeviceInfo, Registry } from "@argent/registry";
-import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+import type { DescribeNode, DescribeTreeData, FlowCover } from "../../src/tools/describe/contract";
 
 // The scroll/settle loop reads the flow tree, so it is driven by stubbing the
 // tree fetch itself (flows hard-fail rather than degrade to the AX tree). The
 // mock returns a scripted tree per call; `revealTarget()` flips it to a screen
 // where the target is visible (simulating a scroll bringing it on-screen).
 let currentTree: () => DescribeNode | Promise<DescribeNode>;
+// The window the read says is over the app, if any (Android).
+let currentCover: FlowCover | undefined;
 vi.mock("../../src/tools/flows/flow-tree", () => ({
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
     tree: await currentTree(),
     source: "native-devtools",
+    ...(currentCover ? { cover: currentCover } : {}),
   })),
 }));
 
@@ -108,6 +111,7 @@ function asRun(r: FlowRunResult | { notice: string }): FlowRunResult {
 }
 
 beforeEach(async () => {
+  currentCover = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-scroll-"));
 });
 afterEach(async () => {
@@ -1248,9 +1252,40 @@ describe("scroll-to directive", () => {
     );
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toContain(
-      `scroll-to swipes at the centre of id="panel", which ${SHEET} covers`
+      `scroll-to swipes at or near the center of id="panel", which ${SHEET} covers`
     );
     expect(swipes).toHaveLength(0);
+  });
+
+  it("swipes at a `from` point a sheet leaves free in a `within` container it covers", async () => {
+    const panel = n({
+      identifier: "panel",
+      frame: { x: 0, y: 0.2, width: 1, height: 0.75 },
+      coveredBy: SHEET,
+    });
+    currentTree = () => screen([panel]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("covered-within-from", {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "scroll-to",
+          target: { text: "Terms" },
+          direction: "down",
+          within: { identifier: "panel" },
+          from: { x: 0.5, y: 0.9 },
+        },
+      ],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "covered-within-from", project_root: tmpDir, device: DEVICE }
+      )
+    );
+    expect(result.steps[0].reason).not.toContain("at or near the center");
+    expect(swipes.length).toBeGreaterThan(0);
+    expect(swipes[0]).toMatchObject({ fromX: 0.5 });
   });
 
   it("scrolls a cut `within` target at the walker's anchor while a sheet covers the container's centre", async () => {
@@ -1507,8 +1542,9 @@ describe("scroll-to directive", () => {
 
     expect(result.ok).toBe(true);
     expect(result.steps[0].status).toBe("pass");
-    // One increment attempted, then the no-progress check accepted it.
-    expect(swipes).toHaveLength(1);
+    // One increment, one more from a second start point, then the no-progress
+    // check accepted it.
+    expect(swipes).toHaveLength(2);
   });
 
   it("sizes the increment to the within container, not the screen", async () => {
@@ -1654,8 +1690,9 @@ describe("scroll-to directive", () => {
     expect(result.ok).toBe(false);
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toContain("reached the end of the scroll");
-    // One increment was attempted before the no-progress check stopped it.
-    expect(swipes).toHaveLength(1);
+    // One increment, one more from a second start point, then the no-progress
+    // check stopped it.
+    expect(swipes).toHaveLength(2);
   });
 
   it("finds a flush last item without `within` despite a screen-level ticking clock", async () => {
@@ -1700,8 +1737,9 @@ describe("scroll-to directive", () => {
 
     expect(result.ok).toBe(true);
     expect(result.steps[0].status).toBe("pass");
-    // One increment attempted, then the scoped no-progress check accepted it.
-    expect(swipes).toHaveLength(1);
+    // One increment, one more from a second start point, then the scoped
+    // no-progress check accepted it.
+    expect(swipes).toHaveLength(2);
   });
 
   it("keeps scrolling when only an outer scroller progresses past a static inner scrollable at the anchor", async () => {
@@ -1776,8 +1814,9 @@ describe("scroll-to directive", () => {
     expect(result.ok).toBe(false);
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toContain("reached the end of the scroll");
-    // One increment was attempted before the no-progress check stopped it.
-    expect(swipes).toHaveLength(1);
+    // One increment, one more from a second start point, then the no-progress
+    // check stopped it.
+    expect(swipes).toHaveLength(2);
   });
 });
 
@@ -1817,7 +1856,11 @@ describe("scroll-to with the on-screen keyboard up", () => {
       { kind: "scroll-to", target: { text: "Terms" }, direction: "down", within },
       swipes
     );
-    expect(result.steps[0].reason).toContain("the on-screen keyboard covers");
+    expect(result.steps[0].reason).toBe(
+      'scroll-to would start its swipe at (0.5, 0.8) in id="pane", where the on-screen ' +
+        "keyboard is, so the swipe would land on the keyboard. Close the keyboard before this " +
+        "step, or name in within: a scroll container above the keyboard"
+    );
     expect(swipes).toHaveLength(0);
   });
 
@@ -1924,7 +1967,8 @@ describe("scroll-to with the on-screen keyboard up", () => {
     const result = await runScroll(step, swipes);
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toContain("did not bring it above the keyboard");
-    expect(swipes).toHaveLength(1);
+    // Before the end, one more increment from a second start point.
+    expect(swipes).toHaveLength(2);
   });
 });
 
@@ -1985,7 +2029,8 @@ describe("scroll-to on a pointer desktop while a cover is over its target", () =
     "fails at the end of the scroll with the target still covered, on %s",
     async (_name, device) => {
       const r = await scrollOn(device, () => [row({ coveredBy: COVER })]);
-      expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 1 });
+      // Before the end, one more increment from a second start point.
+      expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 2 });
     }
   );
 
@@ -1997,7 +2042,8 @@ describe("scroll-to on a pointer desktop while a cover is over its target", () =
         throw new Error("No scrollable view at the point");
       }
     );
-    expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 1 });
+    // Nothing scrolls at the center, nor at the second start point.
+    expect(r).toEqual({ status: "fail", reason: AT_END, wheels: 2 });
   });
 
   // A row cut at the bottom (0.8) of its list's window, which neither the
@@ -2216,7 +2262,8 @@ describe("scroll-to while a cover other than the keyboard is over its target", (
       status: "fail",
       reason: `reached the end of the scroll with id="row" covered by ${TAB_BAR}: a tap at its center goes to the cover. Add a step before this one that moves the cover away.`,
     });
-    expect(swipes).toHaveLength(1);
+    // Before the end, one more increment from a second start point.
+    expect(swipes).toHaveLength(2);
   });
 });
 
@@ -2458,5 +2505,507 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
     expect(r.swipes[0]!.fromY).toBeCloseTo(0.2);
     // Card 2 shows whole.
     expect(r.offset).toBeGreaterThanOrEqual(0.05);
+  });
+});
+
+describe("where scroll-to starts its swipe", () => {
+  const LIST = { x: 0, y: 0.1, width: 1, height: 0.8 };
+  // A nested list of the same axis across the center of the screen, as a row of
+  // tabs with their own short scroll.
+  const TABS = { x: 0.05, y: 0.45, width: 0.95, height: 0.11 };
+  const onTabs = (s: SwipeCall): boolean => s.fromY >= TABS.y && s.fromY <= TABS.y + TABS.height;
+
+  async function scrollTo(
+    step: Partial<Extract<FlowStep, { kind: "scroll-to" }>>,
+    tree: (swipes: SwipeCall[]) => DescribeNode,
+    device = DEVICE
+  ): Promise<{ status: string; reason?: string; swipes: SwipeCall[] }> {
+    const swipes: SwipeCall[] = [];
+    currentTree = () => tree(swipes);
+    await writeFlow("start", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", target: { text: "Target" }, direction: "down", ...step }],
+    });
+    const result = asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "start", project_root: tmpDir, device }
+      )
+    );
+    return { status: result.steps[0].status, reason: result.steps[0].reason, swipes };
+  }
+
+  // The list moves for each swipe that starts off the tabs, if any; `Target`
+  // shows after `found` such swipes.
+  const listWithTabs =
+    (found = 1, tabs = true) =>
+    (swipes: SwipeCall[]): DescribeNode => {
+      const moved = swipes.filter((s) => !tabs || !onTabs(s)).length;
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+            ...(tabs ? [n({ role: "AXScrollArea", identifier: "tabs", frame: TABS })] : []),
+            ...(moved >= found
+              ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+              : []),
+          ],
+        }),
+      ]);
+    };
+
+  it("starts off a nested scroller at the center", async () => {
+    const r = await scrollTo({}, listWithTabs());
+    expect(r.status).toBe("pass");
+    expect(r.swipes).toHaveLength(1);
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.75 });
+  });
+
+  it("ranks the second start again on each read, so it leaves a scroller the scroll brings in", async () => {
+    // The first swipe lands as a tap. After the list moves once, a carousel
+    // sits under the second start point and takes every swipe that starts on it.
+    const CAROUSEL = { x: 0, y: 0.7, width: 1, height: 0.1 };
+    const onCarousel = (s: SwipeCall): boolean =>
+      s.fromY >= CAROUSEL.y && s.fromY <= CAROUSEL.y + CAROUSEL.height;
+    const r = await scrollTo({}, (swipes) => {
+      const moved = swipes.slice(1).filter((s, i) => i === 0 || !onCarousel(s)).length;
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+            ...(moved >= 1
+              ? [n({ role: "AXScrollArea", identifier: "carousel", frame: CAROUSEL })]
+              : []),
+            ...(moved >= 3
+              ? [n({ label: "Target", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } })]
+              : []),
+          ],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.map((s) => [s.fromX, s.fromY])).toEqual([
+      [0.5, 0.5],
+      [0.15, 0.75],
+      [0.15, 0.25],
+      [0.15, 0.25],
+    ]);
+  });
+
+  it("refuses a `from` on the keyboard, and keeps one above it", async () => {
+    const keys = [0, 0.5].map((x) =>
+      n({ keyboard: true, frame: { x, y: 0.45, width: 0.5, height: 0.55 } })
+    );
+    const still = (): DescribeNode =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [n({ label: "Still", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } })],
+        }),
+        ...keys,
+      ]);
+    const on = await scrollTo({ from: { x: 0.5, y: 0.7 } }, still);
+    expect(on.status).toBe("fail");
+    expect(on.reason).toBe(
+      "scroll-to would start its swipe at (0.5, 0.7) for scroll-to.from, where the on-screen " +
+        "keyboard is, so the swipe would land on the keyboard. Close the keyboard before this " +
+        "step, or set from: above the keyboard"
+    );
+    expect(on.swipes).toHaveLength(0);
+
+    const above = await scrollTo({ from: { x: 0.5, y: 0.2 } }, still);
+    expect(above.reason).toBe('reached the end of the scroll without finding text="Target"');
+    expect(above.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.2 });
+  });
+
+  it("keeps the swipe on the screen in a container that runs past its edge", async () => {
+    const r = await scrollTo({ within: { identifier: "pane" } }, () =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          identifier: "pane",
+          frame: { x: 0, y: 0.8, width: 1, height: 0.6 },
+          children: [n({ label: "Still", frame: { x: 0, y: 0.85, width: 1, height: 0.1 } })],
+        }),
+      ])
+    );
+    expect(r.swipes.length).toBeGreaterThan(0);
+    // It starts on the part of the container that shows, off the screen's edge.
+    for (const s of r.swipes) {
+      expect(s.fromY).toBeGreaterThan(0.8);
+      expect(s.fromY).toBeLessThan(1);
+      expect(s.toY).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("leaves a band that takes the wheel at the center of a Chromium page", async () => {
+    // The page scroller is not in the tree, so the band is the largest
+    // scroller under the center, and the whole center row is on it.
+    const BAND = { x: 0, y: 0.45, width: 1, height: 0.1 };
+    const onBand = (s: SwipeCall): boolean => s.fromY >= BAND.y && s.fromY <= BAND.y + BAND.height;
+    const r = await scrollTo(
+      {},
+      (swipes) => {
+        const moved = swipes.filter((s) => !onBand(s)).length;
+        return screen([
+          n({ role: "div", identifier: "tabs", scrollable: true, frame: BAND }),
+          n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+          ...(moved >= 2
+            ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+            : []),
+        ]);
+      },
+      CHROMIUM
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.5 });
+    expect(r.swipes.slice(1).every((s) => !onBand(s))).toBe(true);
+  });
+
+  it("tries its second point on the list, not on a map below it", async () => {
+    const LIST = { x: 0, y: 0.1, width: 1, height: 0.6 };
+    const onList = (s: SwipeCall): boolean => s.fromY >= LIST.y && s.fromY <= LIST.y + LIST.height;
+    // Something the tree does not show takes the swipes at the center.
+    const atCenter = (s: SwipeCall): boolean => s.fromX === 0.5 && s.fromY === 0.5;
+    const r = await scrollTo({}, (swipes) => {
+      const moved = swipes.filter((s) => onList(s) && !atCenter(s)).length;
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+            ...(moved >= 1
+              ? [n({ label: "Target", frame: { x: 0, y: 0.4, width: 1, height: 0.1 } })]
+              : []),
+          ],
+        }),
+        n({ label: "Map", frame: { x: 0, y: 0.7, width: 1, height: 0.3 } }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.every(onList)).toBe(true);
+  });
+
+  it("does not scroll a sidebar next to the list once the list ends", async () => {
+    const SIDE = { x: 0, y: 0, width: 0.3, height: 1 };
+    const LIST = { x: 0.3, y: 0, width: 0.4, height: 1 };
+    const inF = (f: typeof SIDE, s: SwipeCall): boolean =>
+      s.fromX >= f.x && s.fromX <= f.x + f.width && s.fromY >= f.y && s.fromY <= f.y + f.height;
+    const r = await scrollTo({}, (swipes) => {
+      const list = Math.min(swipes.filter((s) => inF(LIST, s)).length, 2);
+      const side = Math.min(swipes.filter((s) => inF(SIDE, s)).length, 6);
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: SIDE,
+          children: [
+            n({ label: `Side ${side}`, frame: { x: 0, y: 0.2, width: 0.3, height: 0.1 } }),
+          ],
+        }),
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${list}`, frame: { x: 0.3, y: 0.2, width: 0.4, height: 0.1 } }),
+          ],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("fail");
+    expect(r.swipes.filter((s) => inF(SIDE, s))).toHaveLength(0);
+  });
+
+  it("keeps a short list under the center as the list to move, not a sidebar next to it", async () => {
+    const SIDE = { x: 0, y: 0, width: 0.3, height: 1 };
+    const LIST = { x: 0.3, y: 0.3, width: 0.7, height: 0.35 };
+    const inF = (f: typeof SIDE, s: SwipeCall): boolean =>
+      s.fromX >= f.x && s.fromX <= f.x + f.width && s.fromY >= f.y && s.fromY <= f.y + f.height;
+    // Something the tree does not show takes the swipes at the center.
+    const atCenter = (s: SwipeCall): boolean => s.fromX === 0.5 && s.fromY === 0.5;
+    const r = await scrollTo({}, (swipes) => {
+      const list = swipes.filter((s) => inF(LIST, s) && !atCenter(s)).length;
+      const side = swipes.filter((s) => inF(SIDE, s)).length;
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: SIDE,
+          children: [
+            n({ label: `Side ${side}`, frame: { x: 0, y: 0.2, width: 0.3, height: 0.1 } }),
+          ],
+        }),
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${list}`, frame: { x: 0.3, y: 0.4, width: 0.7, height: 0.1 } }),
+            ...(list >= 1
+              ? [n({ label: "Target", frame: { x: 0.3, y: 0.5, width: 0.7, height: 0.1 } })]
+              : []),
+          ],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.filter((s) => inF(SIDE, s))).toHaveLength(0);
+  });
+
+  it("tries a list beside the center next, and not a carousel nested in it", async () => {
+    const LIST = { x: 0.6, y: 0, width: 0.4, height: 1 };
+    const CAROUSEL = { x: 0.6, y: 0.7, width: 0.4, height: 0.1 };
+    const inF = (f: typeof LIST, s: SwipeCall): boolean =>
+      s.fromX >= f.x && s.fromX <= f.x + f.width && s.fromY >= f.y && s.fromY <= f.y + f.height;
+    const r = await scrollTo({}, (swipes) => {
+      const moved = swipes.filter((s) => inF(LIST, s) && !inF(CAROUSEL, s)).length;
+      return screen([
+        n({ label: "Pane", frame: { x: 0, y: 0, width: 0.6, height: 1 } }),
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Row ${moved}`, frame: { x: 0.6, y: 0.2, width: 0.4, height: 0.1 } }),
+            n({ role: "AXScrollArea", identifier: "carousel", frame: CAROUSEL }),
+            ...(moved >= 1
+              ? [n({ label: "Target", frame: { x: 0.6, y: 0.4, width: 0.4, height: 0.1 } })]
+              : []),
+          ],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.filter((s) => inF(CAROUSEL, s))).toHaveLength(0);
+  });
+
+  it("starts at the center with no nested scroller", async () => {
+    const r = await scrollTo({}, listWithTabs(1, false));
+    expect(r.status).toBe("pass");
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.5 });
+  });
+
+  it("wheels off a nested scroller on Chromium too", async () => {
+    const r = await scrollTo(
+      {},
+      (swipes) => {
+        const moved = swipes.filter((s) => !onTabs(s)).length;
+        return screen([
+          n({ role: "main", identifier: "feed", scrollable: true, frame: LIST }),
+          n({ role: "div", identifier: "tabs", scrollable: true, frame: TABS }),
+          ...(moved >= 1
+            ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+            : []),
+        ]);
+      },
+      CHROMIUM
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.75 });
+  });
+
+  it("tries a second start point before the end, and says when neither moved anything", async () => {
+    const r = await scrollTo({}, () => screen([n({ label: "Still", frame: LIST })]));
+    expect(r.status).toBe("fail");
+    expect(r.reason).toBe(
+      'reached the end of the scroll without finding text="Target" ' +
+        "(no swipe from 2 start points moved the content; if it can still scroll, set from: to an element or a point on it)"
+    );
+    expect(r.swipes.map((s) => [s.fromX, s.fromY])).toEqual([
+      [0.5, 0.5],
+      [0.15, 0.75],
+    ]);
+  });
+
+  it("keeps the end text when an earlier swipe moved the content", async () => {
+    const r = await scrollTo({}, (swipes) =>
+      screen([n({ label: `Row ${Math.min(swipes.length, 2)}`, frame: LIST })])
+    );
+    expect(r.status).toBe("fail");
+    expect(r.reason).toBe('reached the end of the scroll without finding text="Target"');
+    // Two swipes move the rows, the third moves nothing, the fourth starts elsewhere.
+    expect(r.swipes).toHaveLength(4);
+  });
+
+  it("moves the list from the second start point once a scroller the tree does not show stops", async () => {
+    // The tabs are not in the tree: the first swipes scroll them to their end.
+    const r = await scrollTo({}, (swipes) => {
+      const tabs = Math.min(swipes.filter(onTabs).length, 2);
+      const moved = swipes.filter((s) => !onTabs(s)).length;
+      return screen([
+        n({
+          role: "AXScrollArea",
+          frame: LIST,
+          children: [
+            n({ label: `Tab ${tabs}`, frame: TABS }),
+            ...(moved >= 1
+              ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+              : []),
+          ],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.map((s) => [s.fromX, s.fromY])).toEqual([
+      [0.5, 0.5],
+      [0.5, 0.5],
+      [0.5, 0.5],
+      [0.15, 0.75],
+    ]);
+  });
+
+  it("keeps the center first with no scroller under it, and tries the list next", async () => {
+    const low = { x: 0, y: 0.6, width: 1, height: 0.3 };
+    const r = await scrollTo({}, (swipes) => {
+      const moved = swipes.filter((s) => s.fromY >= low.y && s.fromY <= low.y + low.height).length;
+      return screen([
+        n({ label: "Header", frame: { x: 0, y: 0.1, width: 1, height: 0.4 } }),
+        n({
+          role: "AXScrollArea",
+          frame: low,
+          children:
+            moved >= 1
+              ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+              : [],
+        }),
+      ]);
+    });
+    expect(r.status).toBe("pass");
+    expect(r.swipes.map((s) => [s.fromX, s.fromY])).toEqual([
+      [0.5, 0.5],
+      [0.15, 0.75],
+    ]);
+  });
+
+  it("starts each swipe at a `from` point, with no second start point", async () => {
+    const r = await scrollTo({ from: { x: 0.3, y: 0.6 } }, () =>
+      screen([n({ label: "Still", frame: LIST })])
+    );
+    expect(r.status).toBe("fail");
+    expect(r.reason).toBe('reached the end of the scroll without finding text="Target"');
+    expect(r.swipes).toEqual([expect.objectContaining({ fromX: 0.3, fromY: 0.6 })]);
+  });
+
+  it("keeps a `from` point, and moves one at the screen's edge just far enough to swipe", async () => {
+    const r = await scrollTo({ from: { x: 0.3, y: 0.2 } }, listWithTabs(1, false));
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.3, fromY: 0.2, toY: 0 });
+    const edge = await scrollTo({ from: { x: 0.3, y: 0.01 } }, listWithTabs(1, false));
+    expect(edge.swipes[0]!.fromY).toBeCloseTo(0.05);
+    expect(edge.swipes[0]!.toY).toBe(0);
+  });
+
+  it("passes at once with a `from` element that is gone when the target already shows", async () => {
+    const r = await scrollTo({ from: { selector: { text: "Recommended" } } }, () =>
+      screen([n({ label: "Target", frame: { x: 0, y: 0.5, width: 1, height: 0.1 } })])
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes).toHaveLength(0);
+  });
+
+  it("wheels off a padded tab strip at the center of a Chromium page", async () => {
+    // The page scroller is not in the tree; the tabs take every wheel on them.
+    const r = await scrollTo(
+      {},
+      (swipes) => {
+        const moved = swipes.filter((s) => !onTabs(s)).length;
+        return screen([
+          n({ role: "div", identifier: "tabs", scrollable: true, frame: TABS }),
+          n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+          ...(moved >= 1
+            ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+            : []),
+        ]);
+      },
+      CHROMIUM
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes.filter(onTabs)).toHaveLength(1);
+  });
+
+  it("keeps the point of a `from` element after the element moves", async () => {
+    const r = await scrollTo({ from: { selector: { text: "Recommended" } } }, (swipes) =>
+      screen([
+        n({
+          label: "Recommended",
+          frame: { x: 0.1, y: 0.8 - swipes.length * 0.3, width: 0.2, height: 0.1 },
+        }),
+        ...(swipes.length >= 2
+          ? [n({ label: "Target", frame: { x: 0, y: 0.5, width: 1, height: 0.1 } })]
+          : []),
+      ])
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes).toHaveLength(2);
+    for (const s of r.swipes) {
+      expect(s.fromX).toBeCloseTo(0.2);
+      expect(s.fromY).toBeCloseTo(0.85);
+    }
+  });
+
+  it("keeps each swipe on an Android app's dialog, where one that leaves it can close the dialog", async () => {
+    // An AlertDialog with a short message box: the app below is not in the tree.
+    const DIALOG = { x: 0.065, y: 0.43, width: 0.87, height: 0.18 };
+    currentCover = {
+      kind: "window",
+      system: false,
+      package: "com.example",
+      scrolls: true,
+      frame: DIALOG,
+    };
+    const r = await scrollTo(
+      {},
+      () =>
+        screen([
+          n({ label: "Rate this app", frame: { x: 0.12, y: 0.445, width: 0.75, height: 0.03 } }),
+          n({
+            role: "ScrollView",
+            scrollable: true,
+            frame: { x: 0.065, y: 0.484, width: 0.87, height: 0.024 },
+          }),
+        ]),
+      "emulator-5554"
+    );
+    expect(r.status).toBe("fail");
+    expect(r.swipes.length).toBeGreaterThan(1);
+    const inDialog = (x: number, y: number): boolean =>
+      x >= DIALOG.x &&
+      x <= DIALOG.x + DIALOG.width &&
+      y >= DIALOG.y &&
+      y <= DIALOG.y + DIALOG.height;
+    for (const s of r.swipes) {
+      expect(inDialog(s.fromX, s.fromY), JSON.stringify(s)).toBe(true);
+      expect(inDialog(s.toX, s.toY), JSON.stringify(s)).toBe(true);
+    }
+  });
+
+  it("refuses a covered `from` element, and a `from` point outside `within`", async () => {
+    const covered = await scrollTo(
+      { from: { selector: { text: "Recommended" } } },
+      () =>
+        screen([
+          n({
+            label: "Recommended",
+            frame: { x: 0.1, y: 0.8, width: 0.2, height: 0.1 },
+            coveredBy: "div id=banner",
+          }),
+        ]),
+      CHROMIUM
+    );
+    expect(covered.status).toBe("fail");
+    expect(covered.reason).toMatch(/no swipe was sent/);
+    expect(covered.swipes).toHaveLength(0);
+
+    const outside = await scrollTo(
+      { from: { x: 0.5, y: 0.95 }, within: { identifier: "list" } },
+      () => screen([n({ role: "AXScrollArea", identifier: "list", frame: LIST })])
+    );
+    expect(outside.status).toBe("fail");
+    expect(outside.reason).toBe(
+      'scroll-to.from (0.5, 0.95) is outside id="list": the swipe must start inside the ' +
+        "container it scrolls"
+    );
+    expect(outside.swipes).toHaveLength(0);
   });
 });

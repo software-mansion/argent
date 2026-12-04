@@ -349,7 +349,9 @@ describe.concurrent("a step on a cut Android tree", () => {
         [{ kind: "scroll-to", target: { text: "Checkout" }, direction: "down" }],
         expect
       );
-      const end = 'reached the end of the scroll without finding text="Checkout"';
+      const end =
+        'reached the end of the scroll without finding text="Checkout" ' +
+        "(no swipe from 2 start points moved the content; if it can still scroll, set from: to an element or a point on it)";
       expect(whole.steps[0].reason).toBe(end);
       expect(cut.steps[0].reason).toBe(
         `${end}. The UI tree was cut at a size limit, so the end of the scroll is not certain.`

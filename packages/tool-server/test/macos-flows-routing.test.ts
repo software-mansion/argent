@@ -135,6 +135,42 @@ describe("scroll-to on a Mac app", () => {
     expect(args.deltaY).toBeCloseTo(0.11865);
   });
 
+  it("wheels off a nested scroll view at the center of the window", async () => {
+    let wheels = 0;
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          identifier: "list",
+          scrollable: true,
+          frame: { x: 0, y: 0.05, width: 1, height: 0.95 },
+        }),
+        n({
+          role: "AXScrollArea",
+          identifier: "tabs",
+          scrollable: true,
+          frame: { x: 0, y: 0.45, width: 1, height: 0.1 },
+        }),
+        ...(wheels > 0
+          ? [
+              n({
+                role: "AXStaticText",
+                value: "row 15",
+                frame: { x: 0.1, y: 0.7, width: 0.8, height: 0.05 },
+              }),
+            ]
+          : []),
+      ]);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 15" }, direction: "down" }],
+      (call) => {
+        if (call.tool === "gesture-scroll") wheels++;
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(result.calls.map((c) => c.args)).toEqual([expect.objectContaining({ x: 0.5, y: 0.75 })]);
+  });
+
   it("fails at once under a sheet, which the wheel cannot move, and sends no wheel", async () => {
     currentTree = () =>
       screen([
@@ -175,9 +211,42 @@ describe("scroll-to on a Mac app", () => {
     );
     expect(result.steps[0]).toMatchObject({
       status: "fail",
-      reason: expect.stringMatching(/nothing scrolls.*within:/),
+      reason:
+        'nothing scrolls where scroll-to swiped in the screen (2 start points), so text="row 15" ' +
+        "cannot be scrolled into view; name its scroll container in within:, or set from: to a " +
+        "point on it",
     });
-    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll"]);
+    // The center, then a second start point.
+    expect(result.calls.map((c) => c.tool)).toEqual(["gesture-scroll", "gesture-scroll"]);
+  });
+
+  it("ends the scroll when the second start point refuses after a wheel at the first", async () => {
+    // A small list at its end under the center; nothing scrolls at the second point.
+    let wheels = 0;
+    currentTree = () =>
+      screen([
+        n({
+          role: "AXScrollArea",
+          identifier: "list",
+          scrollable: true,
+          scrollPosition: "1",
+          frame: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 },
+        }),
+      ]);
+    const result = await runSteps(
+      [{ kind: "scroll-to", target: { text: "row 99" }, direction: "down" }],
+      (call) => {
+        if (call.tool !== "gesture-scroll") return;
+        wheels++;
+        if (wheels > 1) throw new Error("No scrollable view at the point");
+      }
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason: expect.stringMatching(/^reached the end of the scroll without finding text="row 99"/),
+    });
+    // The wheel at the first point moved nothing either.
+    expect(result.steps[0]!.reason).toContain("(no swipe from 2 start points moved the content");
   });
 
   it("still errors on any other gesture-scroll failure", async () => {
