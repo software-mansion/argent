@@ -8,18 +8,17 @@ import { CloudRouterError, androidAccess, login } from "./router";
  * Android on Argent Cloud is unreleased and invitation-only. Two answers from
  * the router confirm a grant:
  *
- * - `GET /android/access` answering `{"enabled": true}`, read with the token a
+ * - `GET /leases` listing `android` in its `platforms`, read with the token a
  *   login with the key gives. The router checks the same tenant policy as for
  *   an acquire, so this is what confirms the grant for a key that is also
  *   valid for iOS runners. A runner subscription alone proves nothing.
  * - A login answering `android_only: true`, for a key the dashboard accepts
  *   for Android alone. The dashboard gives that answer only while the
  *   organization holds an Android invitation, and the router re-checks it on
- *   every later request of the token. This is the only signal a router
- *   without `/android/access` (`0.0.24-android-pilot.5`) gives.
+ *   every later request of the token.
  *
  * Everything else fails closed: no configuration, a refused key, an outage, a
- * `/android/access` that is missing or answers anything but `enabled: true`.
+ * `GET /leases` that fails or has no `platforms`.
  * None of those shows anything or leases anything new.
  *
  * A refusal counts only with the router's own codes; an answer without them
@@ -27,8 +26,8 @@ import { CloudRouterError, androidAccess, login } from "./router";
  *
  * - `keyRefused`: the login answered `401 authentication_failed` or
  *   `403 forbidden`. The key is gone, so a held lease is released.
- * - `denied` alone: `/android/access` answered `403 android_access_not_enabled`.
- *   The router gives that answer when the organization's plan reads as absent,
+ * - `denied` alone: `GET /leases` listed platforms without `android`. The
+ *   router gives that answer when the organization's plan reads as absent,
  *   which a dashboard outage past the router's grace window also produces. So
  *   a held lease is kept until it idles out; only new leases stop.
  *
@@ -44,7 +43,7 @@ const UNKNOWN: CloudAndroidAccess = { granted: false, denied: false, keyRefused:
 
 /** How long one answer is reused, granted or not. */
 const ACCESS_TTL_MS = 60_000;
-/** The default bound on one check, login and `/android/access` together. */
+/** The default bound on one check, login and `GET /leases` together. */
 const ACCESS_BUDGET_MS = 8_000;
 /** Answers kept, one per caller configuration. */
 const MAX_CACHED = 32;
