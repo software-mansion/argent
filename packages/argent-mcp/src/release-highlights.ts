@@ -4,6 +4,11 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.37.0": [
+    "Read and change device-wide iOS and Android settings (appearance, text size, accessibility, locale, and Android radios) with the `system-settings` tool and `system-settings:` E2E step.",
+    "`launch-app` and `restart-app` treat Android's `Status: timeout` on slow devices as a started app instead of failing.",
+    "Every MCP tool now declares `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations.",
+  ],
   "0.36.0": [
     "Reduced token usage by over 30% in a typical task through more compact element trees and trimmed MCP tool descriptions and schemas.",
     "`argent e2e check` validates E2E tests before running them, and E2E tests now support `shutdown:` cleanup blocks, `{{var:NAME}}` variables, `{{output:...}}` script outputs, and `--secrets-file`.",
