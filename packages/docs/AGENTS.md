@@ -96,11 +96,21 @@ Every doc page needs front matter with a **Lucide sidebar icon**:
 ---
 sidebar_position: 3
 sidebar_label: Tools
-title: Tools reference
+title: Argent MCP tools reference
+description: Every Argent MCP tool, its parameters, and its limits.
 sidebar_custom_props:
   icon: wrench
 ---
+# Tools reference
 ```
+
+Search engines show `title` and `description`, so write them for a reader who has not opened the
+docs yet:
+
+- `title` names the product and the task, for example "Run Maestro flows on Argent Cloud iOS
+  simulators". The site adds ` | Argent docs`.
+- `description` summarizes the page in one or two sentences of about 110 to 160 characters.
+- A `# H1` under the front matter keeps the short heading on the page when `title` is longer.
 
 **Register the icon name in `src/theme/SidebarIcon/index.tsx`.** Import the component from
 `lucide-react` and add it to the `ICONS` map under its kebab-case name. Icons
@@ -118,7 +128,8 @@ that follow it.
 
 The card is `static/img/og-background.png` with a frosted glass panel in the middle, the white
 Argent logo centered on the panel, and the page title centered underneath. The title comes from
-the `<title>` of the built page, with the ` | Argent` suffix removed.
+the `<title>` of the built page, with the site title suffix (` | Argent docs`, from `title` in
+`docusaurus.config.js`) removed. The root page gets the logo alone.
 
 Satori lays out the logo and the title and embeds every glyph as a path. resvg rasterizes the
 result. The font is vendored in `scripts/og-assets/`, so the cards do not depend on the fonts

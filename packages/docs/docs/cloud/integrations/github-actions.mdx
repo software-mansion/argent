@@ -1,10 +1,13 @@
 ---
 sidebar_position: 4
 sidebar_label: GitHub Actions
-title: GitHub Actions
+title: Run Argent Cloud in GitHub Actions
+description: Use the Argent Cloud GitHub Actions to install sim-remote, reserve a session, and run Maestro flows on a hosted iOS simulator from an ubuntu-latest job.
 sidebar_custom_props:
   icon: brand-github
 ---
+
+# GitHub Actions
 
 Argent Cloud provides [GitHub Actions](https://docs.github.com/actions) that install `sim-remote`, reserve a session for the job, and put the Maestro stand-ins on `PATH`. A job on `ubuntu-latest` can install an app, drive a hosted simulator, and run Maestro flows. The test job needs neither a macOS runner nor Xcode. Building the `.app` still requires macOS and Xcode.
 
