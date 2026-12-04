@@ -10,7 +10,7 @@ Put the fields that affect the MCP listing first, in this order:
 
 1. `id`, `description`, and `zodSchema` supply the tool name, description, and input schema in `tools/list`.
 2. `alwaysLoad` and `searchHint` apply only to Claude Code.
-3. `readOnly` supplies the `readOnlyHint` annotation.
+3. `readOnly`, `destructive`, and `openWorld` supply the `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations.
 4. `hideFromMcp`, `featureFlag`, and `hideWhen` determine whether the tool appears in the list.
 
 Implementation fields such as `interaction`, `capability`, `services`, and `execute` stay on the server. The agent sees messages from `.refine()` and thrown errors only when a call fails.

@@ -69,6 +69,7 @@ Use when you need a clean in-memory app state without reinstalling. Returns { re
     alwaysLoad: true,
     searchHint:
       "terminate relaunch restart reset app bundle id package simulator emulator vega tvos fire tv<flag:harmonyos> harmony harmonyos</flag:harmonyos>",
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) => `Restarting ${params.bundleId}`,
       completedMsg: ({ params }) => `Restarted ${params.bundleId}`,

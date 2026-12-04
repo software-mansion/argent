@@ -1382,4 +1382,10 @@ On Windows, a path such as `\team\$archive` starts at the root of the client’s
 
 ## Footnotes
 
-Argent marks the tools that only read state with the MCP `readOnlyHint` annotation. Examples are `describe`, `debugger-component-tree`, `list-devices`, and the profiler query tools. In plan mode, Claude Code runs these tools without a permission prompt. Tools that change the device, the app, or files, and `debugger-evaluate`, do not have the annotation. `screenshot` does not have it because its `out` parameter can replace a file. So Claude Code asks before it runs `screenshot` in plan mode, and does not run it in parallel with other tools. VS Code also asks before it runs `screenshot`.
+Argent sends three MCP annotations with each tool: `readOnlyHint`, `destructiveHint`, and `openWorldHint`. Each one is `true` or `false`.
+
+- `readOnlyHint` is `true` for the tools that only read state. Examples are `describe`, `debugger-component-tree`, `list-devices`, and the profiler query tools. In plan mode, Claude Code runs these tools without a permission prompt. `screenshot` has `false`, and `destructiveHint: true`, because its `out` parameter can replace a file. So Claude Code asks before it runs `screenshot` in plan mode, and does not run it in parallel with other tools. VS Code also asks before it runs `screenshot`.
+- `destructiveHint` is `true` for the tools that can delete or overwrite data, quit or reload an app, close a tab, shut down a device, or stop a server or another session. Examples are `reinstall-app`, `restart-app`, `stop-metro`, and `chromium-cookies`. The tools that run recorded steps or scripts, such as `e2e-execute` and `debugger-evaluate`, also have this value.
+- `openWorldHint` is `true` for the tools that can go to any destination outside your devices and apps. Examples are `open-url`, `debugger-evaluate`, and `update-argent`.
+
+Tools that only send input, such as `gesture-tap` and `keyboard`, have `destructiveHint: false`. The app decides what the input does.

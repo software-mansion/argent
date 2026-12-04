@@ -68,6 +68,8 @@ The `project_root` input of `e2e-add-step` carries `"collect": "step"`:
 
 An entry with `"readOnly": true` is a tool that only reads state. The MCP adapter sends it with the `readOnlyHint` annotation.
 
+Each entry also has `destructive` and `openWorld`, with the value `true` or `false`. The MCP adapter sends them as the `destructiveHint` and `openWorldHint` annotations. If a tool-server does not send these two fields, the MCP adapter sends only `readOnlyHint`.
+
 `GET /tools` also lists each old `flow-*` name as an entry with `"hideFromMcp": true` and `aliasOf`, the new name. A call to the old name runs the new tool.
 
 `e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one and answers `400` to a call that sets both names of one param. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.

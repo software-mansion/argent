@@ -73,6 +73,10 @@ export interface ToolMeta {
   /** Listed for programmatic callers only; the MCP adapter skips it. */
   hideFromMcp?: boolean;
   readOnly?: boolean;
+  /** Sent by tool-servers that declare the MCP `destructiveHint`, for every tool. */
+  destructive?: boolean;
+  /** Sent by tool-servers that declare the MCP `openWorldHint`, for every tool. */
+  openWorld?: boolean;
   /** Set on a former id of a tool: the tool's current id. */
   aliasOf?: string;
 }

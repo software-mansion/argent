@@ -1598,6 +1598,8 @@ Use when recording steps after \`e2e-start-recording\` (pass \`shutdown: true\` 
 Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no recording is open or the step errors (nothing recorded).`,
     zodSchema,
     aliases: ["flow-add-step"],
+    destructive: true,
+    openWorld: true,
     interaction: {
       // Name the flow: recordings are concurrent, so several of these lines can
       // interleave in one log and "the recorded flow" would not say which.

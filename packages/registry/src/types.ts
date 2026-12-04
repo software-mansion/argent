@@ -393,6 +393,19 @@ export interface ToolDefinition<TParams = void, TResult = unknown> {
    */
   readOnly?: boolean;
   /**
+   * Sets the MCP `destructiveHint` annotation. For tools that, with any of their
+   * params, can delete or overwrite data, quit or reload an app, close a tab, shut
+   * down a device, or stop a server or another session, and for tools that run
+   * recorded steps or scripts. It shouldn't be used together with `readOnly`.
+   */
+  destructive?: boolean;
+  /**
+   * Sets the MCP `openWorldHint` annotation. For tools that can reach any
+   * destination outside the user's devices and apps, such as any URL, or run
+   * code that can.
+   */
+  openWorld?: boolean;
+  /**
    * Gates this tool behind a flag name in @argent/configuration-core's
    * FLAG_REGISTRY. Enforced in TWO places, both re-checked per request so
    * `argent enable/disable <flag>` takes effect without restarting the long-lived
