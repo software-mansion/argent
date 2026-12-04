@@ -806,8 +806,8 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // app just cold-started, so a re-pin has to re-arm `probeAnswered`.
   state.treeTarget = { bundleId, pinned: true, probeAnswered: false };
   // A Mac app's note: argent force-quit its own copy, or the new process
-  // showed no window in time. An Android app's note: Android's launch wait
-  // ended before the app was idle. The launch worked either way.
+  // showed no window in time. An Android app's note: Android stopped waiting
+  // before the app drew its first frame. The launch worked either way.
   const warnings = [
     (restart as { note?: string } | null)?.note,
     networkCaptureWarning(state, bundleId, restart),

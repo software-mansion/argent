@@ -9,9 +9,10 @@ import type { LaunchAppParams, LaunchAppResult } from "../types";
 // benign class names (`com.example.ErrorReportingActivity` in the `Activity:`
 // line) and false-succeed on `Status: null` when the activity dies in onCreate.
 // `Status: timeout` is a start too: Android prints a status only for an
-// activity it started, and `timeout` when that activity did not report idle
-// within the system's idle timeout (10 s), which a slow cold start on a phone
-// can take. That case returns a note: the app may not be on screen yet.
+// activity it started, and `timeout` when that activity did not draw its first
+// frame before the system stopped waiting (its idle timeout: 10 s times
+// `ro.hw_timeout_multiplier`), which a slow cold start on a phone can take.
+// That case returns a note: the app may not be on screen yet.
 export function assertAmStartOk(out: string): string | undefined {
   if (/Status:\s*timeout/i.test(out)) {
     return "Android started the app, but its launch wait ended first (Status: timeout). Wait for the app's screen before the next action.";
