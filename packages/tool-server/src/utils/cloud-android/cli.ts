@@ -1,7 +1,13 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { argentHomeDir } from "@argent/configuration-core";
-import { ARGENT_CLOUD_INSTALL_DOCS_URL, argentCloudBin } from "../argent-cloud-bin";
+import {
+  ARGENT_CLOUD_INSTALL_DOCS_URL,
+  MIN_ARGENT_CLOUD_ANDROID_VERSION,
+  argentCloudBin,
+  argentCloudVersion,
+  isArgentCloudTooOldForAndroid,
+} from "../argent-cloud-bin";
 import type { CloudAndroidConfig } from "./config";
 
 /**
@@ -183,6 +189,13 @@ export async function acquire(
   config: CloudAndroidConfig,
   options: { adbKeyPath: string; timeoutSecs: number; timeoutMs: number; signal?: AbortSignal }
 ): Promise<CliLease> {
+  const version = await argentCloudVersion();
+  if (version && isArgentCloudTooOldForAndroid(version)) {
+    throw new ArgentCloudCliError(
+      `the installed Argent Cloud client (${await argentCloudBin()} ${version}) is older than ${MIN_ARGENT_CLOUD_ANDROID_VERSION}, the first that leases Android emulators; install the newest one (${ARGENT_CLOUD_INSTALL_DOCS_URL})`,
+      "outdated"
+    );
+  }
   const wait = options.timeoutSecs > 0 ? ["--timeout", String(options.timeoutSecs)] : ["--no-wait"];
   const stdout = await runLoggedIn(
     config,

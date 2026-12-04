@@ -5,7 +5,7 @@
  * it does not know. The suite's `argentCloudBin` stub names `sim-remote`,
  * found here on PATH.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,6 +15,7 @@ import {
   heldAndroidLeases,
   release,
 } from "../src/utils/cloud-android/cli";
+import { argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
 const CONFIG = { baseUrl: "https://cloud.example.com", apiKey: "secret-key" };
 
@@ -146,5 +147,13 @@ describe("the Argent Cloud client's lease verbs", () => {
     await expect(
       acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
     ).rejects.toMatchObject({ kind: "outdated" });
+  });
+
+  it("refuses a client that reports a version without the Android lease verbs, before running it", async () => {
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.2.0");
+    await expect(
+      acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
+    ).rejects.toMatchObject({ kind: "outdated", message: expect.stringContaining("1.3.0") });
+    expect(calls()).toEqual([]);
   });
 });
