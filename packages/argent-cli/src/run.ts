@@ -41,6 +41,7 @@ export interface RunCommandOptions {
 
 interface RunOptions {
   json: boolean;
+  capture: boolean;
   outPath: string | null;
   argvForFlags: string[];
 }
@@ -55,6 +56,7 @@ function splitOptions(argv: string[]): RunOptions {
   // Consumed here rather than by the schema-driven flag parser, so a tool with its
   // own "json" or "out" property can't capture them.
   let json = false;
+  let capture = false;
   let outPath: string | null = null;
   const rest: string[] = [];
 
@@ -62,6 +64,10 @@ function splitOptions(argv: string[]): RunOptions {
     const tok = argv[i]!;
     if (tok === "--json") {
       json = true;
+      continue;
+    }
+    if (tok === "--capture") {
+      capture = true;
       continue;
     }
     if (tok === "--out") {
@@ -76,7 +82,7 @@ function splitOptions(argv: string[]): RunOptions {
     rest.push(tok);
   }
 
-  return { json, outPath, argvForFlags: rest };
+  return { json, capture, outPath, argvForFlags: rest };
 }
 
 async function readStdin(): Promise<string> {
@@ -107,6 +113,9 @@ function printToolHelp(meta: ToolMeta): void {
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");
+  console.log(
+    "  --capture              Print the settled screenshot path and element tree on stderr"
+  );
   console.log("  --json                 Print only the raw JSON result");
   console.log(
     "  --out <path>           Save the image result, or the screen after an action, to <path>; outranks a payload `out`"
@@ -242,13 +251,9 @@ Examples:
   argent run run-sequence --udid <UDID> --steps-json '[{"tool":"button","args":{"button":"home"}}]'
   argent run gesture-tap --args '{"udid":"<UDID>","x":0.5,"y":0.5}'
 
-After an interaction tool (gestures, key presses, app launches), argent run
-waits for the screen to settle, then prints a screenshot path and the element
-tree on stderr, so stdout holds only the result; after describe it adds only
-the screenshot. --out also saves that screenshot.
-\`argent enable disable-auto-screenshot\` and
-\`argent enable disable-auto-describe\` turn these off. --json prints only the
-result, without waiting.
+Interaction tools return the result without waiting for the screen to settle.
+Pass --capture for a settled screenshot path and element tree on stderr, or
+--out <path> to save the screenshot. Both options work with --json.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
@@ -287,7 +292,7 @@ settled=false or debugger-status's not_connected.
     }
     throw err;
   }
-  const { json, outPath, argvForFlags } = cliOptions;
+  const { json, capture, outPath, argvForFlags } = cliOptions;
 
   const meta = await fetchTool(toolName);
   if (!meta) {
@@ -496,7 +501,7 @@ settled=false or debugger-status's not_connected.
     process.exit(1);
   }
 
-  const screenOut = json || meta.outputHint === "image" ? undefined : outPath;
+  const screenOut = meta.outputHint === "image" ? undefined : outPath;
   const wantsScreenOut = !!screenOut && shouldAutoScreenshot(toolName, payload);
   let screenOutWritten = false;
   let failureTracked: Promise<void> | undefined;
@@ -560,20 +565,18 @@ settled=false or debugger-status's not_connected.
     console.log(`Wrote: ${imageOut}`);
   }
 
-  if (!json) {
-    const capture = await captureAfterAction({ client, toolName, payload, profiling });
+  if (capture || wantsScreenOut) {
+    const observation = await captureAfterAction({ client, toolName, payload, profiling });
     if (readerClosed) return;
-    const { screenshot } = capture;
+    const { screenshot } = observation;
     if (screenOut && screenshot) {
       await saveImage(async () => writeImageFile(screenOut, screenshot.data));
       screenOutWritten = true;
     }
-    if (capture.note || capture.lines.length > 0 || wantsScreenOut) {
-      await drainStdout();
-      if (readerClosed) return;
-    }
-    if (capture.note) console.error(capture.note);
-    for (const line of capture.lines) console.error(line);
+    await drainStdout();
+    if (readerClosed) return;
+    if (observation.note) console.error(observation.note);
+    for (const line of observation.lines) console.error(line);
     if (screenOutWritten) {
       console.error(`Wrote: ${screenOut}`);
     } else if (wantsScreenOut) {
