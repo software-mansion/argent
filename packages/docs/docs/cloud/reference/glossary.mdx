@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Glossary
 
-The Argent Cloud docs use each term below with one meaning only. The CLI still says “machine” in `list-machines`, `<MACHINE_ID>`, and its output. There, a machine is a session.
+The Argent Cloud docs use each term below with one meaning only. The CLI still says “machine” in `list-machines`, `<MACHINE_ID>`, and its output, and Argent Cloud Viewer says “machine” in its labels. There, a machine is a session.
 
 ## Terms
 
@@ -22,6 +22,7 @@ The Argent Cloud docs use each term below with one meaning only. The CLI still s
 | Pre-booted simulator | A simulator that is already running when you acquire a session. If one is present, count it toward the recommended maximum of two booted simulators per session. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session)                                                                     |
 | Team                 | The users who share a fixed number of sessions. Nobody else on the team can use a session that one user holds. See [Manage sessions](/docs/cloud/guides/sessions#give-a-session-back)                                                                                                                                    |
 | API key              | The secret that `sim-remote login` sends to the server. You generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). See [Security and data](/docs/cloud/reference/security-and-data#the-api-key)                                                                                           |
+| Argent Cloud Viewer  | The web page that shows the screen of a hosted simulator live and lets you control it. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators)                                                                                                                                            |
 | Login                | The authenticated connection of the CLI to the Argent Cloud server. `sim-remote login` starts it, and `sim-remote logout` ends it. See [Lifecycle](/docs/cloud/reference/sessions#lifecycle)                                                                                                                             |
 | Login token          | The token that the server returns at login. The token lasts 24 hours, and only the daemon keeps it, in memory. See [Limits](/docs/cloud/reference/sessions#limits)                                                                                                                                                       |
 | Daemon               | The background `sim-remote` process on your computer. It holds the login token, one session, and the tunnels. `SIM_REMOTE_SESSION` names a daemon, so each session on one computer needs its own daemon. See [The daemon](/docs/cloud/reference/sessions#the-daemon)                                                     |

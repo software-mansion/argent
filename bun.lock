@@ -252,7 +252,7 @@
         "@fails-components/webtransport": "^1.6.8",
         "@fails-components/webtransport-transport-http3-quiche": "^1.6.8",
         "@moq/net": "^0.3.5",
-        "@swmansion/argent-cloud-sdk": "^0.3.4",
+        "@swmansion/argent-cloud-sdk": "^0.3.5",
         "bunyan": "^1.8.15",
         "bytes": "^3.1.2",
         "dotenv": "^18.0.8",
@@ -651,7 +651,7 @@
 
     "@swmansion/argent": ["@swmansion/argent@workspace:packages/argent"],
 
-    "@swmansion/argent-cloud-sdk": ["@swmansion/argent-cloud-sdk@0.3.4", "", { "peerDependencies": { "@fails-components/webtransport": "*", "@moq/net": "^0.3.5", "@moq/watch": "^0.5.4", "ws": "*" }, "optionalPeers": ["@fails-components/webtransport", "@moq/watch", "ws"] }, "sha512-6yxgACX2lyDzHqJNmvSlyzMLv+D6qOgThwXkBnukZwHkMU2YpymzBMaPooS5IzmZVf7zQ7/AuVnVzdxeP1cX5g=="],
+    "@swmansion/argent-cloud-sdk": ["@swmansion/argent-cloud-sdk@0.3.5", "", { "peerDependencies": { "@fails-components/webtransport": "^1.6.8", "@fails-components/webtransport-transport-http3-quiche": "^1.6.8", "@moq/net": "^0.3.5", "@moq/watch": "^0.5.4", "ws": "*" }, "optionalPeers": ["@fails-components/webtransport", "@fails-components/webtransport-transport-http3-quiche", "@moq/watch", "ws"] }, "sha512-SPwcZH4dd6QhK2XxblEtWtANLxavJ76oVDNSM5srCRTskwa04ADh9o7YnniLAvoGj4VRwYI6VJsazzc5KcdBnQ=="],
 
     "@tsconfig/node10": ["@tsconfig/node10@1.0.12", "", {}, ""],
 
