@@ -1726,12 +1726,16 @@ async function scrollToVisible(
     // swipe there would press keys.
     const anchor = cutAnchor && !keyboardDrawsAt(tree, cutAnchor) ? cutAnchor : undefined;
     const axisCut = anchor ? cut : undefined;
+    // Under an Android app's dialog, a touch reaches the dialog only, and a
+    // swipe that leaves it can close it: the dialog is the region, as with
+    // `within`.
+    const dialog = !within && settled.cover?.system === false ? settled.cover.frame : undefined;
     const region =
       frame && axisCut
         ? vertical
           ? { x: frame.x, y: axisCut.y, width: frame.width, height: axisCut.height }
           : { x: axisCut.x, y: frame.y, width: axisCut.width, height: frame.height }
-        : (container?.frame ?? FULL_SCREEN);
+        : (container?.frame ?? dialog ?? FULL_SCREEN);
     // A cut target is judged by the part its window shows. An iOS frame runs on
     // past the window: one cut at the exit edge would otherwise never pass, and
     // its leading room would be negative.

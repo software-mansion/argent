@@ -3,17 +3,20 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { DeviceInfo, Registry } from "@argent/registry";
-import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+import type { DescribeNode, DescribeTreeData, FlowCover } from "../../src/tools/describe/contract";
 
 // The scroll/settle loop reads the flow tree, so it is driven by stubbing the
 // tree fetch itself (flows hard-fail rather than degrade to the AX tree). The
 // mock returns a scripted tree per call; `revealTarget()` flips it to a screen
 // where the target is visible (simulating a scroll bringing it on-screen).
 let currentTree: () => DescribeNode | Promise<DescribeNode>;
+// The window the read says is over the app, if any (Android).
+let currentCover: FlowCover | undefined;
 vi.mock("../../src/tools/flows/flow-tree", () => ({
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
     tree: await currentTree(),
     source: "native-devtools",
+    ...(currentCover ? { cover: currentCover } : {}),
   })),
 }));
 
@@ -108,6 +111,7 @@ function asRun(r: FlowRunResult | { notice: string }): FlowRunResult {
 }
 
 beforeEach(async () => {
+  currentCover = undefined;
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-scroll-"));
 });
 afterEach(async () => {
@@ -2937,6 +2941,42 @@ describe("where scroll-to starts its swipe", () => {
     for (const s of r.swipes) {
       expect(s.fromX).toBeCloseTo(0.2);
       expect(s.fromY).toBeCloseTo(0.85);
+    }
+  });
+
+  it("keeps each swipe on an Android app's dialog, where one that leaves it can close the dialog", async () => {
+    // An AlertDialog with a short message box: the app below is not in the tree.
+    const DIALOG = { x: 0.065, y: 0.43, width: 0.87, height: 0.18 };
+    currentCover = {
+      kind: "window",
+      system: false,
+      package: "com.example",
+      scrolls: true,
+      frame: DIALOG,
+    };
+    const r = await scrollTo(
+      {},
+      () =>
+        screen([
+          n({ label: "Rate this app", frame: { x: 0.12, y: 0.445, width: 0.75, height: 0.03 } }),
+          n({
+            role: "ScrollView",
+            scrollable: true,
+            frame: { x: 0.065, y: 0.484, width: 0.87, height: 0.024 },
+          }),
+        ]),
+      "emulator-5554"
+    );
+    expect(r.status).toBe("fail");
+    expect(r.swipes.length).toBeGreaterThan(1);
+    const inDialog = (x: number, y: number): boolean =>
+      x >= DIALOG.x &&
+      x <= DIALOG.x + DIALOG.width &&
+      y >= DIALOG.y &&
+      y <= DIALOG.y + DIALOG.height;
+    for (const s of r.swipes) {
+      expect(inDialog(s.fromX, s.fromY), JSON.stringify(s)).toBe(true);
+      expect(inDialog(s.toX, s.toY), JSON.stringify(s)).toBe(true);
     }
   });
 

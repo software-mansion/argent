@@ -617,6 +617,7 @@ function topWindowCover(
     system: false,
     package: pkg,
     scrolls: holdsScroller(top, screenW, screenH),
+    ...(frame ? { frame } : {}),
   };
 }
 
