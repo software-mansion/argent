@@ -4,6 +4,9 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.37.1": [
+    "Global installs and updates now detect read-only global package directories (such as the Nix store) before running npm and suggest how to configure a writable prefix or use a local install.",
+  ],
   "0.37.0": [
     "Read and change device-wide iOS and Android settings (appearance, text size, accessibility, locale, and Android radios) with the `system-settings` tool and `system-settings:` E2E step.",
     "`launch-app` and `restart-app` treat Android's `Status: timeout` on slow devices as a started app instead of failing.",
