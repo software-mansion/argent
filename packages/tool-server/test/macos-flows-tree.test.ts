@@ -983,6 +983,19 @@ describe("the scroll bars of a Mac app read", () => {
     expect(leaf(flow, byId("inner"))!.scrollPosition).toBe("0.5");
   });
 
+  it("give no position for bars with no value", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "canvas" }, [
+        axNode("AXImage", rect(0.5, 0.45, 0.1, 0.07)),
+        bar(0.94, 0.45, 0.01, 0.07, ""),
+        axNode("AXScrollBar", rect(0.5, 0.52, 0.44, 0.01)),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("canvas"))!.scrollPosition).toBeUndefined();
+  });
+
   it("count the bar of a nested area with no leaf for the area around it", async () => {
     // The inner area has nothing to address, so its moving bar is the outer
     // leaf's: the outer area's own bar alone would read as content that stays.
