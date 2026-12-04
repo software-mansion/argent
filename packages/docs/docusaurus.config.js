@@ -31,7 +31,7 @@ const docsOptions = {
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
-  title: "Argent docs by Software Mansion",
+  title: "Argent docs",
   tagline:
     "An agentic toolkit that gives your AI assistant direct access to simulators, emulators, devices, TVs and desktop apps.",
   favicon: "img/favicon.png",
@@ -160,7 +160,7 @@ const config = {
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
     // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions),
-    // and the docs root, which has no page of its own.
+    // and the docs roots, which have no page of their own.
     [
       "@docusaurus/plugin-client-redirects",
       {
@@ -169,6 +169,7 @@ const config = {
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
+          { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
       },
     ],

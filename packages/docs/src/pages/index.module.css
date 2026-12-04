@@ -10,6 +10,17 @@
   line-height: 1.6;
 }
 
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 24px 0 32px;
+}
+
+.actions a {
+  border-bottom: none;
+}
+
 .figure {
   margin: 32px 0 40px;
 }

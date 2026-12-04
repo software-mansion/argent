@@ -58,9 +58,17 @@ function fileNameForRoute(baseUrl, routePath) {
 }
 
 /**
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
  * Reads the page title out of a built HTML file: Docusaurus renders
- * `<title>Page | Argent docs by Software Mansion</title>`, with the site title
- * from `docusaurus.config.js` as the suffix.
+ * `<title>Page | Argent docs</title>`, with the site title from
+ * `docusaurus.config.js` as the suffix.
  *
  * `null` means a card with the logo alone: a page whose title is the site
  * title, and the search page, whose title the search theme renders as
@@ -82,7 +90,9 @@ function titleFromHtml(html, siteTitle) {
     .replace(/&quot;/g, '"')
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
     .trim();
-  const withoutSuffix = decoded.replace(new RegExp(`\\s*\\|\\s*${siteTitle}\\s*$`), "").trim();
+  const withoutSuffix = decoded
+    .replace(new RegExp(`\\s*\\|\\s*${escapeRegExp(siteTitle)}\\s*$`), "")
+    .trim();
   if (withoutSuffix === "" || withoutSuffix === siteTitle || withoutSuffix === "[object Object]") {
     return null;
   }

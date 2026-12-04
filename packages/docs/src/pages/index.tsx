@@ -9,10 +9,10 @@ import React from "react";
 
 import styles from "./index.module.css";
 
-const TITLE = "Argent docs: MCP toolkit for iOS simulators and Android emulators";
+const TITLE = "MCP toolkit for iOS simulators and Android emulators";
 
 const DESCRIPTION =
-  "Argent by Software Mansion lets AI coding agents control, test, debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and desktop apps.";
+  "Argent by Software Mansion lets AI coding agents control, test, debug, and profile apps on iOS simulators, Android emulators, devices, TVs, and desktop apps.";
 
 const STRUCTURED_DATA = {
   "@context": "https://schema.org",
@@ -36,7 +36,11 @@ const STRUCTURED_DATA = {
       "applicationCategory": "DeveloperApplication",
       "url": "https://argent.swmansion.com",
       "softwareHelp": "https://docs.swmansion.com/argent/",
-      "license": "https://www.apache.org/licenses/LICENSE-2.0",
+      "license": "https://github.com/software-mansion/argent/blob/main/LICENSE.txt",
+      "sameAs": [
+        "https://github.com/software-mansion/argent",
+        "https://www.npmjs.com/package/@swmansion/argent",
+      ],
       "author": { "@id": "https://swmansion.com/#organization" },
     },
   ],
@@ -140,13 +144,9 @@ function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
   );
 }
 
-function PageHead(): React.JSX.Element {
+function StructuredData(): React.JSX.Element {
   return (
     <Head>
-      <title>{TITLE}</title>
-      <meta property="og:title" content={TITLE} />
-      <meta name="description" content={DESCRIPTION} />
-      <meta property="og:description" content={DESCRIPTION} />
       <script type="application/ld+json">{JSON.stringify(STRUCTURED_DATA)}</script>
     </Head>
   );
@@ -156,8 +156,8 @@ export default function Home(): React.JSX.Element {
   const screenshot = useBaseUrl("/video/ios-android-web.jpg");
 
   return (
-    <Layout>
-      <PageHead />
+    <Layout title={TITLE} description={DESCRIPTION}>
+      <StructuredData />
       <main className={clsx("markdown", styles.page)}>
         <Heading as="h1">Argent documentation</Heading>
         <p className={styles.lead}>
@@ -165,10 +165,21 @@ export default function Home(): React.JSX.Element {
           debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and
           desktop apps. Argent ships as an MCP server, a CLI, and a set of agent skills.
         </p>
+        <div className={styles.actions}>
+          <Link
+            className="button button--primary button--lg"
+            to="/docs/fundamentals/getting-started">
+            Get started
+          </Link>
+          <Link
+            className="button button--secondary button--lg"
+            to="/docs/cloud/fundamentals/getting-started">
+            Argent Cloud
+          </Link>
+        </div>
         <p>
-          The Argent MCP server works with Claude Code, Cursor, VS Code, Devin Desktop, Zed, Gemini
-          CLI, Codex CLI, OpenCode, and other MCP clients. See{" "}
-          <Link to="/docs/reference/editors">Supported editors</Link>.
+          The Argent MCP server works with Claude Code, Cursor, Codex CLI, and other MCP clients.
+          See <Link to="/docs/reference/editors">Supported editors</Link> for the full list.
         </p>
 
         <figure className={styles.figure}>
@@ -192,7 +203,8 @@ export default function Home(): React.JSX.Element {
         <p>
           The wizard installs <code>@swmansion/argent</code> globally, registers the MCP server in
           your editor, and copies the agent skills into your workspace. Argent needs Node.js 22.18
-          or later. See <Link to="/docs/fundamentals/installation">Installation</Link> for the other
+          or later, except 23.0 to 23.7. See{" "}
+          <Link to="/docs/fundamentals/installation">Installation</Link> for the other
           prerequisites.
         </p>
 
