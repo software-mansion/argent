@@ -68,7 +68,7 @@ export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig 
  * process that holds it and the lease, never the credential. Another
  * tool-server (the shared one, another credential's, or one with another
  * Argent home) treats a marked serial as absent, in `adb devices` and as a
- * command target alike. The owner refreshes its markers on every heartbeat;
+ * command target alike. The owner refreshes its markers on every status check;
  * one it stopped refreshing is an orphan, swept by the next listing.
  */
 
@@ -129,7 +129,7 @@ export function refreshCloudAndroidSerial(serial: string, lease: string): void {
   try {
     fs.utimesSync(file, now, now);
   } catch {
-    /* gone since the read; the next heartbeat writes it again */
+    /* gone since the read; the next status check writes it again */
   }
 }
 

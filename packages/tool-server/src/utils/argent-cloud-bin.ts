@@ -10,6 +10,8 @@ import { commandOnPath } from "./command-on-path";
 const execFileAsync = promisify(execFile);
 
 export const MIN_ARGENT_CLOUD_VERSION = "1.1.0";
+/** The first client with the lease verbs Argent leases Android emulators through. */
+export const MIN_ARGENT_CLOUD_ANDROID_VERSION = "1.3.0";
 export const ARGENT_CLOUD_INSTALL_DOCS_URL =
   "https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/";
 
@@ -86,6 +88,12 @@ export function parseArgentCloudVersion(output: string): string | null {
 export function isArgentCloudOutdated(version: string): boolean {
   const coerced = semver.coerce(version);
   return coerced !== null && semver.lt(coerced, MIN_ARGENT_CLOUD_VERSION);
+}
+
+/** Whether a reported version predates the Android lease verbs. Prereleases of the minimum count as recent. */
+export function isArgentCloudTooOldForAndroid(version: string): boolean {
+  const coerced = semver.coerce(version);
+  return coerced !== null && semver.lt(coerced, MIN_ARGENT_CLOUD_ANDROID_VERSION);
 }
 
 async function readVersion(bin: string): Promise<string | null> {
