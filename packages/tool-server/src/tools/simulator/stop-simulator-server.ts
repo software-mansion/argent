@@ -25,6 +25,7 @@ export function createStopSimulatorServerTool(
 Use when restarting a wedged transport or freeing one device without affecting others (not routinely after every task; use \`stop-all-simulator-servers\` with \`devices\` to also stop devtools/profilers/debuggers). On Chromium, also ends the JS debugger session.<flag:macos-apps> On Mac apps, also stops native capture (discarding records) and screen recording.</flag:macos-apps>
 Returns \`{ stopped, udid }\` (\`stopped: true\` if any of these services was running, \`false\` if none was). A simulator-server that Argent did not start keeps running and does not count, so on a TV target \`stopped\` can be true from the TV daemons alone. Fails only on invalid input.`,
     zodSchema,
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) => `Stopping simulator server for ${params.udid}`,
       completedMsg: ({ params }) => `Stopped simulator server for ${params.udid}`,

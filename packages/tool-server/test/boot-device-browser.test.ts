@@ -72,6 +72,10 @@ describe("boot-device browser", () => {
     }
   });
 
+  it("is open-world, since a browser boots on any start URL in electronArgs", () => {
+    expect(tool.openWorld).toBe(true);
+  });
+
   it("rejects a browser outside the supported set at the schema", () => {
     expect(tool.zodSchema!.safeParse({ browser: "firefox" }).success).toBe(false);
     expect(tool.zodSchema!.safeParse({ browser: "brave" }).success).toBe(true);

@@ -29,7 +29,7 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 
 ## ドキュメント（英語）
 
-[インストール](https://docs.swmansion.com/argent/docs/fundamentals/installation) · [対応プラットフォーム](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli) · [エディター](https://docs.swmansion.com/argent/docs/reference/editors)
+[インストール](https://docs.swmansion.com/argent/docs/fundamentals/installation/) · [対応プラットフォーム](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli/) · [エディター](https://docs.swmansion.com/argent/docs/reference/editors/)
 
 ## プライバシー
 

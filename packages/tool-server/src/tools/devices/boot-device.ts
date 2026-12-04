@@ -3035,6 +3035,9 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
     alwaysLoad: true,
     searchHint:
       "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot electron browser chrome chromium edge brave web",
+    destructive: true,
+    // A browser boot opens a start URL from `electronArgs`.
+    openWorld: true,
     interaction: {
       startedMsg: ({ params }) =>
         `${params.prepareOnly ? "Preparing" : "Starting"} ${bootTarget(params)}`,

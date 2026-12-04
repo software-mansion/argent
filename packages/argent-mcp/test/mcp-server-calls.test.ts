@@ -942,6 +942,15 @@ describe("startMcpServer screen capture after an interaction", () => {
   const toolCalls = () =>
     stub.requests.filter((r) => r.url.startsWith("/tools/")).map((r) => r.url);
 
+  it("gives the caller's `out` to the screenshot renderer", async () => {
+    const out = join(TEST_HOME, "kept.png");
+
+    const result = await client.callTool({ name: "screenshot", arguments: { udid: "u", out } });
+
+    const text = (result.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    expect(text).toContain(`Could not save to ${out}:`);
+  });
+
   it("appends the screenshot, then the element tree, after the tool result", async () => {
     const result = await tap();
 
@@ -1251,6 +1260,21 @@ describe("startMcpServer screen capture after an interaction", () => {
       expect(textOf(described)).not.toContain("Tree id");
     } finally {
       setFlag("disable-auto-describe", false, "global", { homeDir: TEST_HOME });
+    }
+  });
+
+  it("declares the capture budget as the deadline of each capture call", async () => {
+    await tap();
+
+    const deadline = (url: string) =>
+      Number(stub.requests.find((r) => r.url === url)!.headers["x-argent-deadline-ms"]);
+    expect(deadline("/tools/gesture-tap")).toBe(30_000);
+    const idleBudget = getAutoScreenshotDelayMs("gesture-tap") + CAPTURE_MS;
+    expect(deadline("/tools/await-screen-idle")).toBeGreaterThan(idleBudget - 500);
+    expect(deadline("/tools/await-screen-idle")).toBeLessThanOrEqual(idleBudget);
+    for (const url of ["/tools/screenshot", "/tools/describe"]) {
+      expect(deadline(url)).toBeGreaterThan(0);
+      expect(deadline(url)).toBeLessThanOrEqual(CAPTURE_MS);
     }
   });
 

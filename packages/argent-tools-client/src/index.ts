@@ -45,7 +45,7 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { SESSION_HEADER, canonicalToolId } from "@argent/registry";
+export { CALLER_DEADLINE_HEADER, SESSION_HEADER, canonicalToolId } from "@argent/registry";
 
 export {
   readLinkConfig,
@@ -107,6 +107,8 @@ export {
   describedTree,
   awaitScreenSettled,
   captureSettledScreen,
+  withDeadline,
+  signalDeadline,
   type CaptureToolCall,
   type ScreenSettledResult,
 } from "./auto-capture.js";

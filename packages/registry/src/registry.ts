@@ -18,7 +18,10 @@ import {
   ToolNotFoundError,
   ToolExecutionError,
   FailureError,
+  getFailureSignal,
   getFailureSignalOrFallback,
+  isCallerDeadlineReason,
+  withFailureSignal,
 } from "./errors";
 import { FAILURE_CODES } from "./failure-codes";
 import { canonicalToolArgs, ToolParamAliasError } from "./tool-ids";
@@ -245,6 +248,20 @@ export class Registry {
           : new ToolExecutionError(toolId, originalMsg, {
               cause: error instanceof Error ? error : new Error(String(error)),
             });
+      // A failure the caller's abort caused (an AbortError, or one carrying the
+      // abort's reason) is a cancel. When the caller hung up at the deadline it
+      // declared, it keeps the class the tool gave it, or else is a timeout.
+      const signal = options?.signal;
+      if (
+        signal?.aborted &&
+        ((error instanceof Error && error.name === "AbortError") || hasCause(error, signal.reason))
+      ) {
+        if (!isCallerDeadlineReason(signal.reason)) {
+          withFailureSignal(wrappedError, CANCELLED_SIGNAL);
+        } else if (!getFailureSignal(error)) {
+          withFailureSignal(wrappedError, TIMED_OUT_SIGNAL);
+        }
+      }
       const failureSignal = getFailureSignalOrFallback(wrappedError);
       const failedMsg = formatInteractionMessage(
         () =>
@@ -371,6 +388,7 @@ export class Registry {
         blueprint: blueprint as ServiceBlueprint<unknown, unknown>,
         state: ServiceState.IDLE,
         instance: null,
+        initAbort: null,
         initPromise: null,
         dependents: new Set(),
       };
@@ -405,7 +423,16 @@ export class Registry {
     }
 
     this._transition(node, ServiceState.STARTING);
-    const initPromise = this._initialize<T>(node, [...resolutionPath, urn], options);
+    const initAbort = new AbortController();
+    node.initAbort = initAbort;
+
+    const initPromise = this._initialize<T>(
+      node,
+      [...resolutionPath, urn],
+      initAbort.signal,
+      options
+    );
+
     node.initPromise = initPromise;
     return initPromise;
   }
@@ -413,6 +440,7 @@ export class Registry {
   private async _initialize<T>(
     node: ServiceNode,
     resolutionPath: string[],
+    signal: AbortSignal,
     options?: Record<string, unknown>
   ): Promise<T> {
     const { urn, blueprint } = node;
@@ -426,7 +454,20 @@ export class Registry {
         depNode.dependents.add(urn);
       }
 
-      const instance = await blueprint.factory(resolvedDeps, payload, options);
+      /**
+       * Torn down while a dependency resolved, so the factory is not called.
+       * A factory that awaits before it subscribes to `abort` must still check
+       * `signal.aborted` once it does.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      const instance = await blueprint.factory(resolvedDeps, payload, options, signal);
+
+      if (!signal.aborted) node.initAbort = null;
 
       // Terminated while the factory was awaited: discard the fresh instance.
       if (node.state !== ServiceState.STARTING) {
@@ -452,6 +493,19 @@ export class Registry {
 
       return instance.api as T;
     } catch (error) {
+      /**
+       * Torn down while the factory ran, so the factory most likely gave up
+       * because `signal` told it to. The teardown already owns the node's
+       * state, so report the teardown rather than the factory's own error.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      node.initAbort = null;
+
       const cause = error instanceof Error ? error : new Error(String(error));
       this._transition(node, ServiceState.ERROR, cause);
       node.initPromise = null;
@@ -501,6 +555,9 @@ export class Registry {
 
     this._transition(node, ServiceState.TERMINATING);
 
+    node.initAbort?.abort();
+    node.initAbort = null;
+
     for (const depUrn of [...node.dependents]) {
       await this._teardown(depUrn, cause);
     }
@@ -528,6 +585,29 @@ export class Registry {
     this._transition(node, cause ? ServiceState.ERROR : ServiceState.IDLE, cause);
   }
 }
+
+function hasCause(error: unknown, cause: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 16; depth++) {
+    if (current === cause) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+const CANCELLED_SIGNAL = {
+  error_code: FAILURE_CODES.REGISTRY_TOOL_CALL_CANCELLED,
+  failure_stage: "registry_tool_cancelled",
+  failure_area: "registry",
+  error_kind: "cancelled",
+} as const;
+
+const TIMED_OUT_SIGNAL = {
+  error_code: FAILURE_CODES.REGISTRY_TOOL_CALL_TIMED_OUT,
+  failure_stage: "registry_tool_timed_out",
+  failure_area: "registry",
+  error_kind: "timeout",
+} as const;
 
 /**
  * Cause for the ServiceInitializationErrors raised when a resolve races an

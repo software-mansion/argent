@@ -11,6 +11,7 @@ import {
   findArgentCloudBin,
   forgetArgentCloudBin,
   isArgentCloudOutdated,
+  isArgentCloudTooOldForAndroid,
   parseArgentCloudVersion,
 } from "../src/utils/argent-cloud-bin";
 import { simctlListDevices } from "../src/utils/sim-remote";
@@ -149,5 +150,12 @@ describe("Argent Cloud CLI version", () => {
     expect(isArgentCloudOutdated("1.1.0")).toBe(false);
     expect(isArgentCloudOutdated("1.1.0-rc.1")).toBe(false);
     expect(isArgentCloudOutdated("2.0.0")).toBe(false);
+  });
+
+  it("flags only versions without the Android lease verbs as too old for Android", () => {
+    expect(isArgentCloudTooOldForAndroid("1.2.0")).toBe(true);
+    expect(isArgentCloudTooOldForAndroid("1.3.0")).toBe(false);
+    expect(isArgentCloudTooOldForAndroid("1.3.0-rc.1")).toBe(false);
+    expect(isArgentCloudTooOldForAndroid("2.0.0")).toBe(false);
   });
 });

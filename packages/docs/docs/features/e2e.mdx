@@ -2,7 +2,7 @@
 sidebar_position: 8
 sidebar_label: Record and replay e2e tests
 title: Record and replay e2e tests
-description: The AI coding agent records an e2e test of your app one time. The agent or a CI job then replays the test, for example as a bug reproduction or a smoke test.
+description: The AI coding agent records an e2e test of your app one time. The agent or a CI job then replays the test (for example, as a bug reproduction or a smoke test).
 sidebar_custom_props:
   icon: repeat-2
 ---
@@ -56,7 +56,7 @@ An e2e test has one of two shapes:
 | Standalone e2e test | Launch         | Argent starts the app from scratch                      |
 | Fragment            | Any other step | The app is already in the state that the e2e test needs |
 
-A fragment declares its start state in a prerequisite. The prerequisite is a sentence, for example “The Settings screen is open.” Before a replay, the agent reads the prerequisite and puts the app into that state.
+A fragment declares its start state in a prerequisite. The prerequisite is a sentence such as “The Settings screen is open.” Before a replay, the agent reads the prerequisite and puts the app into that state.
 
 An e2e test can contain more than taps and text. A step can wait for an element, wait for the screen to settle, check a condition, take a screenshot and compare it to a baseline, run a different e2e test, or run a local script. See [Baselines in e2e tests](/docs/features/visual-regression#baselines-in-e2e-tests) for the screenshot comparison.
 
@@ -107,9 +107,9 @@ The e2e tests in a directory without a `suite.config.yaml` file are independent.
 
 - A replay runs on one booted device. When more than one device is booted, name the device in the instruction. A physical iPhone is never chosen automatically, even when nothing else is booted: Name it in the instruction.
 - A recorded tap with coordinates breaks when the layout changes. Give the element a stable text or identifier, then record the step again.
-- An e2e test does not reset the data of the app. When a step creates data, for example a new item, each replay creates the data again. Start the e2e test with a launch of the app or with a step that restores a known state.
+- An e2e test does not reset the data of the app. When a step creates data, each replay creates it again. For example, a step that adds an item adds another item on each replay. Start the e2e test with a launch of the app or with a step that restores a known state.
 - The agent records a launch step for iOS, Android, Vega, and [Mac](/docs/features/mac-apps) apps. For a Chromium or Electron app, add the launch step to the file by hand. A browser that the agent starts for a web app has no launch step, so an e2e test cannot start it.
-- On Android, an e2e test resolves each selector with the Argent Android helper, an instrumentation app that Argent installs over `adb`. Argent installs the helper again when the device reports that the helper is absent, for example after a wipe. When the helper still does not start, the error message contains the error that the device reports.
+- On Android, an e2e test resolves each selector with the Argent Android helper, an instrumentation app that Argent installs over `adb`. Argent installs the helper again when the device reports that the helper is absent (for example, after a wipe). When the helper still does not start, the error message contains the error that the device reports.
 - A replay needs the same connected instrumentation as the recording. When the agent cannot read the UI tree, a step that still uses coordinates sends the tap anyway and adds a warning. A step that uses a stable identifier fails instead, because it has no coordinates to fall back on.
 - Native capture can miss startup requests. Add a step that sends the request again before checking the log. Android and local iOS launch warnings can show whether capture followed the app. Stop native capture before replay if you need to measure timings without it.
 - Over a link, the agent cannot record a local script, and a replay rejects an e2e test with a local script. Record and replay such an e2e test without a link.

@@ -239,12 +239,16 @@ export type CaptureToolCall = (
   signal: AbortSignal
 ) => Promise<unknown>;
 
+const deadlines = new WeakMap<AbortSignal, number>();
+
 /**
- * Runs `work` with a signal that aborts at `signal` or after `ms`. Node 20 and
+ * Runs `work` with a signal that aborts at `signal` or after `ms`, a deadline
+ * {@link signalDeadline} reads back for the caller to declare to the
+ * tool-server, so a hang-up at it counts as a timeout, not a cancel. Node 20 and
  * 22 can collect an `AbortSignal.timeout()` that only `AbortSignal.any()`
  * references, which then never fires; the timer here keeps its controller alive.
  */
-async function withDeadline<T>(
+export async function withDeadline<T>(
   signal: AbortSignal,
   ms: number,
   work: (signal: AbortSignal) => Promise<T>
@@ -255,11 +259,18 @@ async function withDeadline<T>(
       deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
     ms
   );
+  const bounded = AbortSignal.any([signal, deadline.signal]);
+  deadlines.set(bounded, performance.now() + ms);
   try {
-    return await work(AbortSignal.any([signal, deadline.signal]));
+    return await work(bounded);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The `performance.now()` time a {@link withDeadline} signal times out at. */
+export function signalDeadline(signal: AbortSignal): number | undefined {
+  return deadlines.get(signal);
 }
 
 export interface ScreenSettledResult {

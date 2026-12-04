@@ -49,6 +49,7 @@ iOS sim: \`grant location\`/\`location-always\` requires the app installed first
 Returns \`{ action, permission, bundleId, applied, skipped? }\`. Fails if nothing could be applied.`,
   zodSchema,
   searchHint: "grant deny reset revoke app permissions privacy camera microphone location settings",
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) =>
       `${permissionAction[params.action].started} ${params.permission} permission for ${params.bundleId}`,

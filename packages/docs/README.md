@@ -1,14 +1,12 @@
 # Argent documentation
 
-The Argent documentation site, published at [docs.swmansion.com/argent](https://docs.swmansion.com/argent).
+[docs.swmansion.com/argent](https://docs.swmansion.com/argent/) hosts the Argent documentation. The site uses [Docusaurus](https://docusaurus.io/) and Software Mansion’s shared docs theme, [@swmansion/t-rex-ui](https://www.npmjs.com/package/@swmansion/t-rex-ui).
 
-Built with [Docusaurus](https://docusaurus.io/) and the shared Software Mansion docs theme, [@swmansion/t-rex-ui](https://www.npmjs.com/package/@swmansion/t-rex-ui).
-
-The site has no landing page of its own. That is [argent.swmansion.com](https://argent.swmansion.com); the root route here redirects to the getting started page.
+The product landing page is at [argent.swmansion.com](https://argent.swmansion.com). The root of the docs site (`src/pages/index.tsx`) is a short overview that links to the main sections.
 
 ## Development
 
-This site lives at `packages/docs` but is a standalone project with its own lockfile, excluded from the root `packages/*` workspace glob so its dependencies stay out of the toolkit's lockfile. ESLint still runs from the repo root (`bun run lint`) with the shared `eslint.config.mjs`; install this package's dependencies first so the type-aware rules can load `tsconfig.json`.
+The docs site is a standalone project in `packages/docs`. It has its own lockfile and sits outside the root `packages/*` workspace glob. Install the site’s dependencies before running `bun run lint` from the repository root. The shared ESLint configuration (`eslint.config.mjs`) needs them to load the site’s `tsconfig.json` for type-aware linting.
 
 ```bash
 cd packages/docs
@@ -22,29 +20,27 @@ bun run serve    # serve the production build
 
 | Path              | Contents                                                              |
 | ----------------- | --------------------------------------------------------------------- |
-| `products.js`     | The products the site documents, one docs instance and sidebar each   |
+| `products.js`     | Product list, with one docs instance and sidebar per product          |
 | `docs/`           | Argent pages (MDX), grouped into sidebar categories                   |
-| `docs/cloud/`     | Argent Cloud pages, same layout, served at `/docs/cloud/`             |
+| `docs/cloud/`     | Argent Cloud pages in the same layout, available at `/docs/cloud/`    |
 | `src/pages/`      | The root route, which redirects into the docs                         |
-| `src/css/`        | Argent color palette, typography and theme overrides                  |
+| `src/css/`        | Argent color palette, typography, and theme overrides                 |
 | `src/components/` | Components used from MDX, registered in `src/theme/MDXComponents.tsx` |
-| `static/img/`     | Logos, favicon and other static assets                                |
-| `static/video/`   | Encoded screen recordings, see [Videos](#videos)                      |
+| `static/img/`     | Logos, favicon, and other static assets                               |
+| `static/video/`   | Encoded screen recordings. See [Videos](#videos)                      |
 
-Colors in `src/css/colors.css` are derived from the Argent brand palette used on
+The colors in `src/css/colors.css` come from the Argent brand palette used on
 [argent.swmansion.com](https://argent.swmansion.com).
 
 ## Videos
 
-Screen recordings go through `scripts/encode-video.sh`, which produces a
-web-sized MP4 and a poster frame in `static/video/`:
+Record in the simulator or with QuickTime. Use `scripts/encode-video.sh` to create an MP4 for the web and a poster frame in `static/video/`:
 
 ```bash
 bun run encode:video -- ~/Desktop/tap-flow.mov
 ```
 
-Record in the simulator or with QuickTime, then encode. Never commit a GIF: the
-same ten second capture is around thirty times larger as a GIF than as H.264.
+Do not commit a GIF. A ten-second capture can be about 30 times larger as a GIF than as an H.264 video.
 
 Embed the result with the `<Video>` component, which is global in MDX and needs
 no import:
@@ -53,17 +49,15 @@ no import:
 <Video src="/video/tap-flow.mp4" portrait caption="Tapping through the sign-in flow" />
 ```
 
-| Prop               | Meaning                                                               |
-| ------------------ | --------------------------------------------------------------------- |
-| `src`              | Site-relative path to the MP4                                         |
-| `portrait`         | Caps the height at 480px, for simulator and emulator captures         |
-| `poster`           | Poster frame; defaults to the sibling `.jpg` the encode script writes |
-| `caption`          | Optional caption rendered below the clip                              |
-| `width` / `height` | Intrinsic pixel size, reserves space so the page does not reflow      |
+| Prop               | Meaning                                                                           |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `src`              | Site-relative path to the MP4                                                     |
+| `portrait`         | Caps the height at 480px, for simulator and emulator captures                     |
+| `poster`           | Poster frame; defaults to the sibling `.jpg` the encode script writes             |
+| `caption`          | Optional caption rendered below the clip                                          |
+| `width` / `height` | Intrinsic dimensions in pixels. Set both to reserve space before the video loads. |
 
-Clips are muted and loop on their own. Nothing downloads until the player nears
-the viewport, playback pauses while it is off screen, and readers who ask for
-reduced motion get a paused player with controls instead of a loop.
+The player loads the clip and poster when it nears the viewport. Clips loop without sound and pause when the player leaves that area. Readers who request reduced motion see a paused player with playback controls.
 
 Once `static/video/` grows past a few tens of megabytes, move the files behind a
-CDN and pass absolute URLs to `src` rather than growing the git history.
+CDN and pass absolute URLs to `src` to keep large files out of the Git history.

@@ -31,6 +31,7 @@ import {
   assertSafeFlowName,
   describeSelector,
   foldStepFromArgs,
+  systemSettingsStepFromArgs,
   isLinkedRecorderCall,
   type FlowSavedTo,
   type FlowSelector,
@@ -1025,6 +1026,8 @@ function isToolNotFound(err: unknown, command: string): boolean {
   return err instanceof ToolNotFoundError && err.toolId === command;
 }
 
+const SYSTEM_SETTINGS_TOOL_ID = "system-settings";
+
 /**
  * Directive keys with no hint, and why. `flow-record-cross-tree.test.ts` holds
  * this against the parser's vocabulary, so a directive added later is either
@@ -1035,6 +1038,8 @@ export const UNHINTED_DIRECTIVE_KEYS: readonly string[] = [
   "rotate",
   // Likewise `fold`: the tool runs, and the recorder rewrites it into `fold:`.
   "fold",
+  // Likewise `system-settings`: a change is rewritten into `system-settings:`.
+  "system-settings",
   // `command` already is the tool name a `tool:` step wants.
   "tool",
 ];
@@ -1593,6 +1598,8 @@ Use when recording steps after \`e2e-start-recording\` (pass \`shutdown: true\` 
 Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no recording is open or the step errors (nothing recorded).`,
     zodSchema,
     aliases: ["flow-add-step"],
+    destructive: true,
+    openWorld: true,
     interaction: {
       // Name the flow: recordings are concurrent, so several of these lines can
       // interleave in one log and "the recorded flow" would not say which.
@@ -1662,6 +1669,16 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
 
       if (command === RUN_TARGET_COMMAND) {
         await rewriteSiblingFlowPath(session, args, project, linked);
+      }
+
+      // A read changes nothing, so a replay has nothing to repeat.
+      if (command === SYSTEM_SETTINGS_TOOL_ID && args.settings === undefined) {
+        return recordNothing(
+          session,
+          `A system-settings call without settings only reads them, so there is nothing to ` +
+            `replay. To read settings, call system-settings directly. To record a change, pass settings.`,
+          block
+        );
       }
 
       // The call runs with each var reference resolved against the test's
@@ -1933,6 +1950,12 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
           ? foldStepFromArgs(strippedArgs)
           : undefined;
 
+      // A recorded settings change becomes the `system-settings:` directive.
+      const systemSettingsStep =
+        command === SYSTEM_SETTINGS_TOOL_ID && params.delayMs === undefined
+          ? systemSettingsStepFromArgs(strippedArgs)
+          : undefined;
+
       // A multi-tap (`clickCount: 2` = double-tap) must survive the rewrite as
       // `times`, or replay would fire a single tap for a recorded double.
       // Bounds match the tool's clickCount; 1 is the default (absent).
@@ -1997,6 +2020,8 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         };
       } else if (foldStep) {
         step = foldStep;
+      } else if (systemSettingsStep) {
+        step = systemSettingsStep;
       } else if (runTarget?.flow) {
         step = { kind: "run", flow: runTarget.flow };
       } else {
