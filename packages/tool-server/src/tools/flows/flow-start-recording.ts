@@ -88,6 +88,7 @@ Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-a
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
   zodSchema,
   aliases: ["flow-start-recording"],
+  // A restart runs the discarded take's fragment shutdown steps, which can call any tool or script.
   destructive: true,
   openWorld: true,
   interaction: {
