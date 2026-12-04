@@ -109,6 +109,12 @@ function extractBearerToken(authHeader: string | undefined): string | null {
   return authHeader.slice(BEARER_PREFIX.length).trim() || null;
 }
 
+function isValidBearer(authHeader: string | undefined, expectedToken: string): boolean {
+  if (!expectedToken) return false;
+  const provided = extractBearerToken(authHeader);
+  return provided !== null && constantTimeEqual(provided, expectedToken);
+}
+
 // Re-evaluated per request (each call re-reads `~/.argent/flags.json` and the
 // project override), so `argent enable/disable <flag>` takes effect without
 // restarting the long-lived tool-server. `hideWhen` hides a tool against live
@@ -342,8 +348,8 @@ interface HttpAppOptions {
    * loopback. A routable bind host (`argent server start --host <ip>`) is added to
    * the Host-header allow-list so legitimate remote clients aren't mistaken for
    * DNS-rebinding. A wildcard bind (0.0.0.0 / ::) disables the guard for
-   * token-authenticated routes; /preview and the Chromium WebSocket still need a
-   * token or a local client (see checkTokenExemptAccess).
+   * token-authenticated routes; /preview still needs a token or a local client
+   * (see checkTokenExemptAccess).
    */
   bindHost?: string;
   /** Max bytes accepted by a single `POST /upload` (tar-upload inputs). Defaults to 2 GiB. */
@@ -412,16 +418,6 @@ function hostnameFromOrigin(origin: string): string | null {
   return extractHostname(origin.slice(schemeEnd + 3));
 }
 
-// Host + Origin check for a request that carries no token. The Host allow-list
-// closes the DNS-rebinding bypass, and the Origin check (anti-CSWSH / CSRF)
-// accepts only our own origin — a non-browser client sends no Origin.
-export function isWebsocketUpgradeAllowed(
-  headers: { host?: string; origin?: string },
-  policy: { allowedHostnames: ReadonlySet<string> }
-): boolean {
-  return isHostAllowed(headers.host, policy.allowedHostnames) && isOriginAllowed(headers, policy);
-}
-
 function isHostAllowed(host: string | undefined, allowed: ReadonlySet<string>): boolean {
   return host !== undefined && allowed.has(extractHostname(host).toLowerCase());
 }
@@ -463,11 +459,11 @@ export interface TokenExemptRequest {
 export type TokenExemptDenial = { status: 401 | 403; error: string };
 
 /**
- * Gate for the routes a browser loads without a token: `/preview/*` and the
- * Chromium WebSocket. A cross-origin browser request is always refused. Past
- * that, a valid Bearer token is enough; without one, the request must come
- * from this machine (not through a proxy) and address us by an allowed Host.
- * Returns null when the request may proceed.
+ * Gate for the routes a browser loads without a token: `/preview/*`. A
+ * cross-origin browser request is always refused. Past that, a valid Bearer
+ * token is enough; without one, the request must come from this machine (not
+ * through a proxy) and address us by an allowed Host. Returns null when the
+ * request may proceed.
  */
 export function checkTokenExemptAccess(
   req: TokenExemptRequest,
@@ -478,17 +474,15 @@ export function checkTokenExemptAccess(
     return {
       status: 403,
       error:
-        `Refusing cross-origin request from Origin "${headers.origin}". /preview and ` +
-        `the Chromium WebSocket accept only pages served by this tool-server.`,
+        `Refusing cross-origin request from Origin "${headers.origin}". /preview ` +
+        `accepts only pages served by this tool-server.`,
     };
   }
-  const provided = extractBearerToken(headers.authorization);
-  if (policy.expectedToken && provided && constantTimeEqual(provided, policy.expectedToken)) {
+  if (isValidBearer(headers.authorization, policy.expectedToken)) {
     return null;
   }
 
-  // Without a token (or with auth off), the Host check still applies: a
-  // WebSocket upgrade never passes the Express Host middleware.
+  // Without a token (or with auth off), the Host check still applies.
   const forwarded = FORWARDING_HEADERS.some((h) => headers[h] !== undefined);
   if (!policy.expectedToken || (isLocalConnection(req.socket) && !forwarded)) {
     if (isHostAllowed(headers.host, policy.allowedHostnames)) return null;
@@ -505,10 +499,57 @@ export function checkTokenExemptAccess(
     status: 401,
     error:
       `This request came ${from}. Without a token, the tool-server serves /preview ` +
-      `and its WebSocket only to clients on its own machine. Send ` +
+      `only to clients on its own machine. Send ` +
       "`Authorization: Bearer <token>`, or reach the server through an SSH tunnel to " +
       `127.0.0.1. \`argent server start\` prints the token and saves it to ${TOKEN_FILE_HINT}.`,
   };
+}
+
+/**
+ * Gate for `/chromium-server/:deviceId/ws` upgrades. WebSocket upgrades bypass
+ * Express middleware, so this re-applies the same defenses as the REST routes
+ * under `/chromium-server/:deviceId/*`: Origin validation (anti-CSWSH), Host
+ * validation (anti-DNS-rebinding), and Bearer-token authentication for every
+ * client (local and remote) whenever `expectedToken` is set.
+ */
+export function checkChromiumWebsocketAccess(
+  headers: { host?: string; origin?: string; authorization?: string },
+  policy: {
+    allowedHostnames: ReadonlySet<string>;
+    hostGuardDisabled?: boolean;
+    expectedToken: string;
+  }
+): TokenExemptDenial | null {
+  if (!isOriginAllowed(headers, policy)) {
+    return {
+      status: 403,
+      error:
+        `Refusing cross-origin WebSocket upgrade from Origin "${headers.origin}". ` +
+        `The Chromium WebSocket accepts only same-origin pages or non-browser clients.`,
+    };
+  }
+  // On a loopback or explicit bind, enforce the Host allow-list even when a
+  // token is provided (matching the Express Host guard). Under a wildcard bind
+  // with auth disabled (--no-auth), still check against this machine's own
+  // addresses/hostnames to defend against DNS rebinding.
+  if (
+    (!policy.hostGuardDisabled || !policy.expectedToken) &&
+    !isHostAllowed(headers.host, policy.allowedHostnames)
+  ) {
+    return {
+      status: 403,
+      error: `Refusing WebSocket upgrade with Host "${headers.host ?? ""}".`,
+    };
+  }
+  if (policy.expectedToken && !isValidBearer(headers.authorization, policy.expectedToken)) {
+    return {
+      status: 401,
+      error:
+        "Missing or invalid Authorization header. Tool-server requires " +
+        `\`Authorization: Bearer <token>\` where <token> matches the value in ${TOKEN_FILE_HINT}.`,
+    };
+  }
+  return null;
 }
 
 // A wildcard bind is reachable at every local interface address. They can
@@ -669,8 +710,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       next();
       return;
     }
-    const provided = extractBearerToken(req.headers.authorization);
-    if (!provided || !constantTimeEqual(provided, expectedToken)) {
+    if (!isValidBearer(req.headers.authorization, expectedToken)) {
       res.status(401).json({
         error:
           "Missing or invalid Authorization header. Tool-server requires " +
@@ -1441,7 +1481,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return api.server;
         },
         (req) =>
-          checkTokenExemptAccess(req, { allowedHostnames: tokenExemptHostnames(), expectedToken })
+          checkChromiumWebsocketAccess(req.headers, {
+            allowedHostnames: tokenExemptHostnames(),
+            hostGuardDisabled,
+            expectedToken,
+          })
       );
     },
   };

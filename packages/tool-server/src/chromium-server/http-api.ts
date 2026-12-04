@@ -196,9 +196,10 @@ export function attachChromiumServerWebsocket(
   httpServer.on("upgrade", (req, socket, head) => {
     const url = req.url ?? "";
     if (!url.startsWith(basePath) || !url.endsWith("/ws")) return;
-    // Reject cross-origin handshakes (CSWSH / DNS rebinding): the HTTP Host and
-    // auth middleware never runs on an upgrade, so any page could otherwise
-    // inject input here. Checked before resolveServer so a cross-origin probe
+    // Reject unauthorized or cross-origin handshakes (missing Bearer token,
+    // CSWSH, DNS rebinding): the HTTP Host and auth middleware never runs on
+    // an upgrade, so an unauthorized client could otherwise inject input here.
+    // Checked before resolveServer so an unauthorized or cross-origin probe
     // can't learn whether a device exists.
     const denial = authorizeUpgrade(req);
     if (denial) {
