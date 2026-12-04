@@ -74,13 +74,18 @@ const ms = (ns: number) => Math.round(ns / 100_000) / 10;
 export const DEFAULT_PROFILE_SECONDS = 8;
 
 /** mode "profile": one Instruments App Launch recording, cut at the first frame. */
-export async function profileLaunch(params: NativeProfilerLaunchAnalysisParams, ctx?: ToolContext) {
+export async function profileLaunch(
+  params: NativeProfilerLaunchAnalysisParams,
+  ctx?: ToolContext,
+  claimDevice?: (deviceId: string) => Promise<void>
+) {
   const context = await prepareLaunch(
     {
       bundleId: params.bundle_id,
       deviceId: params.device_id,
       allowSimulator: params.allow_simulator,
-      checkDevice: async ({ simulator }) => {
+      checkDevice: async ({ id, simulator }) => {
+        await claimDevice?.(id);
         if (!simulator) return;
         const version = await xcodeVersion();
         if (stallsSimulatorLaunchRecording(parseXcodeVersion(version))) {

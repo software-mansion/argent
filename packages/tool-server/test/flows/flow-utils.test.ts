@@ -281,6 +281,25 @@ describe("parseFlow", () => {
     );
   });
 
+  it("spells DEL and C1 in the echoed entry, which JSON quoting leaves raw", () => {
+    expect(entryRejectionMessage('steps:\n  - "a\\x9b[2Jb\\x7f"\n')).toBe(
+      'Unrecognized e2e test entry (step must be an object): "a\\u009b[2Jb\\u007f"'
+    );
+  });
+
+  it.each([
+    ["an escapeInline escape", "\\x7f", "\\u007f"],
+    ["a JSON escape", "\\n", "\\n"],
+    ["a surrogate pair", "\\U0001F600", "\u{1F600}"],
+  ])("cuts the echoed entry beside %s at the cap, not through it", (_what, yaml, shown) => {
+    // The opening quote and 198 x's fill 199 of the 200 places, so the cap
+    // falls on the 200th: the character that renders as `shown`.
+    const x = "x".repeat(198);
+    expect(entryRejectionMessage(`steps:\n  - "${x}${yaml}${"y".repeat(10)}"\n`)).toBe(
+      `Unrecognized e2e test entry (step must be an object): "${x}${shown}…(+11 chars)`
+    );
+  });
+
   it.each([
     ["await.text.in", "steps:\n  - await: { text: { contains: Welcome } }\n"],
     ["assert.text.in", "steps:\n  - assert: { text: { contains: Welcome } }\n"],
@@ -1103,7 +1122,7 @@ describe("parseFlow", () => {
       ["metadata: x", "unknown key `metadata`"],
     ])("names the allowed top-level keys for %j", async (line, unknown) => {
       expect(() => parseFlow(`${line}\nsteps: []\n`)).toThrow(
-        `Invalid e2e test file: ${unknown} — allowed top-level keys: version, executionPrerequisite, requires, env, steps`
+        `Invalid e2e test file: ${unknown} — allowed top-level keys: version, executionPrerequisite, requires, vars, steps`
       );
     });
   });
@@ -1197,8 +1216,8 @@ describe("output references", () => {
       'steps:\n  - tool: run-sequence\n    args: { steps: [{ args: { x: "{{output:pt.x}}" } }] }\n',
     ],
     [
-      "a nested run's env",
-      'steps:\n  - tool: e2e-execute\n    args: { name: login, env: { USER: "{{output:user.id}}" } }\n',
+      "a nested run's vars",
+      'steps:\n  - tool: e2e-execute\n    args: { name: login, vars: { USER: "{{output:user.id}}" } }\n',
     ],
     [
       "a script env value",
@@ -1245,7 +1264,35 @@ describe("output references", () => {
   ])("refuses one in %s, naming the field", (_label, step, where) => {
     const message = rejection(`steps:\n  - ${step}\n`);
     expect(message).toContain(`\`${where}\``);
-    expect(message).toContain("takes no {{output:...}} reference");
+    expect(message).toContain("takes no {{output:...}} or {{var:...}} reference");
+  });
+
+  it("spells DEL and C1 in the quoted value, which JSON quoting leaves raw", () => {
+    expect(() => parseFlow('steps:\n  - echo: "{{output:id}}\\x9b[2J\\x7f"\n')).toThrow(
+      /needs: "\{\{output:id\}\}\\u009b\[2J\\u007f"$/
+    );
+  });
+
+  it.each([
+    ["a malformed reference", 'steps:\n  - tap: { text: "{{output:a\\x9b\\x7f}}" }\n'],
+    ["a vars name", 'vars:\n  "a\\x9b\\x7f": x\nsteps: []\n'],
+    [
+      "a tool arg key",
+      'steps:\n  - tool: gesture-tap\n    args: { "a\\x9b\\x7f": "{{var:a b}}" }\n',
+    ],
+    [
+      "a script env reference",
+      'steps:\n  - script: { path: x.mjs, env: { A: "{{var:a\\x9b\\x7f}}" } }\n',
+    ],
+  ])("spells DEL and C1 in %s that a diagnostic quotes", (_what, yaml) => {
+    let message = "";
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("a\\u009b\\u007f");
+    expect(message).not.toMatch(/[\u007f-\u009f]/);
   });
 
   it.each([
@@ -1306,7 +1353,7 @@ describe("output references", () => {
       rejection(
         '%YAML 1.1\n---\nsteps:\n  - tool: t\n    args:\n      inner: !!set\n        ? "{{output:x}}"\n'
       )
-    ).toContain("`args.inner` takes no {{output:...}} reference");
+    ).toContain("`args.inner` takes no {{output:...}} or {{var:...}} reference");
     expect(
       rejection(
         '%YAML 1.1\n---\nsteps:\n  - tool: t\n    args: !!omap\n      - k: "{{output:x[0]}}"\n'
@@ -1319,6 +1366,74 @@ describe("output references", () => {
       kind: "echo",
       message: "{{ output:x }} {{Output:x}}",
     });
+  });
+});
+
+describe("var references", () => {
+  const rejection = (yaml: string): string => {
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    throw new Error(`expected parseFlow to reject: ${yaml}`);
+  };
+
+  it("round-trips the file's vars and the references to them", () => {
+    const flow = parseFlow(
+      [
+        "vars: { USER: alice, PASSWORD: '{{secret:APP_PASSWORD}}' }",
+        "steps:",
+        '  - type: { into: { id: user }, text: "{{var:USER}}" }',
+        '  - tap: { id: "{{var:ROW ?? first}}" }',
+        "  - tool: e2e-execute",
+        '    args: { name: login, vars: { USER: "{{var:USER}}" } }',
+        '  - script: { path: a.mjs, env: { P: "{{var:PASSWORD}}" } }',
+        "",
+      ].join("\n")
+    );
+    expect(flow.vars).toEqual({ USER: "alice", PASSWORD: "{{secret:APP_PASSWORD}}" });
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+  });
+
+  it.each([
+    ["an output reference", 'vars: { A: "{{output:x}}" }'],
+    ["a var reference", 'vars: { A: "{{var:B}}" }'],
+    ["a half placeholder", 'vars: { A: "{{secret:" }'],
+  ])("refuses %s in a var value", (_label, line) => {
+    expect(rejection(`${line}\nsteps: []\n`)).toContain(
+      "takes only literal text and {{secret:NAME}} placeholders"
+    );
+  });
+
+  it.each([
+    ["an echo", 'echo: "hello {{var:USER}}"', "echo"],
+    ["a regex", 'tap: { text: { matches: "{{var:X}}" } }', "tap.text.matches"],
+    [
+      "the test a nested run starts",
+      'tool: e2e-execute\n    args: { name: "{{var:X}}" }',
+      "args.name",
+    ],
+  ])("refuses one in %s, naming the field", (_label, step, where) => {
+    const message = rejection(`steps:\n  - ${step}\n`);
+    expect(message).toContain(`\`${where}\``);
+    expect(message).toContain("takes no {{output:...}} or {{var:...}} reference");
+  });
+
+  it.each([
+    ["a dotted name", "{{var:a.b}}"],
+    ["a reference as the fallback", "{{var:A ?? {{var:B}}}}"],
+    ["no closing braces", "{{var:A"],
+  ])("refuses %s", (_label, ref) => {
+    expect(rejection(`steps:\n  - tool: t\n    args: { v: '${ref}' }\n`)).toMatch(
+      /`args.v` has (an invalid reference|a reference with no closing)/
+    );
+  });
+
+  it("checks a step env's var references", () => {
+    expect(rejection("steps:\n  - script: { path: a.mjs, env: { A: '{{var:1X}}' } }\n")).toMatch(
+      /script\.env A has an invalid reference/
+    );
   });
 });
 

@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { FAILURE_CODES, FailureError, getFailureSignal, type Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+import { claimPickedDevice, deviceClaims } from "../../src/utils/device-claims";
 
 // The runner boots a Chromium standalone flow's app itself. Mock the Electron
 // launcher so we can assert on how it's called + torn down without spawning a
@@ -147,8 +148,9 @@ async function runFlowRaw(
   // verified by the file-input boundary — an uploaded flow would reject the
   // run: composition some of these flows use.
   const flowPath = String(params.e2e_test_file);
-  const { name: _name, e2e_test_file: _flowFile, ...rest } = params;
+  const { name: _name, e2e_test_file: _flowFile, session, ...rest } = params;
   const ctx = {
+    ...(typeof session === "string" ? { session } : {}),
     fileInputs: {
       e2e_test_path: {
         clientPath: flowPath,
@@ -229,6 +231,81 @@ describe("flow-execute chromium boot", () => {
     // single-instance lock.
     expect(killChromiumByPortAndWait).toHaveBeenCalledWith(12345, 4242);
     expect(killChromiumByPort).not.toHaveBeenCalled();
+  });
+
+  it("claims every instance it boots for the run's session until teardown", async () => {
+    const owners: Array<Array<string | undefined>> = [];
+    bootElectronApp.mockImplementation(async (opts) => {
+      owners.push(
+        await Promise.all(
+          ["chromium-cdp-12345", "chromium-cdp-12346"].map((id) => deviceClaims.ownerOf(id, "a"))
+        )
+      );
+      return defaultBoot(opts);
+    });
+    const flowFile = await writeFlow(
+      "steps:\n  - launch: { chromium: ./app1 }\n  - launch: { chromium: ./app2 }\n  - launch: { chromium: ./app3 }\n"
+    );
+
+    const result = await runFlow(makeRegistry(), {
+      name: "boot-claims",
+      project_root: PROJECT_ROOT,
+      e2e_test_file: flowFile,
+      session: "a",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(owners[2]).toEqual(["this session", "this session"]);
+    expect(await deviceClaims.ownerOf("chromium-cdp-12345", "a")).toBeUndefined();
+    expect(await deviceClaims.ownerOf("chromium-cdp-12346", "a")).toBeUndefined();
+  });
+
+  it("ends the claim on an instance a relaunch retires, before the run ends", async () => {
+    const otherSessionClaims: boolean[] = [];
+    bootElectronApp.mockImplementation(async (opts) => {
+      const boots = bootElectronApp.mock.calls.length;
+      if (boots > 1) {
+        const claim = await deviceClaims.claim("b", [`chromium-cdp-${12345 + boots - 2}`]);
+        otherSessionClaims.push(claim.ok);
+        if (claim.ok) claim.done();
+      }
+      return defaultBoot(opts);
+    });
+    const flowFile = await writeFlow(
+      "steps:\n  - launch: { chromium: ./app }\n  - launch: { chromium: ./app }\n  - launch: { chromium: ./app }\n"
+    );
+
+    try {
+      const result = await runFlow(makeRegistry(), {
+        name: "relaunch-claims",
+        project_root: PROJECT_ROOT,
+        e2e_test_file: flowFile,
+        session: "a",
+      });
+
+      expect(result.ok).toBe(true);
+      expect(otherSessionClaims).toEqual([true, true]);
+    } finally {
+      deviceClaims.release("b");
+    }
+  });
+
+  it("tears down the instance it booted when another session holds its id", async () => {
+    (await claimPickedDevice("b", "chromium-cdp-12345"))();
+    const flowFile = await writeFlow("steps:\n  - launch: { chromium: ./app }\n");
+    try {
+      await expect(
+        runFlowRaw(makeRegistry(), {
+          name: "stale-claim",
+          project_root: PROJECT_ROOT,
+          e2e_test_file: flowFile,
+          session: "a",
+        })
+      ).rejects.toThrow(/in use by another Argent session/);
+      expect(killChromiumByPortAndWait).toHaveBeenCalledWith(12345, 4242);
+    } finally {
+      deviceClaims.release("b");
+    }
   });
 
   it("counts the hoisted boot in the launch that settles it, as a later launch counts its own", async () => {
@@ -473,6 +550,32 @@ describe("flow-execute chromium boot", () => {
     expect(result.steps[0]!.reason).toBeUndefined();
     expect(result.steps[0]).toMatchObject({ kind: "launch", status: "pass" });
   });
+
+  it.each([
+    { visibility: "visible", fronted: false },
+    { visibility: "hidden", fronted: true },
+  ])(
+    "fronts the pinned page at run start only when it is $visibility",
+    async ({ visibility, fronted }) => {
+      const flowFile = await writeFlow("steps:\n  - echo: done\n");
+      const registry = makeRegistry();
+      const send = vi.fn(async (method: string) =>
+        method === "Runtime.evaluate" ? { result: { value: visibility } } : {}
+      );
+      (registry.resolveService as any).mockImplementation(async () => ({ cdp: { send } }));
+
+      const result = await runFlow(registry, {
+        name: "front-on-hidden",
+        project_root: PROJECT_ROOT,
+        e2e_test_file: flowFile,
+        device: "chromium-cdp-9999",
+      });
+
+      expect(result.ok).toBe(true);
+      const methods = send.mock.calls.map((c) => c[0]);
+      expect(methods.includes("Page.bringToFront")).toBe(fronted);
+    }
+  );
 
   it("boots a second instance for a nested standalone flow's launch and tears both down in reverse", async () => {
     // The chromium analog of the in-place `restart-app` native nesting gets:

@@ -7,7 +7,7 @@ sidebar_custom_props:
   icon: plug
 ---
 
-This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
+This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run, and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
 
 ## `collect` in `GET /tools`
 
@@ -70,7 +70,7 @@ An entry with `"readOnly": true` is a tool that only reads state. The MCP adapte
 
 `GET /tools` also lists each old `flow-*` name as an entry with `"hideFromMcp": true` and `aliasOf`, the new name. A call to the old name runs the new tool.
 
-`e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one, and answers `400` to a call that sets both names of one param. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.
+`e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one and answers `400` to a call that sets both names of one param. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.
 
 <a id="the-flow-file-input" />
 
@@ -102,11 +102,11 @@ Over a link, the client replaces the file argument with a file-input object. Thi
 }
 ```
 
-| Field       | Value                                                                                                                                                                                                                                         |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canonical` | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                            |
-| `spelling`  | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                             |
-| `members`   | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step or file argument exists |
+| Field       | Value                                                                                                                                                                                                                                          |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canonical` | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                             |
+| `spelling`  | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                              |
+| `members`   | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step, or file argument exists |
 
 The client sends these fields only when it can read the e2e test file.
 
@@ -139,7 +139,7 @@ An e2e test member has these fields:
 | `state`       | `missing` when no file is at `canonical`. `refused` when the client does not send the file. `listed` when the client sends only the name of a baseline. Not set when the member has its bytes                                                                             |
 | `error`       | The reason, when `state` is `refused`                                                                                                                                                                                                                                     |
 
-The client puts the members in the call body until they are 256 KiB in total. The client sends each other member to `POST /upload` as one compressed tar, as for an input of kind `tar-upload`. Thus the body limit of a reverse proxy applies to the e2e test file with up to 256 KiB of members, and to one member at a time. The tar is zstd or gzip, as [Archive formats](#archive-formats) shows. When a proxy refuses an upload with the status 413, the client does not send the call. The error gives the body size that the proxy must accept on `POST /upload`, for example with `client_max_body_size` in nginx.
+The client puts the members in the call body until they are 256 KiB in total. The client sends each other member to `POST /upload` as one compressed tar, as for an input of kind `tar-upload`. Thus the body limit of a reverse proxy applies to the e2e test file with up to 256 KiB of members, and to one member at a time. The tar is zstd or gzip, as [Archive formats](#archive-formats) shows. When a proxy refuses an upload with the status 413, the client does not send the call. The error gives the body size that the proxy must accept on `POST /upload` (for example, with `client_max_body_size` in nginx).
 
 ### Spelling
 
@@ -167,11 +167,11 @@ The client marks a member `refused` in these cases:
 | A `.yaml` name links to a file that is not YAML    | `<target> links to a file that is not a YAML file`                            |
 | The path is a directory                            | `EISDIR: illegal operation on a directory, read`                              |
 | The file is larger than 32 MiB                     | `<canonical> is larger than the 32 MiB cap on a file sent to the tool-server` |
-| The client cannot read the file, or resolve a link | The error of the operating system, for example `EACCES` or `ELOOP`            |
+| The client cannot read the file, or resolve a link | The error of the operating system (for example, `EACCES` or `ELOOP`)          |
 
 The client does the directory check first. Thus a missing file outside these directories is `refused`, not `missing`.
 
-When the environment of the client has `ARGENT_E2E_FILES_LOG=1`, the client prints one line on stderr for each member before the call: `[e2e-files] e2e test <canonical>: inline <bytes>`, `: upload <bytes>`, `: missing` or `: refused (<reason>)`. A baseline line starts with `[e2e-files] baseline <key>` and can also end with `: listed`. A tool file line starts with `[e2e-files] tool <key>`. After the call, the client prints `[e2e-files] baseline <path>: written` for each baseline that it wrote. A line never holds the content. With `argent e2e run --json`, each line is a warning object on stderr.
+When the environment of the client has `ARGENT_E2E_FILES_LOG=1`, the client prints one line on stderr for each member before the call: `[e2e-files] e2e test <canonical>: inline <bytes>`, `: upload <bytes>`, `: missing`, or `: refused (<reason>)`. A baseline line starts with `[e2e-files] baseline <key>` and can also end with `: listed`. A tool file line starts with `[e2e-files] tool <key>`. After the call, the client prints `[e2e-files] baseline <path>: written` for each baseline that it wrote. A line never holds the content. With `argent e2e run --json`, each line is a warning object on stderr.
 
 ### Baselines
 
@@ -190,7 +190,7 @@ The client sends nothing for a directory outside the directories of the client p
 
 ### Tool files
 
-The client also sends the file arguments of the `tool:` steps in each e2e test that it found, in all `when:` blocks. A file argument is an argument that the `GET /tools` entry of the tool declares as a `file` input whose `path` is only that argument (`"${<target>}"`). Its value is an absolute path that ends in one of these extensions, in any case: `.png`, `.yaml`, `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff` or `.flac`. A `tool: e2e-execute` step has no file argument: the client follows it as a nested e2e test. The client skips an input whose `unwrapWhenSet` parameter is also set. The client never sends other arguments, for example an absolute `.png` path that a `keyboard` step types.
+The client also sends the file arguments of the `tool:` steps in each e2e test that it found, in all `when:` blocks. A file argument is an argument that the `GET /tools` entry of the tool declares as a `file` input whose `path` is only that argument (`"${<target>}"`). Its value is an absolute path that ends in one of these extensions, in any case: `.png`, `.yaml`, `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac`. A `tool: e2e-execute` step has no file argument: The client follows it as a nested e2e test. The client skips an input whose `unwrapWhenSet` parameter is also set. The client never sends other arguments (for example, an absolute `.png` path that a `keyboard` step types).
 
 A tool file member has `role: "tool"`, and its `key` and `path` are the argument as written. The client sends each path once. When a baseline has the same path, the tool file member stands for the baseline too. The bytes of a tool file member travel as the bytes of an e2e test member. The client marks a tool file member:
 
@@ -205,7 +205,7 @@ The client asks for a stream for each call with a `members` field, also when the
 
 The tool-server sends the stream with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`. A proxy that holds the stream delays the progress lines, but the result does not change. The tool-server sends a progress line after each step. A proxy ends the response when no data arrives from the tool-server within its read timeout. The default is 60 seconds in nginx. Thus a step that runs longer than this timeout fails the call.
 
-The client sends a call with a `members` field only one time. When the connection closes before the result arrives, the client does not send the call again. The MCP server sets no timeout for this call. The error says that the tool possibly ran, for example `The connection to the tool-server closed before e2e-execute finished (fetch failed: other side closed). The tool may have run; check its effect before you run it again.`
+The client sends a call with a `members` field only one time. When the connection closes before the result arrives, the client does not send the call again. The MCP server sets no timeout for this call. The error says that the tool may have run. For example, the client can report: `The connection to the tool-server closed before e2e-execute finished (fetch failed: other side closed). The tool may have run; check its effect before you run it again.`
 
 ## `failure` in the response
 
@@ -235,21 +235,21 @@ The tool-server reads the members before it validates the arguments:
 - The tool-server keeps the bytes of each member that has bytes. It applies the 32 MiB limit and the size check of a file input. It also applies the 32 MiB limit to the total size of the e2e test members of the call. It reads an upload as for a `tar-upload` input.
 - When the bytes of a member fail a check, or the tool-server does not have its upload, the call fails with the status 422. A file input fails in the same way.
 - The tool-server deletes each upload that the call names before the e2e test starts, also when the call fails. An `uploadId` is valid for one call only.
-- A member becomes `refused` when it has no bytes and no `state`. An e2e test member also becomes `refused` when its `canonical` or `spelling` is not valid.
+- A member becomes `refused` when it has no bytes and no `state`. An e2e test member also becomes `refused` when its `canonical`, or `spelling` is not valid.
 - The tool-server ignores a member with an unknown `role`, and a member with a `key` that it already has.
 
 Then the runner uses the members as the files of the client:
 
-1. Before the first step, the runner checks the e2e test and each member that it can reach, to the maximum depth of a `run:` chain. A rejection has the error code `FLOW_FILE_INVALID`. The error lists each step that caused it, for example `step 1 in /work/proj/.argent/e2e/inner-script.yaml: script: { path: ../../scripts/hello.mjs }`. Each of these stops the run:
+1. Before the first step, the runner checks the e2e test and each member that it can reach, to the maximum depth of a `run:` chain. A rejection has the error code `FLOW_FILE_INVALID`. The error lists each step that caused it (for example, `step 1 in /work/proj/.argent/e2e/inner-script.yaml: script: { path: ../../scripts/hello.mjs }`). Each of these stops the run:
    - a `script:` step
    - a `tool:` step that records an e2e test
    - a `tool: e2e-execute` step that does not name its e2e test with `name` and an absolute `project_root` without a `..` segment
    - a `tool:` step with a file input that is not a file argument: a directory, an app, an output directory, a path that the tool builds from two or more arguments, a relative path, or a file that does not end in one of the extensions of [Tool files](#tool-files)
    - a `refused` e2e test member
 2. When the e2e test has a `run:` or `snapshot:` step, the `run:` targets and the baselines of the e2e test resolve beside the `canonical` path of the e2e test file. A `case_folded` spelling of the e2e test file stops the run, as it does without a link.
-3. A `run:` step finds its member by `key`. The step fails when no member has that key. The runner applies the same checks as without a link: a cycle, a chain deeper than 20 levels, and a `case_folded` spelling each fail the step. The runner never opens the `canonical` path. It uses the path only as a key and in messages.
+3. A `run:` step finds its member by `key`. The step fails when no member has that key. The runner applies the same checks as without a link: A cycle, a chain deeper than 20 levels, and a `case_folded` spelling each fail the step. The runner never opens the `canonical` path. It uses the path only as a key and in messages.
 4. A `missing` member makes its `run:` step report `could not load fragment "<target>": ENOENT: no such file or directory, open '<canonical>'`. A `run:` step in a `when:` block that does not run needs no file.
-5. A `tool: e2e-execute` step looks up its e2e test by `key`. The nested run gets that e2e test and all members of the call, and finds its own fragments, nested e2e tests, baselines and file arguments there. The cycle guard and the depth limit count `run:` fragments and nested runs together. A `missing` e2e test makes the step report `error`: `ENOENT: no such file or directory, open '<canonical>'`. A `case_folded` spelling makes the step report `error` with `Invalid e2e test name`, as on one computer.
+5. A `tool: e2e-execute` step looks up its e2e test by `key`. The nested run gets that e2e test and all members of the call, and finds its own fragments, nested e2e tests, baselines, and file arguments there. The cycle guard and the depth limit count `run:` fragments and nested runs together. A `missing` e2e test makes the step report `error`: `ENOENT: no such file or directory, open '<canonical>'`. A `case_folded` spelling makes the step report `error` with `Invalid e2e test name`, as on one computer.
 6. A `snapshot:` step that compares reads its baseline from the members. When no member has the path of the baseline, the step fails as for a missing baseline. A `refused` baseline makes the step report `error` with the reason of the client.
 7. A `snapshot:` step with `updateBaselines` keeps the new baseline for the result. The step reports `baseline captured; the client writes it when the run ends (<path>)`. `<path>` is the client path of the baseline. When a member or an earlier step of the call has the same path, `writes` becomes `updates`. A later step of the call reads the new baseline, also in another nested run. A `refused` baseline makes the step report `error` with the reason of the client.
 8. A `tool:` step looks up each file argument by the path as written: a baseline that an earlier step of the call wrote first, then the members. The tool gets the bytes in a temporary file, as for a direct call. A `missing` member, or no member, makes the step report `error`: `the client has no file at "<path>" (argument <name> of <tool>)`. A `refused` member makes the step report `error` with the reason of the client.
@@ -273,7 +273,7 @@ The client writes the baselines only when the result arrives. When the connectio
 
 ## Members of a recorded step
 
-The `project_root` input of `e2e-add-step` has the kind `probe` and carries `"collect": "step"`. Over a link, the client adds `members` to its file-input object. The object has no `content`, `canonical` or `spelling`, and the tool-server passes `project_root` through unchanged. The client builds the step from `command` and the JSON text of `args`, and sends the files that this one step makes the tool-server read:
+The `project_root` input of `e2e-add-step` has the kind `probe` and carries `"collect": "step"`. Over a link, the client adds `members` to its file-input object. The object has no `content`, `canonical`, or `spelling`, and the tool-server passes `project_root` through unchanged. The client builds the step from `command` and the JSON text of `args`, and sends the files that this one step makes the tool-server read:
 
 | Step                                                                                                                                          | Members                                                                                                                                                                                                                                          |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -296,36 +296,76 @@ The client sends the header `x-argent-linked: 1` with each `POST /tools/<name>` 
 
 - A recording that `e2e-start-recording` starts with the header keeps its file on the client. The tool-server writes nothing, and `savedTo` is a directive that the client applies. This is also true when the `project_root` path also exists on the computer of the tool-server.
 - `e2e-add-script` refuses the call, because a replay over a link rejects a `script:` step. No script runs, and the recorder records no step.
-- `e2e-add-step` refuses a step that a replay over a link rejects. An example is a `tool:` step that takes a directory, an app or an output directory. No tool runs, and the recorder records no step.
+- `e2e-add-step` refuses a step that a replay over a link rejects. An example is a `tool:` step that takes a directory, an app, or an output directory. No tool runs, and the recorder records no step.
 - `e2e-add-step` refuses an `e2e-execute` step when the nested e2e test does not pass. The recorder records no step.
 
 Without the header, `e2e-start-recording` keeps the file on the client only when the `project_root` path does not exist on the computer of the tool-server. For such a recording, the recorder applies the refusals of the list above also to a call without the header.
 
-An argent client that is older than the tool-server sends no header and no members of a recorded step. The result depends on the place of the recording file:
+An Argent client that is older than the tool-server sends no header and no members of a recorded step. The result depends on the place of the recording file:
 
 - The tool-server writes the file over a link to `127.0.0.1`, or when the `project_root` path also exists on its computer. The recorder then applies none of the refusals above. Such a client can record steps that a replay over that link rejects, a `script:` step among them.
-- The client keeps the file when the `project_root` path does not exist on the computer of the tool-server. The recorder applies the refusals. It also refuses these steps, because such a client sends no file with the call, and the error tells you to update the argent CLI or the MCP adapter:
+- The client keeps the file when the `project_root` path does not exist on the computer of the tool-server. The recorder applies the refusals. It also refuses these steps, because such a client sends no file with the call, and the error tells you to update the Argent CLI or the MCP adapter:
   - an `e2e-execute` step with `name`
   - an `e2e-execute` step with the `e2e_test_path` of an e2e test beside the recording
   - a `tool:` step with a file argument
 
 Keep the client and the tool-server at the same version.
 
+## The `x-argent-deadline-ms` header
+
+The client sends this header with each `POST /tools/<name>` call. The value is the number of milliseconds that the client waits for the next byte of the answer. After that time without a byte, the client closes the connection. The wait for the first byte starts when the client sends the call. The value is the smallest of these limits:
+
+- 300000, which is 5 minutes. Node’s `fetch` closes a connection after 5 minutes without a byte of the answer.
+- For the MCP server, the limit of one attempt, 30 seconds. This limit applies to a tool that is not `longRunning`, in a call that sends no upload.
+- For the screenshot and the element tree that the MCP server or `argent run` gets after an interaction tool, the time that is left of the 15 seconds for the capture. See [Interacting](/docs/reference/tools#interacting).
+- For the wait of the MCP server or `argent run` until the screen stops changing, the longest time of that wait plus 15 seconds.
+
+When the connection closes before the result, the tool-server stops the tool. The tool-server then measures the time since the last byte that it sent for the call. Before the first byte, it measures the time since the call arrived. The tool-server compares that time with the value minus 2 seconds:
+
+| Close of the connection                                | Class of the failure that the stop causes                   |
+| ------------------------------------------------------ | ----------------------------------------------------------- |
+| At or after that time                                  | The class that the tool gives, else `error_kind: "timeout"` |
+| Before that time, or for a call without a valid header | `error_kind: "cancelled"`                                   |
+
+The tool-server ignores a value that is not a positive integer. A proxy that closes an idle connection before the time of the header causes `error_kind: "cancelled"`.
+
 ## The `x-argent-client-secrets` header
 
-The client sends this header with a `POST /tools/<name>` call over a link when the `forward-secrets` flag is on and the call contains a `{{secret:NAME}}` placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link). The value is base64 text of a JSON object. Each key is a secret name, and each value is the secret value as a string:
+This header carries secret values for `POST /tools/<name>`. Encode a JSON object as base64. Use secret names as keys and strings as values. Include only names the call uses. Send `{}` encoded as base64 when there are no values.
 
-```text
-x-argent-client-secrets: eyJBUFBfUEFTU1dPUkQiOiJodW50ZXIyIn0=
-```
+Current Argent clients send the header on every local call. Over a link, they send it when `forward-secrets` is on and the call contains a secret placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
 
-The object is empty when the client does not define any of the names. The tool-server then knows that the client forwards secrets. When a name resolves nowhere, the error says that the client did not provide the secret.
+| Request headers                                                                    | Secret lookup order                                 |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `x-argent-client-secrets` without `x-argent-linked: 1`                             | Header values only, even when the object is empty   |
+| `x-argent-client-secrets` with [`x-argent-linked: 1`](#the-x-argent-linked-header) | Header values first, then the tool-server’s sources |
+| No `x-argent-client-secrets`                                                       | Tool-server sources only                            |
 
-The tool-server resolves each placeholder of the call with these values first, then with its own sources. A sub-tool call of `run-sequence` or `e2e-execute` uses the same values. The tool-server accepts 16 KiB of request headers in total. The tool-server answers `400` and runs no tool when the header is not base64 text of a JSON object, a key is not a valid secret name, or a value is not a string.
+Calls made inside `run-sequence` or `e2e-execute` use the same lookup order and values. The tool-server accepts 16 KiB of request headers in total. It returns `400` if the header fails to decode to a JSON object with valid secret names and string values.
+
+## The `x-argent-client-secret-sources` header
+
+Current Argent clients send this optional header with `x-argent-client-secrets` on local calls that contain placeholders. It supplies lookup details for `Unknown secret` errors. Encode a JSON array of source descriptions as base64. Include source names and status only.
+
+| Key           | Value                                                                 |
+| ------------- | --------------------------------------------------------------------- |
+| `label`       | Source label, such as a file path                                     |
+| `kind`        | `env`, `file`, or `client`                                            |
+| `present`     | Boolean. `false` if a secrets file is missing                         |
+| `names`       | Array of secret names that the source defines                         |
+| `needsPrefix` | Optional boolean. `true` if a shared file has no `ARGENT_SECRET_` key |
+
+To fit the header limit, Argent clears the `names` arrays or omits this header. The tool-server returns `400` if the header cannot decode to an array of valid source descriptions.
+
+## The `x-argent-session` header
+
+The header names the session of the caller. The MCP server sends a new random value for each connection. The CLI and the SDK send the value of the `ARGENT_SESSION` environment variable, when it is set. The tool-server removes spaces at the start and at the end of the value. The remaining value must have 1 to 128 printable ASCII characters and no spaces. The tool-server answers `400` to a call with a value of a different form.
+
+A call that names a device claims that device for its session. The tool-server reads the device from `udid`, `device_id`, `devices`, the `device` parameter of `e2e-execute` and the `args` of `e2e-add-step`. A call from a different session to a claimed device gets `409` with `error_code: "DEVICE_IN_USE"`, and no tool runs. When `e2e-execute`, `boot-device` or `native-profiler-launch-analysis` selects a claimed device itself, the call also gets `409` with this `error_code`. A call without the header claims no device and is never refused. See [Device claims](/docs/reference/tools#device-claims).
 
 ## Archive formats
 
-A bundle moves between the client and the tool-server as one compressed tar. The client uploads an input of kind `tar-upload` and each e2e test member that is not in the call body to `POST /upload`. The client downloads a directory artifact, for example a `.trace` bundle, from `GET /artifacts/<id>`. The compression is zstd or gzip:
+A bundle moves between the client and the tool-server as one compressed tar. The client uploads an input of kind `tar-upload` and each e2e test member that is not in the call body to `POST /upload`. The client downloads a directory artifact (such as a `.trace` bundle) from `GET /artifacts/<id>`. The compression is zstd or gzip:
 
 | Transfer                            | The sender uses zstd when                                 | Otherwise |
 | ----------------------------------- | --------------------------------------------------------- | --------- |
@@ -348,18 +388,18 @@ The receiver refuses a tar that has one of these:
 - On Windows, an entry or a symlink target that starts with a drive such as `C:`.
 - An entry for the directory that the receiver extracts into, such as `./`.
 - A symlink whose name or target contains `->`.
-- An entry that is not a file, a directory or a symlink, for example a hardlink.
+- An entry that is not a file, a directory, or a symlink (for example, a hardlink).
 - zstd data in more than one frame.
 
 A tool-server that does not list `uploadFormats` gets gzip uploads. A client that does not ask for `application/zstd` gets gzip downloads. A sender without zstd in its Node.js uses gzip. All versions of the client and the tool-server read gzip.
 
 ## Older clients and tool-servers
 
-| Client                | Tool-server           | Result for a `run:` step, a `snapshot:` step, a nested e2e test or a file argument over a link                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Client                | Tool-server           | Result for a `run:` step, a `snapshot:` step, a nested e2e test, or a file argument over a link                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sends members         | Reads members         | The runner reads the fragments, the nested e2e tests, the baselines and the file arguments from the members                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Sends members         | Reads members         | The runner reads the fragments, the nested e2e tests, the baselines, and the file arguments from the members                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Sends members         | Does not read members | The listing has no `collect`. The client sends only the e2e test file. The tool-server rejects the e2e test before the first step                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Does not send members | Reads members         | The tool-server rejects the e2e test before the first step and adds: "This tool-server runs run: steps for a client that sends their fragments with the call. Update the argent CLI or MCP adapter on the client." For a `snapshot:` step, it names "snapshot: steps for a client that sends their baselines with the call", for a nested e2e test "tool: e2e-execute steps that name an e2e test with name, for a client that sends those e2e tests with the call", for a file argument "tool: steps with file arguments for a client that sends them with the call" |
+| Does not send members | Reads members         | The tool-server rejects the e2e test before the first step and adds: `This tool-server runs run: steps for a client that sends their fragments with the call. Update the argent CLI or MCP adapter on the client.` For a `snapshot:` step, it names `snapshot: steps for a client that sends their baselines with the call`, for a nested e2e test `tool: e2e-execute steps that name an e2e test with name, for a client that sends those e2e tests with the call`, for a file argument `tool: steps with file arguments for a client that sends them with the call` |
 | Does not send members | Does not read members | The tool-server rejects the e2e test before the first step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 A tool-server that does not send `failure` gives exit code 0 from `argent run` for the results in [`failure` in the response](#failure-in-the-response). A baseline that the client does not write still gives exit code 1, because the client finds it.

@@ -17,6 +17,7 @@
 | Type text / press named key | `keyboard`                               | Every platform; text or one key per call                                |
 | Paste text                  | `paste`                                  | Only where a user would paste; sim/emu, Mac app                         |
 | Slow or offline network     | `network-conditions`                     | iOS sim app, Android emu, or Chromium tab                               |
+| Dark mode or text size      | `system-settings`                        | Device-wide settings on local iOS simulators and Android, excluding TVs |
 | Wait for UI / idle          | `await-ui-element` / `await-screen-idle` | Server-side waits                                                       |
 
 ## Network Conditions Recovery
@@ -59,6 +60,6 @@ Use `await-ui-element` to gate a step on a screen transition. To gate on an HTTP
 ## Screenshots & Android Notes
 
 - Call `screenshot` for initial state, baselines before visible UI changes, state after a delay, or when an attached capture shows a transitional/loading frame.
-- Keep the default downscaled capture for routine checks; reserve `scale: 1.0` (with `includeImageInContext: false`) for saving baselines/currents for `argent-screenshot-diff`.
+- Keep the default downscaled capture for routine checks; reserve `scale: 1.0` (with `includeImageInContext: false` and `out` at an absolute path unique to this run) for saving baselines/currents for `argent-screenshot-diff`.
 - If `screenshot` times out, restart the device transport with `stop-simulator-server`.
 - **Android first-launch permissions:** `reinstall-app` on Android installs with `-g`, pre-granting runtime permissions on first launch.
