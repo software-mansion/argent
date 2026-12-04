@@ -1097,7 +1097,7 @@ const NO_SWIPE_MOVED =
 
 // Where a `scroll-to` increment may go down, as fractions of its region. The
 // center comes first, so a screen with no nested scroller scrolls as
-// before; across the axis, the side where the travel fits comes before the other.
+// before; along the axis, the side with room for a longer travel comes first.
 const START_ACROSS = [0.5, 0.15, 0.85];
 const START_ALONG_TRAILING = [0.5, 0.75, 0.25];
 const START_ALONG_LEADING = [0.5, 0.25, 0.75];
@@ -1107,8 +1107,8 @@ const START_GRID_OFF_MOVER = 100;
  * Points where a scroll increment toward `direction` may go down in `region`,
  * best first: a grid on `region`, the center first. The scroller to move is
  * the `within` container (then `region` is its frame), else the largest
- * scroller under the center of `region` that is not a strip across the whole
- * region, thin along the axis. A point does worse for each scroller
+ * scroller under the center of `region` that is not a strip thin along the
+ * axis and longer across it. A point does worse for each scroller
  * under it that is at most half as long along the axis as that one (a nested
  * list or a carousel, which can take the swipe), worse still off the scroller
  * to move, and worst on the keyboard. With no such scroller under the
@@ -1140,10 +1140,10 @@ function scrollStartCandidates(
       undefined
     );
   const across = (f: DescribeFrame): number => (vertical ? f.width : f.height);
-  // A strip across the whole region and thin along the axis (a tab strip, a
+  // A strip thin along the axis and longer across it (a tab strip, a
   // carousel) scrolls the other way: it is not the list to move.
   const carries = (f: DescribeFrame): boolean =>
-    along(f) >= along(region) / 4 || across(f) < across(region) - EDGE_EPS;
+    along(f) >= along(region) / 4 || across(f) <= along(f);
   const mover = within
     ? region
     : largest(scrollers.filter((f) => carries(f) && frameContains(f, center.x, center.y)));
@@ -1218,6 +1218,9 @@ async function waitForFocus(
   }
 }
 
+/** What a suspected end of a scroll turned out to be: see `stillMoving`. */
+type Verdict = "end" | "stuck" | "offers" | "moved" | "unseen";
+
 interface ScrollResolve {
   /** The target's frame once it became visible. */
   frame?: DescribeFrame;
@@ -1289,9 +1292,11 @@ function incrementDistance(
 }
 
 /**
- * Where a swipe that starts near `at` goes down: moved along the axis as far as
- * the whole travel of an increment with no limit needs to stay inside `region`
- * and on the screen. A wheel has no travel, so on a pointer desktop it is `at`.
+ * Where a swipe that starts near `at` goes down: on the part of `region` the
+ * screen shows, moved along the axis only as far as a travel of
+ * MIN_SCROLL_INCREMENT needs to fit there, so the swipe does not land as a tap.
+ * The travel past that is cut where the screen ends. A wheel has no travel, so
+ * on a pointer desktop it is `at`.
  */
 function fittedStart(
   env: ActionEnv,
@@ -1301,7 +1306,7 @@ function fittedStart(
 ): { x: number; y: number } {
   const p = scrollAnchor(region, at);
   if (isPointerDesktop(env.device)) return p;
-  const dist = incrementDistance(direction, region, Infinity);
+  const dist = incrementDistance(direction, region, MIN_SCROLL_INCREMENT);
   // `sign` is where the finger travels: up for `down`, left for `right`.
   const fit = (at: number, start: number, size: number, sign: number): number => {
     const from = Math.max(0, start);
@@ -1468,7 +1473,7 @@ async function scrollToVisible(
   target: FlowSelector,
   direction: ScrollDirection,
   within: FlowSelector | undefined,
-  fromPoint?: { x: number; y: number }
+  from?: () => Promise<{ x: number; y: number } | ScrollResolve>
 ): Promise<ScrollResolve> {
   // The last round's tree.
   let prevTree: DescribeNode | undefined;
@@ -1495,14 +1500,16 @@ async function scrollToVisible(
   let captured = false;
   let mask: number | undefined;
   let actionsSaidMore = false;
-  // Where an increment goes down: `fromPoint`, else a point the loop picks.
+  // Where an increment goes down: `from`, resolved before the first swipe that
+  // starts there (`fromPoint`), else a point the loop picks.
+  let fromPoint: { x: number; y: number } | undefined;
   // One suspected end (`retried`) moves the picked point off the one where it
   // got stuck, `stuckAt`, to `secondStart` for the rest of the step.
   let stuckAt: { x: number; y: number } | undefined;
   let secondStart: { x: number; y: number } | undefined;
   let retried = false;
   // What the content said at the last suspected end.
-  let verdict: "end" | "stuck" | "moving" | undefined;
+  let verdict: Verdict | undefined;
   // A round changed the fingerprint, or the screen moved across a swipe.
   let movedAny = false;
   // The same for the `within` container, kept once a round used it.
@@ -1599,14 +1606,16 @@ async function scrollToVisible(
     (await libraryPending()) ?? found(frame);
   // At a suspected end (two equal fingerprints of `scoped`): whether the content
   // still moves, so the scroll goes on. "end" when the scrollers say they
-  // cannot go on; "stuck" when the last increment moved nothing, which may be
-  // the end or a swipe another scroller took. `at` is where the next increment
-  // goes down. Undefined on abort.
+  // cannot go on; "offers" when they say they can, though the tree did not
+  // change; "stuck" when the last increment moved nothing, which may be the
+  // end or a swipe another scroller took; "moved" when the screen moved; and
+  // "unseen" on the first capture of the screen, which has nothing to compare
+  // with. `at` is where the next increment goes down. Undefined on abort.
   const stillMoving = async (
     scoped: DescribeNode[],
     at: { x: number; y: number },
     scope: DescribeFrame[]
-  ): Promise<"end" | "stuck" | "moving" | undefined> => {
+  ): Promise<Verdict | undefined> => {
     // Only a scroller under the swipe can take it: a carousel row elsewhere in
     // the list, or a sidebar's scroll bar, says nothing about the list's end.
     const under = scoped.filter((n) => frameContains(n.frame, at.x, at.y));
@@ -1622,7 +1631,7 @@ async function scrollToVisible(
         scrollers.every((n) => n.canScroll!.every((a) => a === "forward" || a === "backward"));
       if (!unsure || !actionsSaidMore) {
         actionsSaidMore = true;
-        return "moving";
+        return "offers";
       }
     }
     const timeout = pixelCaptureTimeoutMs(env.device, !captured);
@@ -1632,7 +1641,7 @@ async function scrollToVisible(
     if (now === undefined) return "stuck";
     const before = endPixels;
     endPixels = now;
-    if (before === undefined) return "moving";
+    if (before === undefined) return "unseen";
     mask ??= await statusBarMaskFraction(env.device);
     // Only the scrolled region: an animation elsewhere does not mean it moved.
     const box = boundingFrame(scope) ?? FULL_SCREEN;
@@ -1640,7 +1649,7 @@ async function scrollToVisible(
       return "stuck";
     }
     movedAny = true;
-    return "moving";
+    return "moved";
   };
   // The loop counts swipes: a round that reads again for the library sends none.
   for (let i = 0; i < MAX_SCROLL_ITERATIONS;) {
@@ -1724,20 +1733,10 @@ async function scrollToVisible(
     // past the window: one cut at the exit edge would otherwise never pass, and
     // its leading room would be negative.
     const judged = frame && axisCut ? shownAlong(frame, axisCut, vertical) : frame;
-    if (fromPoint && container && prevTree === undefined) {
-      if (!frameContains(container.frame, fromPoint.x, fromPoint.y)) {
-        return {
-          reason:
-            `scroll-to.from (${fromPoint.x}, ${fromPoint.y}) is outside ${describeSelector(within!)}: ` +
-            "the swipe must start inside the container it scrolls",
-          ...warnedBy(warning, withinWarning),
-        };
-      }
-    }
     // Where this round's increment goes down. A cut target keeps the anchor
     // that scrolls it against its window; any other goes down at `from`, else
     // at the best start point, off scrollers nested in the one to move.
-    const picked = anchor === undefined && !anchorSpent && fromPoint === undefined;
+    const picked = anchor === undefined && !anchorSpent && from === undefined;
     let ranked: StartCandidate[] | undefined;
     const pick = (): StartCandidate[] =>
       (ranked ??= scrollStartCandidates(tree, region, direction, within !== undefined, (p) =>
@@ -1767,17 +1766,8 @@ async function scrollToVisible(
     if (picked && stuckAt && secondStart) {
       const at = secondStart;
       const now = pick().find((c) => !off(c.p.x, at.x) && !off(c.p.y, at.y));
-      if (!now || now.blocked) {
-        const rest = pick().filter((c) => off(c.p.x, stuckAt!.x) || off(c.p.y, stuckAt!.y));
-        const best = Math.min(...rest.map((c) => c.score));
-        secondStart =
-          nextFrom(
-            stuckAt,
-            rest.filter((c) => c.score === best)
-          ) ?? secondStart;
-      }
+      if (!now || now.blocked) secondStart = nextFrom(stuckAt) ?? secondStart;
     }
-    let startAt = anchor ?? fromPoint ?? (picked ? (secondStart ?? pick()[0]!.p) : undefined);
     if (
       frame &&
       axisFullyInside(judged!, direction, axisCut ?? container?.clipFrame ?? region) &&
@@ -1832,6 +1822,21 @@ async function scrollToVisible(
       return r;
     }
     prevShown = shown;
+    // A target that shows needs no swipe, so `from` is resolved only here.
+    if (from && fromPoint === undefined && anchor === undefined && !anchorSpent) {
+      const got = await from();
+      if (!("x" in got)) return { ...got, ...warnedBy(warning, withinWarning, got.warning) };
+      if (container && !frameContains(container.frame, got.x, got.y)) {
+        return {
+          reason:
+            `scroll-to.from (${got.x}, ${got.y}) is outside ${describeSelector(within!)}: ` +
+            "the swipe must start inside the container it scrolls",
+          ...warnedBy(warning, withinWarning),
+        };
+      }
+      fromPoint = got;
+    }
+    let startAt = anchor ?? fromPoint ?? (picked ? (secondStart ?? pick()[0]!.p) : undefined);
     // Room too small to move by (a covered target that would otherwise pass) does
     // not limit the increment.
     const limit = movable ? room : Infinity;
@@ -1852,7 +1857,7 @@ async function scrollToVisible(
     // The scope is that of the point where the next increment goes down, and
     // the last round's tree is compared in this round's scope.
     // Where this round's increment goes down: a cut target's anchor as it is,
-    // any other start moved so the swipe stays inside its region.
+    // any other start fitted to its region (see fittedStart).
     const swipeAt = (): { x: number; y: number } =>
       anchorSpent
         ? scrollAnchor(container?.frame ?? region)
@@ -1887,11 +1892,13 @@ async function scrollToVisible(
       const r = await stillMoving(scoped, swipeAt(), scope);
       if (r === undefined) return { aborted: true };
       verdict = r;
-      moving = r === "moving";
+      moving = r !== "end" && r !== "stuck";
       // Before the end, one increment from a second start point: the first
-      // can go to a scroller the tree does not show, or to one at its own end.
-      // The scrollers' word that they cannot go on needs none.
-      if (r !== "end" && picked && !retried) {
+      // can go to a scroller the tree does not show, or to one at its own end,
+      // as when the scrollers say they go on and the tree stays. The scrollers'
+      // word that they cannot go on needs none, and a point the screen has not
+      // been seen to stop at, or saw move, keeps its swipes.
+      if ((r === "stuck" || r === "offers") && picked && !retried) {
         retried = true;
         const next = nextFrom(startAt!);
         if (next) {
@@ -2505,27 +2512,30 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
       // A role no element has needs no swiping to fail.
       const role = unknownRoleReason(env, step.target);
       if (role) return { ok: false, reason: role };
-      // The finger goes down on `from` where it is on the first read, and the
-      // point stays: the element scrolls away with the list.
-      let fromPoint: { x: number; y: number } | undefined;
+      // The finger goes down on `from` where it is on the read before the first
+      // swipe, and the point stays: the element scrolls away with the list.
+      const fromSpec = step.from;
       let fromWarning: string | undefined;
-      if (step.from) {
-        const selector = "selector" in step.from ? step.from.selector : undefined;
-        const frames = await waitForFrames(env, [selector], false, ["swipe"]);
-        if (frames === "aborted") return ABORTED_OUTCOME;
-        if (!("frames" in frames)) return await targetMissReason(env, frames);
-        fromWarning = frames.warning;
-        const p = targetPointFromFrame(step.from, frames.frames[0]);
-        if ("fail" in p) return p.fail;
-        if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) {
-          return {
-            ok: false,
-            reason: `scroll-to.from resolved outside the normalized screen: (${p.x}, ${p.y}); both coordinates must be between 0 and 1`,
-          };
-        }
-        fromPoint = p;
-      }
-      const r = await scrollToVisible(env, step.target, step.direction, step.within, fromPoint);
+      const missed = (o: DirectiveOutcome): ScrollResolve =>
+        o.aborted ? { aborted: true } : { reason: o.reason, ...(o.error ? { error: true } : {}) };
+      const from =
+        fromSpec &&
+        (async (): Promise<{ x: number; y: number } | ScrollResolve> => {
+          const selector = "selector" in fromSpec ? fromSpec.selector : undefined;
+          const frames = await waitForFrames(env, [selector], false, ["swipe"]);
+          if (frames === "aborted") return { aborted: true };
+          if (!("frames" in frames)) return missed(await targetMissReason(env, frames));
+          fromWarning = frames.warning;
+          const p = targetPointFromFrame(fromSpec, frames.frames[0]);
+          if ("fail" in p) return missed(p.fail);
+          if (!(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) {
+            return {
+              reason: `scroll-to.from resolved outside the normalized screen: (${p.x}, ${p.y}); both coordinates must be between 0 and 1`,
+            };
+          }
+          return p;
+        });
+      const r = await scrollToVisible(env, step.target, step.direction, step.within, from);
       if (r.aborted) return ABORTED_OUTCOME;
       return {
         ok: Boolean(r.frame),

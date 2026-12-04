@@ -2587,17 +2587,16 @@ describe("where scroll-to starts its swipe", () => {
     expect(r.swipes.map((s) => [s.fromX, s.fromY])).toEqual([
       [0.5, 0.5],
       [0.15, 0.75],
-      // A swipe down the screen starts no higher than its middle.
-      [0.15, 0.5],
-      [0.15, 0.5],
+      [0.15, 0.25],
+      [0.15, 0.25],
     ]);
   });
 
-  it("refuses a `from` that the swipe's fit moves onto the keyboard", async () => {
+  it("refuses a `from` on the keyboard, and keeps one above it", async () => {
     const keys = [0, 0.5].map((x) =>
       n({ keyboard: true, frame: { x, y: 0.45, width: 0.5, height: 0.55 } })
     );
-    const r = await scrollTo({ from: { x: 0.5, y: 0.2 } }, () =>
+    const still = (): DescribeNode =>
       screen([
         n({
           role: "AXScrollArea",
@@ -2605,15 +2604,19 @@ describe("where scroll-to starts its swipe", () => {
           children: [n({ label: "Still", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } })],
         }),
         ...keys,
-      ])
-    );
-    expect(r.status).toBe("fail");
-    expect(r.reason).toBe(
-      "scroll-to would start its swipe at (0.5, 0.5) for scroll-to.from, where the on-screen " +
+      ]);
+    const on = await scrollTo({ from: { x: 0.5, y: 0.7 } }, still);
+    expect(on.status).toBe("fail");
+    expect(on.reason).toBe(
+      "scroll-to would start its swipe at (0.5, 0.7) for scroll-to.from, where the on-screen " +
         "keyboard is, so the swipe would land on the keyboard. Close the keyboard before this " +
         "step, or set from: above the keyboard"
     );
-    expect(r.swipes).toHaveLength(0);
+    expect(on.swipes).toHaveLength(0);
+
+    const above = await scrollTo({ from: { x: 0.5, y: 0.2 } }, still);
+    expect(above.reason).toBe('reached the end of the scroll without finding text="Target"');
+    expect(above.swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.2 });
   });
 
   it("keeps the swipe on the screen in a container that runs past its edge", async () => {
@@ -2881,9 +2884,40 @@ describe("where scroll-to starts its swipe", () => {
     expect(r.swipes).toEqual([expect.objectContaining({ fromX: 0.3, fromY: 0.6 })]);
   });
 
-  it("moves a `from` point along the axis so the whole travel stays on the screen", async () => {
+  it("keeps a `from` point, and moves one at the screen's edge just far enough to swipe", async () => {
     const r = await scrollTo({ from: { x: 0.3, y: 0.2 } }, listWithTabs(1, false));
-    expect(r.swipes[0]).toMatchObject({ fromX: 0.3, fromY: 0.5, toY: 0 });
+    expect(r.swipes[0]).toMatchObject({ fromX: 0.3, fromY: 0.2, toY: 0 });
+    const edge = await scrollTo({ from: { x: 0.3, y: 0.01 } }, listWithTabs(1, false));
+    expect(edge.swipes[0]!.fromY).toBeCloseTo(0.05);
+    expect(edge.swipes[0]!.toY).toBe(0);
+  });
+
+  it("passes at once with a `from` element that is gone when the target already shows", async () => {
+    const r = await scrollTo({ from: { selector: { text: "Recommended" } } }, () =>
+      screen([n({ label: "Target", frame: { x: 0, y: 0.5, width: 1, height: 0.1 } })])
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes).toHaveLength(0);
+  });
+
+  it("wheels off a padded tab strip at the center of a Chromium page", async () => {
+    // The page scroller is not in the tree; the tabs take every wheel on them.
+    const r = await scrollTo(
+      {},
+      (swipes) => {
+        const moved = swipes.filter((s) => !onTabs(s)).length;
+        return screen([
+          n({ role: "div", identifier: "tabs", scrollable: true, frame: TABS }),
+          n({ label: `Row ${moved}`, frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+          ...(moved >= 1
+            ? [n({ label: "Target", frame: { x: 0, y: 0.7, width: 1, height: 0.1 } })]
+            : []),
+        ]);
+      },
+      CHROMIUM
+    );
+    expect(r.status).toBe("pass");
+    expect(r.swipes.filter(onTabs)).toHaveLength(1);
   });
 
   it("keeps the point of a `from` element after the element moves", async () => {

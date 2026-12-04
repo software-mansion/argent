@@ -37,7 +37,7 @@ vi.mock("../../src/tools/flows/flow-pixels", async (importOriginal) => {
             y >= 10 && y < 30
               ? (captureCount * 97) % 256 // the banner
               : y >= 30
-                ? Math.min(swipeCount, LIST_END) * 60 // the list
+                ? Math.min(listSwipes, LIST_END) * 60 // the list
                 : 0;
           data[i] = v;
           data[i + 1] = v;
@@ -61,6 +61,9 @@ const IOS = "00000000-0000-0000-0000-0000000000ab";
 const FULL = { x: 0, y: 0, width: 1, height: 1 };
 let tmpDir: string;
 let swipeCount = 0;
+// The swipes that moved the list: by default all of them.
+let listSwipes = 0;
+let movesList: (swipe: { fromX?: number; fromY?: number }) => boolean = () => true;
 
 function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
   return { role: "AXOther", children: [], ...partial };
@@ -68,8 +71,11 @@ function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): D
 
 function registry(): Registry {
   return {
-    invokeTool: vi.fn(async (id: string) => {
-      if (id === "gesture-swipe" || id === "gesture-scroll") swipeCount++;
+    invokeTool: vi.fn(async (id: string, args: { fromX?: number; fromY?: number }) => {
+      if (id === "gesture-swipe" || id === "gesture-scroll") {
+        swipeCount++;
+        if (movesList(args)) listSwipes++;
+      }
       return { ok: true };
     }),
     getTool: vi.fn((id: string) =>
@@ -99,6 +105,8 @@ async function run(device: string, step: FlowStep): Promise<FlowRunResult["steps
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-scroll-end-pixels-"));
   swipeCount = 0;
+  listSwipes = 0;
+  movesList = () => true;
   captureCount = 0;
   captures.length = 0;
 });
@@ -111,7 +119,7 @@ afterEach(async () => {
 const LIST = { x: 0, y: 0.3, width: 1, height: 0.6 };
 function screen(lastRow?: string): () => DescribeNode {
   return () => {
-    const off = Math.min(swipeCount, LIST_END);
+    const off = Math.min(listSwipes, LIST_END);
     const rows: DescribeNode[] = [];
     for (let r = 0; r < 6; r++) {
       const y = 0.3 + r * 0.1;
@@ -164,5 +172,37 @@ describe("scroll-to's screen check, with a banner that advances outside the list
     currentTree = screen("Footer");
     const result = await run(IOS, step("Footer"));
     expect(result.status).toBe("pass");
+  });
+});
+
+describe("scroll-to's second start point, on content the screen judges", () => {
+  it("keeps a start point the screen has not seen stop", async () => {
+    // The list shows no text and no scroll offset, and moves only for swipes
+    // that start at its center: the screen is all that says it moves.
+    movesList = (s) => s.fromX === 0.5 && s.fromY === 0.5;
+    currentTree = () =>
+      n({
+        role: "Screen",
+        frame: FULL,
+        children: [
+          n({ role: "AXScrollArea", scrollable: true, frame: LIST }),
+          ...(listSwipes >= 3
+            ? [
+                n({
+                  role: "AXButton",
+                  label: "Target",
+                  frame: { x: 0, y: 0.5, width: 1, height: 0.1 },
+                }),
+              ]
+            : []),
+        ],
+      });
+    const result = await run(IOS, {
+      kind: "scroll-to",
+      target: { text: "Target" },
+      direction: "down",
+    });
+    expect(result.status).toBe("pass");
+    expect(swipeCount).toBe(3);
   });
 });

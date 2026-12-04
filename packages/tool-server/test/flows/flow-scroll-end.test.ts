@@ -208,20 +208,21 @@ describe("scroll-to through a grid of image tiles with no label, on an iOS simul
     expect(step.reason).toContain("reached the end of the scroll without finding");
     // Four swipes reach the end of the grid, with no capture while the tiles
     // move. Equal frames may be snapped cards that did move, so the screen
-    // judges the fifth swipe and the sixth, from a second start point.
-    expect(swipeCount).toBe(6);
-    expect(captures).toEqual([5, 6]);
+    // judges the fifth swipe and the sixth, which shows the first start point
+    // stopped, then the seventh, from a second start point.
+    expect(swipeCount).toBe(7);
+    expect(captures).toEqual([5, 6, 7]);
   });
 
-  it("ends at the end of the grid in a content view with an id after one more swipe the screen judges", async () => {
+  it("ends at the end of the grid in a content view with an id after swipes the screen judges", async () => {
     // At the end the content view no longer spans the screen, so its leaf
     // stands for the tiles, and it stops moving with no position to show.
     currentTree = grid(true);
     const step = await run(IOS, scrollTo("Never There"));
     expect(step.status).toBe("fail");
     expect(step.reason).toContain("reached the end of the scroll without finding");
-    expect(swipeCount).toBe(6);
-    expect(captures).toEqual([5, 6]);
+    expect(swipeCount).toBe(7);
+    expect(captures).toEqual([5, 6, 7]);
   });
 });
 
@@ -552,9 +553,10 @@ describe("scroll-to with no positions and no scroll actions: the screen decides"
     const step = await run(ANDROID, scrollTo("Never There"));
     expect(step.status).toBe("fail");
     expect(step.reason).toContain("reached the end of the scroll without finding");
-    expect(swipeCount).toBe(5);
-    // From the first suspected end, one capture a round.
-    expect(captures).toEqual([1, 2, 3, 4, 5]);
+    // From the first suspected end, one capture a round: the fifth swipe shows
+    // the first start point stopped, and the sixth starts at the second.
+    expect(swipeCount).toBe(6);
+    expect(captures).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it("finds a target past rounds where only the pixels moved", async () => {
