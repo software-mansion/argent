@@ -6,17 +6,24 @@ import type { Registry } from "@argent/registry";
 import type {
   DescribeNode,
   DescribeTreeData,
+  HitCheckMissing,
   ScrollAction,
 } from "../../src/tools/describe/contract";
 
 // How `scroll-to` tells the end of a scroll from content the tree does not
 // follow. The tree fetch and the screen captures are scripted.
 let currentTree: () => DescribeNode;
+// What each read says the app's library could not do, if anything.
+let missingNow: () => HitCheckMissing | undefined = () => undefined;
 vi.mock("../../src/tools/flows/flow-tree", () => ({
-  fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
-    tree: currentTree(),
-    source: "native-devtools",
-  })),
+  fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => {
+    const missing = missingNow();
+    return {
+      tree: currentTree(),
+      source: "native-devtools",
+      ...(missing ? { hitCheckMissing: missing } : {}),
+    };
+  }),
 }));
 
 // Each capture is the number of swipes sent so far, unless `capture` says
@@ -112,6 +119,7 @@ beforeEach(async () => {
   captures.length = 0;
   capture = undefined;
   moves = (a, b) => a !== b;
+  missingNow = () => undefined;
 });
 afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
@@ -711,5 +719,127 @@ describe("scroll-to, where the positions under the swipe do not say the scroll e
       within: { identifier: "strip" },
     });
     expect(step.status).toBe("pass");
+  });
+});
+
+describe("scroll-to by the scroll bars of an iOS scroller", () => {
+  const LIST = { x: 0, y: 0.1, width: 1, height: 0.8 };
+  const bar = (index: number, vertical: boolean, value: string | undefined): AXTreeNode => ({
+    index,
+    parentIndex: 1,
+    label: vertical ? "Vertical scroll bar, 4 pages" : "Horizontal scroll bar, 1 page",
+    ...(value !== undefined ? { value } : {}),
+    traits: ["adjustable"],
+    elementType: 0,
+    frame: vertical
+      ? { x: 0.97, y: 0.1, width: 0.03, height: 0.8 }
+      : { x: 0, y: 0.87, width: 1, height: 0.03 },
+  });
+  // A scroller with no label inside, two bars, and a target that shows once
+  // `found` swipes went out.
+  function scroller(bars: (swipes: number) => AXTreeNode[], found: number): () => DescribeNode {
+    return () =>
+      iosTree([
+        { index: 0, label: "Canvas", bundleId: "com.example.app" },
+        { index: 1, parentIndex: 0, elementType: 46, frame: LIST },
+        ...bars(swipeCount),
+        ...(swipeCount >= found
+          ? [
+              {
+                index: 4,
+                parentIndex: 1,
+                label: "Load more",
+                traits: ["button"],
+                elementType: 9,
+                frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.08 },
+              } satisfies AXTreeNode,
+            ]
+          : []),
+      ]);
+  }
+
+  it("follows the vertical bar of a scroller that shows both, the vertical one first", async () => {
+    currentTree = scroller(
+      (s) => [bar(2, true, `${Math.min(s, 4) * 20}%`), bar(3, false, "0%")],
+      3
+    );
+    const step = await run(IOS, scrollTo("Load more"));
+    expect(step.status).toBe("pass");
+    expect(swipeCount).toBe(3);
+  });
+
+  it("lets the screen judge a scroller whose two bars give no value", async () => {
+    currentTree = scroller(() => [bar(2, true, undefined), bar(3, false, undefined)], 3);
+    const step = await run(IOS, scrollTo("Load more"));
+    expect(step.status).toBe("pass");
+    expect(swipeCount).toBe(3);
+  });
+
+  it("ends at the list's end while a carousel away from the swipe scrolls by itself", async () => {
+    let reads = 0;
+    currentTree = () => {
+      reads++;
+      return iosTree([
+        { index: 0, label: "Feed", bundleId: "com.example.app" },
+        { index: 1, parentIndex: 0, elementType: 46, frame: LIST },
+        bar(2, true, `${Math.min(swipeCount, 2) * 50}%`),
+        {
+          index: 3,
+          parentIndex: 1,
+          identifier: "promos",
+          elementType: 46,
+          frame: { x: 0, y: 0.15, width: 1, height: 0.15 },
+        },
+        {
+          index: 4,
+          parentIndex: 3,
+          label: "Horizontal scroll bar, 5 pages",
+          value: `${(reads * 7) % 100}%`,
+          traits: ["adjustable"],
+          elementType: 0,
+          frame: { x: 0, y: 0.28, width: 1, height: 0.02 },
+        },
+      ]);
+    };
+    const step = await run(IOS, scrollTo("Never There"));
+    expect(step.status).toBe("fail");
+    expect(step.reason).toContain("reached the end of the scroll without finding");
+    // Two swipes reach the list's end, a third shows it, and a fourth goes
+    // out from a second start point.
+    expect(swipeCount).toBe(4);
+  });
+});
+
+describe("scroll-to at the end of a list while the app's library connects", () => {
+  it("takes no capture and sends no swipe while it waits for the library", async () => {
+    const LIST = { x: 0, y: 0.3, width: 1, height: 0.6 };
+    currentTree = () =>
+      n({
+        role: "Screen",
+        frame: FULL,
+        children: [
+          n({ role: "AXScrollArea", scrollable: true, identifier: "list", frame: LIST }),
+          // The last row hangs past the list's bottom edge.
+          n({ role: "AXButton", label: "Footer", frame: { x: 0, y: 0.85, width: 1, height: 0.1 } }),
+        ],
+      });
+    const t0 = Date.now();
+    missingNow = () =>
+      Date.now() - t0 < 5000 ? { cause: "not-connected", bundleId: "com.example.app" } : undefined;
+    // Each capture differs; from the fourth on, something in the list animates.
+    let shots = 0;
+    capture = () => ++shots;
+    moves = (_a, b) => b > 3;
+    const step = await run(IOS, {
+      kind: "scroll-to",
+      target: { text: "Footer" },
+      direction: "down",
+      within: { identifier: "list" },
+    });
+    // The second capture shows the first start point stopped, the third the
+    // second one.
+    expect(step.status).toBe("pass");
+    expect(swipeCount).toBe(3);
+    expect(captures).toEqual([1, 2, 3]);
   });
 });

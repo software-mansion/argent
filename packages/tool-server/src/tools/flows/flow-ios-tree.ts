@@ -114,12 +114,15 @@ function isAddressable(node: UiTreeNode): boolean {
   );
 }
 
-/** Where a scroller's scroll bars say it is ("22%"), or "" when it shows none. */
+/**
+ * Where a scroller's scroll bars say it is ("22%", one entry a bar, as the
+ * Mac tree joins them), or "" when none gives a value.
+ */
 function scrollBarValues(node: UiTreeNode): string {
   return node.children
     .filter(isScrollIndicator)
-    .map((c) => c.value ?? "")
-    .join(",");
+    .flatMap((c) => (c.value ? [c.value] : []))
+    .join(";");
 }
 
 /** A node's children, less the scroll bars of a scroller. */

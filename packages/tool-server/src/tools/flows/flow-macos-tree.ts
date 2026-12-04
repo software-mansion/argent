@@ -111,7 +111,7 @@ function getsLeaf({ d, visible, leafEligible }: MacosNode): boolean {
 function ownScrollBarValues(children: MacosNode[], out: string[] = []): string[] {
   for (const node of children) {
     if (node.d.role === "AXScrollBar") {
-      if (node.visible) out.push(node.d.value ?? "");
+      if (node.visible && node.d.value) out.push(node.d.value);
     } else if (!node.d.scrollable || !getsLeaf(node)) {
       ownScrollBarValues(node.children, out);
     }

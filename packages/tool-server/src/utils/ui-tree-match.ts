@@ -847,9 +847,9 @@ export function treeFingerprint(
 /**
  * What a `scrollPosition` entry adds to the fingerprint: `value` is the entry
  * after its frame (`left,top` on Chromium), `frame` the frame it starts with,
- * if any. An empty string leaves the entry out.
+ * else its node's. An empty string leaves the entry out.
  */
-export type PositionPart = (value: string, frame: DescribeFrame | undefined) => string;
+export type PositionPart = (value: string, frame: DescribeFrame) => string;
 
 /** A node's `scrollPosition`, each entry as `positions` takes it. */
 function scrollPositionIn(node: DescribeNode, positions: true | PositionPart): string {
@@ -859,7 +859,7 @@ function scrollPositionIn(node: DescribeNode, positions: true | PositionPart): s
     .split(";")
     .map((entry) => {
       const at = entry.indexOf("@");
-      if (at < 0) return positions(entry, undefined);
+      if (at < 0) return positions(entry, node.frame);
       const [x, y, width, height] = entry.slice(0, at).split(",").map(Number);
       return positions(entry.slice(at + 1), { x: x!, y: y!, width: width!, height: height! });
     })

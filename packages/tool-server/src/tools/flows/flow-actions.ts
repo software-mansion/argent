@@ -1394,12 +1394,6 @@ async function scrollIncrement(
 }
 
 /**
- * Whether `actions` (an Android scroller's `canScroll`) still scroll toward
- * `direction`. A view that gives directional actions is read by them;
- * otherwise `forward` reveals what is below or to the right, and `backward`
- * the rest.
- */
-/**
  * Whether the innermost scroller under the swipe point says where its content
  * is (`scrollPosition`), so an equal fingerprint means it did not move. A
  * scroller around it that shows a scroll bar says nothing about a nested one
@@ -1430,6 +1424,12 @@ function innermostHasPosition(under: DescribeNode[], at: { x: number; y: number 
   return positioned !== Infinity && positioned <= inner + 0.001;
 }
 
+/**
+ * Whether `actions` (an Android scroller's `canScroll`) still scroll toward
+ * `direction`. A view that gives directional actions is read by them;
+ * otherwise `forward` reveals what is below or to the right, and `backward`
+ * the rest.
+ */
 function offersScroll(actions: readonly ScrollAction[], direction: ScrollDirection): boolean {
   if (actions.some((a) => a !== "forward" && a !== "backward")) return actions.includes(direction);
   return actions.includes(direction === "down" || direction === "right" ? "forward" : "backward");
@@ -1512,6 +1512,9 @@ async function scrollToVisible(
   let verdict: Verdict | undefined;
   // A round changed the fingerprint, or the screen moved across a swipe.
   let movedAny = false;
+  // The last round judged the end and read again for the app's library: an
+  // equal tree is the same end, judged with no capture and no swipe.
+  let endWait = false;
   // The same for the `within` container, kept once a round used it.
   let withinWarning: string | undefined;
   const found = (frame: DescribeFrame): ScrollResolve => ({
@@ -1874,15 +1877,13 @@ async function scrollToVisible(
     // or across the axis, does not hide the end.
     const downAt = swipeAt();
     const alongSwipe: PositionPart = (value, f) =>
-      f && !frameContains(f, downAt.x, downAt.y)
-        ? ""
-        : (value.split(",")[vertical ? 1 : 0] ?? value);
+      !frameContains(f, downAt.x, downAt.y) ? "" : (value.split(",")[vertical ? 1 : 0] ?? value);
     const fp = treeFingerprint(tree, inScope, alongSwipe);
     const before = prevTree && treeFingerprint(prevTree, inScope, alongSwipe);
     // A wheel taker the tree cannot see leaves the fingerprint as it was too.
     const suspected = !spentNow && before !== undefined && fp === before;
     let moving = false;
-    if (suspected) {
+    if (suspected && !endWait) {
       const scoped: DescribeNode[] = [];
       const collect = (node: DescribeNode): void => {
         if (inScope(node)) scoped.push(node);
@@ -1907,9 +1908,10 @@ async function scrollToVisible(
           moving = true;
         }
       }
-    } else {
+    } else if (!suspected) {
       endPixels = undefined;
       actionsSaidMore = false;
+      endWait = false;
       if (before !== undefined && fp !== before) movedAny = true;
     }
     if (suspected && !moving) {
@@ -1918,7 +1920,10 @@ async function scrollToVisible(
       if (frame) {
         if (cover) return coveredEnd(cover);
         const r = await accept(frame);
-        if (r === "wait") continue;
+        if (r === "wait") {
+          endWait = true;
+          continue;
+        }
         return r;
       }
       // A list that says it is at its end moved there, or never could.
