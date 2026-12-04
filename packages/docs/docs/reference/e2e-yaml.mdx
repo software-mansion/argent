@@ -324,6 +324,8 @@ When the agent records `restart-app` with `launchArgs` on iOS, Argent saves a `l
 
 An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the e2e test as a fragment.
 
+On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
+
 ### Launch a Mac app
 
 Use the bundle identifier in `launch.macos`. Start your intended `.app` through Argent once before the first test. Later launches reuse that build path. Without a saved path, Argent uses the newest matching build found by Spotlight.
