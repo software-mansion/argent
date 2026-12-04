@@ -399,7 +399,8 @@ const FLOW_STEP_DEFINITIONS: {
   "scroll-to": {
     summary: (step) =>
       `${yamlSelectorLabel(step.target)} (${step.direction})` +
-      (step.within ? ` within ${yamlSelectorLabel(step.within)}` : ""),
+      (step.within ? ` within ${yamlSelectorLabel(step.within)}` : "") +
+      (step.from ? ` from ${gestureTargetLabel(step.from, yamlSelectorLabel)}` : ""),
     target: (step) => {
       const dir = step.direction !== "down" ? ` (${step.direction})` : "";
       // Named the way flow-actions spells it in its own failure reason ("scroll
@@ -408,7 +409,8 @@ const FLOW_STEP_DEFINITIONS: {
       // different things — this one anchors the gesture, that one narrows which
       // element matches. A step carrying both renders both.
       const container = step.within ? ` in scroll container (${selectorLabel(step.within)})` : "";
-      return `${selectorLabel(step.target)}${dir}${container}`;
+      const from = step.from ? ` from ${gestureTargetLabel(step.from, selectorLabel)}` : "";
+      return `${selectorLabel(step.target)}${dir}${container}${from}`;
     },
   },
   "pinch": {

@@ -162,7 +162,7 @@ An action never presses a covered target (`tap`, `long-press`, `type`, `pinch`, 
 
 `swipe` is one semantic finger flick where the gesture itself is the action: dismiss a card, page a carousel, open a drawer, pull-to-refresh: `- swipe: left`, `- swipe: { from: Card, direction: left }`, `- swipe: { by: { y: -0.4 } }`.
 
-**Never use `swipe` to scroll.** Whenever the goal is "bring X on screen so the next step can act on it", write `scroll-to: <X>` instead: it is goal-seeking (stops exactly when the target appears), momentum-free, and a no-op if the target is already visible.
+**Never use `swipe` to scroll.** Whenever the goal is "bring X on screen so the next step can act on it", write `scroll-to: <X>` instead: it is goal-seeking (stops exactly when the target appears), momentum-free, and a no-op if the target is already visible. If `scroll-to` fails with "no swipe from 2 start points moved the content" or "nothing scrolls" while the list can move, add `from:`. Give it an element of the list that is not on a nested scroller (`scroll-to: { target: X, from: <element> }`), or a point `{ x, y }` only when no such element exists.
 
 **`direction` is the finger's travel** (the Maestro convention): `swipe: left` flings content leftward and reveals what is to the right, the opposite sense of `scroll-to`'s content direction. Declare exactly one travel:
 

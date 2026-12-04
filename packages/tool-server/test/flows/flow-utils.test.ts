@@ -2353,6 +2353,44 @@ describe("sibling selector scopes and the universal selector", () => {
     ).not.toThrow();
   });
 
+  it("reads a scroll-to `from` as an element or a point, and writes it back", async () => {
+    const flow = parseFlow(
+      [
+        "version: 2",
+        "steps:",
+        "  - scroll-to: { target: Continue, from: Recommended }",
+        "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }",
+      ].join("\n") + "\n"
+    );
+    expect(flow.steps).toEqual([
+      {
+        kind: "scroll-to",
+        target: { text: "Continue", loose: true },
+        direction: "down",
+        from: { selector: { text: "Recommended", loose: true } },
+      },
+      {
+        kind: "scroll-to",
+        target: { text: "Continue", loose: true },
+        direction: "down",
+        from: { x: 0.08, y: 0.8 },
+      },
+    ]);
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+    expect(() =>
+      parseFlow("steps:\n  - scroll-to: { target: Continue, from: { x: 80, y: 0.8 } }\n")
+    ).toThrow(/scroll-to.from: coordinates are normalized 0–1 fractions/);
+    // An older file runs on the runner from before `from` on an iOS simulator.
+    for (const steps of [
+      "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }\n",
+      "  - when: { visible: Title }\n    steps:\n      - scroll-to: { target: Continue, from: Recommended }\n",
+    ]) {
+      expect(() => parseFlow(`steps:\n${steps}`)).toThrow(
+        "Invalid e2e test file: scroll-to.from needs `version: 2` at the top of the file"
+      );
+    }
+  });
+
   it("describeSelector renders each scope, and `*` for the universal selector", async () => {
     expect(describeSelector({ role: "Switch", next: { text: "Wi-Fi" } })).toBe(
       'role="Switch" next (text="Wi-Fi")'

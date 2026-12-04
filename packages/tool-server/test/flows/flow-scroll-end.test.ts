@@ -57,6 +57,8 @@ const FULL = { x: 0, y: 0, width: 1, height: 1 };
 
 let tmpDir: string;
 let swipeCount = 0;
+// Where each swipe went down.
+const starts: { x: number; y: number }[] = [];
 
 function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
   return { role: "AXOther", children: [], ...partial };
@@ -64,8 +66,13 @@ function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): D
 
 function registry(): Registry {
   return {
-    invokeTool: vi.fn(async (id: string) => {
-      if (id === "gesture-swipe" || id === "gesture-scroll") swipeCount++;
+    invokeTool: vi.fn(async (id: string, args: Record<string, number>) => {
+      if (id === "gesture-swipe" || id === "gesture-scroll") {
+        swipeCount++;
+        starts.push(
+          id === "gesture-swipe" ? { x: args.fromX!, y: args.fromY! } : { x: args.x!, y: args.y! }
+        );
+      }
       return { ok: true };
     }),
     getTool: vi.fn((id: string) =>
@@ -101,6 +108,7 @@ const scrollTo = (text: string): FlowStep => ({
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-scroll-end-"));
   swipeCount = 0;
+  starts.length = 0;
   captures.length = 0;
   capture = undefined;
   moves = (a, b) => a !== b;
@@ -200,7 +208,7 @@ describe("scroll-to through a grid of image tiles with no label, on an iOS simul
     expect(step.reason).toContain("reached the end of the scroll without finding");
     // Four swipes reach the end of the grid, with no capture while the tiles
     // move. Equal frames may be snapped cards that did move, so the screen
-    // judges the fifth swipe and one more.
+    // judges the fifth swipe and the sixth, from a second start point.
     expect(swipeCount).toBe(6);
     expect(captures).toEqual([5, 6]);
   });
@@ -287,7 +295,7 @@ describe("scroll-to through a snapping carousel of identical cards with no label
 describe("scroll-to on Chromium, through a box of images with no leaf", () => {
   // The page's walk gives no leaf for an image with no alt in an overflow box,
   // so only the scroll offsets on the flow root say the box moved.
-  function page(stopAt: number): () => DescribeNode {
+  function page(stopAt: number, buttonAt = 4): () => DescribeNode {
     return () =>
       n({
         role: "Screen",
@@ -295,7 +303,7 @@ describe("scroll-to on Chromium, through a box of images with no leaf", () => {
         scrollPosition: `0,0;0.1,0.1,0.8,0.8@0,${Math.min(stopAt, swipeCount) * 300}`,
         children: [
           n({ role: "header", label: "Gallery", frame: { x: 0, y: 0, width: 1, height: 0.1 } }),
-          ...(swipeCount >= 4
+          ...(swipeCount >= buttonAt
             ? [
                 n({
                   role: "button",
@@ -317,11 +325,12 @@ describe("scroll-to on Chromium, through a box of images with no leaf", () => {
   });
 
   it("ends once the offsets stop changing, with no capture", async () => {
-    currentTree = page(2);
+    currentTree = page(2, Infinity);
     const step = await run(CHROMIUM, scrollTo("Never There"));
     expect(step.status).toBe("fail");
     expect(step.reason).toContain("reached the end of the scroll without finding");
-    expect(swipeCount).toBe(3);
+    // The third wheel moves nothing, nor a fourth from a second start point.
+    expect(swipeCount).toBe(4);
     expect(captures).toEqual([]);
   });
 
@@ -375,11 +384,12 @@ describe("scroll-to on a Chromium page the document scrolls, with a carousel tha
 describe("scroll-to on Android, by the scroll actions of the list", () => {
   // A grid whose tiles land on the same frames after each swipe (it snaps), so
   // the fingerprint never changes. The list says which way it can still scroll.
-  // With `carousel`, a horizontal list nested under the swipe point.
+  // With `pager`, a horizontal pager as tall as the list, under every point
+  // where a swipe can start.
   function list(
     actions: (swipes: number) => ScrollAction[] | undefined,
     found = Infinity,
-    carousel = false
+    pager = false
   ) {
     return () => {
       const canScroll = actions(swipeCount);
@@ -393,12 +403,12 @@ describe("scroll-to on Android, by the scroll actions of the list", () => {
             frame: { x: 0, y: 0.1, width: 1, height: 0.9 },
             ...(canScroll ? { canScroll } : {}),
           }),
-          ...(carousel
+          ...(pager
             ? [
                 n({
                   role: "RecyclerView",
                   scrollable: true,
-                  frame: { x: 0, y: 0.4, width: 1, height: 0.2 },
+                  frame: { x: 0, y: 0.1, width: 1, height: 0.9 },
                   canScroll: ["forward", "right"] as ScrollAction[],
                 }),
               ]
@@ -427,6 +437,20 @@ describe("scroll-to on Android, by the scroll actions of the list", () => {
     const step = await run(ANDROID, scrollTo("Load more"));
     expect(step.status).toBe("pass");
     expect(swipeCount).toBe(2);
+    expect(captures).toEqual([]);
+  });
+
+  it("swipes from a second start point once while the list offers down, with no capture", async () => {
+    currentTree = list(() => ["forward", "down"], 3);
+    const step = await run(ANDROID, scrollTo("Load more"));
+    expect(step.status).toBe("pass");
+    // The list said it goes on at the first suspected end: the swipe may have
+    // gone to a view the tree does not show, so the next ones start elsewhere.
+    expect(starts).toEqual([
+      { x: 0.5, y: 0.5 },
+      { x: 0.15, y: 0.75 },
+      { x: 0.15, y: 0.75 },
+    ]);
     expect(captures).toEqual([]);
   });
 
@@ -478,12 +502,14 @@ describe("scroll-to on Android, by the scroll actions of the list", () => {
     const step = await run(ANDROID, scrollTo("Never There"));
     expect(step.status).toBe("fail");
     expect(step.reason).toContain("reached the end of the scroll without finding");
+    // The list said where it ended, so the end needs no word on the swipes.
+    expect(step.reason).not.toContain("no swipe");
     expect(swipeCount).toBe(6);
     expect(captures).toEqual([]);
   });
 
   it("asks the screen when scrollers nest under the swipe point and the list says it goes on twice", async () => {
-    // The swipe may move the carousel, not the list, which offers down for ever.
+    // The swipe may move the pager, not the list, which offers down for ever.
     currentTree = list(() => ["forward", "down"], Infinity, true);
     moves = () => false;
     const step = await run(ANDROID, scrollTo("Never There"));
@@ -538,13 +564,14 @@ describe("scroll-to with no positions and no scroll actions: the screen decides"
     expect(swipeCount).toBe(3);
   });
 
-  it("ends at once when the capture fails", async () => {
+  it("ends when the capture fails", async () => {
     currentTree = list();
     capture = () => undefined;
     const step = await run(ANDROID, scrollTo("Never There"));
     expect(step.status).toBe("fail");
     expect(step.reason).toContain("reached the end of the scroll without finding");
-    expect(swipeCount).toBe(1);
+    // One more swipe from a second start point, which no capture judges either.
+    expect(swipeCount).toBe(2);
   });
 
   it("takes no capture for a list whose labels move", async () => {

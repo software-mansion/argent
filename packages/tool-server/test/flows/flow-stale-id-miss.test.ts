@@ -25,6 +25,9 @@ const APP = "com.example.app";
 const PLAIN =
   'no visible element matched selector id="house.fill" — if it is off-screen, add a scroll-to step before this one';
 const STALE = "no element with this id is in the accessibility tree right now, on screen or off";
+// A static screen: nothing moves from the center or from the second start point.
+const NO_MOVE =
+  "(no swipe from 2 start points moved the content; if it can still scroll, set from: to an element or a point on it)";
 const OLDER_FLOW =
   "Or an e2e test recorded on an iOS simulator by an older Argent can carry an id or role from " +
   "the view hierarchy, such as an SF Symbol name on an icon inside a button; re-record the " +
@@ -234,7 +237,7 @@ describe.concurrent("a selector miss on an id", () => {
 
     expect(result.steps[0].status).toBe("fail");
     expect(reason).toBe(
-      `reached the end of the scroll without finding id="house.fill", and ${STALE}. Either the ` +
+      `reached the end of the scroll without finding id="house.fill" ${NO_MOVE}, and ${STALE}. Either the ` +
         "element is not there at this moment (the list had not loaded its rows, or the element " +
         "is in the other direction): add an await step before this one for an element of the " +
         `loaded list, or change \`direction:\`. ${OLDER_FLOW}`
@@ -449,7 +452,7 @@ describe.concurrent("a miss on an id without the app's library", () => {
 
     expect(result.steps[0].status).toBe("fail");
     expect(result.steps[0].reason).toBe(
-      `reached the end of the scroll without finding id="house.fill". ${LIBRARY}`
+      `reached the end of the scroll without finding id="house.fill" ${NO_MOVE}. ${LIBRARY}`
     );
   }, 20_000);
 });
