@@ -261,6 +261,10 @@ function removeArchivesOnSignal(signal: NodeJS.Signals): void {
   // A listener replaces the signal's default action. When no other code
   // handles the signal, raise it again so the process ends as it would have.
   if (process.listenerCount(signal) > 0) return;
+  raiseSignal(signal);
+}
+
+export function raiseSignal(signal: NodeJS.Signals): void {
   try {
     process.kill(process.pid, signal);
   } catch {
@@ -345,7 +349,10 @@ async function uploadTar(
   signal?: AbortSignal
 ): Promise<string> {
   const { size } = await stat(tarPath);
-  const stream = createReadStream(tarPath);
+  // fetch can settle without reading the body (a refused connection, an early
+  // error reply): the stream then keeps its fd, or its deferred open fails
+  // after the caller removes the archive, with nothing listening.
+  const body = createReadStream(tarPath).on("error", () => {});
   // `duplex: "half"` is required to stream a Node Readable request body via
   // undici's fetch, but it isn't in the DOM RequestInit type.
   const init: RequestInit & { duplex: "half" } = {
@@ -354,30 +361,26 @@ async function uploadTar(
       "content-type": ARCHIVE_CONTENT_TYPES[format],
       ...(endpoint.token ? { Authorization: `Bearer ${endpoint.token}` } : {}),
     },
-    body: stream as unknown as BodyInit,
+    body: body as unknown as BodyInit,
     duplex: "half",
     signal,
   };
-  let res: Response;
   try {
-    res = await fetch(`${endpoint.url}/upload`, init);
-  } catch (err) {
-    // A refused connection never reads the body; release its fd before the
-    // caller deletes the archive.
-    stream.destroy();
-    throw err;
-  }
-  if (!res.ok) {
-    let text = "";
-    try {
-      text = await res.text();
-    } catch {
-      // The status alone still says what failed.
+    const res = await fetch(`${endpoint.url}/upload`, init);
+    if (!res.ok) {
+      let text = "";
+      try {
+        text = await res.text();
+      } catch {
+        // The status alone still says what failed.
+      }
+      throw uploadFailure(endpoint.url, res, text, size);
     }
-    throw uploadFailure(endpoint.url, res, text, size);
+    const json = (await res.json()) as { uploadId: string };
+    return json.uploadId;
+  } finally {
+    body.destroy();
   }
-  const json = (await res.json()) as { uploadId: string };
-  return json.uploadId;
 }
 
 /** Tar `sourcePath`, stream it to `POST /upload`, and return what the wire names it by. */

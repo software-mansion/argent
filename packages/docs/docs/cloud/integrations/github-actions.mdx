@@ -1,12 +1,15 @@
 ---
 sidebar_position: 4
 sidebar_label: GitHub Actions
-title: GitHub Actions
+title: Run Argent Cloud in GitHub Actions
+description: Use the Argent Cloud GitHub Actions to install sim-remote, reserve a session, and run Maestro flows on a hosted iOS simulator from an ubuntu-latest job.
 sidebar_custom_props:
   icon: brand-github
 ---
 
-Argent Cloud provides [GitHub Actions](https://docs.github.com/actions) that install `sim-remote`, reserve a session for the job, and put the Maestro stand-ins on `PATH`. A job on `ubuntu-latest` can install an app, drive a hosted simulator, and run Maestro flows. The job needs no macOS runner and no Xcode. The build of the `.app` still needs macOS and Xcode.
+# GitHub Actions
+
+Argent Cloud provides [GitHub Actions](https://docs.github.com/actions) that install `sim-remote`, reserve a session for the job, and put the Maestro stand-ins on `PATH`. A job on `ubuntu-latest` can install an app, drive a hosted simulator, and run Maestro flows. The test job needs neither a macOS runner nor Xcode. Building the `.app` still requires macOS and Xcode.
 
 The actions live in the [argent-cloud-actions](https://github.com/software-mansion-labs/argent-cloud-actions) repository. The examples on this page reference the `v1` tag, which moves to the latest `v1.N.N` release. To pin a release, see [Pin the actions](#pin-the-actions).
 
@@ -43,7 +46,7 @@ jobs:
       - run: maestro --udid "$UDID" test .maestro/flow.yaml
 ```
 
-After the acquire step, the job holds a session. Every later step uses the login of the daemon and needs no credential.
+After the acquire step, the job holds a session. Later steps reuse the daemon’s login without additional credentials.
 
 The actions do not select a simulator. The boot step picks the first available iPhone, boots it, and writes its UDID to `GITHUB_ENV` for the later steps.
 
@@ -54,7 +57,7 @@ Store the API key as a GitHub Actions secret and pass it from `secrets.*`. The r
 The key stays in the job:
 
 - The action passes the key to `sim-remote` as an environment variable, never as an argument.
-- The action does not write the key to `GITHUB_ENV`, `GITHUB_OUTPUT` or `GITHUB_STATE`.
+- The action does not write the key to `GITHUB_ENV`, `GITHUB_OUTPUT`, or `GITHUB_STATE`.
 - `sim-remote` keeps the login token in the memory of the daemon. The token does not reach the disk.
 
 ## Pin the actions
@@ -140,7 +143,7 @@ See [Connect to local servers](/docs/cloud/guides/local-servers).
 | Runner                          | Supported                                    |
 | ------------------------------- | -------------------------------------------- |
 | `ubuntu-latest`, `ubuntu-*-arm` | Yes                                          |
-| `macos-latest` (Apple Silicon)  | Yes                                          |
+| `macos-latest` (Apple silicon)  | Yes                                          |
 | Intel macOS (`macos-13`)        | No. There is no `x86_64-apple-darwin` binary |
 | Windows                         | No                                           |
 

@@ -6,6 +6,7 @@ import type { ToolDefinition } from "@argent/registry";
 import { getUpdateState, isUpdateNoteSuppressed } from "../../utils/update-checker";
 import { isUpdateCheckDisabled } from "../../utils/update-check-env";
 import { isReleaseBuild } from "../../utils/release-build";
+import { hasHeldLease } from "../../utils/cloud-android/leases";
 import { getActiveScreenRecordings } from "../../utils/screen-recording-reminder";
 import { listActiveRecordings } from "../flows/flow-utils";
 
@@ -147,6 +148,7 @@ function msUntilInstall(activity: ServerActivity): number {
   if (
     postponedByUser ||
     busy ||
+    hasHeldLease() ||
     getActiveScreenRecordings().length ||
     listActiveRecordings().length
   )
@@ -229,6 +231,8 @@ export const updateArgentTool: ToolDefinition<{
   description:
     "Apply a pending Argent update. Call this only when the user has explicitly consented in this conversation to updating Argent, e.g. after an update notification reports a new version. Returns { message } with the update status, version info, and whether the tool server restarts. Fails if no update is available or an update is already in progress.",
   zodSchema,
+  destructive: true,
+  openWorld: true,
   hideWhen: isUpdateCheckDisabled,
   interaction: {
     startedMsg: () => `Updating Argent to ${getUpdateState().installableVersion ?? "latest"}`,

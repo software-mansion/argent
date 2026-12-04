@@ -32,15 +32,17 @@ The agent does not read coordinates from a screenshot. Before a tap, the agent h
 - the DOM in Chromium and Electron apps,
 - the DOM of the page in an Android Chrome tab that has no accessibility tree.
 
-After a screen change, the action returns the new screen: a screenshot and the element tree. The element tree also contains the hint of `describe`, for example when the tree is not complete. The next tap needs no extra call. Each full screenshot and each full element tree has an id. When the screenshot pixels or the element tree match the last full one, Argent sends a short note with that id in its place. When only a few elements change, Argent sends only the removed (`-`) and added (`+`) lines against that id. The `disable-auto-screenshot` and `disable-auto-describe` flags stop those captures.
+After a screen change, the action returns the new screen: a screenshot and the element tree. The element tree also contains the hint of `describe` (for example, when the tree is not complete). The next tap needs no extra call. Each full screenshot and each full element tree has an id. When the screenshot pixels or the element tree match the last full one, Argent sends a short note with that id in its place. When only a few elements change, Argent sends only the removed (`-`) and added (`+`) lines against that id. The `disable-auto-screenshot` and `disable-auto-describe` flags stop those captures.
+
+`argent run` also prints the screen after the action on stderr: the path of the screenshot and the full element tree. Stdout holds only the result. With `--json`, `argent run` prints only the result.
 
 ## Launching apps
 
-The agent opens an app by its bundle id or package name. The agent does not tap an icon on the Home screen. Thus each run starts from a known state. The agent also opens deep links by URL, restarts an app, and reinstalls an app with clean data. On an Apple simulator, a physical iPhone, or a Mac app, the agent can also give launch arguments to the app, for example to turn on a feature flag.
+The agent opens an app by its bundle id or package name. The agent does not tap an icon on the Home screen. Thus each run starts from a known state. The agent also opens deep links by URL, restarts an app, and reinstalls an app with clean data. On an Apple simulator, a physical iPhone, or a Mac app, the agent can also give launch arguments to the app (for example, to turn on a feature flag).
 
 ## Gestures and text
 
-The agent taps, swipes, pinches, rotates content, and sends custom touch sequences for long press or drag and drop. On Chromium, the agent scrolls with the mouse wheel and drags with the mouse. On a Mac app, the agent drags and scrolls the content under a point. The pointer of the Mac does not move. The agent taps a text field first, then types text and special keys such as enter or escape. When a user would use paste, the agent puts the text on the device clipboard and pastes it in one step. On a Mac app, Argent inserts the text without the clipboard of the Mac.
+The agent taps, swipes, pinches, rotates content, and sends custom touch sequences for long press or drag and drop. On Chromium, the agent scrolls with the mouse wheel and drags with the mouse. In Mac apps, the agent drags, scrolls under a point, and [checks hover effects](/docs/features/mac-apps#hover-and-your-pointer). The agent taps a text field first, then types text and special keys such as enter or escape. When a user would use paste, the agent puts the text on the device clipboard and pastes it in one step. On a Mac app, Argent inserts the text without the clipboard of the Mac.
 
 To type a credential, the agent uses a secret placeholder. Argent fills the value from your environment. The value does not enter the context of the agent. When Device Hub has opened a simulator, Argent types a secret instead of pasting it. The secret does not go to the Mac clipboard.
 
@@ -57,7 +59,9 @@ The agent grants, denies, or resets a runtime permission such as location, camer
 
 ## Device state and hardware
 
-The agent also controls the device around the app. The agent rotates the device between portrait and landscape. The agent folds and unfolds a foldable iOS simulator or Android emulator. Screenshots, element trees, and taps use the panel that shows the UI. On an open iPhone Duo simulator, the agent can drag a full-screen app to either half of the display. The agent presses hardware buttons such as home, back, and volume. On TV targets, the agent presses the remote. The agent shakes the device to start the handler that your app binds to a shake, for example a feedback sheet or the developer menu.
+The agent also controls the device around the app. The agent rotates the device between portrait and landscape. The agent folds and unfolds a foldable iOS simulator or Android emulator. Screenshots, element trees, and taps use the panel that shows the UI. On an open iPhone Duo simulator, the agent can drag a full-screen app to either half of the display. The agent presses hardware buttons such as home, back, and volume. On TV targets, the agent presses the remote. The agent shakes the device to start the handler that your app binds to a shake (for example, a feedback sheet or the developer menu).
+
+Ask the agent to test your app in dark mode or at a larger text size. The agent can change [device-wide settings](/docs/reference/tools#system-settings) on local iOS simulators and Android emulators or devices, except on TVs. The change stays in effect after the test. Ask the agent to restore the previous settings if you need them back.
 
 <Video
   src="/video/shake.mp4"
@@ -73,6 +77,10 @@ The agent does not take screenshots in a loop. The agent waits for a condition o
 On an iOS simulator, the app’s own element tree omits system dialogs. Argent waits for the system accessibility tree before it confirms that a missing dialog has closed.
 
 If the agent knows several actions before the start, and there is nothing to examine between them, the agent runs them as one sequence. One call replaces several round trips.
+
+## Several agents on one machine
+
+Agents and scripts that use the same tool-server share its devices. Each editor connection to Argent is a session. Subagents in one editor share the session of that editor. When a session uses a device, Argent gives the device to that session. A different session that tries to use the device gets an error, and the agent selects a different device. Two MCP connections (such as two editors or two agent CLIs) cannot use one device at the same time. Argent frees the device when the session ends, when the agent calls `release-device`, or after 60 seconds without a call to the device. For a script, set `ARGENT_SESSION` to get the same protection. A script without `ARGENT_SESSION` never gets this error, also with `ARGENT_UDID` set. The script frees its devices with `argent run release-device`, which frees all of them without `--udid`. Otherwise, Argent frees them 60 seconds after the last call. See [Device claims](/docs/reference/tools#device-claims).
 
 ## Example instructions
 

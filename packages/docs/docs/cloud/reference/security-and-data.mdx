@@ -1,14 +1,17 @@
 ---
 sidebar_position: 5
 sidebar_label: Security and data
-title: Security and data
+title: Argent Cloud security and data
+description: How Argent Cloud isolates each session, what it erases when a session returns to your team, what it records, and how it uses your API key.
 sidebar_custom_props:
   icon: shield-check
 ---
 
+# Security and data
+
 ## Isolation
 
-We assign each dedicated simulator host to one customer. Each session on the simulator host is its own operating system account on its own disk volume. A forward tunnel reaches only the servers that your own session started on the simulator host.
+We assign each dedicated simulator host to one customer. Each session on the simulator host has a separate operating system account and disk volume. A forward tunnel reaches only the servers that your own session started on the simulator host.
 
 ## What survives a session
 
@@ -16,14 +19,16 @@ When a session returns to your team, Argent Cloud revokes its credentials, close
 
 ## What Argent Cloud records
 
-Argent Cloud does not record the screen video, the keystrokes, or the app content. A screen recording that you start stays on the simulator host until the session returns to your team. Argent Cloud keeps the operational logs of the simulator host for 14 days.
+Argent Cloud does not record screen video, keystrokes, or app content. A screen recording that you start stays on the simulator host until the session returns to your team. Argent Cloud keeps the operational logs of the simulator host for 14 days.
 
 ## The API key
 
-You generate your API key in the Argent Cloud dashboard. Treat the key like a password and do not commit it to a repository.
+You generate your API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Treat the key like a password and do not commit it to a repository.
 
-`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable or from the `--api-key` option. Export the variable in your shell profile, in a `.envrc` file or in a secret manager. In CI, supply the variable as a secret.
+`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable in your shell profile, a `.envrc` file, or a secret manager. In CI, supply the variable as a secret.
 
-`sim-remote` keeps the login token in the memory of the daemon. `sim-remote` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `sim-remote` writes.
+Without the variable, `sim-remote login` in a terminal asks for the key and hides the input. The key then appears in no file and in no shell history. A script, a CI job, or an agent gets no prompt, so set the variable there.
+
+`sim-remote` keeps the login token in the daemon’s memory. `sim-remote` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `sim-remote` writes.
 
 [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key) describes how the actions handle the key in a job.

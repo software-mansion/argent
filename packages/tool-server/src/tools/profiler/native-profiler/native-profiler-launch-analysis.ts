@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../../utils/bundle-id";
+import { claimPickedDevice } from "../../../utils/device-claims";
 import { measureLaunch } from "./launch-analysis/measure";
 import { DEFAULT_PROFILE_SECONDS, profileLaunch } from "./launch-analysis/profile";
 
@@ -74,17 +75,27 @@ export const nativeProfilerLaunchAnalysisTool: ToolDefinition<
 Use when benchmarking launch time (\`measure\`: 5 XCTest launches incl. extended tasks; signed runner on iPhone) or profiling pre-first-frame CPU work (\`profile\`: Instruments App Launch trace; follow \`profilerSession.next\` with \`profiler-load\` + \`profiler-stack-query\`).
 Returns \`samplesCollected\` (\`measure\`) or \`launchMs\` + \`profilerSession\` (\`profile\`). Fails if the app is not installed or no iPhone / allowed simulator is available.`,
   zodSchema,
+  destructive: true,
   services: () => ({}),
   async execute(_services, params, ctx) {
-    switch (params.mode) {
-      case "measure":
-        return measureLaunch(params, ctx);
-      case "profile":
-        return profileLaunch(params, ctx);
-      default: {
-        const mode: never = params.mode;
-        throw new Error(`Unknown mode: ${String(mode)}`);
+    let endClaim = () => {};
+    const claimDevice = async (deviceId: string) => {
+      if (params.device_id === undefined)
+        endClaim = await claimPickedDevice(ctx?.session, deviceId);
+    };
+    try {
+      switch (params.mode) {
+        case "measure":
+          return await measureLaunch(params, ctx, claimDevice);
+        case "profile":
+          return await profileLaunch(params, ctx, claimDevice);
+        default: {
+          const mode: never = params.mode;
+          throw new Error(`Unknown mode: ${String(mode)}`);
+        }
       }
+    } finally {
+      endClaim();
     }
   },
 };

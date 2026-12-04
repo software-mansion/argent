@@ -8,6 +8,7 @@ import { isRemoteTvOsSimulator } from "../../../utils/sim-remote";
 import { setSimulatorClipboardText } from "../../../utils/simulator-client";
 import { charToKeyPress } from "../../keyboard/key-codes";
 import { typeSimulatorServer } from "../../keyboard/simulator-server-keys";
+import { typeWithReadback } from "../../keyboard/ios-readback";
 import type { PasteDispatchParams, PasteParams, PasteResult, PasteServices } from "../types";
 
 /** USB HID usage id of the left GUI (⌘) key. */
@@ -17,6 +18,11 @@ const V_KEYCODE = charToKeyPress("v")!.keyCode;
 const CHORD_STEP_MS = 50;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export const PASTE_MISMATCH_WARNING =
+  "After pasting, the focused field does not hold the pasted text. The app may refuse paste in " +
+  "this field (for example a React Native TextInput with contextMenuHidden), or the app changed " +
+  "the text (an input formatter, a length limit). Read the field before submitting.";
 
 /**
  * Whether typing `char` enters it as text. A newline or a tab has a key, but
@@ -70,22 +76,32 @@ async function pasteSimulator(
         }
       );
     }
-    await typeSimulatorServer(registry, device, { udid: params.udid, text: params.text });
-    return { pasted: true, via: "keyboard" };
+    const { readback } = await typeWithReadback(registry, device, params.text, () =>
+      typeSimulatorServer(registry, device, { udid: params.udid, text: params.text })
+    );
+    return { pasted: true, via: "keyboard", ...readback };
   }
-  await api.pressKey("Down", LEFT_GUI_KEYCODE);
-  await sleep(CHORD_STEP_MS);
-  await api.pressKey("Down", V_KEYCODE);
-  await sleep(CHORD_STEP_MS);
-  await api.pressKey("Up", V_KEYCODE);
-  await sleep(CHORD_STEP_MS);
-  await api.pressKey("Up", LEFT_GUI_KEYCODE);
-  // `pressKey` resolves once simulator-server has taken the key, not once the
-  // app has handled it, so the final Up needs the same gap before success is
-  // reported — otherwise the caller's next action, or the MCP auto-screenshot,
-  // precedes the completed chord.
-  await sleep(CHORD_STEP_MS);
-  return { pasted: true };
+  const { readback } = await typeWithReadback(
+    registry,
+    device,
+    params.text,
+    async () => {
+      await api.pressKey("Down", LEFT_GUI_KEYCODE);
+      await sleep(CHORD_STEP_MS);
+      await api.pressKey("Down", V_KEYCODE);
+      await sleep(CHORD_STEP_MS);
+      await api.pressKey("Up", V_KEYCODE);
+      await sleep(CHORD_STEP_MS);
+      await api.pressKey("Up", LEFT_GUI_KEYCODE);
+      // `pressKey` resolves once simulator-server has taken the key, not once the
+      // app has handled it, so the final Up needs the same gap before success is
+      // reported — otherwise the caller's next action, or the MCP auto-screenshot,
+      // precedes the completed chord.
+      await sleep(CHORD_STEP_MS);
+    },
+    PASTE_MISMATCH_WARNING
+  );
+  return { pasted: true, ...readback };
 }
 
 export function makeIosImpl(
@@ -123,8 +139,15 @@ export function makeIosRemoteImpl(
           `Tool 'paste' resolved an ios-remote simulator-server without a transport for ${device.id}.`
         );
       }
-      await api.transport.paste(params.text);
-      return { pasted: true };
+      const transport = api.transport;
+      const { readback } = await typeWithReadback(
+        registry,
+        device,
+        params.text,
+        async () => transport.paste(params.text),
+        PASTE_MISMATCH_WARNING
+      );
+      return { pasted: true, ...readback };
     },
   };
 }

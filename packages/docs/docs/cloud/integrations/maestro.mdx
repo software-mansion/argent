@@ -1,12 +1,15 @@
 ---
 sidebar_position: 2
 sidebar_label: Maestro
-title: Maestro
+title: Run Maestro flows on Argent Cloud iOS simulators
+description: Run the stock maestro CLI on a hosted iOS simulator. The sim-remote stand-ins replace the Apple tools that Maestro calls, also on Linux without Xcode.
 sidebar_custom_props:
   icon: brand-maestro
 ---
 
-[Maestro](https://maestro.dev) runs its iOS flows through the Apple tools `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select` and `open`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock `maestro` CLI runs its flows on a hosted simulator. This also works on Linux without Xcode.
+# Maestro
+
+[Maestro](https://maestro.dev) runs its iOS flows through the Apple tools `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, and `open`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock `maestro` CLI runs its flows on a hosted simulator. This also works on Linux without Xcode.
 
 ## Prerequisites
 
@@ -36,19 +39,19 @@ Install the app under test with `sim-remote simctl install`, or with `xcrun simc
 
 Maestro starts its test runner with `xcodebuild`. The `xcodebuild` stand-in launches the test runner on the simulator and opens a forward tunnel from the local port that Maestro polls. The stand-in stops the test runner and the tunnel when Maestro ends.
 
-The stand-in installs the test runner on a simulator one time. The test runner stays on the simulator until you release the session. Set `SIM_REMOTE_FORCE_RUNNER_INSTALL=1` to install it on every run.
+The stand-in installs the test runner on a simulator once. The test runner stays on the simulator until you release the session. Set `SIM_REMOTE_FORCE_RUNNER_INSTALL=1` to install it on every run.
 
 The stand-in writes its steps to the `xctest_runner_*.log` file of Maestro. Read this file when the test runner does not start.
 
 ## Timeouts
 
-The install of the test runner, the launch, the port discovery and the tunnel must fit in `MAESTRO_DRIVER_STARTUP_TIMEOUT` (default 120 seconds). Increase it on a slow network.
+The startup timeout covers test runner installation, launch, port discovery, and tunnel setup. Increase `MAESTRO_DRIVER_STARTUP_TIMEOUT` (default: 120 seconds) on a slow network.
 
 One fetch of the view hierarchy takes about 5 seconds on a large app. A flow step with a short fixed timeout can expire while the UI is correct. Increase the timeouts of flows that you wrote for a local simulator. The `screen-hierarchy/*.json` file of the failed step under `~/.maestro/tests/` shows whether the element arrived.
 
 ## Limits
 
-- Permission changes go through `simctl privacy`. Notifications, health and Face ID permissions are not available.
+- Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
 - `clearState` is best-effort. `get_app_container` downloads a copy of the container.
 - The hosted simulator does not support `maestro start-device`, the `setProxy` flow command, or crash report artifacts. To get the crash reports, run `sim-remote logs <UDID>` after the test. See [Get crash reports and logs](/docs/cloud/guides/logs).
 - Maestro starts a new test runner on the simulator for each `maestro test` invocation. A workflow with one invocation per flow file waits for the launch of the test runner every time.

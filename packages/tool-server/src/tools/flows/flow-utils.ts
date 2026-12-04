@@ -40,6 +40,7 @@ import {
   type WaitCondition,
   type TextMatchMode,
 } from "../../utils/ui-tree-match";
+import { settingsSchema } from "../system-settings/schema";
 
 // Re-exported so the flow layer reads the relation list from the same place the
 // match engine defines it.
@@ -943,6 +944,12 @@ export type FlowStep =
    * The `fold` tool's own contract; the runner dispatches it to that tool.
    */
   | { kind: "fold"; posture?: FoldPosture; angle?: number }
+  /**
+   * Change device-wide settings with the `system-settings` tool: at least one
+   * setting, each value valid for its key (`settingsSchema`), in the order
+   * written.
+   */
+  | { kind: "system-settings"; settings: Record<string, unknown> }
   | { kind: "snapshot"; name: string; maxMismatch?: number; cropOn?: FlowSelector }
   | { kind: "script"; path: string; timeout?: number; env?: FlowEnv }
   /** `assert: { output: PATH, … }`: a check on a script's output, with no device. */
@@ -1019,13 +1026,19 @@ export function isBlockStep(step: FlowStep): step is BlockStep {
 
 export function precedesLeadingLaunch(step: FlowStep): boolean {
   switch (step.kind) {
+    // Settings such as `language` reach an app only when it starts, so
+    // `system-settings` belongs before the launch.
     case "echo":
     case "script":
     case "output-check":
+    case "system-settings":
       return true;
+    // A guard that does not read the screen, around steps that all precede the
+    // launch, so a cross-platform test can set a platform-only setting first.
+    case "when":
+      return step.condition.kind !== "ui" && step.steps.every(precedesLeadingLaunch);
     case "launch":
     case "run":
-    case "when":
     case "tool":
     case "tap":
     case "long-press":
@@ -1257,6 +1270,7 @@ type YamlStep =
   | { pinch: { on?: YamlSelector; scale: number } }
   | { rotate: { on?: YamlSelector; by: number } }
   | { fold: YamlFoldBody }
+  | { "system-settings": Record<string, unknown> }
   | { snapshot: string | { name: string; maxMismatch?: number; cropOn?: YamlSelector } }
   | { script: { path: string; timeout?: number; env?: FlowEnv } };
 
@@ -1451,7 +1465,7 @@ export function describeSelector(s: FlowSelector): string {
     .map(([k, v]) =>
       k === "textMatches"
         ? `text=/${escapeInline(String(v))}/`
-        : `${k === "identifier" ? "id" : k}=${JSON.stringify(String(v))}`
+        : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
     )
     .join(" ");
   // The universal selector prints as CSS spells it, so a relation-only target
@@ -1468,11 +1482,11 @@ export function describeSelector(s: FlowSelector): string {
 
 /**
  * Render a text condition's comparator and expectation for reports. Literal
- * expectations use JSON quoting so embedded quotes, backslashes and control
- * characters stay unambiguous; regex patterns use slash delimiters so they
- * cannot be mistaken for literals. Failure prose asks for the infinitive verb
- * form (`wanted to contain/equal/match`), step targets for the YAML mode names
- * (`contains/equals/matches`).
+ * expectations use JSON quoting plus `escapeInline` so embedded quotes,
+ * backslashes and control characters stay unambiguous; regex patterns use
+ * slash delimiters so they cannot be mistaken for literals. Failure prose asks
+ * for the infinitive verb form (`wanted to contain/equal/match`), step targets
+ * for the YAML mode names (`contains/equals/matches`).
  */
 export function describeTextExpectation(
   expectedText: string | undefined,
@@ -1483,9 +1497,9 @@ export function describeTextExpectation(
   const mode = textMatch ?? "contains";
   switch (mode) {
     case "contains":
-      return `${verbForm === "infinitive" ? "contain" : mode} ${JSON.stringify(expected)}`;
+      return `${verbForm === "infinitive" ? "contain" : mode} ${escapeInline(JSON.stringify(expected))}`;
     case "equals":
-      return `${verbForm === "infinitive" ? "equal" : mode} ${JSON.stringify(expected)}`;
+      return `${verbForm === "infinitive" ? "equal" : mode} ${escapeInline(JSON.stringify(expected))}`;
     case "matches":
       return `${verbForm === "infinitive" ? "match" : mode} /${escapeInline(expected)}/`;
   }
@@ -1888,6 +1902,8 @@ function toYamlStep(step: FlowStep): YamlStep {
       if (step.angle !== undefined) body.angle = step.angle;
       return { fold: body };
     }
+    case "system-settings":
+      return { "system-settings": { ...step.settings } };
     case "snapshot": {
       // A name-only snapshot sugars to a bare string.
       if (step.maxMismatch === undefined && step.cropOn === undefined) {
@@ -1933,6 +1949,10 @@ function toYamlStep(step: FlowStep): YamlStep {
 // 200 chars still shows a genuine flow entry in full.
 const MAX_ENTRY_RENDER_CHARS = 200;
 
+// One character of an escaped render: an escape sequence or a code point. The
+// cap counts these, so a cut halves neither.
+const RENDERED_CHAR = /\\u[0-9a-f]{4}|\\?[\s\S]/gu;
+
 function renderEntry(raw: unknown): string {
   // A cyclic YAML alias materializes as a cyclic object — JSON.stringify would
   // throw and mask the validation message. It also returns the *value*
@@ -1944,11 +1964,10 @@ function renderEntry(raw: unknown): string {
   } catch {
     rendered = "[cyclic entry]";
   }
-  if (rendered.length > MAX_ENTRY_RENDER_CHARS) {
-    const elided = rendered.length - MAX_ENTRY_RENDER_CHARS;
-    rendered = `${rendered.slice(0, MAX_ENTRY_RENDER_CHARS)}…(+${elided} chars)`;
-  }
-  return rendered;
+  const chars = escapeInline(rendered).match(RENDERED_CHAR) ?? [];
+  if (chars.length <= MAX_ENTRY_RENDER_CHARS) return chars.join("");
+  const elided = chars.length - MAX_ENTRY_RENDER_CHARS;
+  return `${chars.slice(0, MAX_ENTRY_RENDER_CHARS).join("")}…(+${elided} chars)`;
 }
 
 function entryError(raw: unknown, detail: string): FailureError {
@@ -2723,6 +2742,7 @@ export const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "pinch",
   "rotate",
   "fold",
+  "system-settings",
   "snapshot",
   "script",
 ];
@@ -3126,6 +3146,57 @@ export function foldStepFromArgs(args: Record<string, unknown>): FlowStep | unde
   }
 }
 
+const SYSTEM_SETTING_KEYS: readonly string[] = Object.keys(settingsSchema.shape);
+
+const SYSTEM_SETTINGS_SHAPE_HINT =
+  "system-settings takes a map of settings to change, e.g. system-settings: { appearance: dark }";
+
+/**
+ * Parse a `system-settings` body: a map naming at least one setting, each
+ * value checked against the `system-settings` tool's own schema so a bad key
+ * or value fails at load time with its name. Keys keep the order written.
+ */
+function parseSystemSettings(body: unknown, entry: unknown): FlowStep {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    badEntry(entry, SYSTEM_SETTINGS_SHAPE_HINT);
+  }
+  const obj = body as Record<string, unknown>;
+  if (Object.keys(obj).length === 0) {
+    badEntry(
+      entry,
+      `system-settings must name at least one setting: ${SYSTEM_SETTING_KEYS.join(", ")}`
+    );
+  }
+  rejectUnknownKeys(entry, obj, SYSTEM_SETTING_KEYS, "system-settings");
+  const parsed = settingsSchema.safeParse(obj);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => {
+      const where = ["system-settings", ...issue.path.map(String)].join(".");
+      return `${where}: ${issue.message}`;
+    });
+    badEntry(entry, problems.join("; "));
+  }
+  const data = parsed.data as Record<string, unknown>;
+  return {
+    kind: "system-settings",
+    settings: Object.fromEntries(Object.keys(obj).map((key) => [key, data[key]])),
+  };
+}
+
+/**
+ * The `system-settings:` step a recorded `system-settings` tool call becomes,
+ * or undefined when the call changed nothing (a read) or its `settings` are
+ * not a valid body.
+ */
+export function systemSettingsStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
+  if (args.settings === undefined) return undefined;
+  try {
+    return parseSystemSettings(args.settings, { "system-settings": args.settings });
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * `{ output: PATH, exists|equals|contains|matches: … }`, the body of an
  * `assert:` or a `when:` guard. The value to compare with is quoted text, as
@@ -3495,7 +3566,7 @@ function nameMapProblem(value: unknown, example: string): string | undefined {
   }
   for (const [name, entry] of Object.entries(value)) {
     if (!VAR_NAME_RE.test(name)) {
-      return `has an invalid name ${JSON.stringify(name)}: use letters, digits and _, not starting with a digit`;
+      return `has an invalid name ${escapeInline(JSON.stringify(name))}: use letters, digits and _, not starting with a digit`;
     }
     if (name === "__proto__") return "cannot set __proto__";
     if (typeof entry === "number" || typeof entry === "boolean") {
@@ -3534,7 +3605,7 @@ export function scriptEnvProblem(value: unknown): string | undefined {
   if (problem) return problem;
   for (const [name, entry] of Object.entries(value as FlowEnv)) {
     const referenceProblem = outputReferenceProblem(entry) ?? varReferenceProblem(entry);
-    if (referenceProblem) return `${name} ${referenceProblem}`;
+    if (referenceProblem) return `${name} ${escapeInline(referenceProblem)}`;
   }
   return undefined;
 }
@@ -3940,6 +4011,7 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
     case "idle":
     case "wait":
     case "fold":
+    case "system-settings":
       return;
     default: {
       const unclassified: never = step;
@@ -3994,13 +4066,7 @@ export function resolveStepReferences<S extends FlowStep>(
     let value: unknown = field.value;
     if (holdsVarMarker(field.value)) {
       const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
-      if (secret !== undefined) {
-        throw new VarReferenceError(
-          `\`${field.where}\` takes {{var:${secret}}}, whose value is a {{secret:...}} placeholder. ` +
-            "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
-            "here it would be compared as literal text that is never on screen"
-        );
-      }
+      if (secret !== undefined) throw new VarReferenceError(secretVarReason(field.where, secret));
       value = field.typed ? resolveVarValue(field.value, vars) : resolveVarText(field.value, vars);
     }
     if (typeof value === "string" && holdsOutputMarker(value)) {
@@ -4019,6 +4085,28 @@ export function resolveStepReferences<S extends FlowStep>(
   return copy;
 }
 
+function secretVarReason(where: string, name: string): string {
+  return (
+    `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
+    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "here it would be compared as literal text that is never on screen"
+  );
+}
+
+/**
+ * Why a field of the step's own body takes a var of `vars` whose value is a
+ * `{{secret:NAME}}` placeholder where a secret cannot go, or undefined: the
+ * refusal {@link resolveStepReferences} gives when the step runs.
+ */
+export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undefined {
+  for (const field of outputReferenceFields(step)) {
+    if (!field.set || field.secretOk) continue;
+    const secret = secretVarNames(field.value, vars)[0];
+    if (secret !== undefined) return secretVarReason(field.where, secret);
+  }
+  return undefined;
+}
+
 /**
  * Why a field of the step's own body holds a reference it cannot, or
  * undefined. A recorder asks it of a call before the call runs.
@@ -4026,12 +4114,14 @@ export function resolveStepReferences<S extends FlowStep>(
 export function stepReferenceProblem(step: FlowStep): string | undefined {
   for (const field of outputReferenceFields(step)) {
     if (!holdsReferenceMarker(field.value)) continue;
-    const locator = field.altWhere
-      ? `\`${field.where}\` (spelled \`${field.altWhere}\` if the target sits under \`on:\`)`
-      : `\`${field.where}\``;
+    const locator = escapeInline(
+      field.altWhere
+        ? `\`${field.where}\` (spelled \`${field.altWhere}\` if the target sits under \`on:\`)`
+        : `\`${field.where}\``
+    );
     if (field.set) {
       const problem = outputReferenceProblem(field.value) ?? varReferenceProblem(field.value);
-      if (problem) return `${locator} ${problem}`;
+      if (problem) return `${locator} ${escapeInline(problem)}`;
       continue;
     }
     const rendered =
@@ -4040,7 +4130,7 @@ export function stepReferenceProblem(step: FlowStep): string | undefined {
         : field.value;
     return (
       `${locator} takes no {{output:...}} or {{var:...}} reference. ` +
-      `Replace it with the literal value the step needs: ${JSON.stringify(rendered)}`
+      `Replace it with the literal value the step needs: ${escapeInline(JSON.stringify(rendered))}`
     );
   }
   return undefined;
@@ -4429,6 +4519,10 @@ function fromYamlStep(
 
   if ("fold" in raw) return parseFold((raw as { fold: unknown }).fold, raw);
 
+  if ("system-settings" in raw) {
+    return parseSystemSettings((raw as { "system-settings": unknown })["system-settings"], raw);
+  }
+
   if ("snapshot" in raw) {
     const body = (raw as { snapshot: unknown }).snapshot;
     // A misspelled `maxMissmatch` would silently drop the tolerance.
@@ -4571,7 +4665,7 @@ export function validateFlow(flow: FlowFile): void {
   if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
     throw new FailureError(
-      "An e2e test whose first step other than `echo:`/`script:` is a `launch` must not declare executionPrerequisite — it launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
+      "An e2e test whose first step other than `echo:`, `script:`, `system-settings:`, an output check, or a platform or output `when:` holding only those is a `launch` must not declare executionPrerequisite. It launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
       {
         error_code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
         failure_stage: "flow_file_validate",

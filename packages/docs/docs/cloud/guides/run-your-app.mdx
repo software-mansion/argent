@@ -1,16 +1,19 @@
 ---
 sidebar_position: 1
 sidebar_label: Run your app
-title: Run your app
+title: Run your app on an Argent Cloud iOS simulator
+description: Boot a hosted iOS simulator, then install and launch the .app bundle of your app with sim-remote simctl.
 sidebar_custom_props:
   icon: smartphone
 ---
 
-You control a hosted simulator with `sim-remote simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. Use a local build of your app.
+# Run your app
+
+You control a hosted simulator with `sim-remote simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. You need a simulator build of your app (a `.app` bundle) on your computer.
 
 ## Boot a simulator
 
-List the simulators in your session. Copy the UDID of one of them. Boot the simulator and wait until the boot completes. The `-b` option boots the simulator if it is not booted yet.
+List the simulators in your session and copy the UDID of one of them. The `bootstatus` command waits until the boot completes. The `-b` option boots the simulator if it is not booted yet.
 
 ```bash
 sim-remote simctl list devices available
@@ -28,7 +31,9 @@ sim-remote simctl launch --console <UDID> com.example.MyApp
 
 ## See the screen
 
-The hosted simulator has no window on your screen. `sim-remote` downloads screenshots and recordings to your computer. A recording runs until you press Ctrl-C.
+To watch the simulator live and control it with your mouse and keyboard, open it in Argent Cloud Viewer. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
+
+`sim-remote` downloads screenshots and recordings to your computer. A recording runs until you press Ctrl-C.
 
 ```bash
 sim-remote simctl io <UDID> screenshot shot.png

@@ -29,7 +29,7 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 
 ## 文档（英文）
 
-[安装](https://docs.swmansion.com/argent/docs/fundamentals/installation) · [支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli) · [编辑器](https://docs.swmansion.com/argent/docs/reference/editors)
+[安装](https://docs.swmansion.com/argent/docs/fundamentals/installation/) · [支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli/) · [编辑器](https://docs.swmansion.com/argent/docs/reference/editors/)
 
 ## 隐私
 

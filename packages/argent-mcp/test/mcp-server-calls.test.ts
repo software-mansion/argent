@@ -18,7 +18,7 @@ import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
-import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "../src/auto-capture.js";
+import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
 import { treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
@@ -502,6 +502,37 @@ describe("startMcpServer tool calls", () => {
     expect(posts[0]!.headers["x-argent-ai-client"]).toBe("other");
   });
 
+  it("sends one session id per connection and releases its devices when the connection closes", async () => {
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+    const session = requests.find((r) => r.url === "/tools/gesture-tap")?.headers[
+      "x-argent-session"
+    ];
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-session"]).toBe(session);
+    });
+  });
+
+  it("leaves the host process's ARGENT_SESSION in place", async () => {
+    vi.stubEnv("ARGENT_SESSION", "host-job");
+    const second = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+    expect(process.env.ARGENT_SESSION).toBe("host-job");
+    await second.close();
+  });
+
+  it("sends no release for a connection that made no tool call", async () => {
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests.some((r) => r.url === "/tools/release-device")).toBe(false);
+  });
+
   it("keeps uploading after the link is removed mid-session", async () => {
     vi.stubEnv("ARGENT_TOOLS_URL", "");
 
@@ -911,6 +942,15 @@ describe("startMcpServer screen capture after an interaction", () => {
   const toolCalls = () =>
     stub.requests.filter((r) => r.url.startsWith("/tools/")).map((r) => r.url);
 
+  it("gives the caller's `out` to the screenshot renderer", async () => {
+    const out = join(TEST_HOME, "kept.png");
+
+    const result = await client.callTool({ name: "screenshot", arguments: { udid: "u", out } });
+
+    const text = (result.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    expect(text).toContain(`Could not save to ${out}:`);
+  });
+
   it("appends the screenshot, then the element tree, after the tool result", async () => {
     const result = await tap();
 
@@ -1220,6 +1260,21 @@ describe("startMcpServer screen capture after an interaction", () => {
       expect(textOf(described)).not.toContain("Tree id");
     } finally {
       setFlag("disable-auto-describe", false, "global", { homeDir: TEST_HOME });
+    }
+  });
+
+  it("declares the capture budget as the deadline of each capture call", async () => {
+    await tap();
+
+    const deadline = (url: string) =>
+      Number(stub.requests.find((r) => r.url === url)!.headers["x-argent-deadline-ms"]);
+    expect(deadline("/tools/gesture-tap")).toBe(30_000);
+    const idleBudget = getAutoScreenshotDelayMs("gesture-tap") + CAPTURE_MS;
+    expect(deadline("/tools/await-screen-idle")).toBeGreaterThan(idleBudget - 500);
+    expect(deadline("/tools/await-screen-idle")).toBeLessThanOrEqual(idleBudget);
+    for (const url of ["/tools/screenshot", "/tools/describe"]) {
+      expect(deadline(url)).toBeGreaterThan(0);
+      expect(deadline(url)).toBeLessThanOrEqual(CAPTURE_MS);
     }
   });
 

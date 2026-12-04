@@ -16,12 +16,15 @@ import {
   type SecretSourceSummary,
 } from "@argent/configuration-core";
 import {
+  CALLER_DEADLINE_HEADER,
   CLIENT_SECRETS_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
   LEGACY_E2E_DIRS,
   LINKED_CALL_HEADER,
+  SESSION_HEADER,
+  isValidSession,
   canonicalToolArgs,
   canonicalToolId,
   describeParamIssues,
@@ -31,6 +34,7 @@ import {
 import {
   assertPrivateArgentHome,
   ensureToolsServer,
+  linkedCloudCredentialNotice,
   type ToolsServerHandle,
   type ToolsServerPaths,
 } from "./launcher.js";
@@ -54,6 +58,7 @@ import {
   stepForOlderServer,
 } from "./flow-files.js";
 import { ToolInvocationError } from "./errors.js";
+import { signalDeadline } from "./auto-capture.js";
 
 export interface ToolMeta {
   name: string;
@@ -68,6 +73,10 @@ export interface ToolMeta {
   /** Listed for programmatic callers only; the MCP adapter skips it. */
   hideFromMcp?: boolean;
   readOnly?: boolean;
+  /** Sent by tool-servers that declare the MCP `destructiveHint`, for every tool. */
+  destructive?: boolean;
+  /** Sent by tool-servers that declare the MCP `openWorldHint`, for every tool. */
+  openWorld?: boolean;
   /** Set on a former id of a tool: the tool's current id. */
   aliasOf?: string;
 }
@@ -145,9 +154,11 @@ export interface CreateToolsClientOptions {
   /**
    * Headers added to GET /tools and POST /tools/:name. Set here rather than in
    * `fetchImpl`, so they count toward the header limit a call that forwards
-   * secrets is checked against.
+   * secrets is checked against. A session header here replaces `ARGENT_SESSION`.
    */
   headers?: () => Record<string, string>;
+  /** Never send `ARGENT_SESSION`, for a client whose `headers` name its own session. */
+  ignoreEnvSession?: boolean;
   /**
    * Refuse a relative `project_root` or `e2e_test_path` instead of resolving
    * it against `process.cwd()`. For a client whose working directory need not
@@ -163,6 +174,11 @@ export interface CreateToolsClientOptions {
    * the opt-in; the tool-server there resolves the names it lacks.
    */
   secretsFile?: string;
+  /**
+   * Fetch GET /tools once per tool-server URL for the life of this client.
+   * For a short-lived client: a tool-server restart can change the list.
+   */
+  cacheToolList?: boolean;
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
@@ -607,6 +623,16 @@ export function secretsTransportRefusal(url: string): string | undefined {
 /** Upper bound of the head bytes fetch adds to a call's own headers and URL. */
 const FETCH_HEAD_BYTES = 256;
 
+/** How long Node's fetch waits for the head and for each chunk of the body (undici's defaults). */
+const FETCH_IDLE_TIMEOUT_MS = 300_000;
+
+/** Fetch's own idle timeout, or the time left of a nearer `withDeadline` on `signal`. */
+function callerDeadlineMs(signal: AbortSignal | undefined): number {
+  const deadline = signal ? signalDeadline(signal) : undefined;
+  if (deadline === undefined) return FETCH_IDLE_TIMEOUT_MS;
+  return Math.max(1, Math.min(FETCH_IDLE_TIMEOUT_MS, Math.ceil(deadline - performance.now())));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -649,8 +675,30 @@ function failedRun(result: unknown): unknown {
   return result;
 }
 
+function sessionFromEnv(): string | undefined {
+  const session = process.env.ARGENT_SESSION?.trim();
+  if (!session) return undefined;
+  if (!isValidSession(session)) {
+    throw new ToolInvocationError(
+      "ARGENT_SESSION must be 1 to 128 printable ASCII characters without spaces."
+    );
+  }
+  return session;
+}
+
+function hasSessionHeader(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((name) => name.toLowerCase() === SESSION_HEADER);
+}
+
+interface ToolList {
+  tools: ToolMeta[];
+  uploadFormats?: string[];
+}
+
 export function createToolsClient(options: CreateToolsClientOptions = {}): ToolsClient {
   let cached: ToolsServerHandle | null = null;
+  let linkedNoticeShown = false;
+  let cachedToolList: { url: string; list: ToolList } | undefined;
   const doFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const diagnose =
     options.onDiagnostic ?? ((message: string) => void process.stderr.write(`${message}\n`));
@@ -665,6 +713,11 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // local, token-authenticated one.
     const resolved = await getResolvedToolsUrl();
     if (resolved.url) {
+      if (!linkedNoticeShown) {
+        linkedNoticeShown = true;
+        const notice = linkedCloudCredentialNotice();
+        if (notice) diagnose(notice);
+      }
       return { url: resolved.url, token: resolved.token ?? "", remote: true };
     }
     if (!cached) {
@@ -683,18 +736,19 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     return { url, token };
   }
 
-  async function fetchToolList(opts?: {
-    signal?: AbortSignal;
-  }): Promise<{ tools: ToolMeta[]; uploadFormats?: string[] }> {
+  async function fetchToolList(opts?: { signal?: AbortSignal }): Promise<ToolList> {
     opts?.signal?.throwIfAborted();
     const { url, token } = await baseUrl();
+    if (cachedToolList?.url === url) return cachedToolList.list;
     const res = await doFetch(
       `${url}/tools`,
       { headers: { ...options.headers?.(), ...authHeaders(token) }, signal: opts?.signal },
       { longRunning: false, carriesUpload: false }
     );
     if (!res.ok) throw new Error(`GET /tools failed: ${res.status} ${res.statusText}`);
-    return (await res.json()) as { tools: ToolMeta[]; uploadFormats?: string[] };
+    const list = (await res.json()) as ToolList;
+    if (options.cacheToolList) cachedToolList = { url, list };
+    return list;
   }
 
   async function fetchTools(opts?: { signal?: AbortSignal }): Promise<ToolMeta[]> {
@@ -716,6 +770,10 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     // An aborted signal must not start a tool-server.
     opts?.signal?.throwIfAborted();
     assertFiniteNumbers(args);
+    const envSession =
+      options.ignoreEnvSession || hasSessionHeader(options.headers?.() ?? {})
+        ? undefined
+        : sessionFromEnv();
     const { url, token, remote } = await route();
 
     // File boundary, outbound: wrap args the tool declares as file paths so the
@@ -826,6 +884,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     }
     const toolUrl = `${url}/tools/${encodeURIComponent(meta?.name ?? name)}`;
     const headers: Record<string, string> = {
+      ...(envSession ? { [SESSION_HEADER]: envSession } : {}),
       ...options.headers?.(),
       "Content-Type": "application/json",
       // Tells the tool-server the call came over a link, a link to
@@ -834,6 +893,8 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // Tells the tool-server this client writes recordings under
       // `.argent/e2e/`; an older client writes only `.argent/flows/`.
       [E2E_DIR_CLIENT_HEADER]: "1",
+      // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
+      [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.

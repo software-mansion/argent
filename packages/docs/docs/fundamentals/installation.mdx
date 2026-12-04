@@ -46,7 +46,7 @@ The installation wizard:
 - detects your editor and registers the MCP server,
 - copies skills into your workspace.
 
-The wizard installs the skills with the `skills` CLI through `npx`. Node.js can be installed without npm, for example when pnpm manages it. Then the wizard tries `pnpm dlx`, `bunx`, and `yarn dlx` (Yarn 2 and later), in that order. `argent update` does the same when it updates the skills.
+The wizard installs the skills with the `skills` CLI through `npx`. Node.js can be installed without npm (for example, when pnpm manages it). Then the wizard tries `pnpm dlx`, `bunx`, and `yarn dlx` (Yarn 2 and later), in that order. `argent update` does the same when it updates the skills.
 
 When none of these is on `PATH`, the wizard says which runners it checked and prints the commands to copy the skills manually. To install the skills automatically, install npm (it comes with Node.js), pnpm, or Bun. Then run `argent init` again, or `argent update` for an existing install.
 
@@ -70,6 +70,7 @@ argent doctor
 The command checks these items:
 
 - the `argent` command and the project install,
+- the Argent home (`~/.argent` or `ARGENT_HOME_DIR`),
 - the Argent MCP entry of each editor,
 - the skills and rules,
 - Xcode and the Android SDK Platform Tools (`adb`).
@@ -87,10 +88,10 @@ argent init
 
 ## Install from a GitHub release
 
-Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset, for example `swmansion-argent-0.35.0.tgz`. It is the same file npm serves. Download it and install it globally:
+Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset (for example, `swmansion-argent-0.36.0.tgz`). It is the same file npm serves. Download it and install it globally:
 
 ```bash
-npm install -g ./swmansion-argent-0.35.0.tgz
+npm install -g ./swmansion-argent-0.36.0.tgz
 argent init
 ```
 
@@ -134,14 +135,14 @@ If a `devicectl` call starts the install:
 - The tools that need `devicectl` fail. Most of them return an error that gives the same reason to the agent.
 - A tool that only talks to the runner on the iPhone keeps working while the runner is up.
 
-Argent stops only its own calls. An `xcrun simctl` or `xcrun devicectl` command that the agent or you run still starts the install. Commands that call `simctl` or `devicectl`, for example `npx react-native run-ios`, also start it.
+Argent stops only its own calls. An `xcrun simctl` or `xcrun devicectl` command that the agent or you run still starts the install. Commands that call `simctl` or `devicectl` also start the install. For example, `npx react-native run-ios` starts it.
 
 The note and the error name the Xcode that must install its components. If you have more than one Xcode, use the Xcode that Argent names.
 
 To install the components, do one of these steps:
 
 - Open that Xcode and let it install the components.
-- Run the `xcodebuild` of that Xcode with `sudo`, for example `sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`.
+- Run the `xcodebuild` of that Xcode with `sudo` (for example, `sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`).
 
 Argent finds the installed components at the next tool call. You do not need to restart Argent.
 
@@ -156,7 +157,7 @@ Argent runs Android emulators on Linux, but a few host-side knobs matter:
   # log out and back in so the new group takes effect
   ```
 
-- **glibc version.** The gesture tools, `screenshot`, `rotate`, and `paste` start the bundled `simulator-server` binary. This binary needs glibc 2.39 or newer, for example Ubuntu 24.04 or Debian 13. On an older host, the binary does not start. These tools then fail with ``version `GLIBC_2.39' not found``. Run `ldd --version` to see the glibc version of the host.
+- **glibc version.** The gesture tools, `screenshot`, `rotate`, and `paste` start the bundled `simulator-server` binary. This binary needs glibc 2.39 or newer. Ubuntu 24.04 and Debian 13 meet this requirement. On an older host, the binary does not start. These tools then fail with ``version `GLIBC_2.39' not found``. Run `ldd --version` to see the glibc version of the host.
 - **GPU mode.** Argent picks `-gpu swiftshader` on Linux for universal compatibility. Override it with `ARGENT_EMULATOR_GPU_MODE=host` if you have verified that hardware GL works on your machine.
 - **System image.** Prefer the `default` or `google_apis` variants of `x86_64` images. Always pick `x86_64` on Intel and AMD hosts, since ARM images run through QEMU translation and are dramatically slower.
 - **AVD resources.** Stock 2 GB / 4 vCPU AVDs can be CPU-starved by a concurrent Gradle build. Bump `hw.ramSize`, `hw.cpu.ncore`, and `vm.heapSize` in `~/.android/avd/<name>.avd/config.ini`.

@@ -1,10 +1,13 @@
 ---
 sidebar_position: 1
 sidebar_label: CLI
-title: CLI reference
+title: Argent Cloud CLI reference
+description: "Every sim-remote command and option: the global options, the session, simulator, tunnel, and test driver commands, and the exit codes."
 sidebar_custom_props:
   icon: terminal
 ---
+
+# CLI reference
 
 ```
 sim-remote [OPTIONS] <COMMAND>
@@ -21,27 +24,29 @@ sim-remote [OPTIONS] <COMMAND>
 
 `<MACHINE_ID>` is the ID of a session in the form `<HOST_ID>/simN` (for example, `A1B2C3D4E5/sim2`).
 
-| Command                          | Description                                                                                                                                                                                                |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sim-remote login`               | Authenticate and reserve a session. See the options below                                                                                                                                                  |
-| `sim-remote logout`              | Release the session and log out. Prints `Logged out.` and never fails                                                                                                                                      |
-| `sim-remote acquire`             | Reserve a session. Does nothing if the daemon already holds one. Accepts `--timeout <SECS>` and `--no-wait`                                                                                                |
-| `sim-remote release`             | Release the session and stay logged in. Prints `Released.`                                                                                                                                                 |
-| `sim-remote attach <MACHINE_ID>` | Switch the daemon to a session that you already hold and release its previous session. Prints `Attached to <MACHINE_ID>.`                                                                                  |
-| `sim-remote list-machines`       | Print one line per session that you hold. `*` marks the session of the current daemon. Prints `No machines.` when you hold none                                                                            |
-| `sim-remote keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping one time and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
-| `sim-remote daemon stop`         | Stop the background daemon. This releases the session and logs you out. Prints `Daemon stopped.`                                                                                                           |
+| Command                          | Description                                                                                                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sim-remote login`               | Authenticate and reserve a session. See the options below                                                                                                                                              |
+| `sim-remote logout`              | Release the session and log out. Prints `Logged out.` and never fails                                                                                                                                  |
+| `sim-remote acquire`             | Reserve a session. Does nothing if the daemon already holds one. Accepts `--timeout <SECS>` and `--no-wait`                                                                                            |
+| `sim-remote release`             | Release the session and stay logged in. Prints `Released.`                                                                                                                                             |
+| `sim-remote attach <MACHINE_ID>` | Switch the daemon to a session that you already hold and release its previous session. Prints `Attached to <MACHINE_ID>.`                                                                              |
+| `sim-remote list-machines`       | Print one line per session that you hold. `*` marks the session of the current daemon. Prints `No machines.` when you hold none                                                                        |
+| `sim-remote keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping once and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
+| `sim-remote daemon stop`         | Stop the background daemon. This releases the session and logs you out. Prints `Daemon stopped.`                                                                                                       |
 
 `login` accepts these options:
 
-| Option             | Description                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------- |
-| `--api-key <KEY>`  | The API key. Without the option, `login` reads `SIM_REMOTE_API_KEY`                           |
-| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value at 3600 |
-| `--no-wait`        | Fail at once when no session is free                                                          |
-| `--no-acquire`     | Log in without a session                                                                      |
+| Option             | Description                                                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <KEY>`  | The API key. Without the option, `login` reads `SIM_REMOTE_API_KEY`. The shell history keeps the key, so prefer the variable |
+| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value at 3600                                |
+| `--no-wait`        | Fail at once when no session is free                                                                                         |
+| `--no-acquire`     | Log in without a session                                                                                                     |
 
-`--timeout`, `--no-wait` and `--no-acquire` exclude each other.
+Without `--api-key` and without `SIM_REMOTE_API_KEY`, `login` in a terminal asks for the key. The input is hidden, and the key stays out of the shell history. Without a terminal, for example in a script, a CI job, or an agent, `login` does not ask and exits with a usage error.
+
+`--timeout`, `--no-wait`, and `--no-acquire` are mutually exclusive.
 
 `login` and `acquire` print `Waiting for an available machine...` while they wait. `login` prints `Logged in. Acquired machine <MACHINE_ID>.` on success, or `Logged in.` with `--no-acquire`.
 
@@ -96,8 +101,8 @@ sim-remote logs <UDID> [--kind <KIND>]... [--process <NAME>]... [--last <DURATIO
 
 | Option              | Description                                                                                                                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--kind <KIND>`     | A kind of logs to collect: `crash`, `system` or `unified`. Repeat the option for more kinds. Without the option, `logs` collects all kinds                                                                               |
-| `--process <NAME>`  | Keep only the crash reports and the unified log records of one app. `NAME` is a bundle identifier or the name of an executable. Repeat the option for more apps. A name with `"`, `\` or a control character is rejected |
+| `--kind <KIND>`     | A kind of logs to collect: `crash`, `system`, or `unified`. Repeat the option for more kinds. Without the option, `logs` collects all kinds                                                                              |
+| `--process <NAME>`  | Keep only the crash reports and the unified log records of one app. `NAME` is a bundle identifier or the name of an executable. Repeat the option for more apps. A name with `"`, `\`, or a control character is invalid |
 | `--last <DURATION>` | The time range of the unified log: `90s`, `30m`, `2h`, or a number of seconds. The default is `10m`. The simulator host rounds the value up to full minutes. `logs` rejects `0` and other units                          |
 | `--archive <FILE>`  | Save the bundle as a `.tar.gz` file at `FILE` and do not unpack it. Prints `Wrote logs to: <FILE>`                                                                                                                       |
 
@@ -106,7 +111,7 @@ The kinds have these sources and these directories in the bundle:
 | Kind      | Directory  | Content                                                                                                                                    |
 | --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `crash`   | `crash/`   | The crash reports (`.ips` files) of the processes of the simulator. A report that macOS retired has the prefix `Retired-` in its file name |
-| `system`  | `system/`  | The log directory of the simulator, with `system.log`, the install logs and the asset logs. `--process` does not filter this kind          |
+| `system`  | `system/`  | The log directory of the simulator, with `system.log`, the install logs, and the asset logs. `--process` does not filter this kind         |
 | `unified` | `unified/` | `log.txt`, the output of `log show --style compact` for the time range. The simulator must be booted                                       |
 
 `logs` resolves a bundle identifier to the executable of the app on the simulator host. The crash reports and the log records carry the name of the executable.
@@ -121,15 +126,15 @@ Without `--archive`, `logs` unpacks the bundle into a new directory with the pre
   <KIND>: skipped — <REASON>
 ```
 
-A kind without logs does not fail the command. `logs` skips the unified log of a simulator that is not booted. When the text of the unified log is larger than 64 MiB, the simulator host keeps the most recent 64 MiB, and the line of `unified/log.txt` says so.
+Missing logs of one kind do not cause the command to fail. `logs` skips the unified log of a simulator that is not booted. When the text of the unified log is larger than 64 MiB, the simulator host keeps the most recent 64 MiB, and the line of `unified/log.txt` says so.
 
 The bundle contains the manifest `.sim-remote-logs.json`:
 
-| Field     | Description                                                                                                                                                                      |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `udid`    | The UDID of the simulator                                                                                                                                                        |
-| `entries` | One object per file: `kind`, `entry` (the path in the bundle), `process` (the process of a crash report) and `note` (a remark about the file). `process` and `note` are optional |
-| `skipped` | One object per kind that `logs` skipped: `kind` and `reason`. The field is absent when `logs` skipped no kind                                                                    |
+| Field     | Description                                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `udid`    | The UDID of the simulator                                                                                                                                                         |
+| `entries` | One object per file: `kind`, `entry` (the path in the bundle), `process` (the process of a crash report), and `note` (a remark about the file). `process` and `note` are optional |
+| `skipped` | One object per kind that `logs` skipped: `kind` and `reason`. The field is absent when `logs` skipped no kind                                                                     |
 
 ## Tunnel commands
 
@@ -159,6 +164,6 @@ A forward tunnel reaches only the servers that your own session started on the s
 | `2`               | `login` has no server URL. Pass `--server <URL>` or set `SIM_ROUTER_URL`                                 |
 | The `simctl` code | Under `sim-remote simctl`, the exit code of `simctl` on the simulator host                               |
 
-When the consumer of the output closes the pipe, for example `| head`, `sim-remote` stops the remote command too.
+When the receiving program closes the pipe (for example, in `| head`), `sim-remote` also stops the remote command.
 
 Run `sim-remote --help` for the full set of options. The `sim-remote` binary has no `help` subcommand.

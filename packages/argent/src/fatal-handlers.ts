@@ -34,7 +34,7 @@ const FATAL_LOG_PATH = path.join(argentHomeDir(), "mcp-fatal.log");
 
 function appendFatalLog(label: string, detail: string): void {
   try {
-    fs.mkdirSync(path.dirname(FATAL_LOG_PATH), { recursive: true });
+    fs.mkdirSync(path.dirname(FATAL_LOG_PATH), { recursive: true, mode: 0o700 });
     const line = `[${new Date().toISOString()}] pid=${process.pid} ${label}: ${detail}\n`;
     fs.appendFileSync(FATAL_LOG_PATH, line);
   } catch {
