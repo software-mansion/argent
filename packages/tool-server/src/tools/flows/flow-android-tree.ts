@@ -33,6 +33,8 @@ import {
   type DescribeTreeData,
   type FlowCover,
   parseDescribeResult,
+  SCROLL_ACTIONS,
+  type ScrollAction,
 } from "../describe/contract";
 
 /**
@@ -162,6 +164,13 @@ function borrowedLabel(
   return visit(node) ? joinDescendantText(texts) : "";
 }
 
+/** The known scroll actions of a `scroll-actions` list ("forward,down"). */
+function scrollActions(list: string): ScrollAction[] {
+  return list
+    .split(",")
+    .filter((a): a is ScrollAction => (SCROLL_ACTIONS as readonly string[]).includes(a));
+}
+
 /**
  * Project a uiautomator XML node for the shared flatten (`flow-tree-flatten`).
  * A password field never contributes its secret: its text is the `[password]`
@@ -230,13 +239,17 @@ function projectAndroidNode(
   const label = ownLabel || borrowed;
   // A leaf only for its tap: no id, label, role or focus of its own.
   const tapOnly = tappable && !(identifier || ownLabel || hasSemanticRole || isFocused);
+  // A view that scrolls, whatever its class: a Compose lazy list or grid
+  // reports a plain `android.view.View`, and `scroll-to` reads its frame and
+  // scroll actions.
+  const scrollable = attrs.scrollable === "true";
 
   let leaf: DescribeNode | null = null;
   // Keep any view a selector could address - resource-id (RN testID), label,
   // concrete role or a tap - plus the focused view, which the type directive's
-  // focus wait needs even for an anonymous EditText. Scaffolding is dropped but
-  // still walked, so a testID nested under it survives.
-  if (!skip && (identifier || label || hasSemanticRole || isFocused || tappable)) {
+  // focus wait needs even for an anonymous EditText, and any view that scrolls.
+  // Scaffolding is dropped but still walked, so a testID nested under it survives.
+  if (!skip && (identifier || label || hasSemanticRole || isFocused || tappable || scrollable)) {
     if (frame) {
       leaf = { role, frame, children: [] };
       if (label) leaf.label = label;
@@ -246,7 +259,11 @@ function projectAndroidNode(
       if (hasValue) leaf.value = rawText;
       if (attrs.clickable === "true") leaf.clickable = true;
       if (attrs["long-clickable"] === "true") leaf.longClickable = true;
-      if (attrs.scrollable === "true") leaf.scrollable = true;
+      if (scrollable) leaf.scrollable = true;
+      // The scroll actions the view offers now, which Argent's helper writes on a
+      // scroller in the runner's read (none: at its end both ways).
+      const actions = attrs["scroll-actions"];
+      if (actions !== undefined) leaf.canScroll = scrollActions(actions);
       if (attrs.checkable === "true") leaf.checkable = true;
       if (attrs.checked === "true") leaf.checked = true;
       if (attrs.enabled === "false") leaf.disabled = true;

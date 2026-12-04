@@ -111,7 +111,23 @@ export interface DescribeNode {
   // of the app), which a scroll of the element's list cannot move. Not the
   // keyboard, and never on Chromium. Set by the e2e runner's tree sources only.
   coverWindow?: boolean;
+  // Where a scroller's content shows, for the end check of `scroll-to`
+  // (`treeFingerprint`'s `positions`). No selector reads them and no tree text
+  // prints them. Set by the e2e runner's tree sources only.
+  // On an iOS scroller: the on-screen frames of content that has no leaf.
+  contentFrames?: DescribeFrame[];
+  // On an iOS scroller, the values of its scroll bars ("22%"); on a Mac scroll
+  // area, those of its own scroll bars. On the Chromium flow root, the scroll
+  // offsets of the page and of each scroller, the scroller's entries with its
+  // frame on the screen (`x,y,w,h@left,top`).
+  scrollPosition?: string;
+  // On an Android scroller: the scroll actions it offers now. `forward` and
+  // `backward` follow the content's order; the others are directions.
+  canScroll?: ScrollAction[];
 }
+
+export const SCROLL_ACTIONS = ["forward", "backward", "up", "down", "left", "right"] as const;
+export type ScrollAction = (typeof SCROLL_ACTIONS)[number];
 
 export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
   z
@@ -148,6 +164,9 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       cutInside: z.boolean().optional(),
       coveredBy: z.string().min(1).optional(),
       coverWindow: z.boolean().optional(),
+      contentFrames: z.array(describeFrameSchema).optional(),
+      scrollPosition: z.string().optional(),
+      canScroll: z.array(z.enum(SCROLL_ACTIONS)).optional(),
     })
     .passthrough()
 );

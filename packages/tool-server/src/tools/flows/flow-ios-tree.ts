@@ -101,6 +101,70 @@ function onScreenFrame(frame: DescribeFrame): DescribeFrame | undefined {
   };
 }
 
+function isScroller(node: UiTreeNode): boolean {
+  return node.type !== undefined && SCROLLING_TYPES.has(node.type);
+}
+
+/** Whether a node gets a leaf when it is on screen. */
+function isAddressable(node: UiTreeNode): boolean {
+  return (
+    isScroller(node) ||
+    Boolean(node.identifier || node.label || node.value || node.placeholder || node.focused) ||
+    node.role !== "AXGroup"
+  );
+}
+
+/** Where a scroller's scroll bars say it is ("22%"), or "" when it shows none. */
+function scrollBarValues(node: UiTreeNode): string {
+  return node.children
+    .filter(isScrollIndicator)
+    .map((c) => c.value ?? "")
+    .join(",");
+}
+
+/** A node's children, less the scroll bars of a scroller. */
+function contentOf(node: UiTreeNode): UiTreeNode[] {
+  return isScroller(node) ? node.children.filter((c) => !isScrollIndicator(c)) : node.children;
+}
+
+/**
+ * Whether a frame runs past both edges of the screen along an axis. The leaf
+ * of such a node is clamped at both ends, so it stays put while its content
+ * scrolls.
+ */
+function spansScreen(f: DescribeFrame): boolean {
+  return (f.y < 0 && f.y + f.height > 1) || (f.x < 0 && f.x + f.width > 1);
+}
+
+/**
+ * The on-screen frames of what a scroller holds that gets no leaf: an image
+ * tile with no label, a wrapper view. No selector reads them, but they move
+ * when the scroller does, so its leaf carries them for the end check of
+ * `scroll-to` (`treeFingerprint`): it then sees a grid of such tiles scroll.
+ *
+ * The walk stops at a child that gets a leaf of its own: that leaf's frame
+ * moves the fingerprint already, and a nested scroller's leaf carries its own
+ * content. It goes on into a leaf that spans the screen (a content view with
+ * an id, taller than the screen), since that leaf does not move. A web view's
+ * page is left out: it can hold thousands of containers, which every read
+ * would then carry. So is what the accessibility service marks covered.
+ */
+function unnamedContentFrames(node: UiTreeNode, out: DescribeFrame[] = []): DescribeFrame[] {
+  if (node.type === "WebView") return out;
+  for (const child of contentOf(node)) {
+    if (child.covered) continue;
+    const raw = child.frame;
+    const frame = raw && onScreenFrame(raw);
+    if (raw && frame && isAddressable(child)) {
+      if (isScroller(child) || !spansScreen(raw)) continue;
+    } else if (frame) {
+      out.push(frame);
+    }
+    unnamedContentFrames(child, out);
+  }
+  return out;
+}
+
 /**
  * Project one accessibility node for the shared flatten (see
  * `flow-tree-flatten`). A scroller's indicators are dropped; covered subtrees
@@ -143,11 +207,8 @@ function projectAxNode(
   coveredBy?: string
 ): FlatNode<UiTreeNode> {
   const frame = node.frame && onScreenFrame(node.frame);
-  const scrollable = node.type !== undefined && SCROLLING_TYPES.has(node.type);
-  const addressable =
-    scrollable ||
-    Boolean(node.identifier || node.label || node.value || node.placeholder || node.focused) ||
-    node.role !== "AXGroup";
+  const scrollable = isScroller(node);
+  const addressable = isAddressable(node);
   // An empty input reports its placeholder as its value, as `describe` prints it.
   const read = node.value ?? (node.hintShowing ? node.placeholder : undefined);
   const value =
@@ -167,6 +228,8 @@ function projectAxNode(
   };
   let leaf: DescribeNode | null = null;
   if (frame && addressable) {
+    const content = scrollable ? unnamedContentFrames(node) : [];
+    const position = scrollable ? scrollBarValues(node) : "";
     leaf = {
       role: node.role,
       frame,
@@ -184,6 +247,8 @@ function projectAxNode(
       ...(node.password ? { password: true } : {}),
       ...(node.checked !== undefined ? { checked: node.checked } : {}),
       ...(scrollable ? { scrollable: true } : {}),
+      ...(content.length > 0 ? { contentFrames: content } : {}),
+      ...(position ? { scrollPosition: position } : {}),
       ...(cover ? { coveredBy: cover } : {}),
       // The accessibility service's cover is an alert, a sheet, or a popover.
       ...(coveredBy ? { coverWindow: true } : {}),
@@ -192,7 +257,7 @@ function projectAxNode(
   }
   return {
     skip: false,
-    children: scrollable ? node.children.filter((c) => !isScrollIndicator(c)) : node.children,
+    children: contentOf(node),
     // Off-screen text must not hoist: a `text` assert guards what the screen shows.
     // Neither does the text of an element that something covers: its own leaf
     // keeps it, so a selector still finds it and names the cover.

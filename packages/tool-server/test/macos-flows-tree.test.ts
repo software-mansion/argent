@@ -926,3 +926,77 @@ describe("macOS covers", () => {
     expect(evaluateCondition("visible", undefined, done)).toBe(true);
   });
 });
+
+describe("the scroll bars of a Mac app read", () => {
+  const bar = (x: number, y: number, w: number, h: number, value: string) =>
+    axNode("AXScrollBar", rect(x, y, w, h), { value });
+
+  it("put their value on their scroll area's leaf, not the root, and describe has none", async () => {
+    const { flow, describe: described } = await bothTrees();
+    expect(leaf(flow, byId("appkit.scroll"))!.scrollPosition).toBe("0");
+    expect(flow.scrollPosition).toBeUndefined();
+    expect(walk(described).some((n) => n.scrollPosition !== undefined)).toBe(false);
+  });
+
+  it("leave a grid with no bar of its own without a position, next to a sidebar with one", async () => {
+    // A sidebar that shows its bar, a plain one that shows its bar too, and a
+    // grid of tiles that hides its bars: the end check of `scroll-to` takes
+    // a position in its scope as the grid's, so the grid must carry none.
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.7, 0.05, 0.25, 0.15), { identifier: "sidebar" }, [
+        axNode("AXStaticText", rect(0.71, 0.06, 0.2, 0.03), { value: "Inbox" }),
+        bar(0.94, 0.05, 0.01, 0.15, "0.25"),
+      ]),
+      axNode("AXScrollArea", rect(0.7, 0.2, 0.25, 0.05), {}, [
+        axNode("AXStaticText", rect(0.71, 0.21, 0.2, 0.03), { value: "Drafts" }),
+        bar(0.94, 0.2, 0.01, 0.05, "0.75"),
+      ]),
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "grid" }, [
+        axNode("AXImage", rect(0.5, 0.45, 0.1, 0.08)),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(flow.scrollPosition).toBeUndefined();
+    expect(leaf(flow, byId("grid"))!.scrollPosition).toBeUndefined();
+    expect(leaf(flow, byId("sidebar"))!.scrollPosition).toBe("0.25");
+    // The plain scroll area has no leaf, so its bar counts nowhere.
+    const positions = walk(flow).flatMap((n) => n.scrollPosition ?? []);
+    expect(positions.sort()).toEqual(["0", "0.25"]);
+  });
+
+  it("join a scroll area's two bars in read order, and leave a nested area's bar to it", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.08), { identifier: "canvas" }, [
+        axNode("AXGroup", rect(0.5, 0.45, 0.44, 0.07), {}, [
+          axNode("AXScrollArea", rect(0.5, 0.45, 0.2, 0.07), { identifier: "inner" }, [
+            bar(0.69, 0.45, 0.01, 0.07, "0.5"),
+          ]),
+        ]),
+        bar(0.94, 0.45, 0.01, 0.07, "0.1"),
+        bar(0.5, 0.52, 0.44, 0.01, "0.9"),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("canvas"))!.scrollPosition).toBe("0.1;0.9");
+    expect(leaf(flow, byId("inner"))!.scrollPosition).toBe("0.5");
+  });
+
+  it("count the bar of a nested area with no leaf for the area around it", async () => {
+    // The inner area has nothing to address, so its moving bar is the outer
+    // leaf's: the outer area's own bar alone would read as content that stays.
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXScrollArea", rect(0.5, 0.45, 0.45, 0.4), { identifier: "outer" }, [
+        axNode("AXScrollArea", rect(0.5, 0.5, 0.4, 0.3), {}, [
+          axNode("AXImage", rect(0.5, 0.5, 0.3, 0.2)),
+          bar(0.89, 0.5, 0.01, 0.3, "0.3"),
+        ]),
+        bar(0.94, 0.45, 0.01, 0.4, "1"),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("outer"))!.scrollPosition).toBe("0.3;1");
+  });
+});

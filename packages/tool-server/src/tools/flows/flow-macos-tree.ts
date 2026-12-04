@@ -28,7 +28,8 @@ import {
  * directive's focus wait reads: the Chromium rule. `visible` is already clipped
  * by every scroll area, so the flatten's own scroll prune gets no rects. A
  * leaf the window of its scroll areas cuts gets `clipBounds` and `clipAnchors`
- * from its unclipped `rect` (see `scrollCut`).
+ * from its unclipped `rect` (see `scrollCut`). A scroll area's leaf carries the
+ * values of its own scroll bars as `scrollPosition` (see `ownScrollBarValues`).
  */
 function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   const { d } = node;
@@ -40,8 +41,10 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   const text = [d.label, d.value].filter(Boolean).join(" ");
   const ownText = shows && !d.password && !d.coveredBy ? text : "";
   let leaf: DescribeNode | null = null;
-  if (shows && (d.identifier || d.label || d.value || d.clickable || d.focused)) {
+  if (getsLeaf(node)) {
     leaf = { ...d, frame: node.visible!, children: [] };
+    const position = d.scrollable ? ownScrollBarValues(node.children).join(";") : "";
+    if (position) leaf.scrollPosition = position;
     const { rect, scrollers } = node;
     if (rect && scrollers) {
       Object.assign(
@@ -82,6 +85,38 @@ function flattenMacosNodes(nodes: MacosNode[], stamp = false): DescribeNode[] {
   for (const root of nodes) flattenHoisting(root, project, leaves);
   for (const [node, leaf] of stamped) node.hoistedText = leaf.subtreeText;
   return leaves;
+}
+
+/** Whether an element shows and has something a selector can address, or focus. */
+function getsLeaf({ d, visible, leafEligible }: MacosNode): boolean {
+  return (
+    visible !== null &&
+    leafEligible &&
+    Boolean(d.identifier || d.label || d.value || d.clickable || d.focused)
+  );
+}
+
+/**
+ * The values of the scroll bars that show among a scroll area's `children`,
+ * in read order: where its content is (a vertical and a horizontal bar give
+ * two). A bar inside a nested scroll area with a leaf belongs to that one; one
+ * inside a nested scroll area with none counts for the area around it. The end check
+ * of `scroll-to` takes an equal `scrollPosition` in its scope as content that
+ * did not move, so a bar's value is on its own scroll area's leaf only: on a
+ * leaf that spans more, a sidebar's still bar would end the scroll of a grid
+ * next to it that shows none. The bars of a scroll area with no leaf and
+ * none around it, and a bar outside every scroll area, count nowhere: the end
+ * check compares the screen instead.
+ */
+function ownScrollBarValues(children: MacosNode[], out: string[] = []): string[] {
+  for (const node of children) {
+    if (node.d.role === "AXScrollBar") {
+      if (node.visible) out.push(node.d.value ?? "");
+    } else if (!node.d.scrollable || !getsLeaf(node)) {
+      ownScrollBarValues(node.children, out);
+    }
+  }
+  return out;
 }
 
 /** A library read as the flat-leaves-under-one-root shape the other flow adapters emit. */

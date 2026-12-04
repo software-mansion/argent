@@ -810,19 +810,32 @@ export function evaluateCondition(
  * nodes (children of an excluded node are still walked) — the end-of-scroll
  * check fingerprints only the scrolled region, so an animating node elsewhere
  * can't keep the fingerprint changing and mask the end of the scroll.
+ *
+ * `positions` adds where a scroller's content shows (`contentFrames`,
+ * `scrollPosition`), for that end check only: content with no label, such as
+ * a grid of images, moves no leaf. The settle leaves them out, so a banner
+ * with no labels that moves by itself does not hold up each step. A
+ * `positions` may also say what each `scrollPosition` entry adds (see
+ * {@link PositionPart}), so a carousel that scrolls by itself does not mask
+ * the end either.
  */
 export function treeFingerprint(
   root: DescribeNode,
-  include?: (node: DescribeNode) => boolean
+  include?: (node: DescribeNode) => boolean,
+  positions: boolean | PositionPart = false
 ): string {
   const parts: string[] = [];
   const round = (n: number): number => Math.round(n * 1000) / 1000;
+  const key = (f: DescribeFrame): string =>
+    `${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}`;
   const walk = (node: DescribeNode): void => {
     if (!include || include(node)) {
-      const f = node.frame;
       parts.push(
-        `${node.role}|${round(f.x)},${round(f.y)},${round(f.width)},${round(f.height)}` +
-          `|${node.label ?? ""}|${node.value ?? ""}|${node.identifier ?? ""}`
+        `${node.role}|${key(node.frame)}` +
+          `|${node.label ?? ""}|${node.value ?? ""}|${node.identifier ?? ""}` +
+          (positions
+            ? `|${node.contentFrames?.map(key).join(";") ?? ""}|${scrollPositionIn(node, positions)}`
+            : "")
       );
     }
     for (const child of node.children) walk(child);
@@ -831,11 +844,33 @@ export function treeFingerprint(
   return parts.join("\n");
 }
 
+/**
+ * What a `scrollPosition` entry adds to the fingerprint: `value` is the entry
+ * after its frame (`left,top` on Chromium), `frame` the frame it starts with,
+ * if any. An empty string leaves the entry out.
+ */
+export type PositionPart = (value: string, frame: DescribeFrame | undefined) => string;
+
+/** A node's `scrollPosition`, each entry as `positions` takes it. */
+function scrollPositionIn(node: DescribeNode, positions: true | PositionPart): string {
+  const value = node.scrollPosition ?? "";
+  if (positions === true) return value;
+  return value
+    .split(";")
+    .map((entry) => {
+      const at = entry.indexOf("@");
+      if (at < 0) return positions(entry, undefined);
+      const [x, y, width, height] = entry.slice(0, at).split(",").map(Number);
+      return positions(entry.slice(at + 1), { x: x!, y: y!, width: width!, height: height! });
+    })
+    .join(";");
+}
+
 export function frameContains(frame: DescribeFrame, x: number, y: number): boolean {
   return x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
 }
 
-function frameArea(frame: DescribeFrame): number {
+export function frameArea(frame: DescribeFrame): number {
   return frame.width * frame.height;
 }
 
@@ -949,7 +984,7 @@ export function keyboardDrawsAt(root: DescribeNode, point: { x: number; y: numbe
 }
 
 /** The smallest frame holding every given frame; undefined for none. */
-function boundingFrame(frames: readonly DescribeFrame[]): DescribeFrame | undefined {
+export function boundingFrame(frames: readonly DescribeFrame[]): DescribeFrame | undefined {
   if (frames.length === 0) return undefined;
   let x1 = 1;
   let y1 = 1;

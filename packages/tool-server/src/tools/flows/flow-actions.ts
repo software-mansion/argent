@@ -7,6 +7,7 @@ import {
   type DescribeTreeData,
   type FlowCover,
   type HitCheckMissing,
+  type ScrollAction,
 } from "../describe/contract";
 import { isBlindRead } from "../describe/blind-read";
 import {
@@ -14,7 +15,10 @@ import {
   findAll,
   evaluateCondition,
   textCheckTarget,
+  boundingFrame,
+  frameArea,
   frameContains,
+  type PositionPart,
   identifierMatches,
   isShown,
   firstInReadingOrder,
@@ -52,6 +56,8 @@ import type { UiTreeNode } from "../ui-tree";
 import {
   capturePixelsWithin,
   comparePixels,
+  cropPixels,
+  pixelCaptureTimeoutMs,
   statusBarMaskFraction,
   type PixelFrame,
 } from "./flow-pixels";
@@ -1255,6 +1261,48 @@ async function scrollIncrement(
 }
 
 /**
+ * Whether `actions` (an Android scroller's `canScroll`) still scroll toward
+ * `direction`. A view that gives directional actions is read by them;
+ * otherwise `forward` reveals what is below or to the right, and `backward`
+ * the rest.
+ */
+/**
+ * Whether the innermost scroller under the swipe point says where its content
+ * is (`scrollPosition`), so an equal fingerprint means it did not move. A
+ * scroller around it that shows a scroll bar says nothing about a nested one
+ * that shows none, and `contentFrames` alone do not count: cards that snap
+ * show at the same frames after each swipe. A Chromium entry with a frame
+ * (`x,y,w,h@...`) is a scroller of its own.
+ */
+function innermostHasPosition(under: DescribeNode[], at: { x: number; y: number }): boolean {
+  let inner = Infinity;
+  let positioned = Infinity;
+  for (const n of under) {
+    if (n.scrollPosition !== undefined) {
+      for (const entry of n.scrollPosition.split(";")) {
+        const sep = entry.indexOf("@");
+        let frame = n.frame;
+        if (sep >= 0) {
+          const [x, y, width, height] = entry.slice(0, sep).split(",").map(Number);
+          frame = { x: x!, y: y!, width: width!, height: height! };
+          if (!frameContains(frame, at.x, at.y)) continue;
+        }
+        positioned = Math.min(positioned, frameArea(frame));
+      }
+    } else if (n.scrollable || n.contentFrames !== undefined || n.canScroll !== undefined) {
+      inner = Math.min(inner, frameArea(n.frame));
+    }
+  }
+  // A Chromium entry and its scroller's node differ only by rounding.
+  return positioned !== Infinity && positioned <= inner + 0.001;
+}
+
+function offersScroll(actions: readonly ScrollAction[], direction: ScrollDirection): boolean {
+  if (actions.some((a) => a !== "forward" && a !== "backward")) return actions.includes(direction);
+  return actions.includes(direction === "down" || direction === "right" ? "forward" : "backward");
+}
+
+/**
  * Scroll until `target` is as visible as it can get within the scroll viewport
  * along the scroll axis — fully inside it, or (for a target at least as large as
  * the viewport) spanning it — returning its frame. Each round settles the tree,
@@ -1265,7 +1313,16 @@ async function scrollIncrement(
  * previous round's, the container has hit its end (or the anchor scrolls
  * nothing) and the target is accepted wherever it landed: the LAST item sits
  * flush against the far edge and can never clear it, and a genuinely stuck
- * partial can't be improved either. A target already fully on screen returns
+ * partial can't be improved either. The fingerprint holds where a scroller's
+ * content shows when the tree knows it (`contentFrames`, `scrollPosition`), so
+ * the scroll goes on while they change, and an equal one ends it when the
+ * innermost scroller under the swipe has a `scrollPosition`. Without one, an
+ * Android scroller's `canScroll` says whether it can go on; one that says so
+ * at two suspected ends in a row while scrollers nest where the swipe goes
+ * down or offer only `forward` and `backward`, or a scope with neither, is
+ * judged by the screen: a capture,
+ * one more increment, another capture, and the scroll goes on while the
+ * pixels move. A target already fully on screen returns
  * immediately. A target that something covers (`coveredBy`: a tab bar, a
  * sticky header, the keyboard) is not in view yet, so the scroll goes on until
  * it clears the cover or the end. Each exit that accepts the target where it
@@ -1302,6 +1359,12 @@ async function scrollToVisible(
   let noLibrary: HitCheckMissing | undefined;
   // On a cut tree, the target's text matched only a part of its element.
   let partWarning: string | undefined;
+  // At the last suspected end: the screen as it was then, when the pixels
+  // judged it, and whether the Android scrollers said the scroll goes on.
+  let endPixels: PixelFrame | undefined;
+  let captured = false;
+  let mask: number | undefined;
+  let actionsSaidMore = false;
   // The same for the `within` container, kept once a round used it.
   let withinWarning: string | undefined;
   const found = (frame: DescribeFrame): ScrollResolve => ({
@@ -1394,6 +1457,42 @@ async function scrollToVisible(
   // Accept the target where it is, once the read can tell what covers it.
   const accept = async (frame: DescribeFrame): Promise<"wait" | ScrollResolve> =>
     (await libraryPending()) ?? found(frame);
+  // At a suspected end (two equal fingerprints of `scoped`): whether the content
+  // still moves, so the scroll goes on. `at` is where the next increment goes
+  // down. Undefined on abort.
+  const stillMoving = async (
+    scoped: DescribeNode[],
+    at: { x: number; y: number },
+    scope: DescribeFrame[]
+  ): Promise<boolean | undefined> => {
+    // Only a scroller under the swipe can take it: a carousel row elsewhere in
+    // the list, or a sidebar's scroll bar, says nothing about the list's end.
+    const under = scoped.filter((n) => frameContains(n.frame, at.x, at.y));
+    if (innermostHasPosition(under, at)) return false;
+    const scrollers = under.filter((n) => n.canScroll !== undefined);
+    if (scrollers.length > 0) {
+      if (!scrollers.some((n) => offersScroll(n.canScroll!, direction))) return false;
+      // With scrollers nested at that point, the swipe may move another one
+      // than the one that says it can scroll, and `forward` alone does not say
+      // along which axis: the screen decides from the second such end in a row.
+      const unsure =
+        scrollers.length > 1 ||
+        scrollers.every((n) => n.canScroll!.every((a) => a === "forward" || a === "backward"));
+      if (!unsure || !actionsSaidMore) return (actionsSaidMore = true);
+    }
+    const timeout = pixelCaptureTimeoutMs(env.device, !captured);
+    const now = await capturePixelsWithin(env, Date.now() + timeout, !captured);
+    captured = true;
+    if (env.signal?.aborted) return undefined;
+    if (now === undefined) return false;
+    const before = endPixels;
+    endPixels = now;
+    if (before === undefined) return true;
+    mask ??= await statusBarMaskFraction(env.device);
+    // Only the scrolled region: an animation elsewhere does not mean it moved.
+    const box = boundingFrame(scope) ?? FULL_SCREEN;
+    return comparePixels(cropPixels(before, box, mask), cropPixels(now, box, mask)) === "moving";
+  };
   // The loop counts swipes: a round that reads again for the library sends none.
   for (let i = 0; i < MAX_SCROLL_ITERATIONS;) {
     if (env.signal?.aborted) return { aborted: true };
@@ -1549,9 +1648,36 @@ async function scrollToVisible(
     // limitation.
     const scope = within ? [region] : anchorScrollFrames(tree, getDescribeTapPoint(region));
     if (scope.length === 0) scope.push(FULL_SCREEN);
-    const fp = treeFingerprint(tree, (node) => scope.some((r) => framesOverlap(node.frame, r)));
+    const inScope = (node: DescribeNode): boolean =>
+      scope.some((r) => framesOverlap(node.frame, r));
+    // Where the next increment goes down.
+    const at = anchorSpent
+      ? scrollAnchor(container?.frame ?? region)
+      : scrollAnchor(region, anchor);
+    // A scroller's own offset counts where the swipe goes down on it, and only
+    // along the axis (`left,top`): a carousel that scrolls by itself elsewhere,
+    // or across the axis, does not hide the end.
+    const alongSwipe: PositionPart = (value, f) =>
+      f && !frameContains(f, at.x, at.y) ? "" : (value.split(",")[vertical ? 1 : 0] ?? value);
+    const fp = treeFingerprint(tree, inScope, alongSwipe);
     // A wheel taker the tree cannot see leaves the fingerprint as it was too.
-    if (!spentNow && prevFp !== undefined && fp === prevFp) {
+    const suspected = !spentNow && prevFp !== undefined && fp === prevFp;
+    let moving = false;
+    if (suspected) {
+      const scoped: DescribeNode[] = [];
+      const collect = (node: DescribeNode): void => {
+        if (inScope(node)) scoped.push(node);
+        node.children.forEach(collect);
+      };
+      collect(tree);
+      const r = await stillMoving(scoped, at, scope);
+      if (r === undefined) return { aborted: true };
+      moving = r;
+    } else {
+      endPixels = undefined;
+      actionsSaidMore = false;
+    }
+    if (suspected && !moving) {
       // End of the scroll — accept the target wherever it landed (best effort),
       // unless something still covers it.
       if (frame) {

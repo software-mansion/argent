@@ -495,6 +495,30 @@ export function comparePixels(
   return changed >= LOCALIZED_MOTION_MIN_PIXELS ? "localized" : "still";
 }
 
+/**
+ * The part of `frame` inside `region` (a normalized frame), below the top
+ * `maskTopFraction` of the screen: the end check of `scroll-to` compares only
+ * the scrolled region, so a banner that moves elsewhere does not keep it going.
+ */
+export function cropPixels(
+  frame: PixelFrame,
+  region: { x: number; y: number; width: number; height: number },
+  maskTopFraction = 0
+): PixelFrame {
+  const x0 = Math.max(0, Math.floor(region.x * frame.width));
+  const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * frame.width));
+  const y0 = Math.max(0, Math.floor(Math.max(region.y, maskTopFraction) * frame.height));
+  const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * frame.height));
+  const width = Math.max(0, x1 - x0);
+  const height = Math.max(0, y1 - y0);
+  const data = Buffer.alloc(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const from = ((y0 + row) * frame.width + x0) * 4;
+    frame.data.copy(data, row * width * 4, from, from + width * 4);
+  }
+  return { width, height, data };
+}
+
 function unmaskedBytes(
   frame: PixelFrame,
   maskTopFraction: number,

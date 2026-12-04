@@ -8339,3 +8339,22 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(findById(describeTree, "aria")!.disabled).toBe(true);
   });
 });
+
+describe("DESCRIBE_DOM_SCRIPT scroll positions", () => {
+  const page = () => [
+    scroller([row("a", { x: 1, y: 1, w: 285, h: 40 })], { scrolled: { left: 0, top: 120 } }),
+  ];
+  const documentProps = () => ({ scrollingElement: el({ scrolled: { left: 0, top: 40 } }) });
+
+  it("gives the runner read the offsets of the page and of each scroller, with its frame, on the root", () => {
+    const { tree } = withLimits({ maxDepth: 96, maxNodes: 12_000, scrollPositions: true }, () =>
+      run(page(), undefined, {}, "CSS1Compat", {}, documentProps())
+    );
+    expect((tree as Record<string, unknown>).scrollPosition).toBe("0,40;0,0,0.3,0.1@0,120");
+  });
+
+  it("gives describe's read none", () => {
+    const { tree } = run(page(), undefined, {}, "CSS1Compat", {}, documentProps());
+    expect(tree as Record<string, unknown>).not.toHaveProperty("scrollPosition");
+  });
+});
