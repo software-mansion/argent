@@ -1273,3 +1273,57 @@ describe("a view Android reports as hidden from the user", () => {
     expect(findAll(tree, { text: "Base 1" })[0]!.hidden).toBeUndefined();
   });
 });
+
+describe("the scroll actions an Android scroller offers", () => {
+  const xml = (attrs: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,2400]">
+    <node index="0" class="androidx.recyclerview.widget.RecyclerView" resource-id="com.example:id/grid" scrollable="true" bounds="[0,200][1080,2200]"${attrs} />
+  </node>
+</hierarchy>`;
+  const grid = (attrs: string) =>
+    adaptFullAndroidHierarchyToDescribeResult(xml(attrs), 1080, 2400).children.find(
+      (c) => c.identifier === "com.example:id/grid"
+    )!;
+
+  it("puts the helper's scroll actions on the scroller's leaf", () => {
+    expect(grid(' scroll-actions="forward,down"').canScroll).toEqual(["forward", "down"]);
+    // At both ends: the helper writes the attribute with no action.
+    expect(grid(' scroll-actions=""').canScroll).toEqual([]);
+  });
+
+  it("gives no scroll actions when the read has none", () => {
+    expect(grid("")).not.toHaveProperty("canScroll");
+  });
+
+  // A Compose lazy list or grid reports the plain `android.view.View` class
+  // (only a scroller with no collection info reports a ScrollView class), with
+  // no tag, label, or click of its own.
+  const composeXml = `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,2400]">
+    <node index="0" class="android.view.View" package="com.example" bounds="[0,0][1080,2400]">
+      <node index="0" class="android.view.View" package="com.example" scrollable="true" scroll-actions="forward,down" bounds="[0,300][1080,2100]">
+        <node index="0" class="android.view.View" package="com.example" bounds="[0,300][1080,500]">
+          <node index="0" class="android.widget.TextView" text="Row 1" package="com.example" bounds="[40,350][400,450]" />
+        </node>
+        <node index="1" class="android.view.View" package="com.example" bounds="[0,500][1080,700]">
+          <node index="0" class="android.widget.TextView" text="Row 2" package="com.example" bounds="[40,550][400,650]" />
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+
+  it("keeps a Compose lazy list with its scroll actions and frame", () => {
+    const tree = adaptFullAndroidHierarchyToDescribeResult(composeXml, 1080, 2400);
+    const scrollers = tree.children.filter((c) => c.scrollable);
+    expect(scrollers).toHaveLength(1);
+    expect(scrollers[0]).toMatchObject({
+      canScroll: ["forward", "down"],
+      frame: { x: 0, y: 0.125, width: 1, height: 0.75 },
+    });
+    // The plain views around and inside it that do not scroll still give no node.
+    expect(tree.children.map((c) => c.label ?? c.role)).toEqual(["Row 1", "Row 2", "View"]);
+  });
+});

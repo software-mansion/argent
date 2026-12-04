@@ -588,6 +588,38 @@ describe("ui-tree-match", () => {
     expect(treeFingerprint(a)).not.toBe(treeFingerprint(moved));
   });
 
+  it("treeFingerprint reads where a scroller's content shows only with positions", () => {
+    const list = (extra: Partial<DescribeNode>) =>
+      node({
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node({ scrollable: true, frame: { x: 0, y: 0.1, width: 1, height: 0.8 }, ...extra }),
+        ],
+      });
+    const at = list({
+      contentFrames: [{ x: 0, y: 0.2, width: 0.3, height: 0.1 }],
+      scrollPosition: "20%",
+    });
+    const tilesMoved = list({
+      contentFrames: [{ x: 0, y: 0.1, width: 0.3, height: 0.1 }],
+      scrollPosition: "20%",
+    });
+    const barMoved = list({
+      contentFrames: [{ x: 0, y: 0.2, width: 0.3, height: 0.1 }],
+      scrollPosition: "30%",
+    });
+    expect(treeFingerprint(at, undefined, true)).not.toBe(
+      treeFingerprint(tilesMoved, undefined, true)
+    );
+    expect(treeFingerprint(at, undefined, true)).not.toBe(
+      treeFingerprint(barMoved, undefined, true)
+    );
+    // The settle reads no positions: content with no label that moves by itself does not hold it up.
+    expect(treeFingerprint(at)).toBe(treeFingerprint(tilesMoved));
+    expect(treeFingerprint(at)).toBe(treeFingerprint(barMoved));
+  });
+
   it("treeFingerprint ignores sub-1e-3 jitter", () => {
     const a = node({ frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 } });
     const jittered = node({ frame: { x: 0.10001, y: 0.2, width: 0.3, height: 0.4 } });

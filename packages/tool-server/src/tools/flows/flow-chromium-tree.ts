@@ -90,6 +90,8 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
     role: "Screen",
     frame: { x: 0, y: 0, width: 1, height: 1 },
     children,
+    // The root frame overlaps every scope, so the end check of `scroll-to` reads it.
+    ...(tree.scrollPosition !== undefined ? { scrollPosition: tree.scrollPosition } : {}),
   });
 }
 
@@ -99,13 +101,15 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
 // stops at describe's 5000 in all, since the flow tree keeps only on-screen leaves.
 // The runner also reads what a tap at each leaf's centre reaches (`coveredBy`), and takes
 // `disabled` from the native state only: the browser still sends a click to an
-// aria-disabled control, and the page can act on it.
+// aria-disabled control, and the page can act on it. The scroll offsets show the end
+// check of `scroll-to` content with no leaf moving.
 const FLOW_WALK_LIMITS: ChromiumWalkLimits = {
   maxDepth: 96,
   maxNodes: 12_000,
   fillNodes: 5_000,
   hitTest: true,
   nativeDisabledOnly: true,
+  scrollPositions: true,
 };
 
 /**

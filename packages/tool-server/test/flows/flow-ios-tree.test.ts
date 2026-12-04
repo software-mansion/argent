@@ -1690,3 +1690,216 @@ describe("covers in the runner tree", () => {
     });
   });
 });
+
+describe("the iOS flow tree, where a scroller's content shows", () => {
+  const app = { index: 0, label: "App", bundleId: "com.example.app" };
+  const leaves = (tree: DescribeNode) =>
+    tree.children.map((c) => c.identifier ?? c.label ?? c.role);
+
+  it("puts the frames of a scroller's content with no leaf on the scroller's leaf", () => {
+    // Image tiles with no label, role or id, one cut by the top of the screen,
+    // a labelled footer, and the vertical scroll bar over its knob.
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "grid",
+            elementType: 46,
+            frame: frame(0, 0.126, 1, 0.771),
+          },
+          { index: 2, parentIndex: 1, elementType: 0, frame: frame(0.025, -0.129, 0.3, 0.138) },
+          { index: 3, parentIndex: 1, elementType: 0, frame: frame(0.35, 0.17, 0.3, 0.138) },
+          {
+            index: 4,
+            parentIndex: 1,
+            label: "End of grid",
+            traits: ["staticText"],
+            elementType: 48,
+            frame: frame(0.05, 0.5, 0.75, 0.046),
+          },
+          {
+            index: 5,
+            parentIndex: 1,
+            label: "Vertical scroll bar, 4 pages",
+            value: "28%",
+            traits: ["adjustable"],
+            elementType: 0,
+            frame: frame(0.918, 0.126, 0.075, 0.771),
+          },
+          { index: 6, parentIndex: 5, elementType: 0, frame: frame(0.985, 0.3, 0.007, 0.246) },
+          // A web view in the grid, and a container of its page.
+          { index: 7, parentIndex: 1, elementType: 58, frame: frame(0, 0.6, 1, 0.2) },
+          { index: 8, parentIndex: 7, elementType: 0, frame: frame(0.1, 0.62, 0.8, 0.1) },
+        ])
+      )
+    );
+    expect(leaves(tree)).toEqual(["End of grid", "AXGroup", "grid"]);
+    expect(tree.children.find((c) => c.identifier === "grid")!.contentFrames).toEqual([
+      frame(0.025, 0, 0.3, 0.009),
+      frame(0.35, 0.17, 0.3, 0.138),
+    ]);
+    expect(tree.children.filter((c) => c.contentFrames).map((c) => c.identifier)).toEqual(["grid"]);
+  });
+
+  it("stops at a scroller's child with a leaf of its own, unless that leaf spans the screen", () => {
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "list",
+            elementType: 46,
+            frame: frame(0, 0.1, 1, 0.8),
+          },
+          // A labelled row: its own leaf moves, so its inner view is not content.
+          {
+            index: 2,
+            parentIndex: 1,
+            label: "Row 1",
+            elementType: 75,
+            frame: frame(0, 0.12, 1, 0.06),
+          },
+          { index: 3, parentIndex: 2, elementType: 0, frame: frame(0.05, 0.13, 0.9, 0.04) },
+          // A nested carousel: its own leaf carries its card.
+          {
+            index: 4,
+            parentIndex: 1,
+            identifier: "carousel",
+            elementType: 46,
+            frame: frame(0, 0.2, 1, 0.2),
+          },
+          { index: 5, parentIndex: 4, elementType: 0, frame: frame(0.1, 0.21, 0.7, 0.18) },
+          // A content view with an id, taller than the screen: the screen
+          // clamps its leaf at both ends, so its tile is content.
+          {
+            index: 6,
+            parentIndex: 1,
+            identifier: "gallery",
+            elementType: 0,
+            frame: frame(0, -0.5, 1, 2),
+          },
+          { index: 7, parentIndex: 6, elementType: 0, frame: frame(0.025, 0.45, 0.3, 0.138) },
+        ])
+      )
+    );
+    const leaf = (id: string) => tree.children.find((c) => c.identifier === id)!;
+    expect(leaf("list").contentFrames).toEqual([frame(0.025, 0.45, 0.3, 0.138)]);
+    expect(leaf("carousel").contentFrames).toEqual([frame(0.1, 0.21, 0.7, 0.18)]);
+  });
+
+  it("stops at a nested scroller even when it spans the screen", () => {
+    // A content-sized inner list taller than the screen: its own leaf carries
+    // its tile, though the screen clamps that leaf at both ends.
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "outer",
+            elementType: 46,
+            frame: frame(0, 0.1, 1, 0.8),
+          },
+          {
+            index: 2,
+            parentIndex: 1,
+            identifier: "inner",
+            elementType: 46,
+            frame: frame(0, -0.5, 1, 2),
+          },
+          { index: 3, parentIndex: 2, elementType: 0, frame: frame(0.1, 0.4, 0.3, 0.1) },
+        ])
+      )
+    );
+    const leaf = (id: string) => tree.children.find((c) => c.identifier === id)!;
+    expect(leaf("outer").contentFrames).toBeUndefined();
+    expect(leaf("inner").contentFrames).toEqual([frame(0.1, 0.4, 0.3, 0.1)]);
+  });
+
+  it("gives a scroller the position its own scroll bars report, not a nested scroller's", () => {
+    const bar = (
+      index: number,
+      parentIndex: number,
+      value: string,
+      f: ReturnType<typeof frame>
+    ) => ({
+      index,
+      parentIndex,
+      label: "Vertical scroll bar, 3 pages",
+      value,
+      traits: ["adjustable"],
+      elementType: 0,
+      frame: f,
+    });
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "feed",
+            elementType: 46,
+            frame: frame(0, 0.1, 1, 0.8),
+          },
+          bar(2, 1, "40%", frame(0.918, 0.1, 0.075, 0.8)),
+          {
+            index: 3,
+            parentIndex: 1,
+            identifier: "stories",
+            elementType: 32,
+            frame: frame(0, 0.2, 1, 0.2),
+          },
+          bar(4, 3, "75%", frame(0.918, 0.2, 0.075, 0.2)),
+          {
+            index: 5,
+            parentIndex: 1,
+            identifier: "plain",
+            elementType: 46,
+            frame: frame(0, 0.5, 1, 0.2),
+          },
+        ])
+      )
+    );
+    const leaf = (id: string) => tree.children.find((c) => c.identifier === id)!;
+    expect(leaf("feed").scrollPosition).toBe("40%");
+    expect(leaf("stories").scrollPosition).toBe("75%");
+    expect(leaf("plain")).not.toHaveProperty("scrollPosition");
+  });
+
+  it("leaves what an alert covers out of a scroller's content frames", () => {
+    const tree = adaptIosUiTreeForFlows(
+      adaptAxTree(
+        reply([
+          app,
+          {
+            index: 1,
+            parentIndex: 0,
+            identifier: "grid",
+            elementType: 46,
+            frame: frame(0, 0.1, 1, 0.8),
+          },
+          { index: 2, parentIndex: 1, elementType: 0, frame: frame(0.025, 0.15, 0.3, 0.138) },
+          // A tile under the alert, holding a view.
+          {
+            index: 3,
+            parentIndex: 1,
+            covered: true,
+            elementType: 0,
+            frame: frame(0.35, 0.4, 0.3, 0.138),
+          },
+          { index: 4, parentIndex: 3, elementType: 0, frame: frame(0.4, 0.42, 0.2, 0.1) },
+        ])
+      )
+    );
+    expect(tree.children.find((c) => c.identifier === "grid")!.contentFrames).toEqual([
+      frame(0.025, 0.15, 0.3, 0.138),
+    ]);
+  });
+});

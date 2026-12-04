@@ -35,6 +35,12 @@ export interface ChromiumWalkLimits {
   hitTest?: boolean;
   /** The runner read: `disabled` from the native state only (`:disabled`), not `aria-disabled`. */
   nativeDisabledOnly?: boolean;
+  /**
+   * The runner read: the root's `scrollPosition` holds the scroll offsets, in CSS pixels, of
+   * the page and of each scroller the walk keeps, in page order. A scroller's entry starts
+   * with its frame on the screen (`x,y,w,h@left,top`).
+   */
+  scrollPositions?: boolean;
 }
 
 /** What covers a node of the runner read (`hitTest`), as the page sends it. */
@@ -66,6 +72,7 @@ export const buildDescribeDomScript = ({
   fillNodes,
   hitTest,
   nativeDisabledOnly,
+  scrollPositions,
 }: ChromiumWalkLimits) => `(() => {
   const MAX_DEPTH = ${intForScript(maxDepth, DEFAULT_WALK_LIMITS.maxDepth)};
   const MAX_NODES = ${intForScript(maxNodes, DEFAULT_WALK_LIMITS.maxNodes)};
@@ -73,6 +80,9 @@ export const buildDescribeDomScript = ({
   const FILL_NODES = Math.min(MAX_NODES, ${intForScript(fillNodes ?? maxNodes, DEFAULT_WALK_LIMITS.maxNodes)});
   const HIT_TEST = ${hitTest === true};
   const NATIVE_DISABLED_ONLY = ${nativeDisabledOnly === true};
+  const SCROLL_POSITIONS = ${scrollPositions === true};
+  // The scroll offsets of the scrollers the walk keeps, in page order (SCROLL_POSITIONS).
+  const scrollOffsets = [];
   // A page that replaced Map gets a linear nodeMap, too slow for a map of every element
   // the selection queues: such a page gets the walk in page order.
   const SELECT = typeof nodeMap().size === "number";
@@ -179,6 +189,7 @@ export const buildDescribeDomScript = ({
   const getOwnerDocument = protoGetter(Node.prototype, "ownerDocument");
   const getActiveElement = protoGetter(docProto, "activeElement");
   const getDocBody = protoGetter(docProto, "body");
+  const getScrollingElement = protoGetter(docProto, "scrollingElement");
   const getRootNode = Node.prototype.getRootNode;
   const nodeContains = Node.prototype.contains;
   const docElementsFromPoint = docProto.elementsFromPoint;
@@ -189,6 +200,15 @@ export const buildDescribeDomScript = ({
     return getNodeType.call(root) === 9
       ? docElementsFromPoint.call(root, x, y)
       : root.elementsFromPoint(x, y);
+  }
+
+  function scrollOffset(el) {
+    return Math.round(getScrollLeft.call(el)) + "," + Math.round(getScrollTop.call(el));
+  }
+
+  function frameKey(f) {
+    const r = (n) => Math.round(n * 1000) / 1000;
+    return r(f.x) + "," + r(f.y) + "," + r(f.width) + "," + r(f.height);
   }
 
   function nodeRole(el) {
@@ -2632,6 +2652,7 @@ export const buildDescribeDomScript = ({
     if (scrollable) {
       node.scrollable = true;
       if (inner.flow) node.clipFrame = normRect(inner.flow);
+      if (SCROLL_POSITIONS) scrollOffsets.push(frameKey(selfFrame) + "@" + scrollOffset(el));
     }
     // Input focus: el is its document's activeElement. Deliberately emitted to
     // EVERY describe consumer (the agent-facing tool as much as the flow type
@@ -3618,6 +3639,10 @@ export const buildDescribeDomScript = ({
     children: [],
   };
   if (HIT_TEST) stampCovers();
+  if (SCROLL_POSITIONS) {
+    const page = getScrollingElement.call(document);
+    root.scrollPosition = [page ? scrollOffset(page) : "", ...scrollOffsets].join(";");
+  }
   for (const { node, r, scs, win, cutsX, cutsY } of cuts) {
     node.clipAnchors = {};
     if (cutsX.length) node.clipAnchors.x = wheelAnchor(r, scs, cutsX, win, "sx");
@@ -3668,6 +3693,7 @@ function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } 
     limits.fillNodes ?? limits.maxNodes,
     limits.hitTest === true,
     limits.nativeDisabledOnly === true,
+    limits.scrollPositions === true,
   ].join("/");
   let script = scripts.get(key);
   if (script === undefined) scripts.set(key, (script = buildDescribeDomScript(limits)));
