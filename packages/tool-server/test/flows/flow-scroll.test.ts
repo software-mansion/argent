@@ -18,7 +18,7 @@ vi.mock("../../src/tools/flows/flow-tree", () => ({
 }));
 
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
-import { serializeFlow } from "../../src/tools/flows/flow-utils";
+import { serializeFlow, type FlowStep } from "../../src/tools/flows/flow-utils";
 import { stampKeyboardCovers } from "../../src/utils/ui-tree-match";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
@@ -1936,7 +1936,7 @@ describe("scroll-to on a pointer desktop while a cover is over its target", () =
     ["a Chromium app", "chromium-cdp-9222"],
     ["a Mac app", "macos-app-com.example.app"],
   ];
-  const AT_END = `reached the end of the scroll with id="row" covered by ${COVER}: a tap at its center goes to the cover.`;
+  const AT_END = `reached the end of the scroll with id="row" covered by ${COVER}: a tap at its center goes to the cover. Add a step before this one that moves the cover away.`;
 
   /**
    * Run a `scroll-to` of id `row` down on `device`, the tree `nodes(wheels)`
@@ -2038,28 +2038,46 @@ describe("scroll-to on a pointer desktop while a cover is over its target", () =
     ]);
     expect(r.status).toBe("fail");
     expect(r.reason).toBe(
-      `id="row" is covered by ${COVER} after 25 scroll attempts: a tap at its center goes to the cover.`
+      `id="row" is covered by ${COVER} after 25 scroll attempts: a tap at its center goes to the cover. Add a step before this one that moves the cover away.`
     );
   });
 });
 
-// On a touch device a swipe moves the content under the cover too, so only the
-// keyboard keeps scroll-to going: a target under a tab bar is in view, and the
-// tap after the scroll is what refuses it.
-describe("scroll-to on a touch device while a cover other than the keyboard is over its target", () => {
+// A cover over the target's center takes the tap that follows, so scroll-to
+// scrolls on until the target comes out from under it, on every platform. A
+// cover that is a presentation of its own (`coverWindow`) does not move with
+// the list: the step fails before a swipe lands on it.
+describe("scroll-to while a cover other than the keyboard is over its target", () => {
   const TAB_BAR = 'AXGroup "Tab Bar"';
+  const SHEET = 'AXGroup "Rate this app"';
+
+  async function run(device: string, steps: FlowStep[], swipes: SwipeCall[]) {
+    await writeFlow("covered", { executionPrerequisite: "", steps });
+    return asRun(
+      await createRunFlowTool(mockRegistry(swipes)).execute(
+        {},
+        { name: "covered", project_root: tmpDir, device }
+      )
+    );
+  }
 
   it.each([
     ["an iOS simulator", DEVICE],
     ["an Android device", "emulator-5554"],
-  ])("accepts the target in view and leaves the refusal to the tap, on %s", async (_n, device) => {
-    const row = n({
-      identifier: "row",
-      frame: { x: 0.1, y: 0.88, width: 0.8, height: 0.08 },
-      coveredBy: TAB_BAR,
-    });
-    currentTree = () => screen([row]);
+    ["Chromium", CHROMIUM],
+  ])("scrolls the target out from under a tab bar, then taps it, on %s", async (_n, device) => {
+    let scrolled = false;
+    currentTree = () =>
+      screen([
+        n({ role: "AXScrollArea", scrollable: true, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        n({
+          identifier: "row",
+          frame: { x: 0.1, y: scrolled ? 0.48 : 0.88, width: 0.8, height: 0.08 },
+          ...(scrolled ? {} : { coveredBy: TAB_BAR }),
+        }),
+      ]);
     const swipes: SwipeCall[] = [];
+    const registry = mockRegistry(swipes, () => (scrolled = true));
     await writeFlow("under-tab-bar", {
       executionPrerequisite: "",
       steps: [
@@ -2068,17 +2086,137 @@ describe("scroll-to on a touch device while a cover other than the keyboard is o
       ],
     });
     const result = asRun(
-      await createRunFlowTool(mockRegistry(swipes)).execute(
+      await createRunFlowTool(registry).execute(
         {},
         { name: "under-tab-bar", project_root: tmpDir, device }
       )
     );
     expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual([
       "scroll-to:pass",
-      "tap:fail",
+      "tap:pass",
     ]);
-    expect(result.steps[1].reason).toContain(`is covered by ${TAB_BAR}, so no tap was sent`);
+    expect(swipes).toHaveLength(1);
+  });
+
+  it.each([
+    ["an iOS simulator", DEVICE],
+    ["an Android device", "emulator-5554"],
+  ])("fails at once under a sheet, with no swipe, on %s", async (_n, device) => {
+    currentTree = () =>
+      screen([
+        n({ role: "AXScrollArea", scrollable: true, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        n({
+          identifier: "row",
+          frame: { x: 0.1, y: 0.7, width: 0.8, height: 0.08 },
+          coveredBy: SHEET,
+          coverWindow: true,
+        }),
+      ]);
+    const swipes: SwipeCall[] = [];
+    const result = await run(
+      device,
+      [{ kind: "scroll-to", target: { identifier: "row" }, direction: "up" }],
+      swipes
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason:
+        `id="row" is covered by ${SHEET}, which scrolling cannot move, so no scroll was sent. ` +
+        "Add a step before this one that dismisses it.",
+    });
     expect(swipes).toHaveLength(0);
+  });
+
+  it("fails at once when the keyboard is up over a sheet that covers the target", async () => {
+    // The keys draw over the row, which the sheet also covers: the keyboard
+    // names the cover, and the sheet still cannot move.
+    currentTree = () => {
+      const tree = screen([
+        n({ role: "AXScrollArea", scrollable: true, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        n({
+          identifier: "row",
+          frame: { x: 0.1, y: 0.8, width: 0.8, height: 0.05 },
+          coveredBy: SHEET,
+          coverWindow: true,
+        }),
+        ...[0, 0.5].map((x) =>
+          n({ keyboard: true, frame: { x, y: 0.6, width: 0.5, height: 0.4 } })
+        ),
+      ]);
+      stampKeyboardCovers(tree);
+      return tree;
+    };
+    const swipes: SwipeCall[] = [];
+    const result = await run(
+      DEVICE,
+      [{ kind: "scroll-to", target: { identifier: "row" }, direction: "up" }],
+      swipes
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason:
+        'id="row" is under the on-screen keyboard and a sheet, a dialog, or an alert that ' +
+        "scrolling cannot move, so no scroll was sent. Add steps before this one that close " +
+        "the keyboard and dismiss the window.",
+    });
+    expect(swipes).toHaveLength(0);
+  });
+
+  it("names the other direction when a cover at the leading edge carried the target out of view", async () => {
+    let swiped = 0;
+    currentTree = () =>
+      screen([
+        n({ role: "AXScrollArea", scrollable: true, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        n({ label: `Row ${swiped}`, frame: { x: 0, y: 0.5, width: 1, height: 0.1 } }),
+        ...(swiped === 0
+          ? [
+              n({
+                identifier: "row",
+                frame: { x: 0.1, y: 0.02, width: 0.8, height: 0.08 },
+                coveredBy: 'AXGroup "Header"',
+              }),
+            ]
+          : []),
+      ]);
+    const swipes: SwipeCall[] = [];
+    await writeFlow("header", {
+      executionPrerequisite: "",
+      steps: [{ kind: "scroll-to", target: { identifier: "row" }, direction: "down" }],
+    });
+    const result = asRun(
+      await createRunFlowTool(
+        mockRegistry(swipes, () => (swiped = Math.min(swiped + 1, 3)))
+      ).execute({}, { name: "header", project_root: tmpDir, device: DEVICE })
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason:
+        'id="row" was covered by AXGroup "Header", and scrolling down moved it out of view. If ' +
+        "the cover is at the top edge, scroll with direction: up.",
+    });
+  });
+
+  it("keeps the end text when the target is still covered at the end", async () => {
+    currentTree = () =>
+      screen([
+        n({ role: "AXScrollArea", scrollable: true, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        n({
+          identifier: "row",
+          frame: { x: 0.1, y: 0.88, width: 0.8, height: 0.08 },
+          coveredBy: TAB_BAR,
+        }),
+      ]);
+    const swipes: SwipeCall[] = [];
+    const result = await run(
+      DEVICE,
+      [{ kind: "scroll-to", target: { identifier: "row" }, direction: "down" }],
+      swipes
+    );
+    expect(result.steps[0]).toMatchObject({
+      status: "fail",
+      reason: `reached the end of the scroll with id="row" covered by ${TAB_BAR}: a tap at its center goes to the cover. Add a step before this one that moves the cover away.`,
+    });
+    expect(swipes).toHaveLength(1);
   });
 });
 

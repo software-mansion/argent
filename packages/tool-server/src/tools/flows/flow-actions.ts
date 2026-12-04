@@ -1131,6 +1131,8 @@ interface ScrollResolve {
   aborted?: boolean;
   /** What the scroll gestures had to say (see {@link toolWarning}). */
   warning?: string;
+  /** The runner could not judge the target: report as `error`, not `fail`. */
+  error?: true;
 }
 
 // gesture-scroll's refusal on a Mac app at a point where nothing scrolls.
@@ -1264,11 +1266,17 @@ async function scrollIncrement(
  * nothing) and the target is accepted wherever it landed: the LAST item sits
  * flush against the far edge and can never clear it, and a genuinely stuck
  * partial can't be improved either. A target already fully on screen returns
- * immediately. A target the on-screen keyboard covers is not in view yet, so
- * the scroll goes on until it clears the keyboard or the end. On a pointer
- * desktop (Chromium, a Mac app) the same holds for any cover (`coveredBy`).
- * Each exit that accepts the target where it stopped fails instead while it is
- * covered: the tap that follows would go to the cover.
+ * immediately. A target that something covers (`coveredBy`: a tab bar, a
+ * sticky header, the keyboard) is not in view yet, so the scroll goes on until
+ * it clears the cover or the end. Each exit that accepts the target where it
+ * stopped fails instead while it is covered: the tap that follows would go to
+ * the cover. A cover a scroll cannot move (`coverWindow`: a sheet, a dialog,
+ * an alert) fails the step at once, before a swipe lands on it.
+ *
+ * On an iOS simulator, a read without the app's library (`hitCheckMissing`)
+ * has no covers but the keyboard's. A round that would accept the target on
+ * such a read reads again, without scrolling, until the library answers or
+ * the connect budget from the step's start runs out, then reports `error`.
  */
 async function scrollToVisible(
   env: ActionEnv,
@@ -1281,8 +1289,13 @@ async function scrollToVisible(
   // Whether the cut's anchor is spent: a scroll there left the cut in place.
   let anchorSpent = false;
   let warning: string | undefined;
-  // What covered the target the last time it showed covered (see `coverOf`).
+  // What covered the target on the last round that matched it.
   let lastCover: string | undefined;
+  // The last read had no match for the target.
+  let missingNow = false;
+  const started = Date.now();
+  // A wait for the app's library measured the app once (see `libraryPending`).
+  let measured = false;
   // The source cut the tree the loop last judged at a size limit.
   let cutRead = false;
   // The tree the loop last judged was read without the app's library.
@@ -1295,14 +1308,9 @@ async function scrollToVisible(
     frame,
     ...warnedBy(warning, withinWarning, partWarning),
   });
-  // What covers the target where the tap that follows would press it. The
-  // keyboard on every device; any cover on a pointer desktop. On iOS and
-  // Android another cover does not stop the scroll yet.
+  // What covers the target where the tap that follows would press it.
   const coverOf = (data: DescribeTreeData, node: DescribeNode): string | undefined =>
-    node.coveredBy !== undefined &&
-    (node.coveredBy === KEYBOARD_COVER || isPointerDesktop(env.device))
-      ? quotedCover(env, data, node)
-      : undefined;
+    node.coveredBy !== undefined ? quotedCover(env, data, node) : undefined;
   // The scroll stopped with the target where `cover` covers it.
   const coveredEnd = (cover: string): ScrollResolve => ({
     reason:
@@ -1311,18 +1319,32 @@ async function scrollToVisible(
           `and scrolling ${direction} did not bring it above the keyboard. Close the keyboard ` +
           `before this step`
         : `reached the end of the scroll with ${describeSelector(target)} covered by ${cover}: ` +
-          "a tap at its center goes to the cover.",
+          "a tap at its center goes to the cover. Add a step before this one that moves the cover away.",
     ...warnedBy(warning, withinWarning),
   });
   // The target never showed uncovered: say so when it looks stale, or that the tree was cut.
   // `end`: the scroll stopped moving, which a cut tree cannot vouch for.
   const missed = async (reason: string, end = false): Promise<ScrollResolve> => {
+    // A scroll toward a cover at the leading edge (a sticky header) carries a
+    // target it covers out of view.
+    if (lastCover !== undefined && lastCover !== KEYBOARD_COVER && missingNow) {
+      const leading = { down: "top", up: "bottom", right: "left", left: "right" }[direction];
+      const opposite = { down: "up", up: "down", right: "left", left: "right" }[direction];
+      return {
+        reason:
+          `${describeSelector(target)} was covered by ${lastCover}, and scrolling ${direction} ` +
+          `moved it out of view. If the cover is at the ${leading} edge, scroll with ` +
+          `direction: ${opposite}.`,
+        ...warnedBy(warning, withinWarning),
+      };
+    }
     if (lastCover !== undefined) {
       if (end || lastCover === KEYBOARD_COVER) return coveredEnd(lastCover);
       return {
         reason:
           `${describeSelector(target)} is covered by ${lastCover} after ` +
-          `${MAX_SCROLL_ITERATIONS} scroll attempts: a tap at its center goes to the cover.`,
+          `${MAX_SCROLL_ITERATIONS} scroll attempts: a tap at its center goes to the cover. Add a ` +
+          "step before this one that moves the cover away.",
         ...warnedBy(warning, withinWarning),
       };
     }
@@ -1338,7 +1360,42 @@ async function scrollToVisible(
       ...warnedBy(warning, withinWarning),
     };
   };
-  for (let i = 0; i < MAX_SCROLL_ITERATIONS; i++) {
+  // On a read without the app's library, a round that would accept the target
+  // reads again instead (see above). "wait" to read again; a result to end the
+  // step; undefined when the read can be judged.
+  const libraryPending = async (): Promise<"wait" | ScrollResolve | undefined> => {
+    const missing = noLibrary;
+    if (!missing || missing.cause === "no-answer") return undefined;
+    const fail = (m: HitCheckMissing, state?: string): ScrollResolve => ({
+      error: true,
+      reason: missingLibraryReason(
+        m,
+        `so the runner cannot check what covers ${describeSelector(target)}, and scroll-to ` +
+          "cannot tell whether it is in view",
+        state
+      ),
+      ...warnedBy(warning, withinWarning),
+    });
+    if (missing.cause === "too-old") return fail(missing);
+    if (Date.now() < started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS) {
+      const left = started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS - Date.now();
+      if (!(await sleepOrAbort(Math.min(POLL_INTERVAL_MS, left), env.signal))) {
+        return { aborted: true };
+      }
+      return "wait";
+    }
+    if (measured) return fail(missing);
+    measured = true;
+    const m = await measureLibrary(env, missing);
+    if (m === undefined) return { aborted: true };
+    if (m === "connected") return "wait";
+    return fail(m.missing, m.state);
+  };
+  // Accept the target where it is, once the read can tell what covers it.
+  const accept = async (frame: DescribeFrame): Promise<"wait" | ScrollResolve> =>
+    (await libraryPending()) ?? found(frame);
+  // The loop counts swipes: a round that reads again for the library sends none.
+  for (let i = 0; i < MAX_SCROLL_ITERATIONS;) {
     if (env.signal?.aborted) return { aborted: true };
 
     const settled = await settleTree(env);
@@ -1379,7 +1436,23 @@ async function scrollToVisible(
     partWarning = partMatchWarning(env, settled, target, targetPick);
     const frame = targetNode?.frame;
     const cover = targetNode && coverOf(settled, targetNode);
-    if (cover !== undefined) lastCover = cover;
+    missingNow = targetNode === undefined;
+    if (targetNode) lastCover = cover;
+    // A sheet, a dialog, or an alert stays where it is while the list scrolls,
+    // and a swipe at the center can land on it and close it.
+    if (cover !== undefined && targetNode?.coverWindow === true) {
+      const stopped = i === 0 ? "no scroll was sent" : "scroll-to stopped";
+      return {
+        reason:
+          cover === KEYBOARD_COVER
+            ? `${describeSelector(target)} is under the on-screen keyboard and a sheet, a ` +
+              `dialog, or an alert that scrolling cannot move, so ${stopped}. Add steps before ` +
+              "this one that close the keyboard and dismiss the window."
+            : `${describeSelector(target)} is covered by ${cover}, which scrolling cannot move, ` +
+              `so ${stopped}. Add a step before this one that dismisses it.`,
+        ...warnedBy(warning, withinWarning, partWarning),
+      };
+    }
     const cut = frame && targetNode.clipBounds;
     const vertical = direction === "up" || direction === "down";
     const withinCut =
@@ -1408,7 +1481,9 @@ async function scrollToVisible(
       axisFullyInside(judged!, direction, axisCut ?? container?.clipFrame ?? region) &&
       cover === undefined
     ) {
-      return found(frame);
+      const r = await accept(frame);
+      if (r === "wait") continue;
+      return r;
     }
     // How far the target reaches into its window from the cutting edge changes only
     // when its scroller moves, not when a wheel carries the window along (the page, a
@@ -1435,11 +1510,13 @@ async function scrollToVisible(
     let spentNow = false;
     if (shown !== undefined && prevShown !== undefined && Math.abs(shown - prevShown) < 1e-4) {
       if (anchorSpent || env.device.platform !== "chromium") {
-        return cover ? coveredEnd(cover) : found(frame!);
+        if (cover) return coveredEnd(cover);
+        const r = await accept(frame!);
+        if (r === "wait") continue;
+        return r;
       }
       anchorSpent = spentNow = true;
     }
-    prevShown = shown;
     // A swipe shorter than MIN_SCROLL_INCREMENT can land as a tap, so an uncovered
     // target with less room than that left on a touch screen is as far in as it gets.
     // Room is a difference of frame edges: room equal to the floor can come out a
@@ -1447,8 +1524,12 @@ async function scrollToVisible(
     const touch = !isPointerDesktop(env.device);
     const movable = room !== undefined && room > (touch ? MIN_SCROLL_INCREMENT : EDGE_EPS) - 1e-9;
     if (room !== undefined && touch && !movable && cover === undefined) {
-      return found(frame!);
+      const r = await accept(frame!);
+      // A read again sends no swipe: the next round is not one after a scroll.
+      if (r === "wait") continue;
+      return r;
     }
+    prevShown = shown;
     // Room too small to move by (a covered target that would otherwise pass) does
     // not limit the increment.
     const limit = movable ? room : Infinity;
@@ -1473,7 +1554,12 @@ async function scrollToVisible(
     if (!spentNow && prevFp !== undefined && fp === prevFp) {
       // End of the scroll — accept the target wherever it landed (best effort),
       // unless something still covers it.
-      if (frame) return cover ? coveredEnd(cover) : found(frame);
+      if (frame) {
+        if (cover) return coveredEnd(cover);
+        const r = await accept(frame);
+        if (r === "wait") continue;
+        return r;
+      }
       return missed(
         `reached the end of the scroll without finding ${describeSelector(target)}`,
         true
@@ -1521,6 +1607,7 @@ async function scrollToVisible(
         ? await scrollIncrement(env, direction, retry, limit)
         : await scrollIncrement(env, direction, region, limit, anchor);
       warning ??= sent;
+      i++;
     } catch (err) {
       if (!(err instanceof Error && NO_SCROLLABLE_VIEW.test(err.message))) throw err;
       if (frame) return cover ? coveredEnd(cover) : found(frame);
@@ -2033,7 +2120,12 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
       if (role) return { ok: false, reason: role };
       const r = await scrollToVisible(env, step.target, step.direction, step.within);
       if (r.aborted) return ABORTED_OUTCOME;
-      return { ok: Boolean(r.frame), reason: r.reason, ...warnedBy(r.warning) };
+      return {
+        ok: Boolean(r.frame),
+        reason: r.reason,
+        ...(r.error ? { error: true } : {}),
+        ...warnedBy(r.warning),
+      };
     }
     case "pinch":
       return runPinch(env, step);

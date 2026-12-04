@@ -463,3 +463,201 @@ describe("a condition when the app's library cannot say what covers an element",
     expect(calls).not.toContain("gesture-tap");
   });
 });
+
+// A scroll-to that would stop on its target reads again while the read has no
+// covers but the keyboard's: a tab bar the library would name may cover it.
+describe("scroll-to when the app's library cannot say what covers its target", () => {
+  const list = (offset: number, cover?: string): DescribeNode =>
+    screen(
+      node({
+        role: "AXScrollArea",
+        scrollable: true,
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+      }),
+      node({
+        identifier: "save",
+        frame: { x: 0.1, y: 0.86 - offset, width: 0.8, height: 0.08 },
+        ...(cover ? { coveredBy: cover } : {}),
+      })
+    );
+
+  it("sends no swipe while it waits, then scrolls the target out from under the tab bar", async () => {
+    let offset = 0;
+    const start = Date.now();
+    nextRead = () => {
+      const free = offset > 0;
+      return Date.now() - start < 3000
+        ? { tree: list(offset), hitCheckMissing: NOT_CONNECTED }
+        : { tree: list(offset, free ? undefined : 'AXButton "Tab Bar"') };
+    };
+    const reg = registry();
+    (reg.invokeTool as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+      if (id === "list-devices") return { devices: [] };
+      calls.push(id);
+      if (id === "gesture-swipe") {
+        expect(Date.now() - start).toBeGreaterThanOrEqual(3000);
+        offset = 0.4;
+      }
+      return { ok: true };
+    });
+    const dir = path.join(tmpDir, ".argent", "flows");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "t.yaml"),
+      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "utf8"
+    );
+    const r = await createRunFlowTool(reg).execute(
+      {},
+      { name: "t", project_root: tmpDir, device: DEVICE }
+    );
+    if (!("steps" in r)) throw new Error("expected a run result");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls.filter((c) => c === "gesture-swipe")).toHaveLength(1);
+    expect(measures).toBe(0);
+  });
+
+  it("scrolls a cut target out from under the tab bar the library names after a wait", async () => {
+    // The card's window cuts it by less than a swipe can move: on a read the
+    // library answers, nothing covers it at once, but the read before that
+    // waited, and that wait is not a scroll that left the cut in place.
+    const card = (scrolled: boolean, cover?: string): DescribeNode =>
+      screen(
+        node({
+          role: "AXScrollArea",
+          scrollable: true,
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+        }),
+        node({
+          identifier: "card",
+          ...(scrolled
+            ? { frame: { x: 0.6, y: 0.2, width: 0.3, height: 0.38 } }
+            : {
+                frame: { x: 0.6, y: 0.42, width: 0.3, height: 0.38 },
+                clipBounds: { x: 0, y: 0.4, width: 1, height: 0.4 },
+                clipAnchors: { y: { x: 0.75, y: 0.45 } },
+              }),
+          ...(cover ? { coveredBy: cover } : {}),
+        })
+      );
+    let scrolled = false;
+    const start = Date.now();
+    nextRead = () =>
+      Date.now() - start < 3000
+        ? { tree: card(scrolled), hitCheckMissing: NOT_CONNECTED }
+        : { tree: card(scrolled, scrolled ? undefined : 'AXButton "Tab Bar"') };
+    const reg = registry();
+    (reg.invokeTool as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+      if (id === "list-devices") return { devices: [] };
+      calls.push(id);
+      if (id === "gesture-swipe") scrolled = true;
+      return { ok: true };
+    });
+    const dir = path.join(tmpDir, ".argent", "flows");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "t.yaml"),
+      "version: 2\nsteps:\n  - scroll-to: { target: { id: card } }\n",
+      "utf8"
+    );
+    const r = await createRunFlowTool(reg).execute(
+      {},
+      { name: "t", project_root: tmpDir, device: DEVICE }
+    );
+    if (!("steps" in r)) throw new Error("expected a run result");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(calls.filter((c) => c === "gesture-swipe")).toHaveLength(1);
+  });
+
+  it("errors with the measured state when the library never connects, and sends no swipe", async () => {
+    serve(list(0), NOT_CONNECTED);
+    const r = await run("  - scroll-to: { target: { id: save } }\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toBe(
+      "the Argent library in com.example.app is not connected, so the runner cannot check what " +
+        'covers id="save", and scroll-to cannot tell whether it is in view. The running ' +
+        "com.example.app process was started before this tool-server put the library in place " +
+        "(outside argent, or by another tool-server). Start the e2e test with `launch: " +
+        "com.example.app`, then run it again."
+    );
+    expect(calls).not.toContain("gesture-swipe");
+    expect(measures).toBe(1);
+    expect(r.elapsed).toBeGreaterThanOrEqual(BUDGET_MS);
+    expect(r.elapsed).toBeLessThan(BUDGET_MS + 2000);
+  });
+
+  it("errors at once for an old library", async () => {
+    serve(list(0), TOO_OLD);
+    const r = await run("  - scroll-to: { target: { id: save } }\n");
+    expect(r.steps[0]).toMatchObject({ status: "error" });
+    expect(r.steps[0]!.reason).toContain("is too old for e2e tests");
+    expect(r.elapsed).toBeLessThan(1000);
+    expect(measures).toBe(0);
+  });
+
+  it("scrolls on while the target has no match: a cover cannot make it show", async () => {
+    let swipes = 0;
+    const start = Date.now();
+    nextRead = () => ({
+      tree: swipes === 0 ? screen(node({ label: "Top" })) : list(0.4),
+      hitCheckMissing: NOT_CONNECTED,
+    });
+    const reg = registry();
+    (reg.invokeTool as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+      if (id === "list-devices") return { devices: [] };
+      calls.push(id);
+      if (id === "gesture-swipe") {
+        swipes += 1;
+        // The first swipe goes out before any wait.
+        if (swipes === 1) expect(Date.now() - start).toBeLessThan(3000);
+      }
+      return { ok: true };
+    });
+    nextRead = (() => {
+      const read = nextRead;
+      return () => (Date.now() - start > 5000 ? { tree: list(0.4) } : read());
+    })();
+    const dir = path.join(tmpDir, ".argent", "flows");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "t.yaml"),
+      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "utf8"
+    );
+    const r = await createRunFlowTool(reg).execute(
+      {},
+      { name: "t", project_root: tmpDir, device: DEVICE }
+    );
+    if (!("steps" in r)) throw new Error("expected a run result");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(swipes).toBe(1);
+  });
+
+  it("does not wait on a library that did not answer in time", async () => {
+    serve(list(0.4), NO_ANSWER);
+    const r = await run("  - scroll-to: { target: { id: save } }\n");
+    expect(r.steps[0]).toMatchObject({ status: "pass" });
+    expect(r.elapsed).toBeLessThan(2000);
+  });
+
+  it("is aborted by a cancel during the wait", async () => {
+    serve(list(0), NOT_CONNECTED);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 2000);
+    const dir = path.join(tmpDir, ".argent", "flows");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "t.yaml"),
+      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "utf8"
+    );
+    const r = await createRunFlowTool(registry()).execute(
+      {},
+      { name: "t", project_root: tmpDir, device: DEVICE },
+      { signal: controller.signal } as never
+    );
+    const steps = "steps" in r ? r.steps : [];
+    expect(steps[0]?.status).toBe("skip");
+    expect(calls).not.toContain("gesture-swipe");
+  });
+});

@@ -351,6 +351,10 @@ export function stampCovers(
       // A window below does not cover: the leaf's own window does not take
       // touches at its center.
       if (at.win.z > place.win.z) continue;
+      // A dialog, a popup, or another window of an app stays where it is when
+      // the leaf's list scrolls. A system window (the status and navigation
+      // bars) is drawn over the app's edge like a bar of its own.
+      if (Number(at.win.root.attrs["window-type"]) === TYPE_APPLICATION) leaf.coverWindow = true;
       if (!at.tap) {
         leaf.coveredBy = windowName(at.win);
         continue;
