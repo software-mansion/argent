@@ -123,6 +123,8 @@ export const FAILURE_CODES = {
   IOS_DEVICE_RUNNER_NOT_READY: "IOS_DEVICE_RUNNER_NOT_READY",
   IOS_DEVICE_RUNNER_TERMINATED: "IOS_DEVICE_RUNNER_TERMINATED",
   IOS_DEVICE_RUNNER_EXITED: "IOS_DEVICE_RUNNER_EXITED",
+  // The iPhone's free developer profile has no slot for the runner.
+  IOS_DEVICE_RUNNER_FREE_PROFILE_LIMIT: "IOS_DEVICE_RUNNER_FREE_PROFILE_LIMIT",
   // The runner answered a command with an ok:false envelope.
   IOS_DEVICE_RUNNER_COMMAND_FAILED: "IOS_DEVICE_RUNNER_COMMAND_FAILED",
   // The usbmux or HTTP exchange with a reachable runner failed.
