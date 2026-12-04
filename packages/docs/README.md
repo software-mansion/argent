@@ -1,8 +1,8 @@
 # Argent documentation
 
-[docs.swmansion.com/argent](https://docs.swmansion.com/argent) hosts the Argent documentation. The site uses [Docusaurus](https://docusaurus.io/) and Software Mansion’s shared docs theme, [@swmansion/t-rex-ui](https://www.npmjs.com/package/@swmansion/t-rex-ui).
+[docs.swmansion.com/argent](https://docs.swmansion.com/argent/) hosts the Argent documentation. The site uses [Docusaurus](https://docusaurus.io/) and Software Mansion’s shared docs theme, [@swmansion/t-rex-ui](https://www.npmjs.com/package/@swmansion/t-rex-ui).
 
-The product landing page is at [argent.swmansion.com](https://argent.swmansion.com). The root of the docs site redirects readers to the getting started page.
+The product landing page is at [argent.swmansion.com](https://argent.swmansion.com). The root of the docs site (`src/pages/index.tsx`) is a short overview that links to the main sections.
 
 ## Development
 

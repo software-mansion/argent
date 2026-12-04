@@ -34,7 +34,7 @@ let warnedNoQuic = false;
  */
 const QUIC_MODULE_FIX =
   "The command for each package manager is at " +
-  "https://docs.swmansion.com/argent/docs/cloud/integrations/argent#the-quic-module. " +
+  "https://docs.swmansion.com/argent/docs/cloud/integrations/argent/#the-quic-module. " +
   "The process to restart is Argent's tool server: run `argent server stop`, " +
   "and the next tool call starts a new one.";
 
