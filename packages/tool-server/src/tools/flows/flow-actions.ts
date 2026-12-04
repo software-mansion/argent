@@ -1424,8 +1424,14 @@ async function scrollToVisible(
     // still take one.
     // Elsewhere the anchor is the centre of the cutting window, not a hit-tested
     // point a hidden wheel taker can hold, so the cut is accepted at once.
+    // With no room left, what shows is the whole window wherever the scroll moved
+    // the target (a covered one that spans it, or runs past its far edge), so it
+    // says nothing: the fingerprint check below ends a scroll that is stuck.
     const room = judged && axisCut ? leadingRoom(judged, axisCut, direction) : undefined;
-    const shown = room === undefined ? undefined : (vertical ? region.height : region.width) - room;
+    const shown =
+      room === undefined || room < EDGE_EPS
+        ? undefined
+        : (vertical ? region.height : region.width) - room;
     let spentNow = false;
     if (shown !== undefined && prevShown !== undefined && Math.abs(shown - prevShown) < 1e-4) {
       if (anchorSpent || env.device.platform !== "chromium") {
@@ -1436,14 +1442,16 @@ async function scrollToVisible(
     prevShown = shown;
     // A swipe shorter than MIN_SCROLL_INCREMENT can land as a tap, so an uncovered
     // target with less room than that left on a touch screen is as far in as it gets.
+    // Room is a difference of frame edges: room equal to the floor can come out a
+    // hair under it.
     const touch = !isPointerDesktop(env.device);
-    if (room !== undefined && touch && room < MIN_SCROLL_INCREMENT && cover === undefined) {
+    const movable = room !== undefined && room > (touch ? MIN_SCROLL_INCREMENT : EDGE_EPS) - 1e-9;
+    if (room !== undefined && touch && !movable && cover === undefined) {
       return found(frame!);
     }
     // Room too small to move by (a covered target that would otherwise pass) does
     // not limit the increment.
-    const limit =
-      room !== undefined && room >= (touch ? MIN_SCROLL_INCREMENT : EDGE_EPS) ? room : Infinity;
+    const limit = movable ? room : Infinity;
 
     // Fingerprint only the scrolled content: a continuously-animating node
     // outside it (a spinner, a ticking clock) would keep a wider fingerprint

@@ -135,7 +135,10 @@ function hi(s: ClipRect, vertical: boolean, scale: number): number {
 
 // Whether scroller `i`'s edge at `v` (its far one when `high`) lies on the
 // same edge of a scroller around it. Android clips a scroller's bounds there,
-// so the edge may not be the scroller's own.
+// so the edge may not be the scroller's own. On the screen's edge, where
+// Android clips every scroller that reaches it, any other scroller there
+// counts, inside or around: the edge is the scroller's only where it alone
+// reaches the screen's edge, and else the screen cuts what is flush there.
 function clippedEdge(
   scrollers: readonly ClipRect[],
   i: number,
@@ -144,7 +147,10 @@ function clippedEdge(
   high: boolean,
   scale: number
 ): boolean {
-  for (let j = 0; j < i; j++) {
+  const onScreenEdge = high ? v >= 1 - FLUSH_EPS : v <= FLUSH_EPS;
+  const end = onScreenEdge ? scrollers.length : i;
+  for (let j = 0; j < end; j++) {
+    if (j === i) continue;
     const o = high ? hi(scrollers[j], vertical, scale) : lo(scrollers[j], vertical, scale);
     if (Math.abs(v - o) <= FLUSH_EPS) return true;
   }
@@ -172,15 +178,21 @@ function cuttingWindow(
   const scale = vertical ? scaleY : scaleX;
   const r1 = lo(rect, vertical, scale);
   const r2 = hi(rect, vertical, scale);
-  // Clipped on the screen's edge: the screen cuts it, which needs no stamp.
-  if (clipped && (r1 <= FLUSH_EPS || r2 >= 1 - FLUSH_EPS)) return undefined;
+  // Clipped across the whole screen (a full-width row, a pager's page): the
+  // screen cuts it, which needs no stamp.
+  if (clipped && r1 <= FLUSH_EPS && r2 >= 1 - FLUSH_EPS) return undefined;
   let inner = -1;
   for (let i = scrollers.length - 1; i >= 0 && inner < 0; i--) {
     const s1 = lo(scrollers[i], vertical, scale);
     const s2 = hi(scrollers[i], vertical, scale);
+    const near = r1 <= s1 + FLUSH_EPS;
+    const far = r2 >= s2 - FLUSH_EPS;
+    // A clipped rect that fills the scroller from edge to edge shows all this
+    // scroller can show of it: what cuts it is around the scroller.
     const cuts = clipped
-      ? (r1 <= s1 + FLUSH_EPS && !clippedEdge(scrollers, i, s1, vertical, false, scale)) ||
-        (r2 >= s2 - FLUSH_EPS && !clippedEdge(scrollers, i, s2, vertical, true, scale))
+      ? !(near && far) &&
+        ((near && !clippedEdge(scrollers, i, s1, vertical, false, scale)) ||
+          (far && !clippedEdge(scrollers, i, s2, vertical, true, scale)))
       : r1 < s1 - CROSS_EPS || r2 > s2 + CROSS_EPS;
     if (cuts) inner = i;
   }
@@ -193,7 +205,15 @@ function cuttingWindow(
     win.y1 = Math.max(win.y1, s.y / scaleY);
     win.y2 = Math.min(win.y2, (s.y + s.h) / scaleY);
   }
-  return win.x2 > win.x1 && win.y2 > win.y1 ? win : undefined;
+  if (win.x2 <= win.x1 || win.y2 <= win.y1) return undefined;
+  // A clipped rect a scroller filling the screen cuts: the screen cuts it as
+  // much, and the runner scrolls that from the screen's center already.
+  const wholeScreen =
+    win.x1 <= FLUSH_EPS &&
+    win.y1 <= FLUSH_EPS &&
+    win.x2 >= 1 - FLUSH_EPS &&
+    win.y2 >= 1 - FLUSH_EPS;
+  return clipped && wholeScreen ? undefined : win;
 }
 
 const centerOf = (w: Window) => ({ x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 });
@@ -205,8 +225,11 @@ const centerOf = (w: Window) => ({ x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 })
  * `CROSS_EPS`. A `clipped` rect, already cut to what shows, is cut where it
  * comes within `FLUSH_EPS` of a scroller's edge that is not on the same edge
  * of a scroller around it, where the scroller's bounds are clipped too and the
- * cut is the outer one's. A clipped rect on the screen's edge is not stamped
- * along that axis: the runner sees the screen cut it. Along each cut axis,
+ * cut is the outer one's, unless it fills the scroller from edge to edge. On
+ * the screen's edge, a scroller cuts it only where no other scroller around it
+ * reaches that edge too. A
+ * clipped rect is not stamped along an axis where it spans the screen, or where
+ * its window is the whole screen: the runner sees the screen cut it. Along each cut axis,
  * the window is the part that shows of the innermost scroller that cuts the
  * rect along it: that scroller and the ones around it, clamped to the screen.
  * Scrollers inside it are left out: a carousel that holds a card whole along y

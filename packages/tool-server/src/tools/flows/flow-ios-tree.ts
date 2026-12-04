@@ -14,7 +14,7 @@ import {
 import { coverName, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
-import { describeIosDevice } from "../describe/platforms/ios-device";
+import { clampToScreen, describeIosDevice } from "../describe/platforms/ios-device";
 import { tcpArtifactHint } from "../describe/platforms/ios";
 import { adaptAxTree } from "../ui-tree/ios";
 import type { UiTree, UiTreeNode } from "../ui-tree";
@@ -617,15 +617,20 @@ export async function queryIosSimulatorFlowTree(
  * Project a runner node for the shared flatten (see `flow-tree-flatten`).
  */
 function projectIosDeviceNode(node: DescribeNode, clip: ScrollClip | null): FlatNode<DescribeNode> {
-  const onScreen = node.frame.width > 0 && node.frame.height > 0;
+  // The runner's frame runs on past the screen (see `queryIosDeviceFlowTree`),
+  // as on the simulator: the leaf and the hoisted text take the part on the
+  // screen, and the scroll clip and the cut the whole, so a list ending on the
+  // screen's edge cuts the row hanging past it.
+  const frame = clampToScreen(node.frame);
+  const onScreen = frame.width > 0 && frame.height > 0;
   const rect = { x: node.frame.x, y: node.frame.y, w: node.frame.width, h: node.frame.height };
+  const shown = { ...node, frame, children: [] };
   return {
     skip: false,
     children: node.children,
     // Off-screen text must not hoist.
-    ownText: onScreen ? nodeText(node) : "",
-    // A raw frame a scroll window cuts hangs out of its list, as on the simulator.
-    leaf: { ...node, children: [], ...(clip ? scrollCut(rect, clip.scrollers) : {}) },
+    ownText: onScreen ? nodeText(shown) : "",
+    leaf: { ...shown, ...(clip ? scrollCut(rect, clip.scrollers) : {}) },
     shield: Boolean(node.identifier),
     // Scroll-clip inputs (see `flattenHoisting`), in the adapter's normalized
     // space. The runner drops only what lies outside the Application frame: a
@@ -673,7 +678,7 @@ export async function queryIosDeviceFlowTree(
   registry: Registry,
   device: DeviceInfo
 ): Promise<DescribeTreeData> {
-  const data = await describeIosDevice(registry, device, { markKeyboard: true });
+  const data = await describeIosDevice(registry, device, { markKeyboard: true, unclamped: true });
   // Empty children plus a hint is the describe blind-read shape. A quality
   // hint on a non-empty tree still has nodes.
   if (data.tree.children.length === 0 && data.hint) {

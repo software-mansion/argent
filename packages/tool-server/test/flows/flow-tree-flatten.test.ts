@@ -58,24 +58,62 @@ describe("scrollCut", () => {
       height: expect.closeTo(0.4),
     });
     expect(cut?.clipAnchors?.y).toEqual({ x: 0.5, y: expect.closeTo(0.3) });
-    // Flush with the list's sides too, but those are on the screen's edges.
+    // Flush with the list's sides too, but it spans the screen.
     expect(cut?.clipAnchors?.x).toBeUndefined();
   });
 
-  it("does not take an Android scroller's clipped edge for a cut", () => {
-    // 1080x2400. A carousel across a list's bottom edge, clipped to it: the
-    // card ends on both bottoms, but only the list's is its own.
-    const list: ClipRect = { x: 0, y: 240, w: 1080, h: 960 };
-    const carousel: ClipRect = { x: 0, y: 1008, w: 1080, h: 192 };
+  it("stamps a clipped rect its scroller cuts on the screen's edge", () => {
+    // 1080x2400. An edge-to-edge carousel, y 0.1-0.3, and a card it cuts at the
+    // screen's right edge: the scroll goes down on the carousel, not the screen's center.
     expect(
-      scrollCut({ x: 22, y: 1032, w: 324, h: 168 }, [list, carousel], 1080, 2400, true)
-    ).toMatchObject({ clipBounds: { y: expect.closeTo(0.1), height: expect.closeTo(0.4) } });
-    // An inner list whose top shows above the screen's bottom edge, which
-    // clips it and its first row: nothing to stamp, the screen cuts the row.
-    const page: ClipRect = { x: 0, y: 0, w: 1080, h: 2400 };
+      scrollCut(
+        { x: 810, y: 288, w: 270, h: 384 },
+        [{ x: 0, y: 240, w: 1080, h: 480 }],
+        1080,
+        2400,
+        true
+      )
+    ).toEqual({
+      clipBounds: { x: 0, y: 0, width: 1, height: 1 },
+      clipAnchors: { x: { x: 0.5, y: expect.closeTo(0.2) } },
+    });
+    // A list on the bottom half of the screen and a row it cuts at the screen's bottom.
+    expect(
+      scrollCut(
+        { x: 0, y: 2328, w: 1080, h: 72 },
+        [{ x: 0, y: 1320, w: 1080, h: 1080 }],
+        1080,
+        2400,
+        true
+      )?.clipAnchors
+    ).toEqual({ y: { x: 0.5, y: expect.closeTo(0.775) } });
+    // A list filling the screen cuts its row no more than the screen does.
+    expect(
+      scrollCut(
+        { x: 0, y: 2328, w: 1080, h: 72 },
+        [{ x: 0, y: 0, w: 1080, h: 2400 }],
+        1080,
+        2400,
+        true
+      )
+    ).toBeUndefined();
+  });
+
+  it("leaves a clipped rect on the screen's edge alone where scrollers share that edge", () => {
+    // 1080x2400. The carousel inside a page as wide as the screen: Android clips
+    // both to its right edge, so which of them cuts the card there is unknown.
+    const page: ClipRect = { x: 0, y: 240, w: 1080, h: 1920 };
+    const carousel: ClipRect = { x: 0, y: 960, w: 1080, h: 480 };
+    expect(
+      scrollCut({ x: 810, y: 1008, w: 270, h: 384 }, [page, carousel], 1080, 2400, true)
+    ).toBeUndefined();
+    // A page below a toolbar, y 0.08-1, holds an inner list whose top shows at
+    // the screen's bottom, and its first row fills what shows of it. The inner
+    // list can show no more of the row, and the screen cuts it at its bottom.
+    const below: ClipRect = { x: 0, y: 192, w: 1080, h: 2208 };
     const inner: ClipRect = { x: 0, y: 2208, w: 1080, h: 192 };
     expect(
-      scrollCut({ x: 0, y: 2232, w: 1080, h: 168 }, [page, inner], 1080, 2400, true)
+      scrollCut({ x: 0, y: 2208, w: 1080, h: 192 }, [below, inner], 1080, 2400, true)
     ).toBeUndefined();
   });
 

@@ -9,10 +9,10 @@ import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/co
 // tree fetch itself (flows hard-fail rather than degrade to the AX tree). The
 // mock returns a scripted tree per call; `revealTarget()` flips it to a screen
 // where the target is visible (simulating a scroll bringing it on-screen).
-let currentTree: () => DescribeNode;
+let currentTree: () => DescribeNode | Promise<DescribeNode>;
 vi.mock("../../src/tools/flows/flow-tree", () => ({
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
-    tree: currentTree(),
+    tree: await currentTree(),
     source: "native-devtools",
   })),
 }));
@@ -1410,6 +1410,25 @@ describe("scroll-to directive", () => {
     expect(swipes).toHaveLength(0);
   });
 
+  it("swipes a cut target whose room is the swipe floor on a touch screen", async () => {
+    // Half a row showing at the bottom of its 0.52-0.6 window, as Android clips
+    // it: 0.57 - 0.52 comes out a hair under the 0.05 floor.
+    const swipes = await scrollTo(
+      "room-at-floor",
+      (scrolled) => [
+        n({
+          identifier: "row",
+          frame: { x: 0, y: scrolled ? 0.52 : 0.57, width: 1, height: scrolled ? 0.06 : 0.03 },
+          clipBounds: scrolled ? undefined : { x: 0, y: 0.52, width: 1, height: 0.08 },
+          clipAnchors: scrolled ? undefined : { y: { x: 0.5, y: 0.56 } },
+        }),
+      ],
+      { target: { identifier: "row" } }
+    );
+    expect(swipes).toHaveLength(1);
+    expect(swipes[0].fromY - swipes[0].toY).toBeCloseTo(0.05, 5);
+  });
+
   it("wheels a covered target its window cuts on both edges by more than nothing", async () => {
     // The card runs past both edges of its 0.4-0.8 window, so it has no room
     // left; only the banner over it keeps the scroll going.
@@ -1767,6 +1786,10 @@ describe("scroll-to with the on-screen keyboard up", () => {
   const keys = [0, 0.5].map((x) =>
     n({ keyboard: true, frame: { x, y: 0.75, width: 0.5, height: 0.25 } })
   );
+  // A taller keyboard, over the bottom 0.4 of the screen.
+  const tallKeys = [0, 0.5].map((x) =>
+    n({ keyboard: true, frame: { x, y: 0.6, width: 0.5, height: 0.4 } })
+  );
   // As the iOS and Android flow trees serve a read: each app element where the
   // keys draw covered by the keyboard.
   const withKeys = (children: DescribeNode[]) => {
@@ -1837,6 +1860,55 @@ describe("scroll-to with the on-screen keyboard up", () => {
     expect(result.steps[0].status).toBe("pass");
     expect(swipes).toHaveLength(1);
     expect(swipes[0]).toMatchObject({ fromX: 0.5, fromY: 0.5 });
+  });
+
+  it("keeps swiping a cut target taller than its window until its center leaves the keys", async () => {
+    // A list's window, 0.35-0.55, and terms running past both its edges, from
+    // 0.34 to the screen's bottom: their center is on the keys (0.6-1) until
+    // two swipes have moved them up by 0.1 each.
+    let offset = 0;
+    currentTree = () => {
+      const app = adaptIosUiTreeForFlows(
+        adaptAxTree({
+          alertVisible: false,
+          screenFrame: { width: 402, height: 874 },
+          nodes: [
+            { index: 0, label: "App", bundleId: "com.example.app" },
+            {
+              index: 1,
+              parentIndex: 0,
+              elementType: 46,
+              frame: { x: 0, y: 0.35, width: 1, height: 0.2 },
+            },
+            {
+              index: 2,
+              parentIndex: 1,
+              label: "Terms",
+              frame: { x: 0, y: 0.34 - offset, width: 1, height: 1.3 },
+            },
+          ],
+          truncated: false,
+          foregroundApp: "com.example.app",
+          interfaceOrientation: "portrait",
+          treeVersion: 3,
+        })
+      );
+      const tree = screen([...app.children, ...tallKeys]);
+      stampKeyboardCovers(tree);
+      return tree;
+    };
+    const swipes: SwipeCall[] = [];
+    const step = {
+      kind: "scroll-to" as const,
+      target: { text: "Terms" },
+      direction: "down" as const,
+    };
+    const result = await runScroll(step, swipes, () => {
+      const s = swipes[swipes.length - 1]!;
+      offset = Math.round((offset + s.fromY - s.toY) * 1e6) / 1e6;
+    });
+    expect(result.steps[0].status).toBe("pass");
+    expect(swipes).toHaveLength(2);
   });
 
   it("fails when the end of the scroll leaves its target under the keyboard", async () => {
@@ -2080,7 +2152,8 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
 
   const IPHONE = "00008110-000978540290401E";
 
-  async function iosDeviceTree(offset: number): Promise<DescribeNode> {
+  // `top` and `height`: the list's window, its rows from 0.01 below its top.
+  async function iosDeviceTree(offset: number, top = 0.1, height = 0.4): Promise<DescribeNode> {
     const W = 390;
     const H = 844;
     const node = (
@@ -2104,7 +2177,7 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
         depth: 1,
         parentIndex: 0,
         type: "ScrollView",
-        rect: { x: 0, y: 0.1 * H, width: W, height: 0.4 * H },
+        rect: { x: 0, y: top * H, width: W, height: height * H },
       }),
       ...ROWS.map((i) =>
         node({
@@ -2113,7 +2186,7 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
           parentIndex: 1,
           type: "StaticText",
           label: `Row ${i}`,
-          rect: { x: 0, y: rowY(i, offset) * H, width: W, height: 0.06 * H },
+          rect: { x: 0, y: (rowY(i, offset) + top - 0.1) * H, width: W, height: 0.06 * H },
         })
       ),
       node({
@@ -2135,34 +2208,27 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
   }
 
   /**
-   * Run a `scroll-to` of `target` on `device`, the screen `tree(offset)`; each
-   * swipe scrolls the list by the finger's travel. The trees are built ahead,
-   * at offsets 0 and 0.2 (one swipe of half the window): reading any other
-   * throws.
+   * Run a `scroll-to` of `target` toward `direction` on `device`, the screen
+   * `tree(offset)`; each swipe scrolls the list by the finger's travel along
+   * the axis, wherever the finger goes down.
    */
   async function scrollList(
     device: string,
     tree: (offset: number) => DescribeNode | Promise<DescribeNode>,
-    target: string
-  ): Promise<{ status: string; swipes: SwipeCall[] }> {
-    const trees = new Map([
-      [0, await tree(0)],
-      [0.2, await tree(0.2)],
-    ]);
+    target: string,
+    direction: "down" | "right" = "down"
+  ): Promise<{ status: string; swipes: SwipeCall[]; offset: number }> {
     let offset = 0;
-    currentTree = () => {
-      const built = trees.get(offset);
-      if (!built) throw new Error(`no tree for a list scrolled by ${offset}`);
-      return built;
-    };
+    currentTree = () => tree(offset);
     const swipes: SwipeCall[] = [];
     const registry = mockRegistry(swipes, () => {
       const last = swipes[swipes.length - 1]!;
-      offset = Math.round((offset + last.fromY - last.toY) * 1e6) / 1e6;
+      const travel = direction === "down" ? last.fromY - last.toY : last.fromX - last.toX;
+      offset = Math.round((offset + travel) * 1e6) / 1e6;
     });
     await writeFlow("cut-list", {
       executionPrerequisite: "",
-      steps: [{ kind: "scroll-to", target: { text: target }, direction: "down" }],
+      steps: [{ kind: "scroll-to", target: { text: target }, direction }],
     });
     const result = asRun(
       await createRunFlowTool(registry).execute(
@@ -2170,7 +2236,7 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
         { name: "cut-list", project_root: tmpDir, device }
       )
     );
-    return { status: result.steps[0].status, swipes };
+    return { status: result.steps[0].status, swipes, offset };
   }
 
   it.each([
@@ -2195,7 +2261,7 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
     // Row 0 at 0.07-0.13 under the window's top edge (0.1): a scroll down
     // would only hide more of it.
     const r = await scrollList(DEVICE, (offset) => iosSimulatorTree(offset + 0.04), "Row 0");
-    expect(r).toEqual({ status: "pass", swipes: [] });
+    expect(r).toMatchObject({ status: "pass", swipes: [] });
   });
 
   it.each([
@@ -2206,7 +2272,53 @@ describe("scroll-to a row its list cuts, in each platform's flow tree", () => {
     async (_name, device, tree) => {
       // Row 6 at 0.44-0.50: its frame ends on the window's edge, so it shows in full.
       const r = await scrollList(device, (offset) => tree(offset + 0.03), "Row 6");
-      expect(r).toEqual({ status: "pass", swipes: [] });
+      expect(r).toMatchObject({ status: "pass", swipes: [] });
     }
   );
+  it("scrolls a row its list cuts on the screen's bottom edge inside that list, on an iPhone", async () => {
+    // The list fills the screen's bottom half, 0.55-1. Row 7 (0.98-1.04) hangs
+    // past the screen, where the runner's tree clamps its frame.
+    const r = await scrollList(IPHONE, (offset) => iosDeviceTree(offset, 0.55, 0.45), "Row 7");
+    expect(r.status).toBe("pass");
+    // At the list's center, not the screen's, which is above the list.
+    expect(r.swipes).toHaveLength(1);
+    expect(r.swipes[0]!.fromY).toBeCloseTo(0.775);
+    expect(r.offset).toBeGreaterThan(0.04);
+  });
+
+  // An edge-to-edge carousel, y 0.1-0.3, of cards 0.3 wide; `offset` is how far
+  // it has scrolled. At 0, "Card 2" (0.75-1.05) runs past the screen's right
+  // edge, which clips its bounds.
+  function androidCarousel(offset: number): DescribeNode {
+    const W = 1080;
+    const H = 2400;
+    const cards = [0, 1, 2, 3, 4].flatMap((i) => {
+      const x1 = Math.max(0, Math.round((0.05 + 0.35 * i - offset) * W));
+      const x2 = Math.min(W, Math.round((0.35 + 0.35 * i - offset) * W));
+      return x2 <= x1
+        ? []
+        : [
+            `<node class="android.widget.TextView" text="Card ${i}" package="com.acme.app" bounds="[${x1},288][${x2},672]" />`,
+          ];
+    });
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][${W},${H}]">
+    <node class="android.widget.HorizontalScrollView" package="com.acme.app" scrollable="true" bounds="[0,240][${W},720]">
+      ${cards.join("\n      ")}
+    </node>
+  </node>
+</hierarchy>`;
+    return adaptFullAndroidHierarchyToDescribeResult(xml, W, H);
+  }
+
+  it("scrolls a card an edge-to-edge carousel cuts on the screen's edge inside the carousel, on an Android device", async () => {
+    const r = await scrollList("emulator-5554", androidCarousel, "Card 2", "right");
+    expect(r.status).toBe("pass");
+    // On the carousel, not at the screen's center below it.
+    expect(r.swipes).toHaveLength(1);
+    expect(r.swipes[0]!.fromY).toBeCloseTo(0.2);
+    // Card 2 shows whole.
+    expect(r.offset).toBeGreaterThanOrEqual(0.05);
+  });
 });
