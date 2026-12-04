@@ -281,6 +281,16 @@ const zodSchema = z.object({
     .enum(["lanczos3", "box", "bilinear", "nearest"])
     .optional()
     .describe("Chromium only: downscaler when scale < 1 (default lanczos3)."),
+  // Written by argent-mcp and argent-cli, not by this tool.
+  out: z
+    .string()
+    .trim()
+    // win32 also accepts POSIX-absolute paths, and the client may run on either OS.
+    .refine((p) => path.win32.isAbsolute(p), "must be an absolute path")
+    .optional()
+    .describe(
+      "Over MCP or `argent run`, also save the PNG at this absolute path on your machine, creating missing directories and replacing an existing file. An e2e test step and the Node client write nothing."
+    ),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -293,7 +303,8 @@ Use when you need a baseline image or the screen state after a delay (interactio
     zodSchema,
     alwaysLoad: true,
     searchHint: "device simulator emulator chromium screen image capture baseline tvos apple tv",
-    readOnly: true,
+    // `out` can replace a file. Not readOnly, so plan mode asks before a call.
+    destructive: true,
     interaction: {
       startedMsg: () => "Capturing screenshot",
       completedMsg: ({ result }) => `Captured screenshot ${result.image.filename}`,

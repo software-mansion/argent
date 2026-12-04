@@ -19,6 +19,12 @@ const POLL_INTERVAL_MS = 10_000;
 /** Ceiling, in ticks, on the polls skipped while `simctl` keeps timing out (5 min). */
 const MAX_BACKOFF_TICKS = 29;
 
+/**
+ * Most polls to sit out after a lent simulator's attach keeps failing, about
+ * five minutes. Each failure in a row doubles the wait up to this.
+ */
+const MAX_ATTACH_BACKOFF_POLLS = 30;
+
 /** Cap on {@link armSimulator}, so a tool call never waits on the arming for longer. */
 const ARM_WAIT_MS = 15_000;
 
@@ -94,14 +100,15 @@ async function initUdid(
   registry: Registry,
   udid: string,
   trackedServices: Map<string, NativeDevtoolsApi>
-): Promise<void> {
+): Promise<boolean> {
   // A tool call can have started the service before this poll, and the
   // simulator can have rebooted since, out of the watcher's sight.
   const started = await runningNativeDevtools(registry, udid);
   const service = started ?? (await resolveNativeDevtools(registry, udid));
-  if (!service) return;
+  if (!service) return false;
   trackedServices.set(udid, service);
   await started?.reverifyEnv().catch(() => {});
+  return true;
 }
 
 function simulatorNativeDevtoolsRef(udid: string) {
@@ -232,6 +239,21 @@ export function startSimulatorWatcher(registry: Registry): {
     }
     return true;
   }
+
+  /**
+   * Lent simulators whose attach failed, with the failures in a row and the
+   * polls left to sit out. A provider that accepts and then hangs up or one
+   * that stopped listening, would otherwise be dialled on every poll and log a
+   * service error each time.
+   *
+   * The wait is not free. The watcher resolves the raw UDID, while a tool call
+   * that uses the `ext:` id from `list-devices` resolves its own service and
+   * dials the provider itself, so it never uses the watcher's connection. A
+   * tool call by raw UDID during the wait attaches a service the watcher does
+   * not track, so if the simulator shuts down before the next attempt the
+   * watcher does not dispose it and only the provider hanging up ends it.
+   */
+  const attachBackoff = new Map<string, { failures: number; pollsLeft: number }>();
 
   /**
    * Split the targeted booted set into the simulators the watcher may drive and the ones
@@ -389,13 +411,43 @@ export function startSimulatorWatcher(registry: Registry): {
      */
     await handBackClaimed(claimed);
 
+    for (const udid of attachBackoff.keys()) {
+      if (!booted.has(udid) || !claimed.has(udid)) attachBackoff.delete(udid);
+    }
+
     // Read again after the hand-back, which a stop-all can overlap.
-    const newUdids = [...booted].filter(
-      (udid) => targetedUdids.has(udid.toUpperCase()) && !trackedServices.has(udid)
-    );
-    const pendingAttempts: Promise<unknown>[] = newUdids.map((udid) =>
-      initUdid(registry, udid, trackedServices)
-    );
+    const newUdids = [...booted].filter((udid) => {
+      if (!targetedUdids.has(udid.toUpperCase()) || trackedServices.has(udid)) return false;
+
+      const backoff = attachBackoff.get(udid);
+
+      if (backoff && backoff.pollsLeft > 0) {
+        backoff.pollsLeft -= 1;
+        return false;
+      }
+
+      return true;
+    });
+
+    const attemptInit = async (udid: string): Promise<void> => {
+      const attached = await initUdid(registry, udid, trackedServices);
+
+      if (!claimed.has(udid)) return;
+
+      if (attached) {
+        attachBackoff.delete(udid);
+        return;
+      }
+
+      const failures = (attachBackoff.get(udid)?.failures ?? 0) + 1;
+
+      attachBackoff.set(udid, {
+        failures,
+        pollsLeft: Math.min(2 ** (failures - 1), MAX_ATTACH_BACKOFF_POLLS),
+      });
+    };
+
+    const pendingAttempts: Promise<unknown>[] = newUdids.map((udid) => attemptInit(udid));
 
     for (const [udid, service] of trackedServices) {
       if (!booted.has(udid)) continue;

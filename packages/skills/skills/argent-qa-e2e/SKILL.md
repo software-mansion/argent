@@ -17,7 +17,7 @@ Load `argent-create-e2e` as the authoring engine. Follow its required references
 
 A QA e2e test is complete only when:
 
-1. The first step that is not `echo:` or `script:` is `launch:`. In-test setup proves a deterministic data baseline. Repeated runs do not accumulate artifacts or require manual cleanup.
+1. The test is standalone as defined in `argent-create-e2e`. In-test setup proves a deterministic data baseline. Repeated runs do not accumulate artifacts or require manual cleanup.
 2. The first walkthrough recorded every action and live structural check. Only the three documented polish insertions are unrecorded.
 3. Every requirement maps to an executable check: `await:`, `assert:`, a reviewed `snapshot:`, or `tool: await-network-request`. Echoes and screenshots are not verdicts. A negative UI check needs the same stable selector established as visible earlier.
 4. Every screen change has destination identity followed by `idle` readiness.
@@ -44,6 +44,8 @@ Make repeated runs deterministic:
 2. If the account is dirty, record a safe reset or seed e2e test. Alternatively, include safe normalization in setup.
 3. After setup navigation, echo the named baseline and hard-check it before the first scenario mutation. Use `assert:` or a destination `await:` that fully proves the baseline.
 4. Prefer to restore the baseline at the end.
+
+If a check or snapshot depends on a device setting, set it during setup and restore it during cleanup. Follow the `system-settings` recording workflow in `argent-create-e2e` for supported targets.
 
 An e2e test has two fixture mechanisms:
 

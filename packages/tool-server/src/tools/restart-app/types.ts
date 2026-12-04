@@ -23,7 +23,7 @@ export type RestartAppResult =
       appPath?: string;
       /** Mac apps: the arguments the new process was started with. */
       args?: string[];
-      /** Mac apps: argent quit a copy that ran without its library, or the new process showed no window in time. */
+      /** Mac apps: argent quit a copy that ran without its library, or the new process showed no window in time. Android: Android stopped waiting before the app drew its first frame (`Status: timeout`). */
       note?: string;
       /** Once network-capture-start started native network capture for the app: whether it followed the app into the new process, or that it is stopped. */
       networkCapture?: string;

@@ -1,9 +1,10 @@
 {
   "name": "@swmansion/argent",
-  "version": "0.35.0",
+  "version": "0.37.0",
   "mcpName": "io.github.software-mansion/argent",
-  "description": "MCP server for iOS Simulator, Android Emulator, Chromium app and Mac app control",
+  "description": "MCP server, CLI, and skills by Software Mansion that let AI coding agents control, test, debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and desktop apps",
   "license": "Apache-2.0",
+  "homepage": "https://docs.swmansion.com/argent/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/software-mansion/argent.git"

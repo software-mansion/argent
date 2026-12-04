@@ -166,11 +166,6 @@ export interface NativeProfilerSessionApi {
   lastExitInfo: { code: number | null; signal: string | null } | null;
   /** Android-only: path of the .pftrace on the device. */
   androidOnDeviceTracePath: string | null;
-  /**
-   * Android-only: ends the hold that keeps a leased Argent Cloud emulator from
-   * idling out between start and stop, while perfetto records on its own.
-   */
-  releaseCloudLeaseHold?: (() => void) | null;
 }
 
 // Dispose runs on process shutdown and on `stop-all-simulator-servers`, so an
@@ -301,7 +296,6 @@ export const nativeProfilerSessionBlueprint: ServiceBlueprint<
       recordingExitedUnexpectedly: false,
       lastExitInfo: null,
       androidOnDeviceTracePath: null,
-      releaseCloudLeaseHold: null,
     };
 
     const events = new TypedEventEmitter<ServiceEvents>();
@@ -313,8 +307,6 @@ export const nativeProfilerSessionBlueprint: ServiceBlueprint<
         // that start must fail rather than report a recording nothing can
         // reach. See {@link NativeProfilerSessionApi.disposed}.
         state.disposed = true;
-        state.releaseCloudLeaseHold?.();
-        state.releaseCloudLeaseHold = null;
         if (state.recordingTimeout) {
           clearTimeout(state.recordingTimeout);
           state.recordingTimeout = null;

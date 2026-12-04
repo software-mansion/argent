@@ -132,6 +132,9 @@ export interface BuildToolsServerEnvOptions {
   managed?: "autospawn" | "cli";
   /** Only for a credential's own tool-server; every other server runs without one. */
   cloud?: CloudCredential;
+  /** CLI session selected by the local launcher, including the default (empty name). */
+  cloudSession?: string;
+  useCloudLogin?: boolean;
 }
 
 export function buildToolsServerEnv(
@@ -149,6 +152,13 @@ export function buildToolsServerEnv(
   // Only a credential's own server holds it; the shared one never inherits it.
   delete env[CLOUD_API_KEY_ENV];
   delete env[CLOUD_URL_ENV];
+  delete env.ARGENT_USE_CLOUD_LOGIN;
+  if (options.useCloudLogin) env.ARGENT_USE_CLOUD_LOGIN = "1";
+  if (options.cloudSession !== undefined) {
+    delete env.SIM_REMOTE_SESSION;
+    if (options.cloudSession) env.ARGENT_CLOUD_SESSION = options.cloudSession;
+    else delete env.ARGENT_CLOUD_SESSION;
+  }
   if (options.cloud) {
     env[CLOUD_URL_ENV] = options.cloud.url;
     env[CLOUD_API_KEY_ENV] = options.cloud.apiKey;
@@ -563,6 +573,20 @@ function isWritable(dir: string): boolean {
   }
 }
 
+function homeRefusal(stat: fs.Stats, uid: number): string | null {
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
+    return `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
+  }
+  // A home made under umask 002 is group-writable on Linux systems that give
+  // each user a private primary group. On macOS every user shares `staff`.
+  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
+  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
+    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
+  }
+  return null;
+}
+
 /**
  * Refuses a home that another user owns or can write: it holds the auth token,
  * the server records and the link that clients trust. Root may own a home that
@@ -573,19 +597,18 @@ export function assertPrivateArgentHome(): void {
   if (uid === undefined) return;
   const stat = statHome();
   if (!stat) return;
-  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
-    throw new UnsafeArgentHomeError(
-      `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`
-    );
-  }
-  // A home made under umask 002 is group-writable on Linux systems that give
-  // each user a private primary group. On macOS every user shares `staff`.
-  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
-  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
-  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
-    throw new UnsafeArgentHomeError(
-      `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod go-w '${STATE_DIR}'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`
-    );
+  const refusal = homeRefusal(stat, uid);
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
+}
+
+/** The refusal `assertPrivateArgentHome` would raise, without creating the home. */
+export function argentHomeRefusal(): string | null {
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  try {
+    return homeRefusal(fs.statSync(STATE_DIR), uid);
+  } catch {
+    return null;
   }
 }
 
@@ -761,7 +784,14 @@ export async function killToolServer(bundlePath?: string, cloudProfile?: string)
  */
 export function clientCloudProfile(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const cloud = cloudCredential(env);
-  return cloud ? cloudProfileId(cloud) : undefined;
+  const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "";
+  const credential = cloud ? cloudProfileId(cloud) : undefined;
+  const incomplete = !cloud && !!(env[CLOUD_URL_ENV] || env[CLOUD_API_KEY_ENV]);
+  if (!session && !incomplete) return credential;
+  return createHash("sha256")
+    .update(JSON.stringify([session, credential, incomplete]))
+    .digest("hex")
+    .slice(0, 12);
 }
 
 /** The live servers of `bundlePath` other than the one `cloudProfile` names. */
@@ -1048,7 +1078,7 @@ async function reusableHandle(
   // A credential's server holding a billed emulator keeps serving, on its old
   // code, until the lease ends: replacing it would end the lease and its app
   // state. Its next client after that starts the new version.
-  const holdsLease = state.cloudProfile !== undefined && cloudAndroidLeaseHolders().has(state.pid);
+  const holdsLease = cloudAndroidLeaseHolders().has(state.pid);
   if (wantBundlePath !== undefined && state.version !== undefined && !holdsLease) {
     const diskVersion = readBundlePackageVersion(wantBundlePath);
     if (diskVersion !== undefined) {
@@ -1143,6 +1173,8 @@ export async function ensureToolsServer(
       host: AUTOSPAWN_HOST,
       idleTimeoutMinutes: AUTOSPAWN_IDLE_TIMEOUT_MINUTES,
       ...(cloud ? { cloud } : {}),
+      cloudSession: env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "",
+      useCloudLogin: !env[CLOUD_URL_ENV] && !env[CLOUD_API_KEY_ENV],
     });
 
     await writeState({

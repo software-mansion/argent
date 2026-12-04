@@ -77,14 +77,9 @@ Argent still runs a version 1 file as it was recorded. It turns the coordinates 
 
 A `snapshot` baseline that an earlier release took of a landscape UI on an iOS simulator is sideways. Its key has the width and the height of the screen swapped. When Argent finds no baseline with the key of the upright capture, it compares against the sideways one, with the capture turned to match. The step has a warning. To store an upright baseline, run the e2e test with `--update-baselines`.
 
-An e2e test has one of two shapes:
+A standalone e2e test starts its own app with a leading `launch:` step. A fragment uses the app in its existing state.
 
-| Shape               | First step that is not `echo:` or `script:` | Start state                                             |
-| ------------------- | ------------------------------------------- | ------------------------------------------------------- |
-| Standalone e2e test | `launch:`                                   | Argent starts the app from scratch                      |
-| Fragment            | Any other step                              | The app is already in the state that the e2e test needs |
-
-Argent skips leading `echo` and `script` steps when it classifies an e2e test. An e2e test that opens with an `echo` step and then a `launch:` step is still standalone. An e2e test that opens with a `script` step and then a `launch:` step is also standalone. Put the named start state of a standalone e2e test in a leading `echo` step.
+Setup before `launch:` can include `echo`, `script`, [output assertions](#check-an-output), and [`system-settings`](#system-settings). A `when` block can also precede launch if it has a platform or output guard and every nested step qualifies as setup. Put the named start state of a standalone e2e test in a leading `echo` step.
 
 A file does not store a device id. The runner selects the device. A `launch:` restarts the process but does not clear the app data, the account, or the backend data.
 
@@ -243,26 +238,27 @@ Copy control identifiers and `AX` roles from `describe`. The runner uses the sam
 
 Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a failure.
 
-| Directive    | Shape                                                              | Description                                                                                          |
-| ------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `launch`     | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                        |
-| `tap`        | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or point. `times: 2` double-taps. `x`, `y` are normalized coordinates                 |
-| `long-press` | `<selector>` or `{ on: <selector>, duration }`                     | Press and hold. `duration` in milliseconds                                                           |
-| `swipe`      | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)      |
-| `type`       | `{ into: <selector>, text, submit }`                               | Focus the element and type. Presses Enter unless `submit: false`                                     |
-| `scroll-to`  | `{ target: <selector>, direction, within }`                        | Scroll until the target is visible. `direction` is `down` (default), `up`, `left`, or `right`        |
-| `pinch`      | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in             |
-| `rotate`     | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation    |
-| `fold`       | `<posture>`, `<angle>`, or `{ posture }` / `{ angle }`             | Fold or unfold a foldable device. See [Foldable devices](#foldable-devices)                          |
-| `await`      | `{ <condition>, timeout }` or `{ idle: true, stableFor, timeout }` | Wait for a condition. Default `timeout` 7500 ms                                                      |
-| `assert`     | `{ <condition> }`                                                  | Check a condition now, with a fixed 1000 ms grace. Rejects `timeout`                                 |
-| `wait`       | `<milliseconds>`                                                   | Pause for a fixed time                                                                               |
-| `snapshot`   | `<name>` or `{ name, maxMismatch, cropOn }`                        | Compare a screenshot with a stored baseline. See [Snapshots](#snapshots)                             |
-| `run`        | `<path>`                                                           | Run another e2e test file inline. See [Composition](#composition)                                    |
-| `script`     | `{ path, timeout, env }`                                           | Run a local JavaScript or TypeScript file in a new Node process. See [Local scripts](#local-scripts) |
-| `when`       | `{ <condition> }` or `{ platform }`, with `steps:`                 | Run the nested steps only when the condition holds. See [Optional steps](#optional-steps)            |
-| `echo`       | `<message>`                                                        | Print a message in the report                                                                        |
-| `tool`       | `<tool name>`, with `args:` and optional `delayMs:`                | Call any Argent tool with the given arguments                                                        |
+| Directive         | Shape                                                              | Description                                                                                          |
+| ----------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `launch`          | `<app id>` or `{ native, ios, android, vega, chromium, macos }`    | Terminate and start the app, then wait until the app is ready                                        |
+| `tap`             | `<selector>`, `{ x, y }`, or `{ on, times, button, modifiers }`    | Tap an element or point. `times: 2` double-taps. `x`, `y` are normalized coordinates                 |
+| `long-press`      | `<selector>` or `{ on: <selector>, duration }`                     | Press and hold. `duration` in milliseconds                                                           |
+| `swipe`           | `<direction>` or `{ from, direction, to, by, momentum, duration }` | Move one finger across the screen. `direction` is the travel of the finger. See [Swipe](#swipe)      |
+| `type`            | `{ into: <selector>, text, submit }`                               | Focus the element and type. Presses Enter unless `submit: false`                                     |
+| `scroll-to`       | `{ target: <selector>, direction, within }`                        | Scroll until the target is visible. `direction` is `down` (default), `up`, `left`, or `right`        |
+| `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in             |
+| `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation    |
+| `fold`            | `<posture>`, `<angle>`, or `{ posture }` / `{ angle }`             | Fold or unfold a foldable device. See [Foldable devices](#foldable-devices)                          |
+| `system-settings` | `{ <setting>: <value> }`                                           | Change [device-wide settings](#system-settings)                                                      |
+| `await`           | `{ <condition>, timeout }` or `{ idle: true, stableFor, timeout }` | Wait for a condition. Default `timeout` 7500 ms                                                      |
+| `assert`          | `{ <condition> }`                                                  | Check a condition now, with a fixed 1000 ms grace. Rejects `timeout`                                 |
+| `wait`            | `<milliseconds>`                                                   | Pause for a fixed time                                                                               |
+| `snapshot`        | `<name>` or `{ name, maxMismatch, cropOn }`                        | Compare a screenshot with a stored baseline. See [Snapshots](#snapshots)                             |
+| `run`             | `<path>`                                                           | Run another e2e test file inline. See [Composition](#composition)                                    |
+| `script`          | `{ path, timeout, env }`                                           | Run a local JavaScript or TypeScript file in a new Node process. See [Local scripts](#local-scripts) |
+| `when`            | `{ <condition> }` or `{ platform }`, with `steps:`                 | Run the nested steps only when the condition holds. See [Optional steps](#optional-steps)            |
+| `echo`            | `<message>`                                                        | Print a message in the report                                                                        |
+| `tool`            | `<tool name>`, with `args:` and optional `delayMs:`                | Call any Argent tool with the given arguments                                                        |
 
 `tap`, `type`, and `long-press` do not scroll. Add `scroll-to` before them when the target can be off-screen.
 
@@ -327,6 +323,8 @@ A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry,
 When the agent records `restart-app` with `launchArgs` on iOS, Argent saves a `launch` step with a `native` id and an `ios: { app, args }` entry.
 
 An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the e2e test as a fragment.
+
+On Android, a slow cold start can take longer than Android waits for the first screen of the app (10 seconds on most devices). Then the `launch` step passes with a warning, and the app can still be starting. Put an `await` for an element of the first screen after the `launch` step. For details, see [`launch-app` and `restart-app` on Android](/docs/reference/tools#devices-and-apps).
 
 ### Launch a Mac app
 
@@ -416,6 +414,32 @@ After a `fold` step:
 - On iOS, unfolded, the UI is landscape. Directions and reading order follow the UI, as on a rotated device.
 - On iOS, a fold between two angles that are not 0 or 180 can keep the current panel. The step passes, and the report names the panel. To change panels, fold to `closed` or `open`.
 - On Android, the report names the device state that Android committed (for example, `CLOSED`).
+
+### System settings
+
+Put a `system-settings` step before `launch:` to set the device state your app starts with. Use the same keys and values as the [tool’s `settings` argument](/docs/reference/tools#system-settings). Argent checks the map when it loads the file.
+
+In a test for local iOS simulators and Android targets, use a [platform guard](#optional-steps) for settings that only one platform supports. The `ios` guard also matches physical iPhones and remote simulators, where `system-settings` is unavailable.
+
+```yaml
+steps:
+  - system-settings: { appearance: dark }
+  - when: { platform: ios }
+    steps:
+      - system-settings: { language: [de-DE] }
+  - launch: com.example.app
+shutdown:
+  - system-settings: { appearance: light }
+  - when: { platform: ios }
+    steps:
+      - system-settings: { language: [en-US] }
+```
+
+Outside `shutdown`, Argent warns if `language` or `region` changes while the app may be running. Restart the app before checking the change.
+
+Use [`shutdown`](#shutdown) to restore settings after a test. The cleanup values are fixed in the file. Choose them from the setup call’s `restore` map. The example restores light mode and, on iOS, the preferred language to English (United States).
+
+A change recorded with `e2e-add-step` without `delayMs` becomes a `system-settings` step. Read settings with a direct tool call. See [Record shutdown steps](#record-shutdown-steps) to record the cleanup.
 
 ### Network checks
 
@@ -604,7 +628,7 @@ Quote var references in YAML. Use them in [fields that accept output references]
 
 Use `"{{var:USER_NAME ?? guest}}"` when a var can be unset. A tool argument that consists of one var reference receives a string. A fallback in that position keeps its JSON type.
 
-`argent e2e check` checks reference syntax. Argent validates a tool argument that contains a reference after substitution at run time.
+`argent e2e check` checks reference syntax. The command also reports a var reference that has no value or fallback, and a var that contains a secret placeholder where Argent rejects it. Give the command the `--var` options of the run. Argent validates a tool argument that contains a reference after substitution at run time.
 
 If a reference has no value or fallback, Argent rejects the test before the first step or fails the `run:` step that loads the fragment. Use the error to find the step and supply the missing var or add a fallback.
 
@@ -1254,6 +1278,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - A `tool:` step gives an argument that its tool no longer accepts.
 - A `script:` step runs a TypeScript file, and the Node.js of the tool-server cannot run TypeScript.
 - The e2e test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
+- A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
@@ -1263,13 +1288,16 @@ The command also finds the problems that make a step fail when it runs:
 - A `tool:` step names a tool that the tool-server does not have, or a tool behind a feature flag that is off.
 - A `tool:` step gives arguments that its tool rejects. For example, an argument has the wrong type, or a required argument is missing.
 - A `script:` step names a file that does not exist, or a file name with the wrong case.
+- A selector, a compared text, or an output check references a var that contains a `{{secret:NAME}}` placeholder. See [Secrets in vars](#secrets-in-vars).
+
+The command checks the vars with the same rules as a run: The `--var` options replace the `vars` of the e2e test. Give the command the `--var` options that you give `argent e2e run`. Without them, the command reports a var reference that only the run sets. The command does not read the values of secret placeholders. When several steps reach the same fragment or e2e test, the command checks its vars for the first of these steps only.
 
 A `tool:` step does not need the device arguments `udid`, `device_id`, `device`, and `devices`. The run sets them.
 
 The command also checks the files that the steps and the `shutdown` steps of the e2e test reach, at all depths and also in `when:` blocks:
 
-- For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, and the argument and TypeScript problems above.
-- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`.
+- For a `run:` fragment, the command finds the problems that make the `run:` step fail before the fragment runs: a missing file, a file name with the wrong case, a cycle, too many nested runs, a file that is not valid, the argument and TypeScript problems above, and a var reference without a value.
+- For an e2e test that a `tool: e2e-execute` step runs, the command does all the checks of an e2e test. The command reads only an e2e test that the step names by an absolute `e2e_test_path`, or by `name` with an absolute `project_root`. The command checks the vars of that e2e test with the `vars` argument of the step. When the `vars` argument is a reference, the command does not check the vars of that e2e test.
 
 In each file that the e2e test reaches, the command also finds the problems that make a step fail.
 
@@ -1296,12 +1324,12 @@ The position names the steps from the e2e test to the problem (for example, `ste
 
 `argent e2e check --json` writes one document on stdout. The document holds `ok` and an `e2eTests` array with one entry. The entry holds `path`, `ok`, and a `problems` array. Each problem holds these fields:
 
-| Field     | Description                                                                                                                                                                                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                      |
-| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, and leading launch problems of the e2e test itself: Their message gives the location |
-| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                    |
-| `message` | The problem                                                                                                                                                                                                                                                                                   |
+| Field     | Description                                                                                                                                                                                                                                                                                              |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`    | The path of the e2e test                                                                                                                                                                                                                                                                                 |
+| `at`      | The position of the problem, as a list with one entry for each level from the e2e test to the problem. See the next table. Not for a problem of the full file. Not for the retired argument, TypeScript, leading launch, and unset var problems of the e2e test itself: Their message gives the location |
+| `code`    | The error code that `argent e2e run` gives when it rejects the e2e test before the first step. Only for a problem of the e2e test itself. Not for a problem that makes one step fail, or for a problem in a file that the e2e test reaches                                                               |
+| `message` | The problem                                                                                                                                                                                                                                                                                              |
 
 Each entry of `at` holds these fields:
 

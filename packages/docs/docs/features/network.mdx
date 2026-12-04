@@ -45,7 +45,7 @@ The agent can also check for unwanted traffic. For example, check that the app s
 
 ## Read request details
 
-The agent can read a request’s URL, status, duration, headers, and available bodies. For a native request, the agent can also read each redirect before the final response. Argent redacts sensitive header values. Where a [secret](/docs/reference/configuration#secrets) you gave Argent appears, the agent sees its placeholder, such as `{{secret:APP_PASSWORD}}`, in place of the value. Other credentials still show, for example a token that the server issues. Treat the log as app data.
+The agent can read a request’s URL, status, duration, headers, and available bodies. For a native request, the agent can also read each redirect before the final response. Argent redacts sensitive header values. Where a [secret](/docs/reference/configuration#secrets) you gave Argent appears, the agent sees its placeholder, such as `{{secret:APP_PASSWORD}}`, in place of the value. Other credentials still show (for example, a token that the server issues). Treat the log as app data.
 
 Capture keeps a recent history and shows previews of large bodies. Read native bodies before the app exits or restarts if you need them for a comparison.
 

@@ -310,6 +310,7 @@ Returns { panels } for list, { chosen, panel, kind, paths } for choose, { cancel
 Fails if no panel appears within timeoutMs, if more than one panel is open and panel is not given, if a path is relative or does not exist (a save panel needs an existing folder), if a path for a save panel is an existing folder other than a document package the panel saves, if the path does not fit the panel choose finds (a folder for a panel of files, a file for a panel of folders, a refused extension), if discard finds no Delete or Don't Save button, or if the Mac app is not running.`,
   zodSchema,
   searchHint: "file panel dialog open save choose pick file folder nsopenpanel nssavepanel mac app",
+  destructive: true,
   featureFlag: "macos-apps",
   interaction: {
     startedMsg: ({ params }) =>

@@ -65,6 +65,7 @@ const FAKE_CLI_BUNDLE =
     "disable",
     "flags",
     "telemetry",
+    "doctor",
   ]
     .map((name) => `export function ${name}(rest) { record("${name}", rest); }`)
     .join("\n");
@@ -311,5 +312,17 @@ describe.skipIf(process.platform === "win32")("cli dispatcher: Argent home", () 
     );
     expect(result.status).toBe(0);
     expect(fs.statSync(home).mode & 0o777).toBe(0o700);
+  });
+
+  it("leaves no home behind for doctor, uninstall, --help or --version", () => {
+    for (const args of [["doctor"], ["uninstall", "--yes"], ["--help"], ["--version"]]) {
+      const home = path.join(stageRoot, "untouched-home", args[0]!);
+      const result = spawnSync(process.execPath, [cliEntry, ...args], {
+        cwd: stageRoot,
+        env: { ...process.env, ARGENT_HOME_DIR: home, ARGENT_E2E_MARKER: freshMarker() },
+      });
+      expect(result.status).toBe(0);
+      expect(fs.existsSync(home)).toBe(false);
+    }
   });
 });
