@@ -109,7 +109,8 @@ export interface DescribeNode {
   // With `coveredBy`: the cover is a presentation of its own above the
   // element's (a sheet, a dialog, an alert, a popover, a menu, another window
   // of the app), which a scroll of the element's list cannot move. Not the
-  // keyboard, and never on Chromium. Set by the e2e runner's tree sources only.
+  // keyboard, and never on Chromium. On a Mac app, only where the cover is named
+  // as a window or the open menu. Set by the e2e runner's tree sources only.
   coverWindow?: boolean;
   // Where a scroller's content shows, for the end check of `scroll-to`
   // (`treeFingerprint`'s `positions`). No selector reads them and no tree text
