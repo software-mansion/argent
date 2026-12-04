@@ -1,6 +1,6 @@
 ---
 name: argent-settings-permissions
-description: Grant, deny, or reset an app's runtime permissions (camera, microphone, photos, contacts, notifications, calendar, location, location-always, media-library, motion, reminders) on an iOS simulator or Android device using the argent `settings-permissions` tool - without navigating the system Settings UI. Use when the permission cannot be changed through the app itself - and only then, pre-authorize before the app asks, deny up front, re-enable a permission the user already denied, or reset so the prompt reappears. If the app can flip it - via an in-app toggle or the system permission dialog the app triggers - interact with the app instead.
+description: Grant, deny, or reset app runtime permissions out-of-band on an iOS simulator or Android device via `settings-permissions`. Use when the app's own dialog or toggle cannot change the permission.
 ---
 
 `settings-permissions` edits the platform's permission store directly (the iOS simulator's TCC database, Android's runtime permissions over adb). It is a **test-setup / out-of-band** tool, not a general permissions toggle: the default way to change a permission is still through the app. The tool's description covers the supported permissions per platform, the parameters, the result (`applied` / `skipped`) and the per-platform requirements.
@@ -9,16 +9,17 @@ description: Grant, deny, or reset an app's runtime permissions (camera, microph
 
 The first matching row wins.
 
-| Situation                                                                                                                             | Do this                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| The app has an **in-app control** for the permission (a toggle in its own settings screen)                                            | **Tap it in the app** (`describe` → `gesture-tap`); it exercises the flow you're testing               |
-| The app asked and the **system permission dialog is on screen**                                                                       | **Tap the dialog** (`Allow` / `Don't Allow` / `Allow While Using App`); `describe` exposes its buttons |
-| The permission must be **granted/denied before the app runs**, so no dialog interrupts the flow                                       | **Use this tool** (`grant` / `deny`) before `launch-app`                                               |
-| The user **already denied** it and you need it **on** again                                                                           | **Use this tool** (`grant`): iOS never re-shows a dialog once denied                                   |
-| You need the **first-run dialog to appear again**                                                                                     | **Use this tool** (`reset`)                                                                            |
-| The permission is unsupported on the target platform, or it isn't one of the 11 runtime permissions (Wi-Fi, dark mode, VPN, Focus, …) | **Do NOT use this tool**: answer the app's dialog, or drive the Settings app or the app's own UI       |
+| Situation                                                                                       | Do this                                                                                                |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The app has an **in-app control** for the permission (a toggle in its own settings screen)      | **Tap it in the app** (`describe` → `gesture-tap`); it exercises the flow you're testing               |
+| The app asked and the **system permission dialog is on screen**                                 | **Tap the dialog** (`Allow` / `Don't Allow` / `Allow While Using App`); `describe` exposes its buttons |
+| The permission must be **granted/denied before the app runs**, so no dialog interrupts the flow | **Use this tool** (`grant` / `deny`) before `launch-app`                                               |
+| The user **already denied** it and you need it **on** again                                     | **Use this tool** (`grant`): iOS never re-shows a dialog once denied                                   |
+| You need the **first-run dialog to appear again**                                               | **Use this tool** (`reset`)                                                                            |
+| You need a device-wide setting such as dark mode or Wi-Fi                                       | Use `system-settings` where supported, or use the device's Settings app                                |
+| The tool cannot set the permission on this device                                               | Answer the app's dialog, or use the app's UI or the Settings app                                       |
 
-**Rule of thumb:** if a human tester could flip it _inside the app_, do that. Reach for `settings-permissions` only for a change a human would otherwise make in the **system Settings app**.
+**Rule of thumb:** if a human tester could flip it _inside the app_, do that. Reach for `settings-permissions` only for an app's permission that a human would otherwise change in the **system Settings app**.
 
 ## Gotchas
 

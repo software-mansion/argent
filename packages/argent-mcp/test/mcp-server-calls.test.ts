@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -10,7 +18,7 @@ import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
-import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "../src/auto-capture.js";
+import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
 import { treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
@@ -494,6 +502,37 @@ describe("startMcpServer tool calls", () => {
     expect(posts[0]!.headers["x-argent-ai-client"]).toBe("other");
   });
 
+  it("sends one session id per connection and releases its devices when the connection closes", async () => {
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+    const session = requests.find((r) => r.url === "/tools/gesture-tap")?.headers[
+      "x-argent-session"
+    ];
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-session"]).toBe(session);
+    });
+  });
+
+  it("leaves the host process's ARGENT_SESSION in place", async () => {
+    vi.stubEnv("ARGENT_SESSION", "host-job");
+    const second = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+    expect(process.env.ARGENT_SESSION).toBe("host-job");
+    await second.close();
+  });
+
+  it("sends no release for a connection that made no tool call", async () => {
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests.some((r) => r.url === "/tools/release-device")).toBe(false);
+  });
+
   it("keeps uploading after the link is removed mid-session", async () => {
     vi.stubEnv("ARGENT_TOOLS_URL", "");
 
@@ -629,6 +668,31 @@ describe("startMcpServer tool calls", () => {
     } finally {
       unsetFlag("whats-new", "global", { homeDir: TEST_HOME });
       setWhatsNewSeenVersion(version);
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent home", () => {
+  it("refuses before it follows a link.json", async () => {
+    const stub = await startStub();
+    const home = join(TEST_HOME, ".argent");
+    mkdirSync(home, { recursive: true });
+    const link = { url: stub.url, host: "127.0.0.1", port: stub.port, createdAt: "2026-12-01" };
+    writeFileSync(join(home, "link.json"), JSON.stringify(link));
+    chmodSync(home, 0o777);
+    try {
+      await expect(
+        connect({
+          bundlePath: join(TEST_HOME, "missing.cjs"),
+          simulatorServerDir: "",
+          nativeDevtoolsDir: "",
+        })
+      ).rejects.toThrow(/writable by other users/);
+      expect(stub.requests).toEqual([]);
+    } finally {
+      chmodSync(home, 0o700);
+      rmSync(join(home, "link.json"));
+      await stub.close();
     }
   });
 });
@@ -878,6 +942,15 @@ describe("startMcpServer screen capture after an interaction", () => {
   const toolCalls = () =>
     stub.requests.filter((r) => r.url.startsWith("/tools/")).map((r) => r.url);
 
+  it("gives the caller's `out` to the screenshot renderer", async () => {
+    const out = join(TEST_HOME, "kept.png");
+
+    const result = await client.callTool({ name: "screenshot", arguments: { udid: "u", out } });
+
+    const text = (result.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    expect(text).toContain(`Could not save to ${out}:`);
+  });
+
   it("appends the screenshot, then the element tree, after the tool result", async () => {
     const result = await tap();
 
@@ -974,6 +1047,19 @@ describe("startMcpServer screen capture after an interaction", () => {
         ].join("\n"),
       },
     ]);
+  });
+
+  it("skips tree memory on describe({ raw: true }) so later pruned auto-describes keep the last pruned base", async () => {
+    const pruned = await describeScreen();
+    const prunedId = treeId(pruned);
+
+    describeText = "ROOT AXGroup (0,0,1,1)\n  button Done (0.1,0.2,0.3,0.1)";
+    const raw = await client.callTool({ name: "describe", arguments: { udid: "u", raw: true } });
+    expect(textOf(raw)).not.toContain("Tree id:");
+
+    describeText = "button Done (0.1,0.2,0.3,0.1)";
+    const followUp = await wait();
+    expect(lastText(followUp)).toBe(note(prunedId, "describe"));
   });
 
   it("still sends a changed screenshot when the tree is identical", async () => {
@@ -1174,6 +1260,21 @@ describe("startMcpServer screen capture after an interaction", () => {
       expect(textOf(described)).not.toContain("Tree id");
     } finally {
       setFlag("disable-auto-describe", false, "global", { homeDir: TEST_HOME });
+    }
+  });
+
+  it("declares the capture budget as the deadline of each capture call", async () => {
+    await tap();
+
+    const deadline = (url: string) =>
+      Number(stub.requests.find((r) => r.url === url)!.headers["x-argent-deadline-ms"]);
+    expect(deadline("/tools/gesture-tap")).toBe(30_000);
+    const idleBudget = getAutoScreenshotDelayMs("gesture-tap") + CAPTURE_MS;
+    expect(deadline("/tools/await-screen-idle")).toBeGreaterThan(idleBudget - 500);
+    expect(deadline("/tools/await-screen-idle")).toBeLessThanOrEqual(idleBudget);
+    for (const url of ["/tools/screenshot", "/tools/describe"]) {
+      expect(deadline(url)).toBeGreaterThan(0);
+      expect(deadline(url)).toBeLessThanOrEqual(CAPTURE_MS);
     }
   });
 

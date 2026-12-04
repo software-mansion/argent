@@ -187,7 +187,8 @@ export function attachChromiumServerWebsocket(
   httpServer: Server,
   basePath: string,
   resolveServer: (req: IncomingMessage) => ChromiumServer | null,
-  authorizeUpgrade: (req: IncomingMessage) => boolean
+  // Returns null to allow the upgrade, or the status and reason to refuse it.
+  authorizeUpgrade: (req: IncomingMessage) => { status: number; error: string } | null
 ): WebSocketServer {
   // noServer mode so we can route the upgrade by URL ourselves.
   const wss = new WebSocketServer({ noServer: true });
@@ -199,8 +200,17 @@ export function attachChromiumServerWebsocket(
     // auth middleware never runs on an upgrade, so any page could otherwise
     // inject input here. Checked before resolveServer so a cross-origin probe
     // can't learn whether a device exists.
-    if (!authorizeUpgrade(req)) {
-      socket.destroy();
+    const denial = authorizeUpgrade(req);
+    if (denial) {
+      // Answer with a status and reason, so the client can say why it failed.
+      const body = JSON.stringify({ error: denial.error });
+      socket.end(
+        `HTTP/1.1 ${denial.status} ${denial.status === 401 ? "Unauthorized" : "Forbidden"}\r\n` +
+          "Content-Type: application/json\r\n" +
+          `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+          "Connection: close\r\n\r\n" +
+          body
+      );
       return;
     }
     const server = resolveServer(req);

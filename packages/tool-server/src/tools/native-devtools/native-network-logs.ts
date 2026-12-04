@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { networkSecretRedactor, redactNetworkResult } from "../network/network-secrets";
 import {
   FAILURE_CODES,
   FailureError,
@@ -36,15 +37,15 @@ const zodSchema = z.object({
   udid: z
     .string()
     .describe(
-      "Device ID from list-devices: an iOS simulator UDID or Android serial<flag:macos-apps>, or a Mac app id (macos-app-<bundle id>)</flag:macos-apps>"
+      "Device ID from `list-devices`: iOS simulator UDID, Android serial<flag:macos-apps>, or Mac app id (`macos-app-<bundle id>`)</flag:macos-apps>."
     ),
   bundleId: z
     .string()
     .describe(
-      "App bundle ID on iOS or package name on Android<flag:macos-apps>. On macOS, omit the macos-app- prefix</flag:macos-apps>."
+      "Bundle ID (iOS) or package name (Android)<flag:macos-apps>; on macOS, omit `macos-app-`</flag:macos-apps>."
     ),
   port: metroPortField.describe(
-    "Exclude requests to this Metro port on local addresses. Omit it to use the device's Metro port (usually 8081)."
+    "Metro port to exclude from logs (omit for device default, usually 8081)."
   ),
   limit: z
     .number()
@@ -52,15 +53,13 @@ const zodSchema = z.object({
     .nonnegative()
     .optional()
     .default(50)
-    .describe(
-      "Take the newest matching requests and return them oldest first. Use 0 for capture status and totals without entries."
-    ),
+    .describe("Newest requests to return oldest-first (default 50; 0 = status/totals only)."),
   clear: z
     .boolean()
     .optional()
     .default(false)
     .describe(
-      "Hide existing history from later lists. Cleared request IDs still work in view-network-request-details."
+      "Hide current history from later lists (IDs still work in `view-network-request-details`)."
     ),
   // Declared so this non-strict object refuses the old stop instead of stripping it: the read
   // would succeed while capture records on.
@@ -128,12 +127,11 @@ export function createNativeNetworkLogsTool(
       android: { emulator: true, device: true },
       macos: { app: true, catalyst: true },
     },
-    description: `List native HTTP requests from URLSession and NSURLConnection on iOS simulators<flag:macos-apps> and Mac apps</flag:macos-apps>, or OkHttp in a debuggable Android build. Use when debugging traffic from a native module or SDK. Coverage excludes background URLSession transfers, WKWebView and Network.framework.
-Call network-capture-start before triggering requests. Returns recent requests oldest first, with capture status and coverage in header. The log stays readable after capture stops. Pass an ID to view-network-request-details.<flag:macos-apps> If the Mac log stays stopped after a failed start, check the start result.</flag:macos-apps>
-On an iOS simulator, a blocked read returns status and a message with the next action. Follow the message before retrying.
-If the call fails with NATIVE_DEVTOOLS_NOT_CONNECTED, follow its message.
-An Apple system app is rejected outright (terminal: never retry it).`,
+    description: `List native HTTP requests (URLSession/NSURLConnection on iOS<flag:macos-apps>/Mac apps</flag:macos-apps>; OkHttp on debuggable Android). Call \`network-capture-start\` first.
+Use when inspecting native SDK/module traffic (pass an ID to \`view-network-request-details\` for bodies/headers).
+Returns recent requests oldest-first with capture status in \`header\` (or a precheck status + remedy message on iOS).<flag:macos-apps> If a Mac log stays stopped, check the start result.</flag:macos-apps> Fails on \`NATIVE_DEVTOOLS_NOT_CONNECTED\`. An Apple system app is rejected outright (terminal: never retry it).`,
     zodSchema,
+    destructive: true,
     services: (params): Record<string, ServiceRef> => {
       const device = resolveDevice(params.udid);
       if (device.platform === "macos") return macosAppServices(device);
@@ -147,89 +145,95 @@ An Apple system app is rejected outright (terminal: never retry it).`,
       const ref = nativeDevtoolsRef(device);
       return live(ref.urn) ? { nativeDevtools: ref } : {};
     },
-    async execute(services, params) {
-      const device = resolveDevice(params.udid);
-      const port = metroPort({ device_id: params.udid, port: params.port });
-      if (device.platform === "macos") {
-        const app = requireMacosAppOfBundle(
-          services,
-          device,
-          "native-network-logs",
-          params.bundleId
-        );
-        // network-capture-start fails for an Apple app, so pointing at it would loop.
-        if (!isInjectableBundleId(params.bundleId)) throw macosNotInjectable(params.bundleId);
-        return listMacosNative(
-          app,
-          params,
-          port,
-          nativeUnavailableReason(device.id, params.bundleId)
-        );
-      }
-
-      if (device.platform === "android") {
-        const api = services.androidNetwork as AndroidNetworkInspectorApi | undefined;
-        if (!api || (!api.isStarted() && !api.isStopped())) {
-          const reason =
-            api?.unavailableReason() ?? nativeUnavailableReason(device.id, params.bundleId);
-          return reason
-            ? {
-                ...unavailableListing("android-native", reason),
-                capture: "unavailable",
-                captureDetail: reason,
-              }
-            : notStarted("android-native", params.bundleId);
-        }
-        return listAndroidNative(api, params, port);
-      }
-
-      // Start never captures one, so pointing at it would loop.
-      if (!isInjectableBundleId(params.bundleId)) throw nonInjectableError(params.bundleId);
-      const api = services.nativeDevtools as NativeDevtoolsApi | undefined;
-      const unavailable = nativeUnavailableReason(device.id, params.bundleId);
-      if (api?.isNetworkCaptureStopped(params.bundleId)) {
-        return listStopped(
-          "ios-native",
-          api.networkRecords(params.bundleId),
-          params,
-          port,
-          stoppedDetail(liveIosNetworkCaptures(params.udid).includes(params.bundleId), unavailable)
-        );
-      }
-      if (!api?.isNetworkCaptureStarted(params.bundleId)) {
-        return unavailable
-          ? unavailableListing("ios-native", unavailable)
-          : notStarted("ios-native", params.bundleId);
-      }
-
-      await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
-      const blocked = await precheckNativeDevtools(api, params.udid, params.bundleId);
-      if (blocked) return blocked;
-
+    async execute(services, params, ctx) {
       /**
-       * `{count: 0}` reads as "the screen made no requests", so say when the
-       * truth is "nothing is capturing them", as the hierarchy tools do.
+       * The request lines are app data. The rest is argent's own text and the
+       * in-app agent's capture state, as network-capture-start returns it, and
+       * holds numbers a short secret value would replace, such as a pid.
        */
-      if (!api.isConnected(params.bundleId)) throw notConnected(api, params.bundleId);
-      await api.refreshLentNetworkCapture(params.bundleId);
-      const store = api.networkRecords(params.bundleId);
-      if (!store) throw notConnected(api, params.bundleId);
-
-      const all = store.records(port);
-      const state = store.state();
-      const detail: string[] = [];
-      if (state.pid !== undefined) detail.push(`pid ${state.pid}`);
-      if (state.note) detail.push(state.note);
-      if (api.takeCaptureGap(params.bundleId)) detail.push(captureGapNote(api.armsEnv));
-      const listing = listNative("ios-native", all, params.limit, {
-        armed: state.armed,
-        state: state.armed ? "armed" : "not armed",
-        detail,
-      });
-      if (params.clear) store.clear();
-      return listing;
+      return redactNetworkResult(await readListing(services, params), networkSecretRedactor(ctx), [
+        "status",
+        "header",
+        "capture",
+        "captureDetail",
+        "requests.*.id",
+        "requests.*.state",
+      ]);
     },
   };
+}
+
+async function readListing(services: Record<string, unknown>, params: Params): Promise<Result> {
+  const device = resolveDevice(params.udid);
+  const port = metroPort({ device_id: params.udid, port: params.port });
+  if (device.platform === "macos") {
+    const app = requireMacosAppOfBundle(services, device, "native-network-logs", params.bundleId);
+    // network-capture-start fails for an Apple app, so pointing at it would loop.
+    if (!isInjectableBundleId(params.bundleId)) throw macosNotInjectable(params.bundleId);
+    return listMacosNative(app, params, port, nativeUnavailableReason(device.id, params.bundleId));
+  }
+
+  if (device.platform === "android") {
+    const api = services.androidNetwork as AndroidNetworkInspectorApi | undefined;
+    if (!api || (!api.isStarted() && !api.isStopped())) {
+      const reason =
+        api?.unavailableReason() ?? nativeUnavailableReason(device.id, params.bundleId);
+      return reason
+        ? {
+            ...unavailableListing("android-native", reason),
+            capture: "unavailable",
+            captureDetail: reason,
+          }
+        : notStarted("android-native", params.bundleId);
+    }
+    return listAndroidNative(api, params, port);
+  }
+
+  // Start never captures one, so pointing at it would loop.
+  if (!isInjectableBundleId(params.bundleId)) throw nonInjectableError(params.bundleId);
+  const api = services.nativeDevtools as NativeDevtoolsApi | undefined;
+  const unavailable = nativeUnavailableReason(device.id, params.bundleId);
+  if (api?.isNetworkCaptureStopped(params.bundleId)) {
+    return listStopped(
+      "ios-native",
+      api.networkRecords(params.bundleId),
+      params,
+      port,
+      stoppedDetail(liveIosNetworkCaptures(params.udid).includes(params.bundleId), unavailable)
+    );
+  }
+  if (!api?.isNetworkCaptureStarted(params.bundleId)) {
+    return unavailable
+      ? unavailableListing("ios-native", unavailable)
+      : notStarted("ios-native", params.bundleId);
+  }
+
+  await ensureDeps(device.platform === "ios-remote" ? ["sim-remote"] : ["xcrun"]);
+  const blocked = await precheckNativeDevtools(api, params.udid, params.bundleId);
+  if (blocked) return blocked;
+
+  /**
+   * `{count: 0}` reads as "the screen made no requests", so say when the
+   * truth is "nothing is capturing them", as the hierarchy tools do.
+   */
+  if (!api.isConnected(params.bundleId)) throw notConnected(api, params.bundleId);
+  await api.refreshLentNetworkCapture(params.bundleId);
+  const store = api.networkRecords(params.bundleId);
+  if (!store) throw notConnected(api, params.bundleId);
+
+  const all = store.records(port);
+  const state = store.state();
+  const detail: string[] = [];
+  if (state.pid !== undefined) detail.push(`pid ${state.pid}`);
+  if (state.note) detail.push(state.note);
+  if (api.takeCaptureGap(params.bundleId)) detail.push(captureGapNote(api.armsEnv));
+  const listing = listNative("ios-native", all, params.limit, {
+    armed: state.armed,
+    state: state.armed ? "armed" : "not armed",
+    detail,
+  });
+  if (params.clear) store.clear();
+  return listing;
 }
 
 const STOPPED_DETAIL =

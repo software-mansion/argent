@@ -107,6 +107,15 @@ describe("probeGlobalInstallTarget", () => {
     expect(probeGlobalInstallTarget("npm")?.blocked).toBe(true);
   });
 
+  it("treats any other error from the write probe as inconclusive", () => {
+    mockExecFileSync.mockReturnValue(`${tmpRoot}\n`);
+    mockAccessSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    });
+
+    expect(probeGlobalInstallTarget("npm")).toBeNull();
+  });
+
   it("declines to answer on Windows", () => {
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
@@ -167,6 +176,24 @@ describe("probeGlobalInstallTarget", () => {
       }
     }
   );
+
+  it.skipIf(!canTestUnwritable)("probes the node_modules of yarn's global project", () => {
+    const globalProject = path.join(tmpRoot, ".config", "yarn", "global");
+    const nodeModules = path.join(globalProject, "node_modules");
+    fs.mkdirSync(nodeModules, { recursive: true });
+    fs.chmodSync(nodeModules, 0o555);
+    mockExecFileSync.mockReturnValue(`${globalProject}\n`);
+
+    try {
+      expect(probeGlobalInstallTarget("yarn")).toEqual({
+        dir: nodeModules,
+        blocked: true,
+        nixStore: false,
+      });
+    } finally {
+      fs.chmodSync(nodeModules, 0o755);
+    }
+  });
 
   it.skipIf(!canTestUnwritable)("does not probe through a symlinked package directory", () => {
     const globalRoot = path.join(tmpRoot, "lib", "node_modules");
@@ -282,14 +309,26 @@ describe("unwritableGlobalTargetMessage", () => {
   it("prints the per-project command it is given", () => {
     expect(
       plain(
-        unwritableGlobalTargetMessage(
-          nixTarget,
-          "npm",
-          "install",
-          "npx @swmansion/argent init --local"
-        )
+        unwritableGlobalTargetMessage(nixTarget, "npm", "install", {
+          localInit: "npx @swmansion/argent init --local",
+        })
       )
     ).toContain("    npx @swmansion/argent init --local");
+  });
+
+  it("ends on the version a continuing run keeps, not on nothing having changed", () => {
+    const stopping = plain(unwritableGlobalTargetMessage(plainTarget, "npm", "update"));
+    const continuing = plain(
+      unwritableGlobalTargetMessage(plainTarget, "npm", "update", { continuingWith: "1.2.3" })
+    );
+
+    expect(stopping).toContain("Nothing was installed or changed.");
+    expect(stopping).not.toContain("Continuing setup");
+    expect(continuing).not.toContain("Nothing was installed or changed.");
+    expect(continuing.endsWith("\n\nContinuing setup with v1.2.3.")).toBe(true);
+    expect(
+      plain(unwritableGlobalTargetMessage(nixTarget, "npm", "update", { continuingWith: "1.2.3" }))
+    ).toMatch(/do not install into them with sudo\.\n[\s\S]*\n\nContinuing setup with v1\.2\.3\.$/);
   });
 
   it("offers the writable-prefix fix for npm only", () => {

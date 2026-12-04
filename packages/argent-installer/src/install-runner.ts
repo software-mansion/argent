@@ -233,17 +233,18 @@ async function runGlobal(opts: {
   const pm = detectGlobalPackageManager();
 
   if (!globallyInstalled) {
+    // No consent prompt here: choosing "Globally" (or --global) in the
+    // install-mode step directly above IS the consent to install it.
+    track("installation:global_install_decision", { decision: "install" });
+
     const preflightStartedAt = performance.now();
     const globalTarget = probeGlobalInstallTarget(pm);
     if (globalTarget?.blocked) {
       // No `argent` on PATH yet, so the per-project remedy goes through npx.
       p.log.error(
-        unwritableGlobalTargetMessage(
-          globalTarget,
-          pm,
-          "install",
-          `npx ${PACKAGE_NAME} init --local`
-        )
+        unwritableGlobalTargetMessage(globalTarget, pm, "install", {
+          localInit: `npx ${PACKAGE_NAME} init --local`,
+        })
       );
       await tel.trackPackageAction(
         "fresh_install",
@@ -255,10 +256,7 @@ async function runGlobal(opts: {
       process.exit(1);
     }
 
-    // No consent prompt here: choosing "Globally" (or --global) in the
-    // install-mode step directly above IS the consent to install it.
     p.log.info(`Argent is not installed globally — installing.`);
-    track("installation:global_install_decision", { decision: "install" });
 
     const installTarget = fromTar ? installSpec(fromTar) : PACKAGE_NAME;
     const cmd = globalInstallCommand(pm, installTarget);
@@ -350,6 +348,7 @@ async function runGlobal(opts: {
   } else if (latest && isNewerVersion(latest, version)) {
     const fromMajor = Number.parseInt(version.split(".")[0] ?? "0", 10) || 0;
     const toMajor = Number.parseInt(latest.split(".")[0] ?? "0", 10) || 0;
+    const updateAvailable = `Update available: ${pc.yellow(`v${version}`)} → ${pc.green(`v${latest}`)}`;
     // --yes skips the update, so it skips the probe too.
     const globalTarget = nonInteractive ? null : probeGlobalInstallTarget(pm);
     if (nonInteractive) {
@@ -363,7 +362,10 @@ async function runGlobal(opts: {
       await tel.trackPackageAction("update_skipped", packageActionStartedAt, true);
     } else if (globalTarget?.blocked) {
       // init still works against the installed version, so warn, don't abort.
-      p.log.warn(unwritableGlobalTargetMessage(globalTarget, pm, "update"));
+      p.log.warn(updateAvailable);
+      p.log.warn(
+        unwritableGlobalTargetMessage(globalTarget, pm, "update", { continuingWith: version })
+      );
       track("installation:update_decision", {
         from_major: fromMajor,
         to_major: toMajor,
@@ -377,7 +379,7 @@ async function runGlobal(opts: {
       );
     } else {
       const updateChoice = await p.select({
-        message: `Update available: ${pc.yellow(`v${version}`)} → ${pc.green(`v${latest}`)}`,
+        message: updateAvailable,
         options: [
           {
             value: "update" as const,

@@ -487,6 +487,49 @@ describe("update — read-only global directory", () => {
       expect(npmInstallCalls()).toHaveLength(1);
     }
   );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still updates a local install",
+    async () => {
+      topologyState.globalInstalled = false;
+      const globalRoot = path.join(tmpDir, "store", "lib", "node_modules");
+      fs.mkdirSync(globalRoot, { recursive: true });
+      fs.chmodSync(globalRoot, 0o555);
+      fs.writeFileSync(
+        path.join(projDir, "package.json"),
+        JSON.stringify({ name: "proj", devDependencies: { "@swmansion/argent": "^1.0.0" } })
+      );
+      fs.writeFileSync(path.join(projDir, "package-lock.json"), "{}");
+      const pkgDir = path.join(projDir, "node_modules", "@swmansion", "argent");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const localPkgJson = path.join(pkgDir, "package.json");
+      fs.writeFileSync(
+        localPkgJson,
+        JSON.stringify({ name: "@swmansion/argent", version: "1.0.0" })
+      );
+      childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) => {
+        if (args[0] === "root") return `${globalRoot}\n`;
+        if (args[0] === "install") {
+          fs.writeFileSync(
+            localPkgJson,
+            JSON.stringify({ name: "@swmansion/argent", version: "99.0.0" })
+          );
+        }
+        return undefined;
+      }) as never);
+
+      try {
+        await update(["--yes", "--local"]);
+      } finally {
+        fs.chmodSync(globalRoot, 0o755);
+      }
+
+      expect(promptsMock.log.error).not.toHaveBeenCalled();
+      expect(npmInstallCalls().map(([, args]) => args)).toEqual([
+        ["install", "--save-dev", "@swmansion/argent@99.0.0"],
+      ]);
+    }
+  );
 });
 
 // Install runs only: adapter detection and the global-prefix preflight also
@@ -592,6 +635,23 @@ describe.skipIf(process.platform === "win32")("automatic global updates", () => 
     expect(fs.readFileSync(path.join(projDir, ".mcp.json"), "utf8")).toBe(entry);
     const { killToolServerForInstallDir } = await import("@argent/tools-client");
     expect(killToolServerForInstallDir).not.toHaveBeenCalled();
+  });
+
+  it("skips the install when ~/.argent opts out under a moved ARGENT_HOME_DIR", async () => {
+    fs.mkdirSync(path.join(tmpDir, ".argent"));
+    fs.writeFileSync(
+      path.join(tmpDir, ".argent", "config.json"),
+      JSON.stringify({ autoUpdate: { enabled: false } })
+    );
+    const movedHome = path.join(tmpDir, "moved-home");
+    fs.mkdirSync(movedHome);
+    fs.writeFileSync(
+      path.join(movedHome, "config.json"),
+      JSON.stringify({ autoUpdate: { enabled: true } })
+    );
+    vi.stubEnv("ARGENT_HOME_DIR", movedHome);
+    await update(["--yes", "--global", "--version", "99.0.0"]);
+    expect(npmInstallCalls()).toHaveLength(0);
   });
 
   it("refreshes the global skills and leaves the project's skills alone", async () => {

@@ -1,10 +1,8 @@
 # @argent/ios-device-runner
 
-Argent's on-device automation runner for **physical iOS devices**: an XCUITest
-bundle that, instead of running a scripted test, starts an HTTP command server
-and parks in an `XCTWaiter` wait for 24 hours. XCUITest is the only
-Apple-supported process allowed to drive arbitrary apps on real hardware, so
-Argent hosts its automation server inside one.
+Argent uses XCUITest to drive apps on **physical iOS devices**. The test bundle
+starts an HTTP command server on the phone. Instead of running a scripted
+test, it waits in `XCTWaiter` for up to 24 hours while the server handles commands.
 
 ## Layout
 
@@ -36,79 +34,89 @@ ArgentRunner/
     Assets.xcassets                      runner app icon
 ```
 
-The TypeScript side (build orchestration, transport, command client) lives in
-`packages/tool-server/src/utils/ios-device/`.
+The tool-server code that builds the runner, connects to it, and sends commands
+lives in `packages/tool-server/src/utils/ios-device/`.
 
 ## How it runs
 
-1. The tool-server builds this project lazily with `xcodebuild
-build-for-testing` (signed with the user's team; see the environment
-   variables below) into `~/.argent/ios-device-runner/derived/<team>`, one
-   directory per team, stamped with a fingerprint of sources + Xcode + signing;
-   a stamp mismatch (an Argent or Xcode update) rebuilds in place. Switching to
-   a team reuses that team's build when it is still current. The build passes
-   `SYMROOT`, `OBJROOT` and `SHARED_PRECOMPS_DIR`, so the Build Location in
-   Xcode's settings cannot move the products out of that directory.
-2. Per session it launches `xcodebuild test-without-building` detached;
-   testmanagerd installs and starts the runner on the device. The runner
-   binds a system-assigned port on loopback (USB) or the CoreDevice tunnel address and logs it as
-   `ARGENT_RUNNER_LISTENING port=N`; the tool-server reads that line from
-   the launch log before it sends the first command.
-3. Commands travel as one HTTP POST per command over usbmux for USB devices,
-   or IPv6 TCP for connected CoreDevice network devices.
-   `PROTOCOL.md` documents the contract.
+1. **Build.** When the tool-server needs the runner, it checks the build for
+   the signing team. It runs `xcodebuild build-for-testing` if the build is
+   missing or its fingerprint no longer matches the sources, Xcode, and signing
+   configuration. It also rebuilds if the embedded provisioning profile has
+   expired or expires in less than an hour. If the build fails because the
+   profile does not list the phone, it rebuilds for that phone. Each team has its own directory, `ios-device-runner/derived/<team>`,
+   under the Argent home (`~/.argent` unless you set `ARGENT_HOME_DIR`).
+   Switching teams reuses that team’s build if it is current. The build sets
+   `SYMROOT`, `OBJROOT`, and `SHARED_PRECOMPS_DIR` so Xcode’s Build Location
+   setting cannot move the products.
+2. **Launch.** For each session, the tool-server starts
+   `xcodebuild test-without-building` as a detached process. The `testmanagerd` process
+   installs and starts the runner on the device. By default, the runner listens on a
+   system-assigned port on loopback for USB or on the CoreDevice tunnel address
+   for a network connection. If launch fails because the profile has expired
+   or does not list the phone, the tool-server rebuilds for that phone and
+   retries the launch once.
+3. **Send commands.** The tool-server reads `ARGENT_RUNNER_LISTENING port=N`
+   from the launch log before sending the first command. Each command uses
+   one HTTP POST over usbmux for USB or over IPv6 TCP for a CoreDevice network
+   connection. See [the wire protocol](PROTOCOL.md) for request and reply formats.
 
 ## Build-time configuration
 
-The signing team resolves in two steps, and the environment variable wins:
+**Signing team.** To select a team, set `ARGENT_IOS_TEAM_ID` to your
+10-character Apple Developer Team ID. Find it in Xcode > Settings > Accounts
+under your Apple ID and team, or under Membership at developer.apple.com/account.
 
-- `ARGENT_IOS_TEAM_ID` (optional): your Apple Developer Team ID, a
-  10-character code. Find it in Xcode > Settings > Accounts (select your
-  Apple ID and team) or at developer.apple.com/account under Membership.
-- When it is not set, the tool-server detects the team from the Mac's
-  keychain: the Apple Development certificates name their team (and the
-  legacy iPhone Developer name is checked too). With several teams, the newest
-  one with a provisioning profile that lists the phone wins, and otherwise the
-  one with the newest certificate. The certificates found are memoized for
-  the tool-server process; profiles are read on every resolution, so a phone's
-  team can change once a build registers it. With no certificate at all, the build fails with a
-  prompt to sign into Xcode and mint one (Manage Certificates > + > Apple
-  Development).
+If you do not set `ARGENT_IOS_TEAM_ID`, the tool-server selects a team from
+the Apple Development and legacy iPhone Developer certificates in the Mac’s
+keychain:
 
-Everything else is derived or fixed. The build always uses automatic signing
-(an Apple ID signed into Xcode is needed so it can mint the provisioning
-profile), and the bundle ids are derived from the team
-(`com.argent.runner.t<teamid>` plus its `.uitests` sibling), which makes them
-unique per team by construction. The project intentionally hardcodes no team
-and only placeholder bundle ids; the tool-server injects the real values on
-the `xcodebuild` command line. The device needs Developer Mode enabled
-(Settings > Privacy & Security > Developer Mode), and on first install iOS
-asks to trust the developer on the phone: Settings > General > VPN & Device
-Management.
+1. If any detected team has a current provisioning profile that lists the
+   phone, the tool-server selects the team with the newest development
+   certificate among those teams.
+2. Otherwise, it selects the team with the newest development certificate
+   overall.
+3. If it finds no certificate, sign in to Xcode and create one under
+   Manage Certificates > + > Apple Development. Then retry the build.
 
-The Xcode project itself needs no locating either: it always sits next to the
-bundled tool-server. An npm install of `@swmansion/argent` ships these Swift
-sources there (the build step copies `ArgentRunner/` next to the bundle), and
-in the argent repo `bun run build` in `packages/argent` produces the same
-layout.
-`ARGENT_IOS_RUNNER_PROJECT` overrides the location for tool-server runs
-outside the bundle (ts-node, tests) or unusual layouts.
+The tool-server caches detected signing teams for the life of the process.
+If the keychain lookup fails or finds no team, the next selection reads the
+keychain again. You can retry without restarting the tool-server. It checks provisioning profiles each time it selects a team, so the
+selection can change after a build registers the phone.
+
+**Signing and device setup.** Sign in to Xcode so automatic signing can create
+a provisioning profile. The project has placeholder bundle IDs and no fixed
+team. The tool-server passes the signing team and team-specific bundle IDs
+(`com.argent.runner.t<teamid>` and its `.uitests` sibling) to `xcodebuild`.
+
+On the phone, enable Settings > Privacy & Security > Developer Mode. If iOS
+asks you to trust the developer on first install, go to Settings > General >
+VPN & Device Management.
+
+**Project location.** The published `@swmansion/argent` package includes
+`ArgentRunner/` next to the bundled tool-server. Running `bun run build` in
+`packages/argent` produces the same layout. When you run the tool-server
+outside the bundle (for example, with ts-node or in tests), set
+`ARGENT_IOS_RUNNER_PROJECT` to the runner’s Xcode project path.
 
 ## Reliability model
 
-- **Issue suppression**: `record(_:)` mutes two benign "Failed to get
-  matching snapshot" accessibility issue shapes that would otherwise tear the
-  long-lived test down; hung-query timeouts still record.
-- **Watchdog**: command work runs on the main thread under a hard budget;
-  overruns are abandoned (XCTest work cannot be cancelled) and the runner
-  answers `RUNNER_BUSY`, escalating to `RUNNER_WEDGED` when stuck.
-- **Send-once**: commands are journaled by `commandId` (responses are
-  retained for mutating commands only); a client that lost a reply asks
-  `status` for the command's fate instead of replaying it. Duplicate
-  in-flight sends coalesce onto the single execution.
-- **Explicit targeting**: app commands require `appBundleId`; the runner
-  never redirects them to its own host app.
-- **Observation without side effects**: the read-only `snapshot` never
-  re-fronts a backgrounded target; it answers `APP_BACKGROUNDED` instead.
-  Mutating commands, and the `viewport` read that precedes a gesture,
-  re-front a backgrounded target and stamp the reply `reactivated: true`.
+- **XCTest issues:** `record(_:)` suppresses two known forms of the “Failed
+  to get matching snapshot” accessibility issue so they do not end the
+  session. It still records timeouts for queries that hang.
+- **Watchdog:** A command that exceeds its main-thread time limit returns
+  `COMMAND_TIMED_OUT`. XCTest cannot cancel work already in progress. While
+  that work continues, new commands that need the main thread receive
+  `RUNNER_BUSY`, then `RUNNER_WEDGED` if the thread remains stuck.
+- **Lost replies:** The runner tracks commands by `commandId`. If a reply
+  is lost, the client can ask `status` what happened without repeating the
+  command. Duplicate requests for an in-flight command share one execution.
+  The journal omits replies to `snapshot` and `screenshot`. For other
+  journaled commands, including the read-only `viewport`, it retains the
+  reply if the encoded envelope is at most 16 KiB.
+- **App targeting:** App commands require `appBundleId`. The runner never
+  redirects a command to its own host app.
+- **Background apps:** A read-only `snapshot` returns `APP_BACKGROUNDED`
+  without bringing the target app to the foreground. Mutating commands and
+  the `viewport` read before a gesture bring the app forward and include
+  `reactivated: true` in the reply when they do.

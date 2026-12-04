@@ -24,6 +24,8 @@ export {
   type ConfigPathOptions,
 } from "./paths.js";
 
+export { writeFileAtomicSync } from "./write-file.js";
+
 export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 
 export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
@@ -32,6 +34,7 @@ export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
 // `argent secrets` resolve names through.
 export {
   secretSources,
+  secretsFileSource,
   clientSecretSource,
   decodeClientSecrets,
   encodeClientSecrets,
@@ -43,8 +46,13 @@ export {
   describeSecretSources,
   secretPlacementAdvice,
   clientSecretPlacementAdvice,
+  callerSecretPlacementAdvice,
+  summarizeSecretSources,
+  encodeSecretSourceSummaries,
+  decodeSecretSourceSummaries,
   SECRET_ENV_PREFIX,
   type SecretSource,
+  type SecretSourceSummary,
   type SecretSourceOptions,
 } from "./secrets.js";
 
@@ -85,9 +93,29 @@ export {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
   ConfigManagedElsewhereError,
   type ConfigEntryView,
 } from "./config-access.js";
+
+// Argent Cloud Android: the credential's canonical spelling and lease markers,
+// shared by the launcher and the tool-server.
+export {
+  parseCloudAndroidCredential,
+  cloudAndroidMarkersDir,
+  prepareCloudAndroidMarkersDir,
+  trustedCloudAndroidMarkersDir,
+  __setCloudAndroidMarkersDirForTesting,
+  UnsafeCloudAndroidMarkersError,
+  cloudAndroidMarkerFile,
+  readCloudAndroidMarker,
+  readCloudAndroidMarkers,
+  isLiveCloudAndroidMarker,
+  cloudAndroidLeaseHolders,
+  CLOUD_ANDROID_MARKER_TTL_MS,
+  type CloudAndroidCredential,
+  type CloudAndroidMarker,
+} from "./cloud-android.js";

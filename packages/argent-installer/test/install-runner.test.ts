@@ -294,6 +294,7 @@ describe("global install preflight", () => {
     vi.mocked(p.log.error).mockClear();
     vi.mocked(p.log.warn).mockClear();
     vi.mocked(p.select).mockClear();
+    vi.mocked(track).mockClear();
     vi.mocked(probeGlobalInstallTarget).mockReturnValue(storeTarget);
     exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
       throw new ExitCalled(code);
@@ -317,6 +318,9 @@ describe("global install preflight", () => {
     expect(String(vi.mocked(p.log.error).mock.calls[0]?.[0])).toContain(
       "npx @swmansion/argent init --local"
     );
+    expect(track).toHaveBeenCalledWith("installation:global_install_decision", {
+      decision: "install",
+    });
     expect(tel.trackPackageAction).toHaveBeenCalledWith(
       "fresh_install",
       expect.any(Number),
@@ -342,7 +346,10 @@ describe("global install preflight", () => {
 
     expect(p.select).not.toHaveBeenCalled();
     expect(runShellCommand).not.toHaveBeenCalled();
-    expect(String(vi.mocked(p.log.warn).mock.calls[0]?.[0])).toContain("cannot update");
+    const [offer, refusal] = loggedLines(p.log.warn);
+    expect(offer).toBe("Update available: v1.0.0 → v2.0.0");
+    expect(refusal).toContain("cannot update");
+    expect(refusal).toMatch(/Continuing setup with v1\.0\.0\.$/);
     expect(track).toHaveBeenCalledWith("installation:update_decision", {
       from_major: 1,
       to_major: 2,

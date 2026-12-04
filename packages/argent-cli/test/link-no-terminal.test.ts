@@ -15,7 +15,9 @@ vi.mock("@clack/prompts", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), message: vi.fn() },
 }));
 
-vi.mock("@argent/tools-client", () => ({
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
+  assertPrivateArgentHome: () => {},
   readLinkConfig: vi.fn(async () => null),
   writeLinkConfig: vi.fn(async () => {}),
   clearLinkConfig: vi.fn(async () => {}),

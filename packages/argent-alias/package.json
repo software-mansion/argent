@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/software-mansion/argent.git"
   },
-  "homepage": "https://docs.swmansion.com/argent",
+  "homepage": "https://docs.swmansion.com/argent/",
   "bin": {
     "argent": "cli.cjs"
   },

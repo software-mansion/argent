@@ -112,6 +112,7 @@ export async function runHarmonyEmulator(
       timeout: timeoutMs,
       killSignal: EMULATOR_KILL_SIGNAL,
       maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
     });
     return { stdout, stderr };
   } catch (err) {

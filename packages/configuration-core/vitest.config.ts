@@ -4,5 +4,6 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     globals: true,
+    env: { ARGENT_HOME_DIR: "" },
   },
 });

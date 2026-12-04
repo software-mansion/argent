@@ -2,7 +2,7 @@
 sidebar_position: 5
 sidebar_label: Screen recording
 title: Screen recording
-description: Argent records the screen of the device to an mp4 file. The agent starts the recording, makes the interaction and stops the recording.
+description: Argent records the screen of the device to an mp4 file. The agent starts the recording, makes the interaction, and stops the recording.
 sidebar_custom_props:
   icon: video
 ---
@@ -25,7 +25,7 @@ The recording continues while the agent uses other tools. Argent reminds the age
 
 Argent draws each interaction of the agent into the video. A pulse marks each tap. A trail follows each swipe and each drag. Two markers show the contact points of a pinch or a rotation. Thus the viewer sees where each gesture landed. The agent can also record the raw screen without these markers.
 
-Argent removes the still parts of the recording. When the screen does not change, Argent keeps the first second and removes the rest. Thus a long session with a short activity gives a short video without dead air. The agent can also keep the full real-time recording, for example to measure how long an operation takes on the screen.
+Argent removes the still parts of the recording. When the screen does not change, Argent keeps the first second and removes the rest. Thus a long session with a short activity gives a short video without dead air. The agent can also keep the full real-time recording (for example, to measure how long an operation takes on the screen).
 
 The video keeps the size of the screen at the start of the recording. If the screen changes size, Argent keeps the proportions of the new screen and adds black bars. On a foldable simulator, the screen changes size when the other panel shows the UI. To get a panel at full size, tell the agent to start the recording on that panel.
 
@@ -33,16 +33,16 @@ Argent stamps a small Argent watermark into the corner of the video. You can tur
 
 ## Remote simulators
 
-Argent also records remote (`remote:`) simulators. The recording is made on the machine that runs the simulator, and the stop call downloads the finished mp4. A large recording therefore takes a moment to transfer.
+Argent also records remote (`remote:`) simulators. Argent records on the dedicated simulator host that runs the simulator, and the stop call downloads the finished mp4. A large recording takes a moment to transfer.
 
 Four details differ from a local recording:
 
-- Argent removes the still parts and stamps the watermark after the download, in a second pass over the finished video. When `ffmpeg` is not installed, Argent gives you the recording anyway and tells you that it did neither, instead of failing the recording.
+- Argent removes the still parts and stamps the watermark after the download. Without `ffmpeg`, Argent skips both steps, gives you the recording, and tells you so.
 - The still parts collapse completely, except the last one, which holds for a second. A local recording keeps the first second of each still part.
 - A recording keeps at most 2 GB of video. A longer recording loses its beginning, without a warning.
 - A recording of a device in landscape plays sideways. The video keeps the portrait orientation of the screen.
 
-If the download fails, the recording stays on the remote machine until you release the machine. The error message gives the `sim-remote screen-record fetch` command that downloads it.
+If the download fails, the recording stays on the simulator host until you release the session. The error message gives the `sim-remote screen-record fetch` command that downloads it.
 
 ## Physical iPhones
 
@@ -60,7 +60,7 @@ During a recording, iOS shows a clean status bar with the time 9:41, as it does 
 
 Ask your agent to start your Mac app through Argent and record the interaction. Mac Catalyst apps also work. See [how to start a Mac app](/docs/features/mac-apps#start-your-app).
 
-The video shows the app window, including any parts of menus, sheets, popovers, and alerts that overlap it. You can show the agent's pointer and clicks in the video. Mac app recording requires neither Screen Recording permission nor `ffmpeg`.
+The video shows the app window, including any parts of menus, sheets, popovers, and alerts that overlap it. You can show the agent’s pointer and clicks in the video. Mac app recording requires neither Screen Recording permission nor `ffmpeg`.
 
 Restore a minimized window and move it fully onto one display before you start. Argent keeps recording while the Mac is locked or the display sleeps, though the video can be less sharp.
 
@@ -74,10 +74,10 @@ The files stay in the working tree. Add the directory to `.gitignore` when you d
 
 ## Example instructions
 
-- "Record the login flow from the start screen to the home screen."
-- "Record the animation of the bottom sheet when it opens and closes."
-- "Record the scroll of the list. I want to see the jank that I reported."
-- "Record a video of the checkout for the pull request. Do not show the touch markers."
+- “Record the login flow from the start screen to the home screen.”
+- “Record the animation of the bottom sheet when it opens and closes.”
+- “Record the scroll of the list. I want to see the jank that I reported.”
+- “Record a video of the checkout for the pull request. Do not show the touch markers.”
 
 ## Limits
 

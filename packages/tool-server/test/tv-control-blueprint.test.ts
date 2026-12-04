@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "node:events";
-import type { DeviceInfo } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, type DeviceInfo } from "@argent/registry";
 
 // The Apple TV blueprint's respawn coalescing (`axRespawn` single-flight,
 // unlink-and-rebind, exit-during-respawn) is the most concurrency-sensitive code
@@ -41,14 +41,28 @@ const h = vi.hoisted(() => {
     axConnectHook: null as null | (() => void),
     // Fires once when an ax request is written, before the reader replies.
     axWriteHook: null as null | (() => void),
+    // When set, the HID daemon answers every request with this body.
+    hidReply: null as null | string,
   };
+  // Every line written to the HID daemon socket, in order.
+  const hidLines: string[] = [];
 
   function socketArg(args: string[]): string | undefined {
     const i = args.indexOf("--socket");
     return i >= 0 ? args[i + 1] : undefined;
   }
 
-  return { liveSockets, execFileCalls, killedProcs, axProcs, unlinked, readers, socketArg, state };
+  return {
+    liveSockets,
+    execFileCalls,
+    killedProcs,
+    axProcs,
+    unlinked,
+    readers,
+    socketArg,
+    state,
+    hidLines,
+  };
 });
 
 class FakeProc extends EventEmitter {
@@ -145,14 +159,19 @@ vi.mock("node:net", async () => {
         h.state.axWriteHook = null;
         hook();
       }
+      const isHid = path.includes("-hid-");
+      if (isHid) h.hidLines.push(line.trimEnd());
       // `describe` expects a JSON body; navigate/type tolerate an empty reply.
-      const reply = line.startsWith("describe")
-        ? JSON.stringify({
-            bundleId: "com.example.tvapp",
-            focused: { label: "Home", isFocused: true },
-            focusable: [{ label: "Home", isFocused: true }, { label: "Movies" }],
-          })
-        : "";
+      const reply =
+        isHid && h.state.hidReply !== null
+          ? h.state.hidReply
+          : line.startsWith("describe")
+            ? JSON.stringify({
+                bundleId: "com.example.tvapp",
+                focused: { label: "Home", isFocused: true },
+                focusable: [{ label: "Home", isFocused: true }, { label: "Movies" }],
+              })
+            : "";
       setImmediate(() => {
         if (!reader || reader.alive) sock.emit("data", Buffer.from(reply, "utf8"));
         sock.emit("end");
@@ -200,7 +219,7 @@ vi.mock("../src/utils/ios-devices", () => ({
 }));
 
 import { tvControlBlueprint, typeTimeoutMs } from "../src/blueprints/tv-control";
-import { UnsupportedOperationError } from "../src/utils/capability";
+import { InvalidToolInputError, UnsupportedOperationError } from "../src/utils/capability";
 
 const UDID = "DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD";
 const DEVICE: DeviceInfo = { id: UDID, platform: "ios", kind: "simulator" };
@@ -226,6 +245,8 @@ beforeEach(() => {
   h.state.hidSpawnError = false;
   h.state.axConnectHook = null;
   h.state.axWriteHook = null;
+  h.state.hidReply = null;
+  h.hidLines.length = 0;
   xcodePending.value = false;
   listIosSimulatorsMock.mockReset();
   cacheSimulatorRuntimeKindMock.mockReset();
@@ -523,6 +544,58 @@ describe("tvControlBlueprint — type() timeout scaling", () => {
     await expect(instance.api.type("foo\rbar")).rejects.toThrow(/newline/i);
     // A newline-free string still types fine.
     await expect(instance.api.type("foobar")).resolves.toBeUndefined();
+    await instance.dispose();
+  });
+
+  // The daemon's `type` skips non-ASCII yet replies ok, so "é" reported typed
+  // while nothing landed.
+  it("types an accented letter as an Option dead key, not through the daemon's type", async () => {
+    const instance = await buildService();
+    await instance.api.type("café É");
+    expect(h.hidLines).toEqual([
+      "type caf",
+      // Option + e, then e: é
+      "key_down 226",
+      "key_down 8",
+      "key_up 8",
+      "key_up 226",
+      "key_down 8",
+      "key_up 8",
+      // The daemon trims a trailing space off its line, so the space is a key.
+      "key_down 44",
+      "key_up 44",
+      // Option + e, then Shift + e: É
+      "key_down 226",
+      "key_down 8",
+      "key_up 8",
+      "key_up 226",
+      "key_down 225",
+      "key_down 8",
+      "key_up 8",
+      "key_up 225",
+    ]);
+    await instance.dispose();
+  });
+
+  it("rejects a character with no key sequence before typing anything", async () => {
+    const instance = await buildService();
+    const err = await instance.api.type("ok 中").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InvalidToolInputError);
+    expect((err as Error).message).toContain("U+4E2D");
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED);
+    // The acute dead key types "´y" on tvOS, not "ý".
+    await expect(instance.api.type("ý")).rejects.toBeInstanceOf(InvalidToolInputError);
+    expect(h.hidLines).toEqual([]);
+    await instance.dispose();
+  });
+
+  it("fails when the HID daemon refuses a request instead of reporting success", async () => {
+    const instance = await buildService();
+    h.state.hidReply = JSON.stringify({ ok: false, error: "unknown command" });
+    await expect(instance.api.type("secret")).rejects.toThrow(
+      'tvOS HID daemon refused "type": unknown command'
+    );
+    await expect(instance.api.navigate("up")).rejects.toThrow(/refused "navigate"/);
     await instance.dispose();
   });
 });

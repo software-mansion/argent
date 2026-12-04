@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceInitializationError } from "@argent/registry";
 import type { AXServiceApi, AXDescribeResponse } from "../src/blueprints/ax-service";
+import switchRows from "./fixtures/ios-switch-rows.json";
 import { axDaemonExitError } from "../src/blueprints/ax-service";
 import type { NativeDevtoolsApi, NativeDevtoolsAppState } from "../src/blueprints/native-devtools";
 import { NON_INJECTABLE_NATIVE_WARNING } from "../src/blueprints/native-devtools";
@@ -57,6 +58,7 @@ function makeNativeDevtoolsApi(options: {
     socketPath: "/tmp/test.sock",
     ensureEnvReady: async () => {},
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => null,
@@ -163,8 +165,27 @@ describe("describe tool", () => {
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(result.source).toBe("ax-service");
-    expect(result.description).toContain("ROOT  AXGroup");
+    expect(result.description).toContain("Source: ax-service | Mode: flat");
     expect(result.description).toMatch(/AXButton\s+"General"/);
+  });
+
+  it.each([
+    ["com.apple.Preferences", " tap=(0.823,0.572)"],
+    ["com.example.app", ""],
+    ["com.apple.mobilesafari", ""],
+  ])("prints a switch row's tap point only in Apple's own apps: %s", async (bundleId, tap) => {
+    const axApi = {
+      ...makeAXServiceApi(switchRows.customToggleStyle as AXDescribeResponse),
+      foregroundApp: async () => ({ alertVisible: false, bundleId }),
+      tree: vi.fn(),
+    };
+    const tool = createDescribeTool(makeMockRegistry({ axService: axApi }));
+
+    const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
+    expect(result.description.split("\n")).toContain(
+      `  AXButton "Small check row" value="0" (0.04,0.558,0.861,0.027)${tap}`
+    );
+    expect(axApi.tree).not.toHaveBeenCalled();
   });
 
   it("returns dialog elements when alertVisible is true", async () => {
@@ -206,8 +227,11 @@ describe("describe tool", () => {
 
     const result = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" });
     expect(result.source).toBe("ax-service");
-    expect(result.description).toContain("ROOT  AXGroup");
+    expect(result.description).toContain("Source: ax-service | Mode: flat");
     expect(elementLineCount(result.description)).toBe(0);
+
+    const raw = await tool.execute({}, { udid: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", raw: true });
+    expect(raw.description).toContain("ROOT AXGroup (0,0,1,1)");
   });
 
   it("uses bundleId for native-devtools fallback when AX returns empty", async () => {

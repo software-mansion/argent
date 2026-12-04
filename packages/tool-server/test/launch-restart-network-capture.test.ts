@@ -50,6 +50,8 @@ const sim = vi.hoisted(() => ({
   psHeld: null as Promise<void> | null,
   /** Runs when the app is launched: the new process starting up. */
   onLaunch: null as (() => void) | null,
+  /** The environment the last `simctl launch` ran with. */
+  launchEnv: undefined as NodeJS.ProcessEnv | undefined,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -85,7 +87,10 @@ vi.mock("node:child_process", async () => {
         callback(null, { stdout: JSON.stringify({ devices: {} }), stderr: "" });
         return;
       }
-      if (argv.includes("simctl launch")) sim.onLaunch?.();
+      if (argv.includes("simctl launch")) {
+        sim.launchEnv = (opts as { env?: NodeJS.ProcessEnv }).env;
+        sim.onLaunch?.();
+      }
       callback(null, { stdout: "", stderr: "" });
     },
   };
@@ -111,6 +116,7 @@ import { androidImpl as restartAndroid } from "../src/tools/restart-app/platform
 import { makeIosImpl as makeLaunchIosImpl } from "../src/tools/launch-app/platforms/ios";
 import { makeIosImpl as makeRestartIosImpl } from "../src/tools/restart-app/platforms/ios";
 import {
+  getNativeDevtoolsSocketPath,
   NATIVE_DEVTOOLS_NAMESPACE,
   nativeDevtoolsBlueprint,
   type NativeDevtoolsApi,
@@ -260,7 +266,7 @@ function runningRow(pid: number, bundleId = APP): string {
  */
 function psLine(etime = "00:02", { injected = true }: { injected?: boolean } = {}): string {
   const injection = injected
-    ? ` DYLD_INSERT_LIBRARIES=/fake/dylibs/libArgentInjectionBootstrap.dylib NATIVE_DEVTOOLS_IOS_CDP_SOCKET=/tmp/argent-nd-${IOS_UDID.slice(0, 8)}.sock`
+    ? ` DYLD_INSERT_LIBRARIES=/fake/dylibs/libArgentInjectionBootstrap.dylib NATIVE_DEVTOOLS_IOS_CDP_SOCKET=${getNativeDevtoolsSocketPath(IOS_UDID)}`
     : "";
   return `${etime} /Devices/${IOS_UDID}/NetworkTest.app/NetworkTest HOME=/tmp${injection}\n`;
 }
@@ -274,6 +280,7 @@ function resetSimulator(): void {
   sim.psOutput = psLine();
   sim.psHeld = null;
   sim.onLaunch = null;
+  sim.launchEnv = undefined;
 }
 
 interface FakeApp {
@@ -414,6 +421,7 @@ function stubService(note: () => Promise<string | undefined>) {
     socketPath: "/tmp/test.sock",
     ensureEnvReady: async () => {},
     reverifyEnv: async () => {},
+    retryEnvNow: async () => {},
     armsEnv: true,
     withdrawEnv: async () => {},
     getInitFailure: () => null,
@@ -588,6 +596,18 @@ describe.each(iosTools)(
         const connected = await app!;
         expect(askedToEnable(connected)).toBe(true);
         connected.close();
+      });
+    });
+
+    it("points the launched process at this service's socket", async () => {
+      await withService(async (api) => {
+        await impl(registryFor(api)).handler(
+          {},
+          { udid: IOS_UDID, bundleId: APP },
+          resolveDevice(IOS_UDID)
+        );
+
+        expect(sim.launchEnv?.SIMCTL_CHILD_NATIVE_DEVTOOLS_IOS_CDP_SOCKET).toBe(api.socketPath);
       });
     });
 
@@ -901,13 +921,32 @@ describe("networkCaptureAfterLaunch on a local iOS simulator", () => {
     await withService(async (api) => {
       await api.startNetworkCapture(APP, METRO_PORT);
       sim.psOutput = psLine("10:00");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      // Past the few seconds in which an agent that dials again reaches a new listener.
+      vi.setSystemTime(Date.now() + 10_000);
 
       const note = await api.networkCaptureAfterLaunch(APP);
 
       expect(note).toBe(
         `native network capture is on for ${APP}, but its running process (pid ${PID}) started before this tool-server's native-devtools listener, so it never connects and capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`
       );
+    });
+  });
+
+  it("waits for a running process older than a listener that started moments ago, whose agent dials again", async () => {
+    await withService(async (api) => {
+      await api.startNetworkCapture(APP, METRO_PORT);
+      sim.psOutput = psLine("10:00");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const note = api.networkCaptureAfterLaunch(APP);
+      await launchWaitStarted();
+
+      // The process's agent reaches this listener after its connection to the last one dropped.
+      const app = await connectApp(api.socketPath);
+
+      // The fake clock never reaches the 5 s, so only the arming can end the wait.
+      await expect(note).resolves.toBe(ARMED_NOTE);
+      app.close();
     });
   });
 

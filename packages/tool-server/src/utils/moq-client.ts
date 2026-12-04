@@ -25,9 +25,43 @@ export async function openMoqClient(udid: string): Promise<MoqClient> {
   return openMoqClientFromInfo(await moqInfo(udid));
 }
 
+let warnedNoQuic = false;
+
+/**
+ * The SDK's reason says what is wrong in any Node process. Which command
+ * allows an install script depends on the package manager and its version,
+ * and the process to restart is this tool server: both are Argent's to say.
+ */
+const QUIC_MODULE_FIX =
+  "The command for each package manager is at " +
+  "https://docs.swmansion.com/argent/docs/cloud/integrations/argent/#the-quic-module. " +
+  "The process to restart is Argent's tool server: run `argent server stop`, " +
+  "and the next tool call starts a new one.";
+
+/**
+ * Without the native QUIC module the SDK reaches only an endpoint that offers a
+ * WebSocket. The connect error then says only that no transport is available,
+ * so the reason the SDK gave for the missing module goes with it, followed by
+ * how to fix an Argent installation. The agent has nothing else to act on.
+ */
+async function connect(info: MoqInfo) {
+  const quic = await installNodeWebTransport();
+  if (quic.available) return connectMoq(info);
+  try {
+    const connection = await connectMoq(info);
+    if (!warnedNoQuic) {
+      warnedNoQuic = true;
+      process.stderr.write(`[moq] connected over WebSocket. ${quic.cause.message}\n`);
+    }
+    return connection;
+  } catch (err) {
+    const failure = err instanceof Error ? err.message : String(err);
+    throw new Error(`${failure}. ${quic.cause.message} ${QUIC_MODULE_FIX}`, { cause: err });
+  }
+}
+
 async function openMoqClientFromInfo(info: MoqInfo): Promise<MoqClient> {
-  await installNodeWebTransport();
-  const session = new MoqDeviceSession(await connectMoq(info), { publishPath: PUBLISH_PATH });
+  const session = new MoqDeviceSession(await connect(info), { publishPath: PUBLISH_PATH });
   let closed = false;
   disposeWhenTransportDies(session, () => (closed = true));
 
