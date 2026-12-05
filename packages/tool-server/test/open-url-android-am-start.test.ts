@@ -77,7 +77,7 @@ describe("open-url on Android judges am start by both of adb's streams", () => {
 
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_OPEN_URL_FAILED);
     expect((err as Error).message).toBe(
-      "open-url failed: Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nosuchscheme://x/... flg=0x10000000 }"
+      "open-url failed: Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nosuchscheme://x/... flg=0x10000000 } No installed app handles this URL: check its scheme, or open the app with `launch-app`."
     );
   });
 
@@ -162,7 +162,7 @@ describe("open-url on Android judges am start by both of adb's streams", () => {
       "-s",
       SERIAL,
       "shell",
-      `am start -a android.intent.action.VIEW -d 'https://x.test/?a=1&b='\\''2'\\'''`,
+      `am start -a android.intent.action.VIEW -d 'https://x.test/?a=1&b='\\''2'\\'''; true`,
     ]);
   });
 });
