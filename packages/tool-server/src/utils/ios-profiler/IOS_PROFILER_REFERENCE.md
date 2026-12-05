@@ -2,7 +2,7 @@
 
 A concise overview of how Argent's iOS profiling works: what native machinery is invoked, what gets captured, how the data is processed, and what comes back to the agent.
 
-For the deeper "why" of each pipeline decision, see `PIPELINE_DESIGN.md`. For day-to-day workflow, see the `argent-native-profiler` skill.
+For the deeper "why" of each pipeline decision, see `PIPELINE_DESIGN.md`. For day-to-day workflow, see the `argent-profiler` skill.
 
 ---
 
@@ -266,4 +266,4 @@ For each iOS hang the tool maps `[hangStart, hangEnd]` → wall-clock and looks 
 | RN/system filter signatures  | `utils/ios-profiler/config.ts`                                                |
 | Cross-tool time alignment    | `utils/profiler-shared/time-align.ts`                                         |
 | Design rationale             | `utils/ios-profiler/PIPELINE_DESIGN.md`                                       |
-| User-facing workflow         | `packages/skills/skills/argent-native-profiler/SKILL.md`                      |
+| User-facing workflow         | `packages/skills/skills/argent-profiler/references/native-profiler.md`        |

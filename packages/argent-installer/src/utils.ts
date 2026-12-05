@@ -128,6 +128,22 @@ export const LEGACY_ARGENT_SKILL_NAMES: readonly string[] = [
   "argent-simulator-interact",
   "argent-simulator-setup",
   "argent-ios-profiler",
+  "argent-device-interact",
+  "argent-ios-simulator-setup",
+  "argent-android-emulator-setup",
+  "argent-ios-device-setup",
+  "argent-ios-device-interact",
+  "argent-macos-app-interact",
+  "argent-tv-interact",
+  "argent-qa-e2e",
+  "argent-test-ui-flow",
+  "argent-screenshot-diff",
+  "argent-screen-recording",
+  "argent-settings-permissions",
+  "argent-react-native-optimization",
+  "argent-react-native-profiler",
+  "argent-native-profiler",
+  "argent-react-native-app-workflow",
 ];
 
 export interface RetiredBundledPath {

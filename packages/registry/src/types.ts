@@ -49,6 +49,14 @@ export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
  */
 export const SESSION_HEADER = "x-argent-session";
 
+/**
+ * Request header set to `1` by post-action auto-describe callers so `describe`
+ * may reuse the tree `await-screen-idle` just settled on instead of doing a
+ * duplicate live dump. Deliberate agent `describe` calls omit it and always
+ * read live.
+ */
+export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
+
 /** A usable session id: 1 to 128 printable ASCII characters without spaces. */
 export function isValidSession(session: string): boolean {
   return /^[\x21-\x7e]{1,128}$/.test(session);
@@ -200,6 +208,12 @@ export interface InvokeToolOptions {
    * Absent for a direct invocation and for a sub-tool call.
    */
   legacyE2eDir?: boolean;
+  /**
+   * True when the call came over HTTP with `x-argent-reuse-settled-tree: 1`
+   * (post-action auto-describe), permitting `describe` to consume the tree
+   * `await-screen-idle` just settled on.
+   */
+  reuseSettledTree?: boolean;
   /**
    * Secret values by name from the header `x-argent-client-secrets`, which
    * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
