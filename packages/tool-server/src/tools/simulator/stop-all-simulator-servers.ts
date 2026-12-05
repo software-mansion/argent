@@ -8,11 +8,12 @@ import {
 } from "../../blueprints/network-inspector";
 import { forgetNativeUnavailableOf, withCaptureSweep } from "../network/network-capture";
 import { forgetSimulatorTarget } from "../../utils/simulator-watcher";
-import { deviceClaims } from "../../utils/device-claims";
+import { claimKey, deviceClaims } from "../../utils/device-claims";
 import {
   DEVICE_OWNED_NAMESPACES,
   PORT_KEYED_NAMESPACES,
   deviceIdOwningUrn,
+  deviceIdsOfServices,
   isDeviceServiceUrn,
   providerOwnedUrns,
   unnameableSessionUrns,
@@ -185,4 +186,16 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves
       });
     },
   };
+}
+
+/** Stops what this tool-server runs on `device`, as a scoped call of the tool does. */
+export async function stopDeviceServices(registry: Registry, device: string): Promise<void> {
+  const urns = registry.getSnapshot().services.keys();
+  const spellings = deviceIdsOfServices(urns, DEVICE_OWNED_NAMESPACES).filter(
+    (id) => claimKey(id).toLowerCase() === device
+  );
+  await createStopAllSimulatorServersTool(registry).execute(
+    {},
+    { devices: [device, ...spellings] }
+  );
 }
