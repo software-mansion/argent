@@ -22,6 +22,7 @@ import {
 import { listIosSimulators } from "../ios-devices";
 import { simctlPrefix } from "../ios-device-sets";
 import { resolveSigningHint } from "../ios-device/runner-signing";
+import { isFreeProfileLimit } from "../ios-device/free-profile-limit";
 import { xcodebuildFailureSummary } from "../ios-device/runner-artifact";
 import { scheduleGroupSigkill, signalGroup } from "../process-kill";
 import { withKeyedLock } from "../keyed-lock";
@@ -73,52 +74,6 @@ interface LaunchContext {
   /** The installed .app: a directory on a simulator, devicectl's file URL on an iPhone. */
   appPath: string;
   warning: string | null;
-}
-
-const FREE_PROFILE_LIMIT = "maximum number of installed apps using a free developer profile";
-
-function isFreeProfileLimit(text: string): boolean {
-  return text.toLowerCase().includes(FREE_PROFILE_LIMIT);
-}
-
-/**
- * The installed apps the free-profile cap error lists. Xcode prints them after
- * the cap text inside `{( ... )}`, each with its team prefix.
- */
-function installedAppText(text: string): string {
-  const blocks = [...text.matchAll(/free developer profile[^\n]*?\{\(([\s\S]*?)\)\}/gi)].map(
-    (match) => match[1]!
-  );
-  if (blocks.length > 0) return blocks.join("\n");
-  return text
-    .split("\n")
-    .filter((line) => isFreeProfileLimit(line))
-    .join("\n");
-}
-
-/**
- * Pass the full xcodebuild log: the installed bundle IDs follow the cap line.
- * A `com.argent.runner.t<team>` other than `ownBundleIdPrefix` is likely a
- * leftover runner of a different team.
- */
-export function freeProfileLimitMessage(
-  text: string,
-  options: { logPath: string; ownBundleIdPrefix: string }
-): string | null {
-  if (!isFreeProfileLimit(text)) return null;
-  const own = options.ownBundleIdPrefix.toLowerCase();
-  // The match drops the team prefix and the `.uitests.xctrunner` suffix.
-  const leftover = (installedAppText(text).match(/com\.argent\.runner\.t[a-z0-9]+/gi) ?? [])
-    .map((id) => id.toLowerCase())
-    .find((id) => id !== own);
-  return (
-    "The iPhone's free developer profile has no slot for Argent's UI-test runner. " +
-    "Remove an app you choose or use a paid team. Argent did not remove another app. " +
-    (leftover
-      ? `${leftover} looks like a leftover Argent runner from a different team; you can delete it. `
-      : "") +
-    `Log: ${options.logPath}`
-  );
 }
 
 function errorText(output: string, logPath: string): string {

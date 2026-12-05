@@ -85,7 +85,7 @@ export async function resolveRunnerSigningConfig(udid?: string): Promise<RunnerS
  * but only on a completed call, once per phone and team: a failed build, or a
  * later session on the same tool-server, would never see it.
  */
-const TEAM_OVERRIDE_HINT =
+export const TEAM_OVERRIDE_HINT =
   "To sign under a different team, set ARGENT_IOS_TEAM_ID in the tool-server's environment: " +
   "argent server stop && ARGENT_IOS_TEAM_ID=<team-id> argent server start --detach";
 
