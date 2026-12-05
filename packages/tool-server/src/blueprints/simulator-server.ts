@@ -727,7 +727,7 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
           device,
           "this is an Apple TV (tvOS) simulator — touch, paste and rotate " +
             "input are not available. Use `describe` to read focus, `tv-remote` for remote " +
-            "presses, and `keyboard` to type (see the argent-tv-interact skill)"
+            "presses, and `keyboard` to type (see the argent-targets skill)"
         );
       }
       arming = armSimulator(device.id);

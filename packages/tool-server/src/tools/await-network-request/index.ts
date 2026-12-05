@@ -89,26 +89,15 @@ const zodSchema = z
     outcome: z
       .enum(["complete", "failed", "any", "sent"])
       .optional()
-      .describe(
-        "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
-      ),
-    header: headerCheckSchema
-      .optional()
-      .describe(
-        "Check one request header using exactly one of `equals`, `contains`, `matches`, or `exists`."
-      ),
+      .describe("Match state (default `sent` with `absent: true`, else `complete`)."),
+    header: headerCheckSchema.optional().describe("Request header check (exactly one comparator)."),
     requestBody: valueCheckSchema
       .optional()
-      .describe(
-        "Check a request body using exactly one of `equals`, `contains`, `matches`, or `exists`."
-      ),
+      .describe("Request body check (exactly one comparator)."),
     responseBody: valueCheckSchema
       .optional()
-      .describe("Use the same check as `requestBody` on a finished response."),
-    absent: z
-      .boolean()
-      .optional()
-      .describe("Set to true to fail on the first match and require complete capture to pass."),
+      .describe("Finished response body check (same shape as `requestBody`)."),
+    absent: z.boolean().optional().describe("Fail on first match (requires complete capture)."),
     timeoutMs: z
       .number()
       .int()

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { FAILURE_CODES, describeParamIssues, getFailureSignal } from "@argent/registry";
 import type { InvokeToolOptions, Registry, ResolvedFileInput, ToolContext } from "@argent/registry";
+import {
+  deviceIdForInvalidation,
+  invalidateSettledTree,
+  shouldInvalidateSettledTree,
+} from "./settled-tree-cache";
 
 /**
  * Dispatch a tool as a child of the current orchestrator invocation.
@@ -53,10 +58,19 @@ export async function invokeSubTool<T = unknown>(
     ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
     ...(ctx?.session ? { session: ctx.session } : {}),
   };
+  const subDef = typeof registry.getTool === "function" ? registry.getTool(toolId) : undefined;
+  const invalidatesTree = shouldInvalidateSettledTree(subDef?.id ?? toolId);
+  const invalidationTarget = invalidatesTree ? deviceIdForInvalidation(args) : undefined;
+  if (invalidatesTree) invalidateSettledTree(invalidationTarget);
+
   if (!recordChildInvocation) {
-    return signal || Object.keys(forwarded).length > 0
-      ? registry.invokeTool<T>(toolId, args, { ...(signal ? { signal } : {}), ...forwarded })
-      : registry.invokeTool<T>(toolId, args);
+    try {
+      return await (signal || Object.keys(forwarded).length > 0
+        ? registry.invokeTool<T>(toolId, args, { ...(signal ? { signal } : {}), ...forwarded })
+        : registry.invokeTool<T>(toolId, args));
+    } finally {
+      if (invalidatesTree) invalidateSettledTree(invalidationTarget);
+    }
   }
 
   const toolInvocationId = randomUUID();
@@ -69,6 +83,7 @@ export async function invokeSubTool<T = unknown>(
       ...forwarded,
     });
   } finally {
+    if (invalidatesTree) invalidateSettledTree(invalidationTarget);
     release();
   }
 }

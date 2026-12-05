@@ -18,7 +18,7 @@ export class UnsupportedOperationError extends Error {
     const detail = reason ? ` (${reason})` : "";
     const next =
       device.platform === "ios" && device.kind === "device"
-        ? " Use a simulator, or see the argent-ios-device-interact skill."
+        ? " Use a simulator, or see the argent-targets skill."
         : "";
     super(
       `Tool '${toolId}' is not supported on ${device.platform} ${device.kind}${detail}.${next}`
