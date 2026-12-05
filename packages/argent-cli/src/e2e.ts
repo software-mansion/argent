@@ -1659,6 +1659,16 @@ function writeJsonStreamError(err: unknown): void {
 }
 
 /**
+ * A progress listener that prints nothing, for a run whose output mode shows no
+ * step lines. Passing one makes the client ask for the NDJSON stream: the
+ * tool-server then sends the reply's headers at once and a line per step.
+ * Without it the reply is buffered until the report, and Node's fetch gives up
+ * on a reply that sends nothing for 300 s (undici's `headersTimeout`), so a run
+ * longer than five minutes ended as `fetch failed` while it was still running.
+ */
+const KEEP_REPLY_MOVING = (): void => {};
+
+/**
  * The tools client for a run. Under --json stderr carries one JSON object per
  * line, so the client's diagnostics go there as warning records, not prose.
  */
@@ -1957,8 +1967,11 @@ async function runFlowDirectory(
     const rerun = rerunCommand(flowPath, rel, projectRoot, args);
     let report: FlowReport | undefined;
     try {
-      // No onProgress: batch output is failures-only, never live step lines.
-      const resp = await callTool(RUN_TOOL_ID, buildRunPayload(flowPath, projectRoot, args));
+      // Batch output is failures-only, never live step lines; the stream is
+      // asked for only to keep the reply moving (KEEP_REPLY_MOVING).
+      const resp = await callTool(RUN_TOOL_ID, buildRunPayload(flowPath, projectRoot, args), {
+        onProgress: KEEP_REPLY_MOVING,
+      });
       if (isFlowReport(resp.data)) report = resp.data;
     } catch (thrown) {
       const unreachableErr = await toolServerUnreachable(thrown);
@@ -2489,11 +2502,11 @@ export async function e2e(argv: string[], options: E2eCommandOptions): Promise<v
 
   let report: FlowReport;
   try {
-    const resp = await callTool(
-      RUN_TOOL_ID,
-      payload,
-      args.json ? undefined : { onProgress: onStepReport }
-    );
+    // --json prints no step lines, but still asks for the stream: see
+    // KEEP_REPLY_MOVING.
+    const resp = await callTool(RUN_TOOL_ID, payload, {
+      onProgress: args.json ? KEEP_REPLY_MOVING : onStepReport,
+    });
     // Deliberately NOT materialized here: the CLI prints artifact paths as text
     // and renders no images, so deep-walking the report would download every
     // tool-step screenshot and all three PNGs of each failed snapshot just to

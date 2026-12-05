@@ -587,6 +587,27 @@ describe("argent e2e run", () => {
     expect(out).toContain("PASS (started on SIM-1) — 1 passed");
   });
 
+  it("asks for the progress stream under --json and prints only the report", async () => {
+    // A buffered reply sends nothing until the report, and Node's fetch gives up
+    // on a reply that is silent for 300 s: a run longer than that must stream
+    // even when its step lines are not printed.
+    const steps: StepFixture[] = [{ index: 0, kind: "tap", status: "pass", target: '"Cart"' }];
+    toolsClientMock.callTool.mockImplementation(
+      async (_tool: string, _payload: unknown, opts?: { onProgress?: (e: unknown) => void }) => {
+        for (const step of steps) opts?.onProgress?.(step);
+        return { data: report({ steps, passed: 1 }) };
+      }
+    );
+
+    await expect(flow(["run", checkoutPath, "--json"], opts)).rejects.toThrow("process.exit:0");
+
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith("e2e-execute", expect.anything(), {
+      onProgress: expect.any(Function),
+    });
+    expect(JSON.parse(logs.join("\n"))).toMatchObject({ ok: true, passed: 1 });
+    expect(errs).toEqual([]);
+  });
+
   it("repeats a single run's failing step above its verdict", async () => {
     const steps: StepFixture[] = [
       { index: 0, kind: "tap", status: "pass", target: '"Cart"' },
@@ -3520,21 +3541,40 @@ describe("argent e2e run <dir>", () => {
   });
 
   it("runs each top-level flow in order without live progress and exits 0 when all pass", async () => {
+    const steps: StepFixture[] = [{ index: 0, kind: "tap", status: "pass", target: '"Login"' }];
+    toolsClientMock.callTool.mockImplementation(
+      async (_tool: string, _payload: unknown, opts?: { onProgress?: (e: unknown) => void }) => {
+        for (const step of steps) opts?.onProgress?.(step);
+        return { data: report() };
+      }
+    );
+
     await expect(flow(["run", flowsDir], opts)).rejects.toThrow("process.exit:0");
 
-    // Only the two safe top-level .yaml files, in lexicographic order, and
-    // never with onProgress (batch output is failures-only).
+    // Only the two safe top-level .yaml files, in lexicographic order. Each
+    // asks for the progress stream, whose step lines keep a long run's reply
+    // alive, and prints none of them (batch output is failures-only).
     expect(toolsClientMock.callTool).toHaveBeenCalledTimes(2);
-    expect(toolsClientMock.callTool).toHaveBeenNthCalledWith(1, "e2e-execute", {
-      e2e_test_path: path.join(flowsDir, "a-login.yaml"),
-      project_root: process.cwd(),
-      prerequisiteAcknowledged: true,
-    });
-    expect(toolsClientMock.callTool).toHaveBeenNthCalledWith(2, "e2e-execute", {
-      e2e_test_path: path.join(flowsDir, "b-checkout.yaml"),
-      project_root: process.cwd(),
-      prerequisiteAcknowledged: true,
-    });
+    expect(toolsClientMock.callTool).toHaveBeenNthCalledWith(
+      1,
+      "e2e-execute",
+      {
+        e2e_test_path: path.join(flowsDir, "a-login.yaml"),
+        project_root: process.cwd(),
+        prerequisiteAcknowledged: true,
+      },
+      { onProgress: expect.any(Function) }
+    );
+    expect(toolsClientMock.callTool).toHaveBeenNthCalledWith(
+      2,
+      "e2e-execute",
+      {
+        e2e_test_path: path.join(flowsDir, "b-checkout.yaml"),
+        project_root: process.cwd(),
+        prerequisiteAcknowledged: true,
+      },
+      { onProgress: expect.any(Function) }
+    );
     const out = logs.join("\n");
     expect(out).toContain("[1/2] a-login.yaml");
     expect(out).toContain("[2/2] b-checkout.yaml");
@@ -4483,11 +4523,15 @@ describe("argent e2e run <dir>", () => {
 
     await expect(flow(["run", dirYaml], opts)).rejects.toThrow("process.exit:0");
 
-    expect(toolsClientMock.callTool).toHaveBeenCalledWith("e2e-execute", {
-      e2e_test_path: path.join(dirYaml, "one.yaml"),
-      project_root: process.cwd(),
-      prerequisiteAcknowledged: true,
-    });
+    expect(toolsClientMock.callTool).toHaveBeenCalledWith(
+      "e2e-execute",
+      {
+        e2e_test_path: path.join(dirYaml, "one.yaml"),
+        project_root: process.cwd(),
+        prerequisiteAcknowledged: true,
+      },
+      { onProgress: expect.any(Function) }
+    );
     expect(logs.join("\n")).toContain("PASS — 1 e2e test: 1 passed, 0 failed, 0 skipped");
   });
 
@@ -4694,7 +4738,8 @@ describe("argent e2e run <dir>", () => {
       expect(toolsClientMock.callTool).toHaveBeenCalledTimes(1);
       expect(toolsClientMock.callTool).toHaveBeenCalledWith(
         "e2e-execute",
-        expect.objectContaining({ e2e_test_path: path.join(suiteDir, "open.yaml") })
+        expect.objectContaining({ e2e_test_path: path.join(suiteDir, "open.yaml") }),
+        { onProgress: expect.any(Function) }
       );
       expect(errs.join("\n")).not.toContain("Could not read e2e test directory");
     } finally {
