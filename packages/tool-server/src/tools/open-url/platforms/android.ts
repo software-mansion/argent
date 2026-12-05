@@ -11,10 +11,11 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
     // `#` and whitespace are metachars.
     const quoted = `'${params.url.replace(/'/g, "'\\''")}'`;
     const { stdout, stderr } = await runAdb(
-      ["-s", params.udid, "shell", `am start -a android.intent.action.VIEW -d ${quoted}`],
+      ["-s", params.udid, "shell", `am start -a android.intent.action.VIEW -d ${quoted}; true`],
       { timeoutMs: 15_000 }
     );
-    // Without `-W`, failures go to stderr, with exit 0 before Android 14 QPR2.
+    // Without `-W`, failures go to stderr, with a non-zero exit since Android 14
+    // QPR2; `; true` keeps that exit from failing the adb call.
     // The stdout `Starting:` echo is skipped: it repeats the URL, which could match.
     const out = `${stdout}\n${stderr}`
       .split("\n")
@@ -27,7 +28,7 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
         out
       )
     ) {
-      throw new FailureError(`open-url failed: ${out.trim()}`, {
+      throw new FailureError(`open-url failed: ${out.trim()}${nextStep(out)}`, {
         error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
         failure_stage: "android_open_url_am_start",
         failure_area: "tool_server",
@@ -37,3 +38,8 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
     return { opened: true, url: params.url, note: httpDeepLinkNote(params.url) };
   },
 };
+
+function nextStep(amOutput: string): string {
+  if (!/unable to resolve Intent|No Activity found/i.test(amOutput)) return "";
+  return " No installed app handles this URL: check its scheme, or open the app with `launch-app`.";
+}
