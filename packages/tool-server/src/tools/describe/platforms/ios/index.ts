@@ -241,7 +241,7 @@ const TVOS_HINT =
   "This is an Apple TV (tvOS) simulator, which the iOS accessibility service does not support. " +
   "Use the `describe` tool to read the focused and focusable elements, `tv-remote` " +
   "(up/down/left/right/select/back/menu/home) to move focus, and `keyboard` to type. " +
-  "See the argent-tv-interact skill.";
+  "See the argent-targets skill.";
 
 // Apple system apps (`com.apple.*`) are not targets argent's native devtools
 // support, so the fallback can't read their view hierarchy and restarting them
