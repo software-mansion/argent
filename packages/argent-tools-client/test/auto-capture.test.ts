@@ -6,10 +6,16 @@ import { setFlag } from "@argent/configuration-core";
 import {
   AUTO_SCREENSHOT_TOOLS,
   AUTO_SCREENSHOT_DELAY_MS_BY_TOOL,
+  VISUAL_ACTION_TOOLS,
   autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
   AUTO_DESCRIBE_TOOLS,
   autoDescribeEnabled,
   shouldAutoDescribe,
+  isVisualActionTool,
+  isEffectivelyUnchangedTree,
+  evaluateAdaptiveScreenshot,
+  captureSettledScreen,
   containsSecretPlaceholder,
   getUdidFromArgs,
   normalizeToolName,
@@ -403,5 +409,401 @@ describe("awaitScreenSettled", () => {
       ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 3000 }],
     ]);
     expect(result.settled).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// alwaysAutoScreenshotEnabled & evaluateAdaptiveScreenshot
+// ---------------------------------------------------------------------------
+describe("alwaysAutoScreenshotEnabled", () => {
+  let tmpHome: string;
+  let tmpProject: string;
+
+  beforeEach(() => {
+    tmpHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-always-ss-home-")));
+    tmpProject = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-always-ss-proj-")));
+    fs.writeFileSync(path.join(tmpProject, "package.json"), "{}");
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpProject, { recursive: true, force: true });
+  });
+
+  it("is off by default and respects global and project flags", () => {
+    expect(alwaysAutoScreenshotEnabled({ homeDir: tmpHome, cwd: tmpProject })).toBe(false);
+    setFlag("always-auto-screenshot", true, "global", { homeDir: tmpHome });
+    expect(alwaysAutoScreenshotEnabled({ homeDir: tmpHome, cwd: tmpProject })).toBe(true);
+    setFlag("always-auto-screenshot", false, "project", { cwd: tmpProject });
+    expect(alwaysAutoScreenshotEnabled({ homeDir: tmpHome, cwd: tmpProject })).toBe(false);
+  });
+});
+
+const RICH_TREE = [
+  "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+  '  AXHeading "Settings" @(0.2,0.16)',
+  '  AXButton "General" id="com.apple.settings.general" @(0.5,0.36)',
+  '  AXButton "Accessibility" id="com.apple.settings.accessibility" @(0.5,0.42)',
+  '  AXButton "Camera" id="com.apple.settings.camera" @(0.5,0.6)',
+].join("\n");
+
+describe("evaluateAdaptiveScreenshot", () => {
+  it("skips the screenshot when a routine action settles onto a rich changed tree", () => {
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "mcp__argent__gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", description: RICH_TREE },
+        treeText: RICH_TREE,
+        treeUnchanged: false,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
+  it("captures when alwaysFlag is enabled", () => {
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        alwaysFlag: true,
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", description: RICH_TREE },
+        treeText: RICH_TREE,
+      })
+    ).toEqual({ capture: true, reason: "always-flag" });
+  });
+
+  it("captures for visual-spatial tools even on a rich settled tree", () => {
+    for (const tool of VISUAL_ACTION_TOOLS) {
+      expect(
+        evaluateAdaptiveScreenshot({
+          toolName: `mcp__argent__${tool}`,
+          settled: true,
+          treeEnabled: true,
+          describeResult: { source: "ax-service", description: RICH_TREE },
+          treeText: RICH_TREE,
+        })
+      ).toEqual({ capture: true, reason: "visual-action" });
+    }
+  });
+
+  it("captures when auto-describe is disabled or returned no tree", () => {
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: false,
+        treeText: RICH_TREE,
+      })
+    ).toEqual({ capture: true, reason: "no-tree" });
+
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        treeText: undefined,
+      })
+    ).toEqual({ capture: true, reason: "no-tree" });
+  });
+
+  it("captures when the screen did not settle", () => {
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: false,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", description: RICH_TREE },
+        treeText: RICH_TREE,
+      })
+    ).toEqual({ capture: true, reason: "unsettled" });
+  });
+
+  it("captures when the tree is degraded, partial, macOS fallback, or TV focus-only", () => {
+    for (const describeResult of [
+      { source: "ax-service", should_restart: true },
+      { source: "ax-service", hint: "Snapshot truncated." },
+      { source: "macos-fallback" },
+      { source: "tv-focus" },
+    ]) {
+      expect(
+        evaluateAdaptiveScreenshot({
+          toolName: "gesture-tap",
+          settled: true,
+          treeEnabled: true,
+          describeResult,
+          treeText: RICH_TREE,
+        })
+      ).toEqual({ capture: true, reason: "degraded-tree" });
+    }
+  });
+
+  it("captures on an unchanged tree after a mutating action, but not after await-ui-element", () => {
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: RICH_TREE,
+        treeUnchanged: true,
+      })
+    ).toEqual({ capture: true, reason: "tree-unchanged" });
+
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "await-ui-element",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: RICH_TREE,
+        treeUnchanged: true,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
+  it("captures on sparse trees (< 3 elements) and excludes keyboard summaries from element count", () => {
+    const sparse = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXButton "Done" @(0.5,0.1)',
+      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: sparse,
+      })
+    ).toEqual({ capture: true, reason: "sparse-tree" });
+  });
+
+  it("captures on opaque visual surfaces (Canvas, childless WebView, [web-view], large photo) but not expanded WebViews", () => {
+    const canvasTree = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  button "Draw" [clickable] @(0.5,0.1)',
+      '  button "Clear" [clickable] @(0.8,0.1)',
+      "  canvas (0,0.2,1,0.7)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "cdp-dom" },
+        treeText: canvasTree,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+
+    const emptyWebView = [
+      "Source: uiautomator | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  Button "Back" [clickable] @(0.1,0.05)',
+      '  TextView "Docs" @(0.5,0.05)',
+      "  WebView (0,0.1,1,0.9)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "uiautomator" },
+        treeText: emptyWebView,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+
+    const expandedWebView = [
+      "Source: uiautomator | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      "  WebView (0,0.1,1,0.9)",
+      '    Heading "Welcome" @(0.5,0.2)',
+      '    Button "Sign in" [clickable] @(0.5,0.4)',
+      '    Button "Learn more" [clickable] @(0.5,0.6)',
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "uiautomator" },
+        treeText: expandedWebView,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
+  it("treats run-sequence as visual when any step is a visual-spatial tool", () => {
+    expect(
+      isVisualActionTool("run-sequence", {
+        steps: [
+          { tool: "gesture-tap", args: { x: 0.5, y: 0.5 } },
+          { tool: "gesture-drag", args: { fromX: 0.1, fromY: 0.5, toX: 0.9, toY: 0.5 } },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      isVisualActionTool("run-sequence", {
+        steps: [{ tool: "gesture-tap", args: { x: 0.5, y: 0.5 } }],
+      })
+    ).toBe(false);
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "run-sequence",
+        args: { steps: [{ tool: "rotate", args: { orientation: "landscape" } }] },
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: RICH_TREE,
+      })
+    ).toEqual({ capture: true, reason: "visual-action" });
+  });
+
+  it("ignores standalone Android Chrome tab informational hint while still catching degraded hints and partial/stale flags", () => {
+    const chromeHint =
+      "The web content of this Chrome tab comes from the page DOM over Chrome DevTools, not from accessibility: roles and labels follow the HTML.";
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "android-devtools+cdp", hint: chromeHint },
+        treeText: RICH_TREE,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+
+    for (const describeResult of [
+      { source: "xcuitest-runner", partial: true },
+      { source: "harmony-uitest", stale: true },
+      { source: "android-devtools+cdp", hint: `${chromeHint}\nTruncated at 500 nodes.` },
+    ]) {
+      expect(
+        evaluateAdaptiveScreenshot({
+          toolName: "gesture-tap",
+          settled: true,
+          treeEnabled: true,
+          describeResult,
+          treeText: RICH_TREE,
+        })
+      ).toEqual({ capture: true, reason: "degraded-tree" });
+    }
+  });
+
+  it("counts unlabeled clickable ViewGroups as unlabeled controls", () => {
+    const rnToolbar = [
+      "Source: android-devtools | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  TextView "Home" @(0.5,0.05)',
+      '  TextView "Feed" @(0.5,0.1)',
+      "  ViewGroup [clickable] @(0.1,0.95)",
+      "  ViewGroup [clickable] @(0.4,0.95)",
+      "  ViewGroup [clickable] @(0.7,0.95)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "android-devtools" },
+        treeText: rnToolbar,
+      })
+    ).toEqual({ capture: true, reason: "unlabeled-controls" });
+  });
+
+  it("detects live clock or counter digit ticks as effectively unchanged while preserving switch and text changes", () => {
+    const t1 = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXStaticText "09:41" @(0.1,0.03)',
+      '  AXButton "Play" @(0.5,0.5)',
+      '  AXButton "Bold Text" value="0" (0.09,0.29,0.82,0.03)',
+    ].join("\n");
+    const tClockTick = t1.replace('"09:41"', '"09:42"');
+    const tMovedClock = t1.replace('"09:41" @(0.1,0.03)', '"09:42" @(0.1,0.5)');
+    const tSwitchToggle = t1.replace('value="0"', 'value="1"');
+
+    expect(isEffectivelyUnchangedTree(t1, t1)).toBe(true);
+    expect(isEffectivelyUnchangedTree(t1, tClockTick)).toBe(true);
+    expect(isEffectivelyUnchangedTree(t1, tMovedClock)).toBe(false);
+    expect(isEffectivelyUnchangedTree(t1, tSwitchToggle)).toBe(false);
+  });
+
+  it("captures fallback screenshot within the single capture deadline when deferred describe hangs", async () => {
+    const calls: string[] = [];
+    const started = Date.now();
+    const parts = await captureSettledScreen({
+      call: async () => ({ settled: true }),
+      udid: "u",
+      toolName: "gesture-tap",
+      signal: new AbortController().signal,
+      captureTimeoutMs: 300,
+      tree: (s) =>
+        new Promise((resolve) => {
+          calls.push("tree-start");
+          s.addEventListener("abort", () => resolve([]), { once: true });
+        }),
+      screenshot: async () => {
+        calls.push("screenshot-start");
+        return ["shot"];
+      },
+      shouldCaptureScreenshotAfterTree: () => true,
+    });
+    const elapsed = Date.now() - started;
+    expect(parts).toEqual(["shot"]);
+    expect(calls).toEqual(["tree-start", "screenshot-start"]);
+    expect(elapsed).toBeLessThan(600);
+  });
+
+  it("excludes Safari browser chrome when judging page sparsity and ignores Safari toolbar label hydration", () => {
+    const safariColorPicker = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXGroup "Color Picker" @(0.5,0.479)',
+      '  AXHeading "Pick the Green Square" value="1" @(0.5,0.143)',
+      '  AXHeading "Waiting for selection" value="2" @(0.5,0.196)',
+      '  AXButton "Back" id="BackButton" @(0.144,0.934)',
+      '  AXButton "More" id="MoreMenuButton" @(0.856,0.934)',
+      '  AXButton id="PageFormatMenuButton" @(0.284,0.934)',
+      '  AXButton "refresh" id="ReloadButton" @(0.722,0.934)',
+      '  AXTextField "Address" value="127.0.0.1" id="TabBarItemTitle" @(0.5,0.934)',
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "open-url",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: safariColorPicker,
+      })
+    ).toEqual({ capture: true, reason: "sparse-tree" });
+
+    const beforeTap = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Visual Badge Lab" value="1" @(0.5,0.143)',
+      '  AXButton "Draw Secret Badge" @(0.378,0.207)',
+      '  AXButton "Reset" @(0.757,0.207)',
+      '  AXButton id="PageFormatMenuButton" @(0.284,0.934)',
+      '  AXTextField "Address" value="127.0.0.1" id="TabBarItemTitle" @(0.5,0.934)',
+    ].join("\n");
+    const afterTap = beforeTap.replace(
+      'AXButton id="PageFormatMenuButton"',
+      'AXButton "Page Menu" id="PageFormatMenuButton"'
+    );
+    expect(isEffectivelyUnchangedTree(beforeTap, afterTap)).toBe(true);
+  });
+
+  it("captures when many visual/interactive controls are unlabeled", () => {
+    const iconGrid = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Gallery" @(0.5,0.08)',
+      '  AXButton "Done" @(0.9,0.08)',
+      "  AXImage @(0.2,0.3)",
+      "  AXImage @(0.5,0.3)",
+      "  AXImage @(0.8,0.3)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "launch-app",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service" },
+        treeText: iconGrid,
+      })
+    ).toEqual({ capture: true, reason: "unlabeled-controls" });
   });
 });

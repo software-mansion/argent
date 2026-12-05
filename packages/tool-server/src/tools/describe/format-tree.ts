@@ -51,6 +51,109 @@ function fmtTapPoint(n: DescribeNode): string {
   return n.tapPoint ? ` tap=(${fmtCoord(n.tapPoint.x)},${fmtCoord(n.tapPoint.y)})` : "";
 }
 
+const SWITCH_ROLE_RE = /switch|toggle/i;
+const ADJUSTABLE_ROLE_RE = /slider|seekbar|ratingbar|incrementor|splitter/i;
+
+// Modal/dialog/window containers separate foreground controls from the page or
+// window behind them even without a label; collapsing them would merge modal
+// buttons with background siblings.
+const STRUCTURAL_CONTAINER_ROLES = new Set([
+  "dialog",
+  "alertdialog",
+  "AlertDialog",
+  "Dialog",
+  "AXSheet",
+  "AXWindow",
+  "AXPopover",
+]);
+
+// Opaque graphical surfaces whose contents are not represented in the tree.
+// Emitted even without a label when visibly sized so agents and adaptive
+// screenshot checks know visual inspection is needed.
+const OPAQUE_VISUAL_ROLES = new Set([
+  "Canvas",
+  "canvas",
+  "Map",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+]);
+
+// Roles whose geometry matters beyond a single tap point (sliders, structural
+// containers, and opaque graphical/web surfaces).
+const BOUNDS_ROLES = new Set([
+  ...STRUCTURAL_CONTAINER_ROLES,
+  ...OPAQUE_VISUAL_ROLES,
+  "AXAdjustable",
+  "AXSlider",
+  "AXIncrementor",
+  "AXSplitter",
+  "Slider",
+  "SeekBar",
+  "slider",
+  "progressbar",
+  "WebView",
+  "AXWebArea",
+]);
+
+function crossesScreenEdge(f: DescribeFrame): boolean {
+  return f.x < 0 || f.y < 0 || f.x + f.width > 1 || f.y + f.height > 1;
+}
+
+function needsBounds(n: DescribeNode): boolean {
+  if (
+    n.scrollable ||
+    n.adjustable ||
+    BOUNDS_ROLES.has(n.role) ||
+    ADJUSTABLE_ROLE_RE.test(n.role) ||
+    crossesScreenEdge(n.frame)
+  ) {
+    return true;
+  }
+  // Wide toggle/switch rows without a computed tapPoint keep bounds so the
+  // agent sees the full row span and can target the switch near the trailing edge.
+  if (
+    !n.tapPoint &&
+    n.frame.width >= 0.35 &&
+    (Boolean(n.checkable || n.checked) ||
+      SWITCH_ROLE_RE.test(n.role) ||
+      (n.role === "AXButton" && (n.value === "0" || n.value === "1")))
+  ) {
+    return true;
+  }
+  // Large images keep bounds so agents and adaptive screenshot checks can
+  // distinguish full-bleed photos/canvases from small icons.
+  if (
+    (n.role === "AXImage" || n.role === "Image" || n.role === "img") &&
+    n.frame.width * n.frame.height >= 0.15
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function clamp01(n: number): number {
+  return Math.min(1, Math.max(0, clampFinite(n)));
+}
+
+function fmtLocation(n: DescribeNode, raw: boolean): string {
+  if (raw || needsBounds(n)) {
+    return `${fmtFrame(n.frame)}${fmtTapPoint(n)}`;
+  }
+  if (n.tapPoint) {
+    return `@(${fmtCoord(clamp01(n.tapPoint.x))},${fmtCoord(clamp01(n.tapPoint.y))})`;
+  }
+  const x1 = clamp01(n.frame.x);
+  const y1 = clamp01(n.frame.y);
+  const x2 = clamp01(n.frame.x + n.frame.width);
+  const y2 = clamp01(n.frame.y + n.frame.height);
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+  return `@(${fmtCoord(cx)},${fmtCoord(cy)})`;
+}
+
 function escapeForLine(s: string): string {
   // Escape rather than strip: a raw newline/tab breaks the one-line-per-node
   // shape callers grep, and escaping keeps the original character recoverable.
@@ -103,11 +206,15 @@ function hasContent(n: DescribeNode): boolean {
   );
 }
 
-// The role check is what keeps unlabeled `AXImage`s and icon-only `AXButton`s
-// in the output — without it, anything missing `accessibilityLabel` on iOS
-// would silently vanish from describe.
+// The role check is what keeps unlabeled `AXImage`s, icon-only `AXButton`s, and
+// visibly sized opaque graphical surfaces (`<canvas>`, `SurfaceView`, maps) in
+// the output — without it, anything missing a label would silently vanish.
+function isVisibleOpaqueSurface(n: DescribeNode): boolean {
+  return OPAQUE_VISUAL_ROLES.has(n.role) && n.frame.width >= 0.05 && n.frame.height >= 0.05;
+}
+
 function shouldEmit(n: DescribeNode, contentRoles: ReadonlySet<string>): boolean {
-  return hasContent(n) || contentRoles.has(n.role);
+  return hasContent(n) || contentRoles.has(n.role) || isVisibleOpaqueSurface(n);
 }
 
 // What an iOS simulator element can report with no label, value or id, which
@@ -118,7 +225,7 @@ function hasIosState(n: DescribeNode): boolean {
   return Boolean(n.hint || n.disabled || n.selected);
 }
 
-function formatLine(n: DescribeNode, indent: number, source: DescribeSource): string {
+function formatLine(n: DescribeNode, indent: number, source: DescribeSource, raw: boolean): string {
   const pad = "  ".repeat(indent);
   // With `AutomationEnabled` set (cloud iOS sims), a text input reports its
   // placeholder as both label and value; printing it twice costs bytes for no signal.
@@ -132,7 +239,7 @@ function formatLine(n: DescribeNode, indent: number, source: DescribeSource): st
   const flagPart = formatFlags(n, source);
   const annotations = `${labelPart}${valuePart}${idPart}${hintPart}${flagPart}`.trim();
   const annotated = annotations ? ` ${annotations}` : "";
-  return `${pad}${n.role}${annotated} ${fmtFrame(n.frame)}${fmtTapPoint(n)}`;
+  return `${pad}${n.role}${annotated} ${fmtLocation(n, raw)}`;
 }
 
 // Small normalized tolerance (~2pt on a phone) for iOS cells whose inner
@@ -292,6 +399,125 @@ function isIosScrollBar(n: DescribeNode): boolean {
   );
 }
 
+const ASCII_LETTER_RE = /^[A-Za-z]$/;
+const KEYBOARD_UTILITY_MARKERS = new Set([
+  "shift",
+  "more",
+  "numbers",
+  "letters",
+  "space",
+  "emoji",
+  "next keyboard",
+  "dictate",
+  "dictation",
+]);
+const KEYBOARD_ACTION_MARKERS = new Set([
+  "return",
+  "search",
+  "go",
+  "done",
+  "next",
+  "send",
+  "join",
+  "continue",
+  "route",
+  "delete",
+  "dismiss keyboard",
+  "hide keyboard",
+]);
+
+function isKeyboardLetterKey(n: DescribeNode): boolean {
+  return (
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    typeof n.label === "string" &&
+    ASCII_LETTER_RE.test(n.label) &&
+    !n.value &&
+    n.frame.y >= 0.42 &&
+    n.frame.width <= 0.16 &&
+    n.frame.height <= 0.14
+  );
+}
+
+function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): string | undefined {
+  const idNorm = n.identifier?.trim().toLowerCase();
+  if (idNorm && markers.has(idNorm)) return idNorm;
+  const labelNorm = n.label?.trim().toLowerCase();
+  if (labelNorm && markers.has(labelNorm)) return labelNorm;
+  return undefined;
+}
+
+/**
+ * Collapses the 26+ individual letter/modifier keys of an iOS system software
+ * keyboard into a single summary line while keeping submit/action keys (Return,
+ * Search, Done, Go, Next, Send, delete, Dismiss). Requires system-keyboard
+ * utility and action markers (checked on both `identifier` and `label` so
+ * non-English locales work) in the same band so app-drawn keyboards (word
+ * games, custom PIN pads, A-Z filter chips) are never collapsed.
+ */
+function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
+  const letterKeys = nodes.filter(isKeyboardLetterKey);
+  const distinctLetters = new Set(letterKeys.map((n) => n.label!.toLowerCase()));
+  if (distinctLetters.size < 18) {
+    return nodes.map((n) => formatLine(n, 1, source, false));
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  for (const k of letterKeys) {
+    if (k.frame.x < minX) minX = k.frame.x;
+    const right = k.frame.x + k.frame.width;
+    if (right > maxX) maxX = right;
+    if (k.frame.y < minY) minY = k.frame.y;
+  }
+  // A software keyboard spans most of the screen width; a narrow vertical A-Z
+  // index strip does not.
+  if (maxX - minX < 0.6) {
+    return nodes.map((n) => formatLine(n, 1, source, false));
+  }
+
+  const bandTop = minY - 0.015;
+  const isBandKey = (n: DescribeNode): boolean =>
+    n.frame.y >= bandTop &&
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    n.frame.height <= 0.14 &&
+    n.frame.width <= 0.6;
+
+  // Require >= 2 distinct system utility keys (e.g. shift + space/more/emoji)
+  // AND >= 1 action/delete key in the keyboard band to avoid collapsing
+  // app-drawn QWERTY keyboards where HID `keyboard` input does not work.
+  const utilityMarkers = new Set<string>();
+  let hasActionKey = false;
+  for (const n of nodes) {
+    if (!isBandKey(n)) continue;
+    const util = matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS);
+    if (util) utilityMarkers.add(util);
+    if (matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS)) hasActionKey = true;
+  }
+  if (utilityMarkers.size < 2 || !hasActionKey) {
+    return nodes.map((n) => formatLine(n, 1, source, false));
+  }
+
+  const isCollapsedKey = (n: DescribeNode): boolean => {
+    if (n.frame.y < bandTop) return false;
+    if (isKeyboardLetterKey(n)) return true;
+    return isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined;
+  };
+
+  const lines: string[] = [];
+  let insertedSummary = false;
+  for (const n of nodes) {
+    if (isCollapsedKey(n)) {
+      if (!insertedSummary) {
+        lines.push(`  [software keyboard visible (y>=${fmtCoord(minY)}) — use \`keyboard\` tool]`);
+        insertedSummary = true;
+      }
+      continue;
+    }
+    lines.push(formatLine(n, 1, source, false));
+  }
+  return lines;
+}
+
 function renderFlat(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
@@ -302,8 +528,11 @@ function renderFlat(
     .filter((n) => (raw || !isIosScrollBar(n)) && (shouldEmit(n, contentRoles) || hasIosState(n)))
     .slice()
     .sort((a, b) => a.frame.y - b.frame.y || a.frame.x - b.frame.x);
-  const kept = raw ? sorted : pruneFlatDuplicates(sorted);
-  return kept.map((n) => formatLine(n, 1, source));
+  if (raw) {
+    return sorted.map((n) => formatLine(n, 1, source, true));
+  }
+  const kept = pruneFlatDuplicates(sorted);
+  return collapseSoftwareKeyboard(kept, source);
 }
 
 function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boolean {
@@ -313,19 +542,6 @@ function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boole
   if (!parent.clickable || !parent.label || !child.label) return false;
   return normalizeLabel(child.label) === normalizeLabel(parent.label);
 }
-
-// Modal/dialog/window containers separate foreground controls from the page or
-// window behind them even without a label; collapsing them would merge modal
-// buttons with background siblings.
-const STRUCTURAL_CONTAINER_ROLES = new Set([
-  "dialog",
-  "alertdialog",
-  "AlertDialog",
-  "Dialog",
-  "AXSheet",
-  "AXWindow",
-  "AXPopover",
-]);
 
 function renderNested(
   root: DescribeNode,
@@ -354,7 +570,7 @@ function renderNested(
           Boolean(node.selected || node.disabled || node.hint)));
     const emit = raw ? shouldEmit(node, contentRoles) || node.children.length > 0 : meaningful;
     if (emit) {
-      lines.push(formatLine(node, depth, source));
+      lines.push(formatLine(node, depth, source, raw));
     }
     const childDepth = emit ? depth + 1 : depth;
     const nextParent = emit ? node : parent;
@@ -407,18 +623,30 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   const isVega = opts.source === "vega-automation";
   const header: string[] = [];
   if (isVega) {
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) center, (x,y,w,h) bounds [0,1]`
+    );
     header.push(
       "Vega is remote-driven (no tap): plan `tv-remote` D-pad moves from `[focused]`/`[selected]`."
     );
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`);
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) click, (x,y,w,h) bounds [0,1] app window`
+    );
     header.push(
       "Mouse only (gesture-tap / gesture-drag / gesture-scroll / gesture-hover); menu bar via menu-bar."
     );
   } else {
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]`
+    );
   }
   if (raw || !isDefaultRoot(root)) {
     header.push(`ROOT ${root.role} ${fmtFrame(root.frame)}`);
