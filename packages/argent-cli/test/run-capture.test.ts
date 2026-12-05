@@ -91,7 +91,7 @@ describe("captureAfterAction", () => {
 
     expect(callTool.mock.calls[0]).toEqual([
       "await-screen-idle",
-      { udid: "SIM-1", timeoutMs: 1500 },
+      { udid: "SIM-1", timeoutMs: 1500, includeTree: true },
       expect.anything(),
     ]);
     expect(toolNames(callTool).slice(1).sort()).toEqual(["describe", "screenshot"]);
@@ -102,6 +102,23 @@ describe("captureAfterAction", () => {
     ]);
     expect(capture.screenshot).toBe(SHOT);
     expect(capture.note).toBeUndefined();
+  });
+
+  it("uses the tree the screen settled on instead of reading it again", async () => {
+    const { client, callTool } = fakeClient({
+      idle: { settled: true, description: "button Settled (0.1,0.2,0.3,0.1)" },
+    });
+
+    const capture = await captureAfterAction({
+      client,
+      toolName: "gesture-tap",
+      payload: tap,
+      profiling: false,
+      flagsPath,
+    });
+
+    expect(toolNames(callTool)).toEqual(["await-screen-idle", "screenshot"]);
+    expect(capture.lines.at(-1)).toBe("button Settled (0.1,0.2,0.3,0.1)");
   });
 
   it.each([false, true])(

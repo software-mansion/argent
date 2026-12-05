@@ -275,8 +275,47 @@ export function signalDeadline(signal: AbortSignal): number | undefined {
 
 export interface ScreenSettledResult {
   settled: boolean;
-  /** The `await-screen-idle` result, when the tool answered. */
+  /** The `await-screen-idle` result without its tree, when the tool answered. */
   readiness?: Record<string, unknown>;
+  /** The tree the screen settled on, as {@link describedTree} renders it. */
+  tree?: string;
+}
+
+type IdleAnswer = Record<string, unknown> | null;
+
+// A tool-server that predates `includeTree` rejects it as an unknown parameter.
+async function callIdle(
+  call: CaptureToolCall,
+  args: Record<string, unknown>,
+  withTree: boolean,
+  signal: AbortSignal
+): Promise<IdleAnswer> {
+  const idle = (extra: Record<string, unknown>) =>
+    call("await-screen-idle", { ...args, ...extra }, signal) as Promise<IdleAnswer>;
+  if (!withTree) return idle({});
+  try {
+    return await idle({ includeTree: true });
+  } catch (err) {
+    if (signal.aborted || !String(err).includes("includeTree")) throw err;
+    return idle({});
+  }
+}
+
+function settledOutcome(idle: IdleAnswer, maxWaitMs: number): ScreenSettledResult {
+  const {
+    description,
+    source: _source,
+    hint: _hint,
+    should_restart: _restart,
+    ...rest
+  } = idle ?? {};
+  const settled = rest.settled === true;
+  const tree = settled ? describedTree(idle) : undefined;
+  return {
+    settled,
+    readiness: { maxWaitMs, ...rest, ...(description !== undefined ? { withTree: true } : {}) },
+    ...(tree !== undefined ? { tree } : {}),
+  };
 }
 
 /**
@@ -292,25 +331,23 @@ export async function awaitScreenSettled(
   udid: string,
   toolName: string,
   signal: AbortSignal,
-  captureTimeoutMs: number
+  captureTimeoutMs: number,
+  withTree = false
 ): Promise<ScreenSettledResult> {
   const maxWaitMs = getAutoScreenshotDelayMs(toolName);
   if (maxWaitMs === 0) return { settled: true };
   const started = Date.now();
   // The tool bounds its poll to timeoutMs; the rest covers its setup.
-  const awaitIdle = async (timeoutMs: number) =>
-    (await withDeadline(signal, timeoutMs + captureTimeoutMs, (s) =>
-      call("await-screen-idle", { udid, timeoutMs }, s)
-    )) as Record<string, unknown> | null;
+  const awaitIdle = (timeoutMs: number) =>
+    withDeadline(signal, timeoutMs + captureTimeoutMs, (s) =>
+      callIdle(call, { udid, timeoutMs }, withTree, s)
+    );
   try {
     let idle = await awaitIdle(maxWaitMs);
     if (idle?.launching === true && normalizeToolName(toolName) !== "describe") {
       idle = await awaitIdle(LAUNCH_SETTLE_MS);
     }
-    return {
-      settled: idle?.settled === true,
-      readiness: { maxWaitMs, ...idle },
-    };
+    return settledOutcome(idle, maxWaitMs);
   } catch {
     await sleep(Math.max(0, maxWaitMs - (Date.now() - started)), undefined, { signal }).catch(
       () => {}
@@ -326,7 +363,8 @@ interface SettledCaptureOptions<T> {
   signal: AbortSignal;
   captureTimeoutMs: number;
   screenshot?: (signal: AbortSignal) => Promise<T[]>;
-  tree?: (signal: AbortSignal) => Promise<T[]>;
+  /** Gets the tree the screen settled on, when `await-screen-idle` returned it. */
+  tree?: (signal: AbortSignal, settledTree: string | undefined) => Promise<T[]>;
   onSettled?: (result: ScreenSettledResult) => Promise<void>;
 }
 
@@ -337,14 +375,21 @@ interface SettledCaptureOptions<T> {
  */
 export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>): Promise<T[]> {
   const { call, udid, toolName, signal, captureTimeoutMs } = options;
-  const settledResult = await awaitScreenSettled(call, udid, toolName, signal, captureTimeoutMs);
+  const settledResult = await awaitScreenSettled(
+    call,
+    udid,
+    toolName,
+    signal,
+    captureTimeoutMs,
+    options.tree !== undefined
+  );
   await options.onSettled?.(settledResult);
   return withDeadline(signal, captureTimeoutMs, async (captureSignal) => {
     const screenshot = options.screenshot?.(captureSignal) ?? Promise.resolve([]);
     // An unsettled screen can leave a tree read in flight, which a
     // concurrent describe would reuse (physical iPhone).
     if (!settledResult.settled) await screenshot;
-    const tree = options.tree?.(captureSignal) ?? Promise.resolve([]);
+    const tree = options.tree?.(captureSignal, settledResult.tree) ?? Promise.resolve([]);
     return [...(await screenshot), ...(await tree)];
   });
 }

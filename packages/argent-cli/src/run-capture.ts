@@ -69,8 +69,11 @@ export async function captureAfterAction(
     const image = await takeScreenshot(client, call, udid, s);
     return image ? [{ text: `Screen after action: ${image.localPath}`, image }] : [];
   };
-  const captureTree = async (s: AbortSignal): Promise<CapturedPart[]> => {
-    const tree = await readTree(call, udid, s);
+  const captureTree = async (
+    s: AbortSignal,
+    settledTree: string | undefined
+  ): Promise<CapturedPart[]> => {
+    const tree = settledTree ?? (await readTree(call, udid, s));
     return tree === undefined ? [] : [{ text: AUTO_DESCRIBE_HEADER }, { text: tree }];
   };
 

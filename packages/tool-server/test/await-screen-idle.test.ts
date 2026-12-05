@@ -72,6 +72,18 @@ describe("await-screen-idle tool", () => {
     expect(result.polls).toBeGreaterThan(1);
   });
 
+  it("returns the tree it settled on as describe renders it, only when asked", async () => {
+    const tool = createAwaitScreenIdleTool(iosRegistry(makeSequencedAXService([content()])));
+    const params = { udid: IOS_UDID, timeoutMs: 2000, pollIntervalMs: 10, minStableMs: 30 };
+
+    const asked = await tool.execute({}, { ...params, includeTree: true });
+    const plain = await tool.execute({}, params);
+
+    expect(asked.source).toBe("ax-service");
+    expect(asked.description).toContain('"Settings"');
+    expect(plain.description).toBeUndefined();
+  });
+
   it("settles on a degraded simulator without a note", async () => {
     // A degraded tree is live; its boot hint does not qualify a settle.
     const ax = { ...makeSequencedAXService([content()]), degraded: true };
@@ -112,6 +124,40 @@ describe("await-screen-idle tool", () => {
 
     expect(result.settled).toBe(false);
     expect(result.waitedMs).toBeGreaterThanOrEqual(80);
+  });
+
+  it("does not call a slow reader on a moving screen hung", async () => {
+    let i = 0;
+    const ax: AXServiceApi = {
+      ...makeSequencedAXService([]),
+      describe: async () => {
+        await new Promise((r) => setTimeout(r, 450));
+        return axResponse([{ label: `item-${i++}`, frame: FRAME, traits: ["button"] }]);
+      },
+    };
+    const tool = createAwaitScreenIdleTool(iosRegistry(ax));
+
+    const result = await tool.execute({}, { udid: IOS_UDID, timeoutMs: 1400, pollIntervalMs: 50 });
+
+    expect(result.settled).toBe(false);
+    expect(result.note).toBeUndefined();
+  });
+
+  it("names a reader that stopped answering", async () => {
+    let reads = 0;
+    const ax: AXServiceApi = {
+      ...makeSequencedAXService([]),
+      describe: () =>
+        reads++ === 0
+          ? Promise.resolve(axResponse([{ label: "item", frame: FRAME, traits: ["button"] }]))
+          : new Promise(() => {}),
+    };
+    const tool = createAwaitScreenIdleTool(iosRegistry(ax));
+
+    const result = await tool.execute({}, { udid: IOS_UDID, timeoutMs: 600, pollIntervalMs: 50 });
+
+    expect(result.settled).toBe(false);
+    expect(result.note).toMatch(/stopped answering/);
   });
 
   describe("schema validation", () => {
