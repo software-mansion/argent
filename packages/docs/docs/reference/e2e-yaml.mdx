@@ -560,9 +560,11 @@ The identity selector must exist only on the destination. `idle` waits until the
 | `stableFor` | 250 ms  | How long the screen must stay still |
 | `timeout`   | 7500 ms | The budget of the whole wait        |
 
-`idle` never fails a run. A screen that does not settle passes with a warning. The warning names the reason: the screen kept moving, a small part kept moving, the wait ended mid-hold, the tree stayed empty, only the tree settled, or too few reads. Read the warning before you accept the step.
+`idle` never fails a run. A screen that does not settle passes with a warning. The warning names the reason: the screen kept moving, a small part kept moving, the wait ended mid-hold, the tree stayed empty, only the tree settled, too few reads, or the last read came back after the wait. Read the warning before you accept the step.
 
 One outcome stops the run: the runner cannot read the UI tree at all. Argent marks the step as errored and skips the later steps.
+
+A tree read can wait for the main thread of the app, so one long frame can delay it past the end of the wait. When a read is still out at the end of the wait, Argent waits for that read for one more `timeout`. If the read comes back, the step passes with a warning. If the read does not come back, the step errors.
 
 On HarmonyOS, the runner has no UI tree, so `idle` cannot run. The step errors immediately, names `wait:` as the replacement, and Argent skips the later steps.
 

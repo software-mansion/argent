@@ -1981,7 +1981,11 @@ const LOCALIZED_MOTION_WARNING =
  * at the deadline: how much it had is a fact about the step's arithmetic, not
  * about the source. So this is also the margin an abandoned read must beat the
  * SLOWEST read that came back by. A source answering in 2.5s has proved a 2.1s
- * read means nothing; one answering in 100ms has proved a 6.9s read is a wedge.
+ * read means nothing.
+ *
+ * Beating both only makes the read a suspect: a source answering in 100ms can
+ * still need 6.9s for one read taken during a long frame. The verdict waits for
+ * the read itself (see the hung-source check at the end of waitForIdle).
  */
 const HUNG_TREE_READ_MS = 2_000;
 
@@ -2102,6 +2106,9 @@ async function waitForIdle(
   // blank read clears it — it is an observation; see the blank branch.
   let darkReads = 0;
   let treeReadHung = false;
+  // The read the last abandoned round left running, and when it was sent. A
+  // verdict that the source stopped answering waits on it first (see the end).
+  let abandonedRead: { read: Promise<DescribeTreeData>; sentAt: number } | undefined;
   // The slowest read that came back at all. A source cannot be called wedged
   // over a read cut off in less time than it has already been seen to need.
   let slowestAnsweredReadMs = 0;
@@ -2129,12 +2136,13 @@ async function waitForIdle(
     // of its two halves, and the hung-source check compares how long this source
     // takes to answer, not how long the capture beside it took.
     let answeredReadMs: number | undefined;
+    const treeRead = readFlowTree(env);
     // Read both signals from as close to one instant as possible: they describe
     // the same screen, and any gap between them is a window motion hides in.
     // They travel over different channels, so serializing them would double the
     // round without buying anything.
     const [read, frame] = await Promise.all([
-      settleWithin(readFlowTree(env), roundBudget, env.signal).then((r) => {
+      settleWithin(treeRead, roundBudget, env.signal).then((r) => {
         answeredReadMs = Date.now() - roundStartedAt;
         return r;
       }),
@@ -2161,6 +2169,7 @@ async function waitForIdle(
       // and the bottom decides what, if anything, it means.
       lastRead = "timeout";
       darkReads += 1;
+      abandonedRead = { read: treeRead, sentAt: roundStartedAt };
       // ...except for one thing it may say. A read abandoned with seconds of
       // budget left, AND with seconds more than this source has ever needed to
       // answer, is a source that has wedged rather than a step that ran out of
@@ -2329,16 +2338,50 @@ async function waitForIdle(
       (blindHint === undefined ? "" : `. ${blindHint}`),
   });
 
+  // Two verdicts below say the source stopped answering because a read was
+  // still out when the wait ended: no read came back at all, or one cut off with
+  // seconds of budget in hand (HUNG_TREE_READ_MS). Neither is proof yet. A tree
+  // read can wait for the app's main thread, and one long frame on a slow device
+  // holds it past the end of the wait while the app is fine. So before either,
+  // that read gets one more `timeout:` to come back. One that does is a slow
+  // source, and the screen was not seen to settle: this returns that warning.
+  // Undefined means it did not come back, and the verdict stands. The extra wait
+  // is spent only where the step would otherwise stop the run.
+  const lateRead = async (): Promise<DirectiveOutcome | undefined> => {
+    if (abandonedRead === undefined) return undefined;
+    const late = await settleWithin(abandonedRead.read, timeoutMs, env.signal);
+    if (env.signal?.aborted || late.type === "aborted") return ABORTED_OUTCOME;
+    if (late.type === "timeout") return undefined;
+    // It answered, but not with a screen: the verdicts for such a read.
+    if (late.type === "error") return unreadable(late.error);
+    if (isBlindTreeRead(late.value)) return degraded();
+    const tookMs = Date.now() - abandonedRead.sentAt;
+    return {
+      ok: true,
+      warning:
+        (readsSucceeded === 0
+          ? `no UI tree read came back within the ${timeoutMs}ms wait; the first took ${tookMs}ms`
+          : `the last UI tree read came back only after the ${timeoutMs}ms wait had ended (it ` +
+            `took ${tookMs}ms; the slowest before it took ${slowestAnsweredReadMs}ms)`) +
+        `, so the screen was not seen to settle. A tree read can wait for the app's main ` +
+        `thread, so a long frame delays it. Raise this step's \`timeout:\` if the screen is slow ` +
+        `to render, and gate the next action on a stable element rather than on stillness.`,
+    };
+  };
+
   if (readsSucceeded === 0) {
     if (treeErrorMessage !== undefined) return unreadable(treeErrorMessage);
     if (treeReadBlind) return degraded();
+    const late = await lateRead();
+    if (late !== undefined) return late;
     return {
       ok: false,
       indeterminate: true,
       reason:
-        `the tree source never answered within the step's ${timeoutMs}ms — raise this step's ` +
-        `\`timeout:\` if it is merely slow (a tree read on a busy screen can take seconds), or ` +
-        `repair it if it has stopped answering altogether`,
+        `the tree source never answered within the step's ${timeoutMs}ms, nor in the ` +
+        `${timeoutMs}ms after it — raise this step's \`timeout:\` if it is merely slow (a tree ` +
+        `read on a busy screen can take seconds), or repair it if it has stopped answering ` +
+        `altogether`,
     };
   }
   // Reads worked, then stopped: a backgrounded app, a dropped instrumentation
@@ -2369,14 +2412,16 @@ async function waitForIdle(
   // dedicated error above; a HANGING one would otherwise fall through to the
   // motion warning and tell the author a frozen screen was a carousel.
   if (lastRead === "timeout" && treeReadHung) {
+    const late = await lateRead();
+    if (late !== undefined) return late;
     return {
       ok: false,
       indeterminate: true,
       reason:
         `the UI tree source answered and then stopped: a read given at least ` +
-        `${HUNG_TREE_READ_MS}ms never came back, so the screen could not be observed for the ` +
-        `rest of the wait — check the app is still in the foreground and responding (a wedged ` +
-        `app reads the same as a backgrounded one)`,
+        `${HUNG_TREE_READ_MS}ms was still out ${timeoutMs}ms after the wait ended, so the ` +
+        `screen could not be observed for the rest of the wait — check the app is still in ` +
+        `the foreground and responding (a wedged app reads the same as a backgrounded one)`,
     };
   }
   // A tolerated blip is not a silently dropped error: whichever warning below
