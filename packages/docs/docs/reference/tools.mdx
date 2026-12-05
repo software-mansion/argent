@@ -348,6 +348,8 @@ On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safar
 
 By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. Pass `raw: true` to keep them in the output.
 
+On an iOS simulator, `describe` shows the keys of the on-screen keyboard as one `AXKeyboard` line. The line gives the number of keys, the frame of the keys, and the label of the return key. Use `keyboard` to type. Pass `raw: true` to get one line for each key.
+
 ## Interacting
 
 | Tool                     | Description                                                                                  |
@@ -407,7 +409,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
+Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. `describe` returns only its element tree, with no screenshot and no wait. These limits apply:
 
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.

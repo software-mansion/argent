@@ -25,7 +25,6 @@ export const AUTO_SCREENSHOT_TOOLS = new Set([
   "launch-app",
   "restart-app",
   "open-url",
-  "describe",
   "run-sequence",
   // A wait is almost always followed by a look at the screen it waited for.
   "await-ui-element",
@@ -60,7 +59,6 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   "fold": 1500,
   "keyboard": 300,
   "paste": 300,
-  "describe": 100,
   // The wait returns on the first match, often mid-transition; the cap must
   // leave `await-screen-idle` room to see two identical reads.
   "await-ui-element": 1500,
@@ -304,7 +302,7 @@ export async function awaitScreenSettled(
     )) as Record<string, unknown> | null;
   try {
     let idle = await awaitIdle(maxWaitMs);
-    if (idle?.launching === true && normalizeToolName(toolName) !== "describe") {
+    if (idle?.launching === true) {
       idle = await awaitIdle(LAUNCH_SETTLE_MS);
     }
     return {
