@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AUTO_DESCRIBE_HEADER, PROFILING_CAPTURE_SKIPPED_NOTE } from "@argent/tools-client";
 import { setFlag } from "@argent/configuration-core";
 import { run } from "../src/run.js";
 
@@ -79,32 +78,12 @@ describe("argent run after an interaction tool", () => {
 
   const tapArgs = ["gesture-tap", "--udid", "SIM-1", "--x", "0.5", "--y", "0.5"];
 
-  it("keeps stdout to the result and prints the settled screen on stderr", async () => {
+  it("returns the gesture result without requesting another device operation", async () => {
     await run(tapArgs, { paths: {} as never });
 
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs).toEqual([
-      "Screen after action: /tmp/after.png",
-      AUTO_DESCRIBE_HEADER,
-      "button Done (0.1,0.2,0.3,0.1)",
-    ]);
-  });
-
-  it("skips the capture when the result says a profiler is recording", async () => {
-    client.callTool.mockImplementation(async (name: string) =>
-      name === "gesture-tap"
-        ? { data: { tapped: true }, profiling: true }
-        : { data: { settled: true } }
-    );
-
-    await run(tapArgs, { paths: {} as never });
-
-    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs).toEqual([PROFILING_CAPTURE_SKIPPED_NOTE]);
-    expect(client.callTool.mock.calls.map((c) => c[0])).toEqual([
-      "gesture-tap",
-      "await-screen-idle",
-    ]);
+    expect(errs).toEqual([]);
+    expect(client.callTool.mock.calls.map(([name]) => name)).toEqual(["gesture-tap"]);
   });
 
   it("prints only the raw result with --json, without waiting", async () => {
@@ -113,6 +92,17 @@ describe("argent run after an interaction tool", () => {
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
     expect(client.callTool).toHaveBeenCalledTimes(1);
   });
+
+  it.each([{ flags: [] }, { flags: ["--json"] }])(
+    "captures on request with $flags",
+    async ({ flags }) => {
+      await run([...tapArgs, "--capture", ...flags], { paths: {} as never });
+
+      expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+      expect(errs).toContain("Screen after action: /tmp/after.png");
+      expect(errs).toContain("button Done (0.1,0.2,0.3,0.1)");
+    }
+  );
 
   it("saves the screen after the action to --out", async () => {
     const out = path.join(tmp, "shots", "after.png");
