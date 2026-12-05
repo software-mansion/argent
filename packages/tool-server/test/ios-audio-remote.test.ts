@@ -10,7 +10,7 @@ import {
 } from "../src/blueprints/ios-remote-audio-session";
 import { createStopAllSimulatorServersTool } from "../src/tools/simulator/stop-all-simulator-servers";
 import { InvalidToolInputError } from "../src/utils/capability";
-import { proxyStop, simctlSpawn } from "../src/utils/sim-remote";
+import { reverseStop, simctlSpawn } from "../src/utils/sim-remote";
 import {
   clearRemoteAudioInput,
   createRemoteAudioSession,
@@ -76,8 +76,8 @@ function startFeeder(port: number, token: string): void {
 }
 
 vi.mock("../src/utils/sim-remote", () => ({
-  proxyStart: vi.fn(async () => {}),
-  proxyStop: vi.fn(async () => {}),
+  reverseStart: vi.fn(async () => {}),
+  reverseStop: vi.fn(async () => {}),
   injectDylib: vi.fn(async () => {}),
   setSimulatorEnv: vi.fn(async () => {}),
   simctlSpawn: vi.fn(async (_udid: string, opts: { binPath?: string; args?: string[] }) => {
@@ -177,7 +177,7 @@ describe("remote audio feeder link", () => {
     await releaseRemoteAudio(session);
 
     await feederClosed(0);
-    expect(proxyStop).toHaveBeenCalledWith(session.udid, tunnelPort(0));
+    expect(reverseStop).toHaveBeenCalledWith(session.udid, tunnelPort(0));
     expect(session.link).toBeNull();
   });
 
@@ -196,7 +196,7 @@ describe("remote audio feeder link", () => {
     await tone(session, 880);
 
     expect(feederSpawns()).toHaveLength(2);
-    expect(proxyStop).toHaveBeenCalledWith(session.udid, tunnelPort(0));
+    expect(reverseStop).toHaveBeenCalledWith(session.udid, tunnelPort(0));
     expect(feeders[1]!.commands).toEqual(["TONE 880 0.5"]);
   });
 
