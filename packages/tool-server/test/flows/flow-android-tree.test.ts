@@ -307,6 +307,63 @@ describe("adaptFullAndroidHierarchyToDescribeResult", () => {
     expect(JSON.stringify(tree)).not.toContain("hunter2");
   });
 
+  // The helper keeps a view the user can't see (alpha 0) with its full bounds;
+  // `uiautomator dump` leaves it out. Both trees must judge it by the flag.
+  it.each([
+    ["false", false],
+    ["true", true],
+  ])("judges a view with visible-to-user=%s by that flag, not its bounds", (flag, shown) => {
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.view.ViewGroup" resource-id="example.panel" package="com.acme.app" bounds="[0,1600][1080,1760]" visible-to-user="${flag}">
+      <node index="0" class="android.widget.Button" resource-id="example.join" content-desc="Join" package="com.acme.app" clickable="true" bounds="[42,1626][1038,1727]" visible-to-user="${flag}" />
+    </node>
+  </node>
+</hierarchy>`;
+    // The flow tree, and describe's trim that standalone await-ui-element judges.
+    for (const tree of [
+      adaptFullAndroidHierarchyToDescribeResult(xml, SCREEN_W, SCREEN_H),
+      parseUiAutomatorDump(xml, SCREEN_W, SCREEN_H),
+    ]) {
+      const join = findAll(tree, { identifier: "example.join" });
+      expect(evaluateCondition("hidden", undefined, join)).toBe(!shown);
+      expect(evaluateCondition("visible", undefined, join)).toBe(shown);
+      expect(selectorToFrame(tree, { text: "Join" }) !== undefined).toBe(shown);
+    }
+  });
+
+  // A hidden caption must not label its row, and a row scrolled out of view
+  // (which the helper also marks hidden) must still count as scroll-hidden.
+  it("keeps hidden text out of labels and still counts rows scrolled out of view", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.widget.ScrollView" resource-id="example.list" package="com.acme.app" scrollable="true" bounds="[0,0][1080,1000]">
+      <node index="0" class="android.view.ViewGroup" package="com.acme.app" clickable="true" bounds="[0,0][1080,1400]">
+        <node index="0" class="android.widget.TextView" text="Row" package="com.acme.app" bounds="[40,40][400,160]" />
+        <node index="1" class="android.widget.TextView" text="Loading" package="com.acme.app" bounds="[500,40][900,160]" visible-to-user="false" />
+        <node index="2" class="android.widget.TextView" text="Below" package="com.acme.app" bounds="[40,1200][400,1300]" visible-to-user="false" />
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const describeTree = parseUiAutomatorDump(xml, SCREEN_W, SCREEN_H);
+    const nodes: DescribeNode[] = [];
+    const walk = (n: DescribeNode) => {
+      nodes.push(n);
+      n.children.forEach(walk);
+    };
+    walk(describeTree);
+    const row = nodes.find((n) => n.clickable);
+    expect(row?.label).toBe("Row");
+    expect(row?.scrollHidden).toBe(1);
+
+    const flowTree = adaptFullAndroidHierarchyToDescribeResult(xml, SCREEN_W, SCREEN_H);
+    expect(findAll(flowTree, { text: "Loading" })).toHaveLength(0);
+    expect(findAll(flowTree, { text: "Row" }).length).toBeGreaterThan(0);
+  });
+
   // The type directive's focus wait reads `focused` off the tree — the mapping
   // must survive the flatten, including for an anonymous input (no
   // resource-id, no text) that would otherwise not be leaf-eligible.
