@@ -107,6 +107,8 @@ export interface CallToolOptions {
    * as `fetch` does, never with a ToolInvocationError.
    */
   signal?: AbortSignal;
+  /** Extra per-call request headers (merged ahead of Argent's protocol headers). */
+  headers?: Record<string, string>;
 }
 
 export interface ToolsClient {
@@ -886,6 +888,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     const headers: Record<string, string> = {
       ...(envSession ? { [SESSION_HEADER]: envSession } : {}),
       ...options.headers?.(),
+      ...opts?.headers,
       "Content-Type": "application/json",
       // Tells the tool-server the call came over a link, a link to
       // 127.0.0.1 included, which nothing else in the request shows.

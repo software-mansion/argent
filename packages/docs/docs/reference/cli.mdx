@@ -49,7 +49,7 @@ After an interaction tool, `argent run` waits until the screen stops changing, a
 - `Screen after action: <path>`, the path of a screenshot. With `--out <path>`, `argent run` also saves the screenshot to that path.
 - The element tree, after the line `--- Elements after action (describe) ---`.
 
-After `describe`, `argent run` prints only the screenshot path, since the result already holds the tree.
+After `describe`, `argent run` captures nothing extra, because the result already holds the element tree. Call `screenshot` to capture pixels.
 
 On Android, the capture after an action uses the Argent helper, which holds the UiAutomation connection of the device until 3 minutes pass without a call that uses it. A script that mixes `argent run gesture-tap` and other gestures with its own `uiautomator dump`, instrumented tests, Maestro or Appium should pass `--json`, so `argent run` does not start the helper.
 
