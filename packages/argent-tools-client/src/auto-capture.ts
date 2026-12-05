@@ -87,6 +87,355 @@ export function autoScreenshotEnabled(options?: FlagsPathOptions): boolean {
   return !isFlagEnabled("disable-auto-screenshot", options);
 }
 
+// Opt-in: restore unconditional post-action screenshots in MCP responses.
+export function alwaysAutoScreenshotEnabled(options?: FlagsPathOptions): boolean {
+  return isFlagEnabled("always-auto-screenshot", options);
+}
+
+/**
+ * Inherently spatial, visual, or layout-changing tools whose post-action state
+ * always warrants a screenshot (unless `disable-auto-screenshot` is set).
+ */
+export const VISUAL_ACTION_TOOLS = new Set([
+  "gesture-pinch",
+  "gesture-rotate",
+  "gesture-drag",
+  "gesture-custom",
+  "gesture-hover",
+  "rotate",
+  "fold",
+]);
+
+/**
+ * True when `toolName` is itself a visual-spatial tool or is a `run-sequence`
+ * containing at least one visual-spatial step.
+ */
+export function isVisualActionTool(toolName: string, args?: unknown): boolean {
+  const canonical = normalizeToolName(toolName);
+  if (VISUAL_ACTION_TOOLS.has(canonical)) return true;
+  if (canonical !== "run-sequence" || !args || typeof args !== "object") return false;
+  const steps = (args as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) return false;
+  return steps.some(
+    (step) =>
+      step !== null &&
+      typeof step === "object" &&
+      typeof (step as { tool?: unknown }).tool === "string" &&
+      VISUAL_ACTION_TOOLS.has(normalizeToolName((step as { tool: string }).tool))
+  );
+}
+
+/**
+ * Tools in AUTO_SCREENSHOT_TOOLS that do not mutate UI state: an unchanged tree
+ * after one is expected rather than a sign of occlusion or a visual-only effect.
+ */
+const NON_MUTATING_AUTO_CAPTURE_TOOLS = new Set(["await-ui-element"]);
+
+/** Roles representing graphical or opaque surfaces whose contents are not in the tree. */
+const OPAQUE_VISUAL_ROLES = new Set([
+  "Canvas",
+  "canvas",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+]);
+
+const UNLABELED_CONTROL_ROLES = new Set([
+  "AXImage",
+  "AXButton",
+  "Image",
+  "Button",
+  "img",
+  "button",
+]);
+
+const STATIC_TEXT_ROLES = new Set([
+  "AXStaticText",
+  "StaticText",
+  "TextView",
+  "text",
+  "p",
+  "span",
+  "div",
+  "time",
+  "label",
+]);
+
+const CHROME_TAB_INFO_HINT =
+  "The web content of this Chrome tab comes from the page DOM over Chrome DevTools, not from accessibility: roles and labels follow the HTML.";
+
+// iOS Safari browser-chrome accessibility identifiers. When Safari is in front,
+// these toolbar controls appear on every page (even blank, canvas, or unlabeled
+// web pages) and must not mask a sparse web page or hydrate as a page change.
+const SAFARI_CHROME_IDS = new Set([
+  "BackButton",
+  "ForwardButton",
+  "MoreMenuButton",
+  "PageFormatMenuButton",
+  "ReloadButton",
+  "StopButton",
+  "TabBarItemTitle",
+  "TabOverviewButton",
+  "ShareButton",
+]);
+const SAFARI_ANCHOR_IDS = new Set(["TabBarItemTitle", "PageFormatMenuButton"]);
+const ELEMENT_ID_RE = /\bid="([^"]+)"/;
+const INTERACTIVE_PAGE_ROLES = new Set([
+  "AXButton",
+  "AXLink",
+  "AXTextField",
+  "AXAdjustable",
+  "AXSlider",
+  "Button",
+  "button",
+  "a",
+  "input",
+  "select",
+  "textarea",
+]);
+
+const BOUNDS_TAIL_RE =
+  /\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\)(?:\s+tap=\([^)]+\))?$/;
+const COORD_TAIL_RE = /\s+(?:@\([^)]+\)|\([^)]+\)(?:\s+tap=\([^)]+\))?)$/;
+const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
+const CLICKABLE_FLAG_RE = /\[[^\]]*\bclickable\b/;
+const INTERACTIVE_STATE_RE = /\[[^\]]*\b(?:clickable|focused|checked|selected)\b/;
+
+export type AdaptiveScreenshotReason =
+  | "always-flag"
+  | "visual-action"
+  | "no-tree"
+  | "unsettled"
+  | "degraded-tree"
+  | "tree-unchanged"
+  | "sparse-tree"
+  | "opaque-visual-surface"
+  | "unlabeled-controls"
+  | "rich-tree";
+
+export interface AdaptiveScreenshotInput {
+  toolName: string;
+  args?: unknown;
+  alwaysFlag?: boolean;
+  settled: boolean;
+  treeEnabled: boolean;
+  describeResult?: unknown;
+  treeText?: string;
+  /** True when the post-action tree matched (or only ticked live digits vs) the previous turn. */
+  treeUnchanged?: boolean;
+}
+
+export interface AdaptiveScreenshotDecision {
+  capture: boolean;
+  reason: AdaptiveScreenshotReason;
+}
+
+function isHeaderOrSummaryLine(trimmed: string): boolean {
+  return (
+    trimmed.length === 0 ||
+    trimmed.startsWith("Hint: ") ||
+    trimmed.startsWith("Source: ") ||
+    trimmed.startsWith("ROOT ") ||
+    trimmed.startsWith("Vega is remote-driven") ||
+    trimmed.startsWith("Mouse only ") ||
+    trimmed.startsWith("[software keyboard visible")
+  );
+}
+
+function extractElementId(trimmed: string): string | undefined {
+  return ELEMENT_ID_RE.exec(trimmed)?.[1];
+}
+
+function isSafariChromeHydration(ta: string, tb: string): boolean {
+  const idA = extractElementId(ta);
+  const idB = extractElementId(tb);
+  if (!idA || idA !== idB || !SAFARI_CHROME_IDS.has(idA)) return false;
+  // Same Safari toolbar control at the same coordinates, only hydrating its label
+  // (e.g., `AXButton id="PageFormatMenuButton"` -> `AXButton "Page Menu" id="PageFormatMenuButton"`).
+  const roleA = ta.split(" ", 1)[0] ?? "";
+  const roleB = tb.split(" ", 1)[0] ?? "";
+  if (roleA !== roleB) return false;
+  const coordA = COORD_TAIL_RE.exec(ta)?.[0] ?? "";
+  const coordB = COORD_TAIL_RE.exec(tb)?.[0] ?? "";
+  return coordA === coordB;
+}
+
+/**
+ * True when `nextTree` matches `prevTree` (ignoring a single trailing newline)
+ * or differs only in 1–2 non-interactive static-text lines whose digits ticked
+ * (such as a live clock, timer, or counter) or Safari toolbar button label
+ * hydration at identical coordinates.
+ */
+export function isEffectivelyUnchangedTree(
+  prevTree: string | undefined,
+  nextTree: string
+): boolean {
+  if (prevTree === undefined) return false;
+  const a = prevTree.endsWith("\n") ? prevTree.slice(0, -1) : prevTree;
+  const b = nextTree.endsWith("\n") ? nextTree.slice(0, -1) : nextTree;
+  if (a === b) return true;
+
+  const linesA = a.split("\n");
+  const linesB = b.split("\n");
+  if (linesA.length !== linesB.length) return false;
+
+  let diffCount = 0;
+  for (let i = 0; i < linesA.length; i++) {
+    const la = linesA[i]!;
+    const lb = linesB[i]!;
+    if (la === lb) continue;
+    diffCount++;
+    if (diffCount > 2) return false;
+
+    const ta = la.trimStart();
+    const tb = lb.trimStart();
+    if (isHeaderOrSummaryLine(ta) || isHeaderOrSummaryLine(tb)) return false;
+    if (isSafariChromeHydration(ta, tb)) continue;
+
+    const roleA = ta.split(" ", 1)[0] ?? "";
+    const roleB = tb.split(" ", 1)[0] ?? "";
+    if (roleA !== roleB || !STATIC_TEXT_ROLES.has(roleA)) return false;
+    if (
+      ta.includes("value=") ||
+      tb.includes("value=") ||
+      INTERACTIVE_STATE_RE.test(ta) ||
+      INTERACTIVE_STATE_RE.test(tb)
+    ) {
+      return false;
+    }
+
+    const coordA = COORD_TAIL_RE.exec(ta)?.[0] ?? "";
+    const coordB = COORD_TAIL_RE.exec(tb)?.[0] ?? "";
+    if (coordA !== coordB) return false;
+    const bodyA = coordA ? ta.slice(0, -coordA.length) : ta;
+    const bodyB = coordB ? tb.slice(0, -coordB.length) : tb;
+    if (bodyA.replace(/\d+/g, "#") !== bodyB.replace(/\d+/g, "#")) return false;
+  }
+
+  return diffCount > 0;
+}
+
+function inspectTreeForVisualNeed(treeText: string): AdaptiveScreenshotReason | null {
+  const rawLines = treeText.split("\n");
+  const allElements: { indent: number; trimmed: string; role: string; id?: string }[] = [];
+  for (const line of rawLines) {
+    const trimmed = line.trimStart();
+    if (isHeaderOrSummaryLine(trimmed)) continue;
+    const indent = line.length - trimmed.length;
+    const spaceIdx = trimmed.indexOf(" ");
+    const role = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+    allElements.push({ indent, trimmed, role, id: extractElementId(trimmed) });
+  }
+
+  const inSafari = allElements.some((el) => el.id !== undefined && SAFARI_ANCHOR_IDS.has(el.id));
+  const elements = inSafari
+    ? allElements.filter((el) => !(el.id !== undefined && SAFARI_CHROME_IDS.has(el.id)))
+    : allElements;
+
+  if (elements.length < 3) return "sparse-tree";
+
+  let namedCount = 0;
+  let interactiveCount = 0;
+  let unlabeledControls = 0;
+  let hasLargeImage = false;
+  let hasLargeUnlabeledImage = false;
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i]!;
+    if (OPAQUE_VISUAL_ROLES.has(el.role)) {
+      return "opaque-visual-surface";
+    }
+    if (el.role === "WebView" || el.role === "AXWebArea") {
+      const next = elements[i + 1];
+      if (!next || next.indent <= el.indent) {
+        return "opaque-visual-surface";
+      }
+    }
+
+    if (INTERACTIVE_PAGE_ROLES.has(el.role) || CLICKABLE_FLAG_RE.test(el.trimmed)) {
+      interactiveCount++;
+    }
+    const readable = READABLE_TEXT_RE.test(el.trimmed);
+    if (readable) {
+      namedCount++;
+    } else if (UNLABELED_CONTROL_ROLES.has(el.role) || CLICKABLE_FLAG_RE.test(el.trimmed)) {
+      unlabeledControls++;
+    }
+
+    if (el.role === "AXImage" || el.role === "Image" || el.role === "img") {
+      const m = BOUNDS_TAIL_RE.exec(el.trimmed);
+      if (m) {
+        const area = Number(m[3]) * Number(m[4]);
+        if (area >= 0.35) {
+          hasLargeImage = true;
+          if (!readable) hasLargeUnlabeledImage = true;
+        }
+      }
+    }
+  }
+
+  // On Safari, unlabeled web buttons and canvases are omitted from AX; a web
+  // page showing zero interactive page elements needs a screenshot to inspect.
+  if (inSafari && interactiveCount === 0) return "sparse-tree";
+  if (hasLargeUnlabeledImage && namedCount < 8) return "opaque-visual-surface";
+  if (hasLargeImage && namedCount < 5) return "opaque-visual-surface";
+  if (namedCount < 2) return "unlabeled-controls";
+  if (unlabeledControls >= 3 && unlabeledControls / elements.length >= 0.35) {
+    return "unlabeled-controls";
+  }
+
+  return null;
+}
+
+function hasDegradedHint(hint: unknown): boolean {
+  if (typeof hint !== "string") return false;
+  const trimmed = hint.trim();
+  if (trimmed.length === 0) return false;
+  // Android Chrome tabs attach an informational CDP-source note on every healthy read.
+  return trimmed !== CHROME_TAB_INFO_HINT;
+}
+
+/**
+ * Decides whether a post-action MCP auto-screenshot is needed based on the
+ * action kind, settle outcome, and accessibility tree quality.
+ */
+export function evaluateAdaptiveScreenshot(
+  input: AdaptiveScreenshotInput
+): AdaptiveScreenshotDecision {
+  if (input.alwaysFlag) return { capture: true, reason: "always-flag" };
+  const canonical = normalizeToolName(input.toolName);
+  if (isVisualActionTool(canonical, input.args)) {
+    return { capture: true, reason: "visual-action" };
+  }
+  if (!input.treeEnabled || input.treeText === undefined) {
+    return { capture: true, reason: "no-tree" };
+  }
+  if (!input.settled) return { capture: true, reason: "unsettled" };
+
+  const desc = (input.describeResult as Record<string, unknown> | null | undefined) ?? {};
+  if (
+    desc.should_restart === true ||
+    desc.partial === true ||
+    desc.stale === true ||
+    desc.source === "macos-fallback" ||
+    desc.source === "tv-focus" ||
+    hasDegradedHint(desc.hint)
+  ) {
+    return { capture: true, reason: "degraded-tree" };
+  }
+
+  if (input.treeUnchanged && !NON_MUTATING_AUTO_CAPTURE_TOOLS.has(canonical)) {
+    return { capture: true, reason: "tree-unchanged" };
+  }
+
+  const treeReason = inspectTreeForVisualNeed(input.treeText);
+  if (treeReason) return { capture: true, reason: treeReason };
+
+  return { capture: false, reason: "rich-tree" };
+}
+
 /**
  * Tools whose result gets the accessibility element tree appended, so the
  * agent has fresh tap frames without a separate `describe` round-trip.
@@ -326,6 +675,14 @@ interface SettledCaptureOptions<T> {
   screenshot?: (signal: AbortSignal) => Promise<T[]>;
   tree?: (signal: AbortSignal) => Promise<T[]>;
   onSettled?: (result: ScreenSettledResult) => Promise<void>;
+  /**
+   * When provided and the screen settled with `tree` enabled, `tree` runs first
+   * (usually a fast cache hit from `await-screen-idle`) and `screenshot` runs
+   * only if this predicate returns true. When the screen did not settle,
+   * `screenshot` still runs before `tree` so an unsettled read never blocks a
+   * concurrent physical-device read.
+   */
+  shouldCaptureScreenshotAfterTree?: () => boolean;
 }
 
 /**
@@ -337,6 +694,41 @@ export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>)
   const { call, udid, toolName, signal, captureTimeoutMs } = options;
   const settledResult = await awaitScreenSettled(call, udid, toolName, signal, captureTimeoutMs);
   await options.onSettled?.(settledResult);
+  if (
+    settledResult.settled &&
+    options.tree &&
+    options.screenshot &&
+    options.shouldCaptureScreenshotAfterTree
+  ) {
+    return withDeadline(signal, captureTimeoutMs, async (captureSignal) => {
+      let screenshotPromise: Promise<T[]> | undefined;
+      const startScreenshot = (): void => {
+        if (!screenshotPromise && !captureSignal.aborted) {
+          screenshotPromise = options.screenshot!(captureSignal);
+        }
+      };
+      // Reserve time inside the same capture deadline so a slow or hung `describe`
+      // still yields a screenshot within `captureTimeoutMs` (safe on settled screens).
+      const reserveMs = Math.min(3_000, Math.floor(captureTimeoutMs / 3));
+      const reserveTimer = setTimeout(startScreenshot, Math.max(0, captureTimeoutMs - reserveMs));
+      const clearReserve = () => clearTimeout(reserveTimer);
+      captureSignal.addEventListener("abort", clearReserve, { once: true });
+
+      let treeParts: T[];
+      try {
+        treeParts = await options.tree!(captureSignal);
+      } finally {
+        clearReserve();
+        captureSignal.removeEventListener("abort", clearReserve);
+      }
+
+      if (!screenshotPromise && options.shouldCaptureScreenshotAfterTree!()) {
+        startScreenshot();
+      }
+      const screenshotParts = screenshotPromise ? await screenshotPromise : [];
+      return [...screenshotParts, ...treeParts];
+    });
+  }
   return withDeadline(signal, captureTimeoutMs, async (captureSignal) => {
     const screenshot = options.screenshot?.(captureSignal) ?? Promise.resolve([]);
     // An unsettled screen can leave a tree read in flight, which a
