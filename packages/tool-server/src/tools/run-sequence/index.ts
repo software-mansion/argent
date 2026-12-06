@@ -120,7 +120,8 @@ type ReadTree = () => Promise<DescribeTreeData>;
 function mayStartTransition(step: Step): boolean {
   if (TOOLS_THAT_SETTLE.has(step.tool)) return true;
   if (step.tool !== "keyboard") return false;
-  const { key, text } = step.args;
+  const { key, text, submit } = step.args;
+  if (submit === true) return true;
   if (typeof key === "string") return KEYS_THAT_SETTLE.has(key.toLowerCase());
   return typeof text === "string" && /[\r\n]/.test(text);
 }
@@ -129,6 +130,8 @@ function repeatsTap(step: Step, next: Step): boolean {
   return (
     step.tool === "gesture-tap" &&
     next.tool === "gesture-tap" &&
+    typeof step.args.x === "number" &&
+    typeof step.args.y === "number" &&
     step.args.x === next.args.x &&
     step.args.y === next.args.y
   );
@@ -168,10 +171,10 @@ export function createRunSequenceTool(
   return {
     id: "run-sequence",
     description: `Run multiple interaction steps in one call, with one post-action capture after the last step.
-Use when every consecutive step is known in advance (scroll sweeps, type + enter, form fill). Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
+Use when consecutive steps are known in advance (scroll sweeps, form fill + submit, or screen transitions gated with \`await-ui-element\`). Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
 
 Allowed tools (coords are [0,1] screen fractions; ? = optional):
-  gesture-tap: x, y, clickCount?<flag:macos-apps>, button?, modifiers?</flag:macos-apps>
+  gesture-tap: (x, y) or target ({ text?, identifier?, role?, index? }), clickCount?<flag:macos-apps>, button?, modifiers?</flag:macos-apps>
   gesture-swipe: fromX, fromY, toX, toY, durationMs?, momentum?
   gesture-scroll: x, y, deltaX?, deltaY?, durationMs?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
   gesture-drag: fromX, fromY, toX, toY, durationMs?, momentum?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
@@ -180,7 +183,7 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
   gesture-pinch: centerX, centerY, startDistance, endDistance, endCenterX?, endCenterY?, angle?, durationMs?
   gesture-rotate: centerX, centerY, startAngle, endAngle, radius (or radiusX+radiusY), durationMs?
   button: button ("home"|"back"|"power"|"volumeUp"|"volumeDown"|"appSwitch"|"actionButton")<flag:harmonyos>  [harmony: home/back/power]</flag:harmonyos>
-  keyboard: text? or key? (one per step), clear?, repeat?, delayMs?
+  keyboard: target?, text? or key? (one per step), clear?, submit?, repeat?, delayMs?
   paste: text (real paste flows only)
   rotate: orientation ("Portrait"|"LandscapeLeft"|"LandscapeRight"|"PortraitUpsideDown")
   shake: count?

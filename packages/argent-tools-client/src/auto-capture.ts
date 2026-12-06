@@ -636,9 +636,17 @@ function isListCall(canonical: string, args: unknown): boolean {
   );
 }
 
-export function getAutoScreenshotDelayMs(toolName: string): number {
+export function getAutoScreenshotDelayMs(toolName: string, args?: unknown): number {
   const canonical = normalizeToolName(toolName);
-  const base = AUTO_SCREENSHOT_DELAY_MS_BY_TOOL[canonical] ?? DEFAULT_DELAY_MS;
+  let base = AUTO_SCREENSHOT_DELAY_MS_BY_TOOL[canonical] ?? DEFAULT_DELAY_MS;
+  // `keyboard` with `target` or `submit` focuses a field or submits a form, which
+  // commonly triggers a keyboard animation or navigation transition.
+  if (canonical === "keyboard" && args && typeof args === "object") {
+    const { submit, target } = args as { submit?: unknown; target?: unknown };
+    if (submit === true || target !== undefined) {
+      base = Math.max(base, 1500);
+    }
+  }
   const envOverride = process.env.ARGENT_AUTO_SCREENSHOT_DELAY_MS;
   if (envOverride) {
     const envMs = parseInt(envOverride, 10);
@@ -721,9 +729,10 @@ export async function awaitScreenSettled(
   udid: string,
   toolName: string,
   signal: AbortSignal,
-  captureTimeoutMs: number
+  captureTimeoutMs: number,
+  args?: unknown
 ): Promise<ScreenSettledResult> {
-  const maxWaitMs = getAutoScreenshotDelayMs(toolName);
+  const maxWaitMs = getAutoScreenshotDelayMs(toolName, args);
   if (maxWaitMs === 0) return { settled: true };
   const started = Date.now();
   // The tool bounds its poll to timeoutMs; the rest covers its setup.
@@ -752,6 +761,7 @@ interface SettledCaptureOptions<T> {
   call: CaptureToolCall;
   udid: string;
   toolName: string;
+  args?: unknown;
   signal: AbortSignal;
   captureTimeoutMs: number;
   screenshot?: (signal: AbortSignal) => Promise<T[]>;
@@ -773,8 +783,15 @@ interface SettledCaptureOptions<T> {
  * parts are returned screenshot first.
  */
 export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>): Promise<T[]> {
-  const { call, udid, toolName, signal, captureTimeoutMs } = options;
-  const settledResult = await awaitScreenSettled(call, udid, toolName, signal, captureTimeoutMs);
+  const { call, udid, toolName, args, signal, captureTimeoutMs } = options;
+  const settledResult = await awaitScreenSettled(
+    call,
+    udid,
+    toolName,
+    signal,
+    captureTimeoutMs,
+    args
+  );
   await options.onSettled?.(settledResult);
   if (
     settledResult.settled &&

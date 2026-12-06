@@ -481,7 +481,7 @@ export function isVisible(node: DescribeNode): boolean {
 
 // The nodes of the frontmost `layer` among `nodes`: a match in a Mac app's open
 // menu or sheet is the one in front of a same-named control of the window.
-function frontmost(nodes: DescribeNode[]): DescribeNode[] {
+export function frontmost(nodes: DescribeNode[]): DescribeNode[] {
   let top = 0;
   for (const n of nodes) top = Math.max(top, n.layer ?? 0);
   return top === 0 ? nodes : nodes.filter((n) => n.layer === top);

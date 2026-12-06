@@ -53,13 +53,13 @@ function fmtTapPoint(n: DescribeNode): string {
   return n.tapPoint ? ` tap=(${fmtCoord(n.tapPoint.x)},${fmtCoord(n.tapPoint.y)})` : "";
 }
 
-const SWITCH_ROLE_RE = /switch|toggle/i;
-const ADJUSTABLE_ROLE_RE = /slider|seekbar|ratingbar|incrementor|splitter/i;
+export const SWITCH_ROLE_RE = /switch|toggle/i;
+export const ADJUSTABLE_ROLE_RE = /slider|seekbar|ratingbar|incrementor|splitter/i;
 
 // Modal/dialog/window containers separate foreground controls from the page or
 // window behind them even without a label; collapsing them would merge modal
 // buttons with background siblings.
-const STRUCTURAL_CONTAINER_ROLES = new Set([
+export const STRUCTURAL_CONTAINER_ROLES = new Set([
   "dialog",
   "alertdialog",
   "AlertDialog",
@@ -472,13 +472,15 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
 }
 
 /**
- * Collapses the 26+ individual letter/modifier keys of an iOS system software
- * keyboard into a single summary line while keeping submit/action keys (Return,
- * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
- * utility and action identifiers in the same band so app-drawn and web keyboards
- * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
+ * Identifies the letter and utility key nodes of an iOS system software
+ * keyboard inside a flat node list (requiring UIKit system-keyboard utility
+ * and action identifiers so app-drawn and web keyboards are never collapsed).
+ * Shared between `format-tree` (to collapse them into one summary line) and
+ * `resolve-target` (so hidden keyboard keys never collide with app controls).
  */
-function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
+export function findCollapsedSoftwareKeyboardNodes(
+  nodes: readonly DescribeNode[]
+): { collapsed: Set<DescribeNode>; minY: number } | null {
   const isCandidateBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= 0.42 &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
@@ -503,9 +505,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
       if (n.frame.y > utilityMaxY) utilityMaxY = n.frame.y;
     }
   }
-  if (utilityMarkers.size < 2 || !hasActionKey) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
-  }
+  if (utilityMarkers.size < 2 || !hasActionKey) return null;
 
   // Group single-letter keys into horizontal rows (matching y and height within
   // 0.015 so thin app buttons sitting right above the top key row never merge
@@ -559,9 +559,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
       distinctLetters.add(k.label!.toLowerCase());
     }
   }
-  if (distinctLetters.size < 18) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
-  }
+  if (distinctLetters.size < 18) return null;
 
   let minX = Infinity;
   let maxX = -Infinity;
@@ -574,9 +572,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
   }
   // A software keyboard spans most of the screen width; a narrow vertical A-Z
   // index strip does not.
-  if (maxX - minX < 0.6) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
-  }
+  if (maxX - minX < 0.6) return null;
 
   const bandTop = minY - 0.015;
   const isBandKey = (n: DescribeNode): boolean =>
@@ -585,17 +581,30 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
     n.frame.height <= 0.16 &&
     n.frame.width <= 0.6;
 
-  const isCollapsedKey = (n: DescribeNode): boolean => {
-    if (keyboardLetterNodes.has(n)) return true;
-    return isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined;
-  };
+  const collapsed = new Set<DescribeNode>();
+  for (const n of nodes) {
+    if (keyboardLetterNodes.has(n)) {
+      collapsed.add(n);
+    } else if (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined) {
+      collapsed.add(n);
+    }
+  }
+  return { collapsed, minY };
+}
 
+function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
+  const detected = findCollapsedSoftwareKeyboardNodes(nodes);
+  if (!detected) {
+    return nodes.map((n) => formatLine(n, 1, source, false));
+  }
   const lines: string[] = [];
   let insertedSummary = false;
   for (const n of nodes) {
-    if (isCollapsedKey(n)) {
+    if (detected.collapsed.has(n)) {
       if (!insertedSummary) {
-        lines.push(`  [software keyboard visible (y>=${fmtCoord(minY)}) — use \`keyboard\` tool]`);
+        lines.push(
+          `  [software keyboard visible (y>=${fmtCoord(detected.minY)}) — use \`keyboard\` tool]`
+        );
         insertedSummary = true;
       }
       continue;

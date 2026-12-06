@@ -34,7 +34,7 @@ import { settingsPermissionsTool } from "../tools/settings-permissions";
 import { systemSettingsTool } from "../tools/system-settings";
 import { openUrlTool } from "../tools/open-url";
 import { createScreenshotTool } from "../tools/screenshot";
-import { gestureTapTool } from "../tools/gesture-tap";
+import { createGestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
 import { gestureScrollTool } from "../tools/gesture-scroll";
 import { gestureHoverTool } from "../tools/gesture-hover";
@@ -176,7 +176,7 @@ export function createRegistry(): Registry {
   registry.registerTool(createScreenRecordingStartTool(registry));
   registry.registerTool(screenRecordingStopTool);
   registry.registerTool(createAudioInputTool(registry));
-  registry.registerTool(gestureTapTool);
+  registry.registerTool(createGestureTapTool(registry));
   registry.registerTool(chromiumTabsTool);
   registry.registerTool(chromiumCookiesTool);
   registry.registerTool(chromiumStorageTool);

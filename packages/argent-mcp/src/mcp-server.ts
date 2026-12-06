@@ -470,7 +470,14 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // follow-up screen read the agent issues sees the post-action state.
         await logReadiness(
           params.name,
-          await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
+          await awaitScreenSettled(
+            callForCapture,
+            udid,
+            params.name,
+            signal,
+            captureTimeoutMs,
+            params.arguments
+          )
         );
         content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree)) {
@@ -496,6 +503,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
           call: callForCapture,
           udid,
           toolName: params.name,
+          args: params.arguments,
           signal,
           captureTimeoutMs,
           screenshot: wantScreenshot
