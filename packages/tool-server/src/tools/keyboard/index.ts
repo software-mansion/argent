@@ -3,6 +3,18 @@ import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { InvalidToolInputError } from "../../utils/capability";
+import { resolveDevice } from "../../utils/device-info";
+import { isTvOsSimulator } from "../../utils/ios-devices";
+import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
+import { isAndroidTv } from "../../utils/adb";
+import { invokeSubTool } from "../../utils/sub-invoke";
+import { sleepOrAbort } from "../../utils/timing";
+import {
+  resolveTargetOnDevice,
+  targetSchema,
+  verifyFocusForSecret,
+  type ResolvedTarget,
+} from "../../utils/resolve-target";
 import {
   SECRET_PLACEHOLDER_MARKER,
   redactSecretsFromError,
@@ -51,11 +63,22 @@ const zodSchema = z.object({
       "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
         "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete, home, end, page-up/down, command+a.</flag:macos-apps>"
     ),
+  target: targetSchema
+    .optional()
+    .describe(
+      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label)."
+    ),
   clear: z
     .boolean()
     .optional()
     .describe(
       "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>TV, or Vega."
+    ),
+  submit: z
+    .boolean()
+    .optional()
+    .describe(
+      "Press enter after typing `text` (requires `text`; cannot combine with `key`; unsupported on Apple/Android TV)."
     ),
   repeat: z
     .number()
@@ -101,9 +124,9 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
   });
   return {
     id: "keyboard",
-    description: `Type text or press a named key on the focused field (tap/focus first; unfocused input is dropped).
-Use when entering text or pressing named keys (enter, escape, backspace, arrows).
-Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; \`key: "enter"\` submits without an extra tap.`,
+    description: `Type text or press a named key on the focused field (pass \`target\` to resolve and focus a field automatically, or tap first; unfocused input is dropped).
+Use when entering text, submitting forms (\`submit: true\`), or pressing named keys (enter, escape, backspace, arrows).
+Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported, \`target\` is missing/ambiguous, or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; \`submit: true\` or \`key: "enter"\` submits without an extra tap.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:
@@ -117,23 +140,33 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
       // rejects (text+key, `{ key: "" }`), while `completedMsg` runs only after
       // a success and sees neither. Both see the empty request, a no-op.
       startedMsg: ({ params }) => {
+        const focus = params.target ? "Focusing field and " : "";
+        const submit = params.submit ? " and submitting" : "";
         if (params.clear && params.key === undefined) {
-          return params.text !== undefined ? "Clearing field and entering text" : "Clearing field";
+          return params.text !== undefined
+            ? `${focus}Clearing field and entering text${submit}`
+            : `${focus}Clearing field`;
         }
         if (params.text === undefined) {
           return (params.repeat ?? 1) > 1
-            ? `Pressing a key ${params.repeat} times`
-            : "Pressing a key";
+            ? `${focus}Pressing a key ${params.repeat} times`
+            : `${focus}Pressing a key`;
         }
-        if (params.key === undefined) return "Entering text";
-        return "Entering text and pressing a key";
+        if (params.key === undefined) return `${focus}Entering text${submit}`;
+        return `${focus}Entering text and pressing a key`;
       },
       completedMsg: ({ params }) => {
+        const focus = params.target ? "Focused field and " : "";
+        const submit = params.submit ? " and submitted" : "";
         if (params.clear) {
-          return params.text !== undefined ? "Cleared field and entered text" : "Cleared field";
+          return params.text !== undefined
+            ? `${focus}Cleared field and entered text${submit}`
+            : `${focus}Cleared field`;
         }
-        if (params.text !== undefined) return "Entered text";
-        return (params.repeat ?? 1) > 1 ? `Pressed a key ${params.repeat} times` : "Pressed a key";
+        if (params.text !== undefined) return `${focus}Entered text${submit}`;
+        return (params.repeat ?? 1) > 1
+          ? `${focus}Pressed a key ${params.repeat} times`
+          : `${focus}Pressed a key`;
       },
       failedMsg: ({ failureSignal }) => `Failed to use keyboard: ${failureSignal.error_code}`,
     },
@@ -227,6 +260,93 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
           }
         );
       }
+      if (params.submit && params.key !== undefined) {
+        throw new InvalidToolInputError(
+          "keyboard `submit: true` cannot be combined with `key` — nothing was typed. " +
+            "Pass `submit: true` with `text` to type and press enter, or pass `key` alone.",
+          {
+            failure_stage: "keyboard_submit_and_key_combined",
+          }
+        );
+      }
+      if (params.submit && params.text === undefined) {
+        throw new InvalidToolInputError(
+          'keyboard `submit: true` requires `text` — nothing was pressed. Pass `{ key: "enter" }` to press enter without typing.',
+          {
+            failure_stage: "keyboard_submit_without_text",
+          }
+        );
+      }
+
+      const device = resolveDevice(params.udid);
+      const needsTvCheck = Boolean(params.submit || (params.clear && params.target));
+      const isTv =
+        needsTvCheck &&
+        ((device.platform === "ios" &&
+          device.kind !== "device" &&
+          (await isTvOsSimulator(device.id))) ||
+          (device.platform === "ios-remote" && (await isRemoteTvOsSimulator(device.id))) ||
+          (device.platform === "android" && (await isAndroidTv(device.id))));
+
+      if (params.submit && isTv) {
+        throw new InvalidToolInputError(
+          "keyboard `submit: true` is not supported on Apple TV / Android TV — nothing was typed. Type with `text` and submit with `tv-remote`.",
+          {
+            error_code: FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED,
+            failure_stage: "keyboard_submit_tv_unsupported",
+            error_kind: "unsupported",
+          }
+        );
+      }
+
+      // Check unsupported `clear: true` platforms BEFORE tapping `target` so a
+      // refused call never sends a stray focus tap.
+      if (
+        params.clear &&
+        params.target &&
+        (isTv ||
+          device.platform === "macos" ||
+          device.platform === "harmony" ||
+          device.platform === "vega")
+      ) {
+        throw new InvalidToolInputError(
+          `keyboard \`clear: true\` is not supported on ${isTv ? "TV" : device.platform} — nothing was changed.`,
+          {
+            error_code: FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION,
+            failure_stage: "keyboard_clear_unsupported",
+            error_kind: "unsupported",
+          }
+        );
+      }
+
+      let resolved: ResolvedTarget | undefined;
+      let tapReactivated: true | undefined;
+      let tapWarning: string | undefined;
+      if (params.target) {
+        resolved = await resolveTargetOnDevice(registry, device, params.target, {
+          signal: options?.signal,
+          mode: "editable",
+        });
+        if (options?.signal?.aborted) {
+          const err = new Error("Keyboard input was cancelled.");
+          err.name = "AbortError";
+          throw err;
+        }
+        const tapResult = (await invokeSubTool(registry, options, "gesture-tap", {
+          udid: params.udid,
+          x: resolved.x,
+          y: resolved.y,
+        })) as { reactivated?: true; warning?: string } | undefined;
+        if (tapResult?.reactivated) tapReactivated = true;
+        if (tapResult?.warning) tapWarning = tapResult.warning;
+        // Give the OS time to focus the field and raise the keyboard before clear/type.
+        if (!(await sleepOrAbort(200, options?.signal))) {
+          const err = new Error("Keyboard input was cancelled.");
+          err.name = "AbortError";
+          throw err;
+        }
+      }
+
       const runDispatch = async (callParams: KeyboardParams) => {
         try {
           return await dispatch(services, callParams, options);
@@ -245,19 +365,67 @@ Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a
           throw err;
         }
       };
+
+      const mergeMeta = (result: KeyboardResult): KeyboardResult => ({
+        ...result,
+        ...(resolved ? { resolved } : {}),
+        ...(tapReactivated && !result.reactivated ? { reactivated: true as const } : {}),
+        ...(tapWarning && !result.warning ? { warning: tapWarning } : {}),
+      });
+
+      const maybeSubmit = async (result: KeyboardResult): Promise<KeyboardResult> => {
+        if (!params.submit) {
+          return mergeMeta(result);
+        }
+        const enterRes = await runDispatch({
+          udid: params.udid,
+          key: "enter",
+          delayMs: params.delayMs,
+        });
+        return mergeMeta({
+          ...result,
+          keys: result.keys + enterRes.keys,
+          submitted: true as const,
+        });
+      };
+
       // Resolve inside `execute`: after every logging boundary (agent
       // transcript, mcp-calls.log, the event log and recorded flow YAMLs all
       // see only the placeholder) and before the dispatch, so run-sequence and
       // flow `type` steps are covered for free.
-      if (params.text === undefined) return runDispatch(params);
+      if (params.text === undefined) {
+        return maybeSubmit(await runDispatch(params));
+      }
       const { text, secrets } = resolveSecretPlaceholders(params.text, {
         clientSecrets: options?.clientSecrets,
       });
-      if (secrets.length === 0) return runDispatch(params);
+      if (secrets.length === 0) {
+        return maybeSubmit(await runDispatch(params));
+      }
+      // Before typing a secret after a `target` tap, verify focus actually
+      // landed on the targeted field so a credential never leaks into another field.
+      if (resolved) {
+        const focused = await verifyFocusForSecret(
+          registry,
+          device,
+          resolved.x,
+          resolved.y,
+          options?.signal
+        );
+        if (!focused) {
+          throw new InvalidToolInputError(
+            "Target field did not gain input focus after tapping — refused to type secret. Tap the field explicitly and verify it is focused before typing.",
+            {
+              error_code: FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED,
+              failure_stage: "keyboard_secret_target_not_focused",
+            }
+          );
+        }
+      }
       // Before the keys go out: a failure partway leaves part of a value typed.
       noteTypedSecrets(params.udid, secrets);
       try {
-        const result = await runDispatch({ ...params, text });
+        const result = await maybeSubmit(await runDispatch({ ...params, text }));
         // Echo the placeholder form, never the resolved value.
         return { ...result, typed: params.text };
       } catch (err) {

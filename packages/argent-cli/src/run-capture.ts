@@ -61,7 +61,7 @@ export async function captureAfterAction(
     (await client.callTool(name, args, { signal: s })).data;
 
   if (profiling) {
-    await awaitScreenSettled(call, udid, toolName, NEVER_ABORTED, CAPTURE_TIMEOUT_MS);
+    await awaitScreenSettled(call, udid, toolName, NEVER_ABORTED, CAPTURE_TIMEOUT_MS, payload);
     return { lines: [], note: PROFILING_CAPTURE_SKIPPED_NOTE };
   }
 
@@ -78,6 +78,7 @@ export async function captureAfterAction(
     call,
     udid,
     toolName,
+    args: payload,
     signal: NEVER_ABORTED,
     captureTimeoutMs: CAPTURE_TIMEOUT_MS,
     screenshot: wantScreenshot ? captureScreenshot : undefined,
