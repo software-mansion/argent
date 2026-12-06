@@ -278,6 +278,14 @@ describe("getAutoScreenshotDelayMs", () => {
     expect(getAutoScreenshotDelayMs("launch-app")).toBe(3000); // 3000 > 500 → 3000
   });
 
+  it("raises keyboard settle delay to 1500ms when submit or target is passed", () => {
+    expect(getAutoScreenshotDelayMs("keyboard", { text: "hi" })).toBe(300);
+    expect(getAutoScreenshotDelayMs("keyboard", { text: "hi", submit: true })).toBe(1500);
+    expect(getAutoScreenshotDelayMs("keyboard", { target: { text: "Search" }, text: "hi" })).toBe(
+      1500
+    );
+  });
+
   it("ignores non-numeric env override", () => {
     process.env.ARGENT_AUTO_SCREENSHOT_DELAY_MS = "abc";
     expect(getAutoScreenshotDelayMs("gesture-tap")).toBe(1500);
