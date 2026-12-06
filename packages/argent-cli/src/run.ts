@@ -244,8 +244,8 @@ Examples:
 
 After an interaction tool (gestures, key presses, app launches), argent run
 waits for the screen to settle, then prints a screenshot path and the element
-tree on stderr, so stdout holds only the result; after describe it adds only
-the screenshot. --out also saves that screenshot.
+tree on stderr, so stdout holds only the result. --out also saves that
+screenshot.
 \`argent enable disable-auto-screenshot\` and
 \`argent enable disable-auto-describe\` turn these off. --json prints only the
 result, without waiting.

@@ -132,7 +132,7 @@ beforeEach(() => {
     const code = isAdd && addExitCodes.length > 0 ? addExitCodes.shift()! : exitCode;
     if (isAdd && code === 0 && addWritesSkills) {
       const root = args.includes("-g") ? process.env.HOME! : (opts.cwd ?? process.cwd());
-      const skill = path.join(root, ".agents", "skills", "argent-device-interact");
+      const skill = path.join(root, ".agents", "skills", "argent-create-e2e");
       fs.mkdirSync(skill, { recursive: true });
       fs.writeFileSync(path.join(skill, "SKILL.md"), "");
     }
@@ -741,7 +741,7 @@ describe("runSkillsStep when the install fails (#614)", () => {
 
   it("counts skills an earlier install left behind when this one fails", async () => {
     exitCode = 1;
-    const existing = path.join(project(), ".agents", "skills", "argent-device-interact");
+    const existing = path.join(project(), ".agents", "skills", "argent-create-e2e");
     mkdirs(existing);
     fs.writeFileSync(path.join(existing, "SKILL.md"), "");
 
@@ -863,7 +863,7 @@ describe("runSkillsStep when the install fails (#614)", () => {
     // record that machine-local, clearable path.
     addExitCodes = [1];
     state.globalRoot = path.join(tmpDir, "global", "argent");
-    const globalSkill = path.join(state.globalRoot, "skills", "argent-device-interact");
+    const globalSkill = path.join(state.globalRoot, "skills", "argent-create-e2e");
     mkdirs(globalSkill);
     fs.writeFileSync(path.join(globalSkill, "SKILL.md"), "");
     const installed = getInstalledVersion()!;
@@ -891,10 +891,10 @@ describe("runSkillsStep when the install fails (#614)", () => {
 
   it("counts a skill reached through an editor's symlink", async () => {
     exitCode = 1;
-    const shared = path.join(tmpDir, "elsewhere", "argent-device-interact");
+    const shared = path.join(tmpDir, "elsewhere", "argent-create-e2e");
     mkdirs(shared, path.join(project(), ".claude", "skills"));
     fs.writeFileSync(path.join(shared, "SKILL.md"), "");
-    fs.symlinkSync(shared, path.join(project(), ".claude", "skills", "argent-device-interact"));
+    fs.symlinkSync(shared, path.join(project(), ".claude", "skills", "argent-create-e2e"));
 
     const result = await step();
 
@@ -903,7 +903,7 @@ describe("runSkillsStep when the install fails (#614)", () => {
 
   it("does not call a cancelled TUI over earlier skills a success", async () => {
     addWritesSkills = false;
-    const existing = path.join(project(), ".agents", "skills", "argent-device-interact");
+    const existing = path.join(project(), ".agents", "skills", "argent-create-e2e");
     mkdirs(existing);
     fs.writeFileSync(path.join(existing, "SKILL.md"), "");
 
