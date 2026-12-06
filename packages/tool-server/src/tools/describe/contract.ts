@@ -38,6 +38,8 @@ export interface DescribeNode {
   clickable?: boolean;
   longClickable?: boolean;
   scrollable?: boolean;
+  /** Range/adjustable control (e.g., HTML `<input type="range">`) whose track bounds matter. */
+  adjustable?: boolean;
   // A scroll container's content window: `frame` less borders and scrollbars,
   // where the source measures it (Chromium). Its content is clipped to this.
   clipFrame?: DescribeFrame;
@@ -79,6 +81,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       clickable: z.boolean().optional(),
       longClickable: z.boolean().optional(),
       scrollable: z.boolean().optional(),
+      adjustable: z.boolean().optional(),
       clipFrame: describeFrameSchema.optional(),
       clipBounds: describeFrameSchema.optional(),
       clipAnchors: z
@@ -172,6 +175,8 @@ export interface DescribeResult {
   source: DescribeSource;
   should_restart?: boolean;
   hint?: string;
+  partial?: boolean;
+  stale?: boolean;
 }
 
 export function parseDescribeResult(input: unknown): DescribeNode {
