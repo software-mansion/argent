@@ -30,8 +30,11 @@ function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult 
     description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
+  if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
+  if (data.partial) out.partial = data.partial;
+  if (data.stale) out.stale = data.stale;
   return out;
 }
 
@@ -181,7 +184,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return the unpruned tree, keeping bare structural wrapper containers and duplicate child labels omitted by default."
+      "Return the unpruned tree with full `(x,y,w,h)` frames on every node, keeping wrapper containers, duplicate child labels, and software keyboard keys."
     ),
 });
 
@@ -194,7 +197,7 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     longRunning: true,
     description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
 Use when no fresh tree covers the screen (interaction tools attach one after each action).
-Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` frames \`(x,y,w,h)\` and \`tap=(x,y)\` where center misses the control. Tap \`tap\` when present, else frame center. No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

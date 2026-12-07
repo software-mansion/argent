@@ -100,18 +100,24 @@ const FRONT_APP_TIMEOUT_MS = 1_000;
 const WEB_CONTENT_APPS = new Set(["com.apple.mobilesafari", "com.apple.SafariViewService"]);
 
 /**
- * Whether Apple's own app is in front: its switch rows hold a stock switch, which
- * the switch-row tap point is placed for. Asked only for a read with a switch row.
- * A failed answer gives no tap points; a daemon crash goes to the read's crash path.
+ * Read the frontmost app's bundle id from the AX daemon. Runs alongside
+ * `ax.describe()` so callers know both whether to place Apple stock-switch tap
+ * points and whether a web-backed Apple app (Safari / SafariViewService) is in
+ * front. A failed answer yields `undefined`; a daemon crash propagates.
  */
-async function appleAppInFront(ax: AXServiceApi): Promise<boolean> {
+async function readForegroundBundleId(ax: AXServiceApi): Promise<string | undefined> {
+  if (typeof ax.foregroundApp !== "function") return undefined;
   try {
     const { bundleId } = await ax.foregroundApp(FRONT_APP_TIMEOUT_MS);
-    return bundleId?.startsWith("com.apple.") === true && !WEB_CONTENT_APPS.has(bundleId);
+    return bundleId || undefined;
   } catch (err) {
     if (axDaemonCrashSignal(err) !== undefined) throw err;
-    return false;
+    return undefined;
   }
+}
+
+function isAppleStockSwitchApp(bundleId: string | undefined): boolean {
+  return bundleId?.startsWith("com.apple.") === true && !WEB_CONTENT_APPS.has(bundleId);
 }
 
 function startFailure(err: unknown): string {
@@ -407,16 +413,20 @@ async function readIos(
     }
   }
 
+  let frontBundleId: string | undefined;
   if (axApi) {
     try {
-      const response = await axApi.describe();
+      const [response, bundleId] = await Promise.all([
+        axApi.describe(),
+        readForegroundBundleId(axApi),
+      ]);
+      frontBundleId = bundleId;
       facts.axAnswered = true;
       facts.uiOrientation = response.interfaceOrientation;
       noteUiOrientation(device.id, response.interfaceOrientation, response.screenFrame);
-      tree = adaptAXDescribeToDescribeResult(response);
-      if (hasSwitchRow(response) && (await appleAppInFront(axApi))) {
-        tree = adaptAXDescribeToDescribeResult(response, { stockSwitches: true });
-      }
+      tree = adaptAXDescribeToDescribeResult(response, {
+        stockSwitches: hasSwitchRow(response) && isAppleStockSwitchApp(frontBundleId),
+      });
     } catch (err) {
       crashSignal = axDaemonCrashSignal(err);
       if (crashSignal === undefined) {
@@ -465,7 +475,12 @@ async function readIos(
       : deviceDegradedHint);
 
   if (tree.children.length > 0) {
-    return { tree, source: "ax-service", hint };
+    return {
+      tree,
+      source: "ax-service",
+      hint,
+      ...(frontBundleId ? { bundleId: frontBundleId } : {}),
+    };
   }
 
   // The launchd env carrying the bootstrap dylib is simulator-wide, so a system
