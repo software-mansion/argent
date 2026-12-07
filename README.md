@@ -10,7 +10,7 @@
 
 **[Argent](https://argent.swmansion.com) gives your coding agent hands, eyes, and a debugger for your app.** It uses the app on an iOS simulator, Android emulator, or real device, sees what’s on screen, and looks inside: logs, network requests, component trees, and CPU profiles. That lets it find why something breaks, fix the code, and confirm the fix on the device.
 
-It works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV, and with Electron, Chromium, and native Mac apps.
+Argent works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV. It also supports Electron, Chromium, and native Mac apps.
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init

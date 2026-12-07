@@ -10,7 +10,7 @@
 
 **[Argent](https://argent.swmansion.com) は、コーディングエージェントにアプリを扱うための手と目、そしてデバッガーを与えます。** iOS シミュレーター、Android エミュレーター、実機でアプリを操作し、画面に表示されている内容を確認したうえで、ログ、ネットワークリクエスト、コンポーネントツリー、CPU プロファイルといったアプリの内部まで調べます。そのため、不具合の原因を突き止め、コードを修正し、修正できたことを端末上で確かめられます。
 
-React Native、Expo、Flutter で作られたアプリやネイティブアプリを iOS、Android、HarmonyOS、Apple TV、Android TV、Fire TV で扱えるほか、Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。
+Argent は React Native、Expo、Flutter で作られたアプリやネイティブアプリを、iOS、Android、HarmonyOS、Apple TV、Android TV、Fire TV で扱えます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init

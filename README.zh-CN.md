@@ -10,7 +10,7 @@
 
 **[Argent](https://argent.swmansion.com) 让你的编程智能体拥有操作应用的双手、观察界面的双眼，以及调试器。** 它可以在 iOS 模拟器、Android 模拟器或真机上使用应用，看到屏幕上的内容，并深入应用内部，查看日志、网络请求、组件树和 CPU 性能分析数据。这样，智能体就能找出问题的原因、修复代码，并在设备上确认修复生效。
 
-它支持用 React Native、Expo、Flutter 开发的应用和原生应用，可运行在 iOS、Android、HarmonyOS、Apple TV、Android TV 和 Fire TV 上，也支持 Electron 应用、Chromium 应用和原生 Mac 应用。
+Argent 支持用 React Native、Expo、Flutter 开发的应用和原生应用，可运行在 iOS、Android、HarmonyOS、Apple TV、Android TV 和 Fire TV 上。它还支持 Electron 应用、Chromium 应用和原生 Mac 应用。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
