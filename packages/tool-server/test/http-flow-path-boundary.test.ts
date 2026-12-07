@@ -1085,6 +1085,88 @@ describe("flow-execute over a link, from the real argent client", () => {
     expect(await fs.readFile(snap)).toEqual(capture);
   });
 
+  it.each([
+    ["on this host", false],
+    ["over a link", true],
+  ])(
+    "keeps the baselines of a test in a subdirectory and of its nested test in an e2e.baselinesDirectory beside the project %s",
+    async (_where, remote) => {
+      const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+      await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+      // The project is a subdirectory of a repository, the baselines a submodule beside it.
+      await fs.mkdir(path.join(tmpDir, ".git"));
+      await write(
+        ".argent/config.json",
+        JSON.stringify({ e2e: { baselinesDirectory: "../shots" } })
+      );
+      const nest = `  - tool: flow-execute\n    args: { name: child, project_root: ${JSON.stringify(projectRoot)} }\n`;
+      const root = await write(
+        ".argent/e2e/auth/root.yaml",
+        `steps:\n  - snapshot: title\n${nest}`
+      );
+      await write(".argent/e2e/child.yaml", "steps:\n  - snapshot: snap\n");
+      const shots = path.join(await fs.realpath(tmpDir), "shots");
+      const title = path.join(shots, "auth", "root", "title__ios-30x60.png");
+      const snap = path.join(shots, "child", "snap__ios-30x60.png");
+
+      await callFlow(remote, root, undefined, { updateBaselines: true });
+
+      expect(await fs.readFile(title)).toEqual(capture);
+      expect(await fs.readFile(snap)).toEqual(capture);
+      expect(await fs.readdir(path.join(projectRoot, ".argent", "e2e"))).not.toContain(
+        "__baselines__"
+      );
+
+      const compare = await callFlow(remote, root);
+
+      expect(
+        compare.steps.map(
+          (s) => (s.result as FlowRunResult | undefined)?.steps[0]?.reason ?? s.reason
+        )
+      ).toEqual([
+        "diff 0.00% ≤ 0.5% (title__ios-30x60.png)",
+        "diff 0.00% ≤ 0.5% (snap__ios-30x60.png)",
+      ]);
+    }
+  );
+
+  it("writes no baseline over a link through a link in the e2e.baselinesDirectory to outside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(".argent/config.json", JSON.stringify({ e2e: { baselinesDirectory: "../shots" } }));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "http-flow-outside-"));
+    await fs.mkdir(path.join(tmpDir, "shots"));
+    await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
+    const root = await write(".argent/e2e/auth/sub/root.yaml", "steps:\n  - snapshot: title\n");
+
+    try {
+      await callFlow(true, root, undefined, { updateBaselines: true });
+
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the first baselines over a link into an e2e.baselinesDirectory that is a link inside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(
+      ".argent/config.json",
+      JSON.stringify({ e2e: { baselinesDirectory: "../shots-link" } })
+    );
+    await fs.mkdir(path.join(tmpDir, "real-shots"));
+    await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
+    const root = await write(".argent/e2e/auth/root.yaml", "steps:\n  - snapshot: title\n");
+
+    await callFlow(true, root, undefined, { updateBaselines: true });
+
+    const title = path.join(tmpDir, "real-shots", "auth", "root", "title__ios-30x60.png");
+    expect(await fs.readFile(title)).toEqual(capture);
+  });
+
   it("records a nested flow over a link from the files of that one step: its flow, fragment and baselines", async () => {
     const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
     await fs.writeFile(path.join(tmpDir, "capture.png"), capture);

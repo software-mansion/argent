@@ -129,7 +129,7 @@ interface ToolCaller {
   callTool(
     name: string,
     args: unknown,
-    opts?: { signal?: AbortSignal }
+    opts?: { signal?: AbortSignal; headers?: Record<string, string> }
   ): Promise<{ result: unknown; outputHint?: string; note?: string; profiling?: boolean }>;
 }
 

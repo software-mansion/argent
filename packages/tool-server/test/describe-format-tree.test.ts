@@ -283,14 +283,18 @@ describe("formatDescribeTree", () => {
     expect(out).toContain("Mode: flat");
   });
 
-  it("renders a compact header naming source, mode, and frame format", () => {
+  it("renders a compact header naming source, mode, and coordinate format", () => {
     const empty: DescribeNode = {
       role: "AXGroup",
       frame: { x: 0, y: 0, width: 1, height: 1 },
       children: [],
     };
     const out = formatDescribeTree(empty, { source: "ax-service" });
-    expect(out).toContain("Source: ax-service | Mode: flat | Frame: (x,y,w,h) [0,1]");
+    expect(out).toContain(
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]"
+    );
+    const raw = formatDescribeTree(empty, { source: "ax-service", raw: true });
+    expect(raw).toContain("Source: ax-service | Mode: flat | Frame: (x,y,w,h) [0,1]");
   });
 
   it("renders the xcuitest-runner header in nested mode without two-finger caveats", () => {
@@ -306,7 +310,9 @@ describe("formatDescribeTree", () => {
       ],
     };
     const out = formatDescribeTree(root, { source: "xcuitest-runner" });
-    expect(out).toContain("Source: xcuitest-runner | Mode: nested | Frame: (x,y,w,h) [0,1]");
+    expect(out).toContain(
+      "Source: xcuitest-runner | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]"
+    );
     expect(out).not.toContain("No two-finger gestures");
   });
 
@@ -445,7 +451,7 @@ describe("formatDescribeTree", () => {
       ],
     };
     const out = formatDescribeTree(root, { source: "ax-service" });
-    expect(out).toContain('AXLink "Poland" (');
+    expect(out).toContain('AXLink "Poland" @(');
     expect(out).toContain('AXLink "Warsaw" hint="Capital of Poland"');
     expect(out).toContain('AXButton "Save" hint="save"');
   });
@@ -467,10 +473,10 @@ describe("formatDescribeTree", () => {
         ],
       };
       expect(elementLines(formatDescribeTree(root, { source }))).toEqual([
-        '  AXGroup hint="Opens the menu" (0.1,0.2,0.3,0.1)',
-        "  AXGroup [disabled] (0.1,0.2,0.3,0.1)",
-        "  AXGroup [selected] (0.1,0.2,0.3,0.1)",
-        '  AXGroup hint="Current tab" [selected] (0.1,0.2,0.3,0.1)',
+        '  AXGroup hint="Opens the menu" @(0.25,0.25)',
+        "  AXGroup [disabled] @(0.25,0.25)",
+        "  AXGroup [selected] @(0.25,0.25)",
+        '  AXGroup hint="Current tab" [selected] @(0.25,0.25)',
       ]);
     }
   );
@@ -535,9 +541,9 @@ describe("formatDescribeTree", () => {
     expect(lines[2]).toContain('"third"');
   });
 
-  // Frames round to 3 decimal places and drop trailing fractional zeros while
-  // keeping leading zeros so copied coordinates stay valid JSON numbers.
-  it("rounds frames to up to three decimal places without trailing zeros", () => {
+  // Coordinates round to 3 decimal places and drop trailing fractional zeros
+  // while keeping leading zeros so copied coordinates stay valid JSON numbers.
+  it("rounds coordinates to up to three decimal places without trailing zeros", () => {
     const root: DescribeNode = {
       role: "AXGroup",
       frame: { x: 0, y: 0, width: 1, height: 1 },
@@ -549,24 +555,32 @@ describe("formatDescribeTree", () => {
         }),
       ],
     };
-    const out = formatDescribeTree(root, { source: "ax-service" });
-    expect(out).toMatch(/\(0\.123,0\.5,0\.1,0\.05\)/);
+    expect(formatDescribeTree(root, { source: "ax-service" })).toContain("@(0.173,0.525)");
+    expect(formatDescribeTree(root, { source: "ax-service", raw: true })).toMatch(
+      /\(0\.123,0\.5,0\.1,0\.05\)/
+    );
   });
 
-  it("keeps the sign and the leading zero of a negative coordinate", () => {
+  it("keeps full bounds and negative coordinate formatting when a frame crosses a screen edge", () => {
     const root: DescribeNode = {
       role: "AXGroup",
       frame: { x: 0, y: 0, width: 1, height: 1 },
       children: [
         leaf({
           role: "AXButton",
-          label: "X",
+          label: "LeftClipped",
           frame: { x: -0.125, y: 0.5, width: 1, height: 0.05 },
+        }),
+        leaf({
+          role: "button",
+          label: "BottomClipped",
+          frame: { x: 0.1, y: 0.9, width: 0.8, height: 0.3 },
         }),
       ],
     };
     const out = formatDescribeTree(root, { source: "ax-service" });
     expect(out).toContain("(-0.125,0.5,1,0.05)");
+    expect(out).toContain("(0.1,0.9,0.8,0.3)");
   });
 
   // Long Compose / RN trees can stack 200+ wrapper layers. The renderer uses
@@ -592,7 +606,7 @@ describe("formatDescribeTree", () => {
       children: [inner],
     };
     const compact = formatDescribeTree(root, { source: "uiautomator" });
-    expect(elementLines(compact)).toEqual(['  Button "deep" [clickable] (0.4,0.4,0.2,0.05)']);
+    expect(elementLines(compact)).toEqual(['  Button "deep" [clickable] @(0.5,0.425)']);
 
     const raw = formatDescribeTree(root, { source: "uiautomator", raw: true });
     expect(raw).toContain('"deep"');
@@ -771,10 +785,10 @@ describe("formatDescribeTree", () => {
 
     const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
     expect(compact).toEqual([
-      '  AXButton "Model Name, iPhone 17 Pro" id="ProductModelName" (0.09,0.29,0.82,0.02)',
-      '  AXButton "About" id="About" (0.05,0.45,0.9,0.06)',
-      '  AXButton "Delete" (0.1,0.6,0.2,0.05)',
-      '  AXButton "Delete" (0.1,0.7,0.2,0.05)',
+      '  AXButton "Model Name, iPhone 17 Pro" id="ProductModelName" @(0.5,0.3)',
+      '  AXButton "About" id="About" @(0.5,0.48)',
+      '  AXButton "Delete" @(0.2,0.625)',
+      '  AXButton "Delete" @(0.2,0.725)',
     ]);
 
     const raw = elementLines(formatDescribeTree(root, { source: "ax-service", raw: true }));
@@ -844,7 +858,7 @@ describe("formatDescribeTree", () => {
     };
 
     const compact = formatDescribeTree(root, { source: "android-devtools" });
-    expect(elementLines(compact)).toEqual(['  View "Wikipedia" [clickable] (0.1,0.12,0.3,0.04)']);
+    expect(elementLines(compact)).toEqual(['  View "Wikipedia" [clickable] @(0.25,0.14)']);
 
     const raw = formatDescribeTree(root, { source: "android-devtools", raw: true });
     expect(raw).toContain("  List (0,0.1,1,0.2)");
@@ -1082,12 +1096,599 @@ describe("formatDescribeTree", () => {
     };
 
     const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
-    expect(compact).toEqual(['  AXButton "Settings" (0.1,0.1,0.3,0.05)']);
+    expect(compact).toEqual(['  AXButton "Settings" @(0.25,0.125)']);
 
     const raw = elementLines(formatDescribeTree(root, { source: "ax-service", raw: true }));
     expect(raw).toEqual([
       '  AXButton "Settings" (0.1,0.1,0.3,0.05)',
       '  AXAdjustable "Vertical scroll bar, 2 pages" value="0%" (0.96,0.1,0.03,0.8)',
     ]);
+  });
+
+  it("keeps bounds on scrollables, sliders, dialogs, wide switches without tapPoint, and large images while compacting routine controls", () => {
+    const root: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "ScrollView",
+          scrollable: true,
+          frame: { x: 0, y: 0.1, width: 1, height: 0.8 },
+          children: [
+            leaf({
+              role: "AXButton",
+              label: "General",
+              frame: { x: 0.04, y: 0.2, width: 0.92, height: 0.06 },
+            }),
+            leaf({
+              role: "AXAdjustable",
+              label: "Brightness",
+              value: "50%",
+              frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+            }),
+            leaf({
+              role: "AXButton",
+              label: "Bold Text",
+              value: "0",
+              frame: { x: 0.09, y: 0.4, width: 0.82, height: 0.04 },
+            }),
+            leaf({
+              role: "AXButton",
+              label: "Live Text",
+              value: "1",
+              frame: { x: 0.09, y: 0.46, width: 0.82, height: 0.04 },
+              tapPoint: { x: 0.83, y: 0.48 },
+            }),
+            leaf({
+              role: "AXImage",
+              label: "Icon",
+              frame: { x: 0.05, y: 0.55, width: 0.08, height: 0.04 },
+            }),
+            leaf({
+              role: "AXImage",
+              label: "Photo",
+              frame: { x: 0.05, y: 0.6, width: 0.9, height: 0.3 },
+            }),
+          ],
+        },
+      ],
+    };
+
+    const out = formatDescribeTree(root, { source: "uiautomator" });
+    expect(out).toContain("  ScrollView [scrollable] (0,0.1,1,0.8)");
+    expect(out).toContain('    AXButton "General" @(0.5,0.23)');
+    expect(out).toContain('    AXAdjustable "Brightness" value="50%" (0.1,0.3,0.8,0.05)');
+    expect(out).toContain('    AXButton "Bold Text" value="0" (0.09,0.4,0.82,0.04)');
+    expect(out).toContain('    AXButton "Live Text" value="1" @(0.83,0.48)');
+    expect(out).toContain('    AXImage "Icon" @(0.09,0.57)');
+    expect(out).toContain('    AXImage "Photo" (0.05,0.6,0.9,0.3)');
+  });
+
+  it("collapses iOS software keyboard letter and utility keys while keeping submit keys and raw: true", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keyNodes: DescribeNode[] = [];
+    qwerty.forEach((row, r) => {
+      row.forEach((letter, c) => {
+        keyNodes.push(
+          leaf({
+            role: "AXGroup",
+            label: letter,
+            frame: { x: 0.01 + c * 0.098, y: 0.675 + r * 0.062, width: 0.095, height: 0.06 },
+          })
+        );
+      });
+    });
+
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXTextField",
+          value: "Search",
+          focused: true,
+          frame: { x: 0.04, y: 0.55, width: 0.8, height: 0.04 },
+        }),
+        ...keyNodes,
+        leaf({
+          role: "AXButton",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "space",
+          identifier: "space",
+          frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Search",
+          identifier: "Search",
+          frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "delete",
+          identifier: "delete",
+          frame: { x: 0.86, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+      ],
+    };
+
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toEqual([
+      '  AXTextField value="Search" [focused] @(0.44,0.57)',
+      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+      '  AXButton "delete" id="delete" @(0.92,0.83)',
+      '  AXButton "Search" id="Search" @(0.87,0.89)',
+    ]);
+
+    const raw = elementLines(formatDescribeTree(root, { source: "ax-service", raw: true }));
+    expect(raw.length).toBe(31);
+    expect(raw.some((l) => l.includes('AXGroup "Q"'))).toBe(true);
+  });
+
+  it("keeps bounds for Mac sliders/steppers/splitters, Android SeekBars, Chromium range inputs, and unlabeled canvases", () => {
+    const macRoot: DescribeNode = {
+      role: "AXApplication",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXSlider",
+          label: "Volume",
+          frame: { x: 0.1, y: 0.2, width: 0.6, height: 0.04 },
+        }),
+        leaf({
+          role: "AXIncrementor",
+          label: "Count",
+          frame: { x: 0.1, y: 0.3, width: 0.1, height: 0.04 },
+        }),
+        leaf({
+          role: "AXSplitter",
+          label: "Divider",
+          frame: { x: 0.5, y: 0.1, width: 0.01, height: 0.8 },
+        }),
+      ],
+    };
+    const macOut = formatDescribeTree(macRoot, { source: "macos-devtools" });
+    expect(macOut).toContain('AXSlider "Volume" (0.1,0.2,0.6,0.04)');
+    expect(macOut).toContain('AXIncrementor "Count" (0.1,0.3,0.1,0.04)');
+    expect(macOut).toContain('AXSplitter "Divider" (0.5,0.1,0.01,0.8)');
+
+    const androidRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AppCompatSeekBar",
+          label: "Seek",
+          frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 },
+        }),
+        leaf({
+          role: "RatingBar",
+          label: "Stars",
+          frame: { x: 0.1, y: 0.6, width: 0.5, height: 0.05 },
+        }),
+      ],
+    };
+    const androidOut = formatDescribeTree(androidRoot, { source: "uiautomator" });
+    expect(androidOut).toContain('AppCompatSeekBar "Seek" (0.1,0.5,0.8,0.05)');
+    expect(androidOut).toContain('RatingBar "Stars" (0.1,0.6,0.5,0.05)');
+
+    const webRoot: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "input",
+          label: "Opacity",
+          value: "50",
+          adjustable: true,
+          frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.04 },
+        }),
+        leaf({ role: "canvas", frame: { x: 0, y: 0.2, width: 1, height: 0.6 } }),
+        // Tiny 1x1 tracking canvas stays omitted.
+        leaf({ role: "canvas", frame: { x: 0, y: 0, width: 0.002, height: 0.002 } }),
+      ],
+    };
+    const webOut = formatDescribeTree(webRoot, { source: "cdp-dom" });
+    expect(webOut).toContain('input "Opacity" value="50" (0.1,0.1,0.5,0.04)');
+    expect(webOut).toContain("  canvas (0,0.2,1,0.6)");
+    expect(webOut).not.toContain("(0,0,0.002,0.002)");
+  });
+
+  it("collapses localized iOS software keyboards using UIKit identifiers", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keyNodes: DescribeNode[] = [];
+    qwerty.forEach((row, r) => {
+      row.forEach((letter, c) => {
+        keyNodes.push(
+          leaf({
+            role: "AXGroup",
+            label: letter,
+            frame: { x: 0.01 + c * 0.098, y: 0.675 + r * 0.062, width: 0.095, height: 0.06 },
+          })
+        );
+      });
+    });
+
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        ...keyNodes,
+        leaf({
+          role: "AXGroup",
+          label: "usuń",
+          identifier: "delete",
+          frame: { x: 0.86, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "cyfry",
+          identifier: "more",
+          frame: { x: 0.01, y: 0.86, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "szukaj",
+          identifier: "Search",
+          frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Next keyboard",
+          identifier: "globe",
+          value: "English (US)",
+          frame: { x: 0.05, y: 0.93, width: 0.1, height: 0.06 },
+        }),
+      ],
+    };
+
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toEqual([
+      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+      '  AXGroup "usuń" id="delete" @(0.92,0.83)',
+      '  AXButton "szukaj" id="Search" @(0.87,0.89)',
+    ]);
+  });
+
+  it("does not collapse an app-drawn QWERTY keyboard that lacks system markers", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keyNodes: DescribeNode[] = [];
+    qwerty.forEach((row, r) => {
+      row.forEach((letter, c) => {
+        keyNodes.push(
+          leaf({
+            role: "AXButton",
+            label: letter,
+            frame: { x: 0.01 + c * 0.098, y: 0.68 + r * 0.06, width: 0.09, height: 0.055 },
+          })
+        );
+      });
+    });
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        ...keyNodes,
+        leaf({
+          role: "AXButton",
+          label: "Shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Space",
+          frame: { x: 0.25, y: 0.86, width: 0.4, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Delete",
+          frame: { x: 0.85, y: 0.8, width: 0.12, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          frame: { x: 0.75, y: 0.86, width: 0.2, height: 0.055 },
+        }),
+      ],
+    };
+
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toHaveLength(30);
+    expect(compact.some((l) => l.includes("software keyboard"))).toBe(false);
+  });
+
+  it("suppresses bare Android Chrome compositor SurfaceView when WebView or +cdp content is present", () => {
+    const chromeRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        {
+          role: "WebView",
+          frame: { x: 0, y: 0.1, width: 1, height: 0.9 },
+          children: [
+            leaf({
+              role: "Button",
+              label: "Continue",
+              clickable: true,
+              frame: { x: 0.2, y: 0.4, width: 0.6, height: 0.08 },
+            }),
+          ],
+        },
+      ],
+    };
+    const withWebView = formatDescribeTree(chromeRoot, { source: "uiautomator" });
+    expect(withWebView).not.toContain("SurfaceView");
+    expect(withWebView).toContain('Button "Continue"');
+
+    const cdpRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        leaf({
+          role: "button",
+          label: "Submit",
+          clickable: true,
+          frame: { x: 0.2, y: 0.4, width: 0.6, height: 0.08 },
+        }),
+      ],
+    };
+    const withCdp = formatDescribeTree(cdpRoot, { source: "android-devtools+cdp" });
+    expect(withCdp).not.toContain("SurfaceView");
+
+    const gameRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } })],
+    };
+    expect(formatDescribeTree(gameRoot, { source: "uiautomator" })).toContain(
+      "  SurfaceView (0,0,1,1)"
+    );
+  });
+
+  it("does not collapse a vertical A-Z index bar or narrow letter strip", () => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: alphabet.map((letter, idx) =>
+        leaf({
+          role: "AXButton",
+          label: letter,
+          frame: { x: 0.94, y: 0.56 + idx * 0.015, width: 0.04, height: 0.015 },
+        })
+      ),
+    };
+
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toHaveLength(26);
+    expect(compact.some((l) => l.includes("software keyboard"))).toBe(false);
+  });
+
+  it("keeps full (x,y,w,h) bounds for zero-area clipped or off-viewport nodes", () => {
+    const root: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "div",
+          value: "Row 5",
+          clickable: true,
+          frame: { x: 0.001, y: 0.247, width: 0.998, height: 0 },
+        }),
+        leaf({
+          role: "button",
+          value: "Buy",
+          identifier: "buy",
+          clickable: true,
+          frame: { x: 0, y: 1, width: 0.039, height: 0 },
+        }),
+      ],
+    };
+    const out = formatDescribeTree(root, { source: "cdp-dom" });
+    expect(out).toContain('div value="Row 5" [clickable] (0.001,0.247,0.998,0)');
+    expect(out).toContain('button value="Buy" id="buy" [clickable] (0,1,0.039,0)');
+  });
+
+  it("emits large unlabeled images, iframes, and video surfaces with bounds in nested mode", () => {
+    const webRoot: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "img", frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.5 } }),
+        leaf({ role: "iframe", frame: { x: 0.1, y: 0.65, width: 0.8, height: 0.3 } }),
+        leaf({ role: "video", frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 } }),
+      ],
+    };
+    const out = formatDescribeTree(webRoot, { source: "cdp-dom" });
+    expect(out).toContain("  img (0.1,0.1,0.8,0.5)");
+    expect(out).toContain("  iframe (0.1,0.65,0.8,0.3)");
+    expect(out).toContain("  video (0.1,0.1,0.5,0.3)");
+  });
+
+  it("does not swallow isolated single-letter app buttons above the iOS software keyboard", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keyNodes: DescribeNode[] = [];
+    qwerty.forEach((row, r) =>
+      row.forEach((letter, c) =>
+        keyNodes.push(
+          leaf({
+            role: "AXGroup",
+            label: letter,
+            frame: { x: 0.01 + c * 0.098, y: 0.675 + r * 0.062, width: 0.095, height: 0.06 },
+          })
+        )
+      )
+    );
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXButton",
+          label: "A",
+          frame: { x: 0.05, y: 0.5, width: 0.08, height: 0.05 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "B",
+          frame: { x: 0.05, y: 0.6, width: 0.08, height: 0.05 },
+        }),
+        ...keyNodes,
+        leaf({
+          role: "AXGroup",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          identifier: "Return",
+          frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
+        }),
+      ],
+    };
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toContain('  AXButton "A" @(0.09,0.525)');
+    expect(compact).toContain('  AXButton "B" @(0.09,0.625)');
+    expect(compact).toContain("  [software keyboard visible (y>=0.675) — use `keyboard` tool]");
+  });
+
+  it("preserves a row of 5+ single-letter app buttons right above the iOS keyboard and collapses landscape/iPad geometries", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+
+    const buildKeyboard = (topY: number, pitch: number, keyHeight: number): DescribeNode[] => {
+      const nodes: DescribeNode[] = [];
+      qwerty.forEach((row, r) =>
+        row.forEach((letter, c) =>
+          nodes.push(
+            leaf({
+              role: "AXGroup",
+              label: letter,
+              frame: {
+                x: 0.01 + c * 0.098,
+                y: topY + r * pitch,
+                width: 0.095,
+                height: keyHeight,
+              },
+            })
+          )
+        )
+      );
+      const bottomLetterY = topY + 2 * pitch;
+      const spaceY = bottomLetterY + pitch;
+      nodes.push(
+        leaf({
+          role: "AXGroup",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: bottomLetterY, width: 0.12, height: keyHeight },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: spaceY, width: 0.5, height: keyHeight },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          identifier: "Return",
+          frame: { x: 0.76, y: spaceY, width: 0.22, height: keyHeight },
+        })
+      );
+      return nodes;
+    };
+
+    // 1. Six single-letter quiz/chip buttons ("A".."F") at y=0.56 and tightly spaced thin chips
+    // at y=0.645 (height=0.018) right above a portrait keyboard (y=0.665) must both survive.
+    for (const [chipY, chipH] of [
+      [0.56, 0.04],
+      [0.645, 0.018],
+    ] as const) {
+      const chips = ["A", "B", "C", "D", "E", "F"].map((letter, idx) =>
+        leaf({
+          role: "AXButton",
+          label: letter,
+          frame: { x: 0.05 + idx * 0.15, y: chipY, width: 0.1, height: chipH },
+        })
+      );
+      const portraitWithChips: DescribeNode = {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [...chips, ...buildKeyboard(0.665, 0.062, 0.055)],
+      };
+      const portraitOut = elementLines(
+        formatDescribeTree(portraitWithChips, { source: "ax-service" })
+      );
+      for (const letter of ["A", "B", "C", "D", "E", "F"]) {
+        expect(portraitOut.some((l) => l.startsWith(`  AXButton "${letter}" @(`))).toBe(true);
+      }
+      expect(portraitOut).toContain(
+        "  [software keyboard visible (y>=0.665) — use `keyboard` tool]"
+      );
+    }
+
+    // 2. Landscape iPhone (row pitch 0.115, key height 0.105) and iPad (row pitch 0.105, key height 0.095).
+    for (const [topY, pitch, height] of [
+      [0.53, 0.115, 0.105],
+      [0.58, 0.105, 0.095],
+    ] as const) {
+      const root: DescribeNode = {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          leaf({
+            role: "AXTextField",
+            value: "Query",
+            focused: true,
+            frame: { x: 0.05, y: 0.35, width: 0.9, height: 0.06 },
+          }),
+          ...buildKeyboard(topY, pitch, height),
+        ],
+      };
+      const out = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+      expect(out).toContain(`  [software keyboard visible (y>=${topY}) — use \`keyboard\` tool]`);
+      expect(out.some((l) => l.includes('AXGroup "Q"'))).toBe(false);
+    }
   });
 });

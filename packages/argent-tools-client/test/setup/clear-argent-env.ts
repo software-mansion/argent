@@ -15,3 +15,7 @@ for (const name of Object.keys(process.env)) {
     delete process.env[name];
   }
 }
+
+// The developer's own telemetry opt-out adds a header to every tool call, which
+// changes what a call sends and how large its headers are.
+delete process.env.DO_NOT_TRACK;

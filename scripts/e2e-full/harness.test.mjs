@@ -448,3 +448,24 @@ for (const { name, fetchRc, detail } of [
     assert.match(results[3].detail, detail);
   });
 }
+
+test("70-ios-duo _pad_point requests raw bounds and also handles compact @(x,y) output", () => {
+  const rawDesc = JSON.stringify({
+    description:
+      'Source: ax-service | Mode: flat | Frame: (x,y,w,h) [0,1]\n  AXGroup "pad" id="probe.pad" (0.1,0.2,0.8,0.7)\n',
+  });
+  const rawRun = harness("70-ios-duo.sh", `_pad_point UDID-1 0.3 0.3`, {
+    replies: { describe: { out: rawDesc } },
+  });
+  assert.equal(rawRun.stdout.trim(), "0.34 0.41");
+  assert.deepEqual(rawRun.calls, [{ tool: "describe", args: '{"udid":"UDID-1","raw":true}' }]);
+
+  const compactDesc = JSON.stringify({
+    description:
+      'Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]\n  AXGroup "pad" id="probe.pad" @(0.5,0.55)\n',
+  });
+  const compactRun = harness("70-ios-duo.sh", `_pad_centre UDID-1`, {
+    replies: { describe: { out: compactDesc } },
+  });
+  assert.equal(compactRun.stdout.trim(), "0.5 0.55");
+});

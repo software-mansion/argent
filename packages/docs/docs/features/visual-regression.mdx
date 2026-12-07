@@ -33,7 +33,7 @@ Use a visual check after a change to the layout, the spacing, the colors, the ty
 
    When more than one device is booted, add `--platform ios` or `--device <id>`.
 
-3. Review the baseline in `.argent/e2e/__baselines__/home/` and commit it.
+3. Review the baseline in `.argent/e2e/__baselines__/home/` and commit it. To keep the baselines in another directory, for example a Git submodule, see [Snapshots](/docs/reference/e2e-yaml#snapshots).
 4. Run the check. The command exits non-zero when the screen does not match the baseline:
 
    ```bash

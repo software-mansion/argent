@@ -47,10 +47,11 @@ _probe_taps() { # udid
 }
 
 # A point of `probe.pad` as `describe` frames it, at fractions of its frame,
-# as "<x> <y>"; empty when absent.
+# as "<x> <y>"; empty when absent. Requests `raw: true` so full bounds are
+# present for off-centre fractions, and falls back to compact `@(x,y)` output.
 _pad_point() { # udid fx fy
-  run_tool describe "{\"udid\":\"$1\"}" || return 1
-  printf '%s' "$RT_JSON" | jq -r '.description' | grep 'probe.pad' | head -1 | python3 -c 'import re,sys; fx,fy=float(sys.argv[1]),float(sys.argv[2]); m=re.search(r"\(([0-9.]+), ?([0-9.]+), ?([0-9.]+), ?([0-9.]+)\)", sys.stdin.read()); print(round(float(m.group(1))+float(m.group(3))*fx, 3), round(float(m.group(2))+float(m.group(4))*fy, 3)) if m else print("")' "$2" "$3"
+  run_tool describe "{\"udid\":\"$1\",\"raw\":true}" || return 1
+  printf '%s' "$RT_JSON" | jq -r '.description' | grep 'probe.pad' | head -1 | python3 -c 'import re,sys; fx,fy=float(sys.argv[1]),float(sys.argv[2]); s=sys.stdin.read(); m=re.search(r"\(([0-9.]+), ?([0-9.]+), ?([0-9.]+), ?([0-9.]+)\)", s); m2=None if m else re.search(r"@\(([0-9.]+), ?([0-9.]+)\)", s); print(round(float(m.group(1))+float(m.group(3))*fx, 3), round(float(m.group(2))+float(m.group(4))*fy, 3)) if m else (print(round(float(m2.group(1)), 3), round(float(m2.group(2)), 3)) if m2 else print(""))' "$2" "$3"
 }
 
 # The centre of `probe.pad`, as "<x> <y>"; empty when absent.
