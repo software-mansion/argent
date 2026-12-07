@@ -48,6 +48,7 @@ jobs:
       paths: |-
         packages/tool-server/src/tools/tv-remote/**
         packages/tool-server/src/tools/keyboard/index.ts
+        packages/tool-server/src/tools/keyboard/platforms/vega.ts
         packages/tool-server/src/tools/screenshot/index.ts
         packages/tool-server/src/tools/describe/platforms/vega/**
         packages/tool-server/src/tools/describe/platforms/vega.ts
@@ -55,6 +56,8 @@ jobs:
         packages/tool-server/src/tools/devices/boot-device.ts
         packages/tool-server/src/tools/devices/list-devices.ts
         packages/tool-server/src/tools/launch-app/platforms/vega.ts
+        packages/tool-server/src/tools/restart-app/platforms/vega.ts
+        packages/tool-server/src/tools/reinstall-app/platforms/vega.ts
         packages/tool-server/src/utils/vega-*.ts
         packages/tool-server/src/utils/device-info.ts
         packages/argent/scripts/bundle-tools.cjs
@@ -109,9 +112,8 @@ jobs:
             node_modules
             packages/*/node_modules
           # Keyed on ubuntu-24.04 (not runner.os) so native addons stay matched
-          # to the container's glibc even after ubuntu-latest moves past 24.04,
-          # and on manifests as well as bun.lock so stale manifests miss cache.
-          key: bun-install-ubuntu-24.04-${{ runner.arch }}-node-${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('bun.lock', 'package.json', 'packages/*/package.json') }}
+          # to the container's glibc even after ubuntu-latest moves past 24.04.
+          key: bun-install-ubuntu-24.04-${{ runner.arch }}-node-${{ steps.setup-node.outputs.node-version }}-${{ hashFiles('bun.lock') }}
 
       - name: Set up Bun
         if: needs.changes.outputs.relevant == 'true' && steps.node-modules.outputs.cache-hit != 'true'

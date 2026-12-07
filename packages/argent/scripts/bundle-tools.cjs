@@ -570,6 +570,35 @@ export const PERFETTO_VERSION = "${version}";
 }
 
 /** The tool-server CJS bundle, shared between full builds and `--tool-server-only`. */
+// tree-sitter / tree-sitter-typescript are native addons (.node) esbuild cannot
+// inline; external so the bundle `require()`s them at runtime from the published
+// package's own dependencies.
+//
+// `electron` MUST stay external. Inlined, electron's binary-path lookup runs
+// with __dirname = <install>/dist (no path.txt there) and throws "Electron
+// failed to install correctly" at eval time. External keeps the runtime
+// `require("electron")` in preview-window.ts resolving against the installed
+// node_modules/electron with an intact __dirname.
+//
+// `@fails-components/webtransport` and its http3-quiche transport ship native
+// addons (quiche, prebuilt .node binaries) that can't be inlined either; they
+// are declared on @swmansion/argent, so external resolves them from
+// node_modules/ at runtime.
+//
+// `dtrace-provider` MUST stay external. It is an OPTIONAL dependency of bunyan
+// (the tool-server event-log logger), which hides it from bundlers with
+// `require('dtrace-provider' + '')` in a try/catch — a failed require just
+// disables the unused DTrace USDT probes. esbuild constant-folds that string
+// back to a literal and then chokes on dtrace-provider's own dynamic native
+// binding require. External restores bunyan's intent: the published package
+// never declares it, so the require misses and bunyan nulls it out.
+//
+// `sharp` is the optional Chromium screenshot post-processor: the tool-server
+// `require("sharp")`s it inside a try/catch and skips scale / rotation when it
+// is absent. It is never declared here, so in CI esbuild leaves the require
+// alone — but a developer with sharp in node_modules (e.g. installed to test
+// that path) would have the bundle inline its native addon and fail. External
+// keeps the runtime require resolving against whatever the user installed.
 const TOOL_SERVER_BUNDLE = {
   entry: TOOLS_ENTRY,
   out: OUT_FILE,
@@ -635,35 +664,6 @@ fs.rmSync(ANDROID_MANIFEST_DEST, { force: true });
 
 fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
 
-// tree-sitter / tree-sitter-typescript are native addons (.node) esbuild cannot
-// inline; external so the bundle `require()`s them at runtime from the published
-// package's own dependencies.
-//
-// `electron` MUST stay external. Inlined, electron's binary-path lookup runs
-// with __dirname = <install>/dist (no path.txt there) and throws "Electron
-// failed to install correctly" at eval time. External keeps the runtime
-// `require("electron")` in preview-window.ts resolving against the installed
-// node_modules/electron with an intact __dirname.
-//
-// `@fails-components/webtransport` and its http3-quiche transport ship native
-// addons (quiche, prebuilt .node binaries) that can't be inlined either; they
-// are declared on @swmansion/argent, so external resolves them from
-// node_modules/ at runtime.
-//
-// `dtrace-provider` MUST stay external. It is an OPTIONAL dependency of bunyan
-// (the tool-server event-log logger), which hides it from bundlers with
-// `require('dtrace-provider' + '')` in a try/catch — a failed require just
-// disables the unused DTrace USDT probes. esbuild constant-folds that string
-// back to a literal and then chokes on dtrace-provider's own dynamic native
-// binding require. External restores bunyan's intent: the published package
-// never declares it, so the require misses and bunyan nulls it out.
-//
-// `sharp` is the optional Chromium screenshot post-processor: the tool-server
-// `require("sharp")`s it inside a try/catch and skips scale / rotation when it
-// is absent. It is never declared here, so in CI esbuild leaves the require
-// alone — but a developer with sharp in node_modules (e.g. installed to test
-// that path) would have the bundle inline its native addon and fail. External
-// keeps the runtime require resolving against whatever the user installed.
 buildBundle(TOOL_SERVER_BUNDLE);
 
 // The remaining bundles are ESM so that:
