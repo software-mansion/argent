@@ -181,9 +181,12 @@ beforeEach(() => {
   providerMock.mockClear();
   setLivePanelSourceProvider(providerMock);
   __resetFoldableStateForTests();
+  // An exported DEVELOPER_DIR outranks the xcode-select answer these tests mock.
+  vi.stubEnv("DEVELOPER_DIR", undefined);
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setLivePanelSourceProvider(undefined);
   vi.useRealTimers();
 });
