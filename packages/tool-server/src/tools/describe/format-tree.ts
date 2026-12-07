@@ -471,6 +471,14 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
   return idNorm && markers.has(idNorm) ? idNorm : undefined;
 }
 
+/** True for UIKit software keyboard action keys (Return, Search, Done, …). */
+export function isKeyboardActionNode(n: DescribeNode): boolean {
+  return (
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS) !== undefined
+  );
+}
+
 /**
  * Identifies the letter and utility key nodes of an iOS system software
  * keyboard inside a flat node list (requiring UIKit system-keyboard utility

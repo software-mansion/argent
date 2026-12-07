@@ -12,7 +12,7 @@ import { sleepOrAbort } from "../../utils/timing";
 import {
   resolveTargetOnDevice,
   targetSchema,
-  verifyFocusForSecret,
+  verifyTargetFocused,
   type ResolvedTarget,
 } from "../../utils/resolve-target";
 import {
@@ -66,7 +66,7 @@ const zodSchema = z.object({
   target: targetSchema
     .optional()
     .describe(
-      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label)."
+      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label; for web/Chromium/Android Chrome inputs, prefer `identifier` since `<label for>` text and placeholders may not be on the input node)."
     ),
   clear: z
     .boolean()
@@ -345,6 +345,19 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
           err.name = "AbortError";
           throw err;
         }
+        // Verify focus actually landed on the targeted field before clearing or
+        // typing (plain text or secrets) so input never lands in another field.
+        if (
+          !(await verifyTargetFocused(registry, device, resolved, params.target, options?.signal))
+        ) {
+          throw new InvalidToolInputError(
+            "Target field did not gain input focus after tapping — nothing was typed or cleared. Tap the field explicitly and verify it is focused before typing.",
+            {
+              error_code: FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED,
+              failure_stage: "keyboard_target_not_focused",
+            }
+          );
+        }
       }
 
       const runDispatch = async (callParams: KeyboardParams) => {
@@ -401,26 +414,6 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
       });
       if (secrets.length === 0) {
         return maybeSubmit(await runDispatch(params));
-      }
-      // Before typing a secret after a `target` tap, verify focus actually
-      // landed on the targeted field so a credential never leaks into another field.
-      if (resolved) {
-        const focused = await verifyFocusForSecret(
-          registry,
-          device,
-          resolved.x,
-          resolved.y,
-          options?.signal
-        );
-        if (!focused) {
-          throw new InvalidToolInputError(
-            "Target field did not gain input focus after tapping — refused to type secret. Tap the field explicitly and verify it is focused before typing.",
-            {
-              error_code: FAILURE_CODES.KEYBOARD_INPUT_NOT_FOCUSED,
-              failure_stage: "keyboard_secret_target_not_focused",
-            }
-          );
-        }
       }
       // Before the keys go out: a failure partway leaves part of a value typed.
       noteTypedSecrets(params.udid, secrets);

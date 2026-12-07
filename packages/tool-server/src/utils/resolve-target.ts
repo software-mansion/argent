@@ -17,12 +17,18 @@ import {
   selectorFieldsSchema,
   type Selector,
 } from "./ui-tree-match";
-import type { DescribeFrame, DescribeNode, DescribeTreeData } from "../tools/describe/contract";
+import type {
+  DescribeFrame,
+  DescribeNode,
+  DescribeSource,
+  DescribeTreeData,
+} from "../tools/describe/contract";
 import {
   ADJUSTABLE_ROLE_RE,
   STRUCTURAL_CONTAINER_ROLES,
   SWITCH_ROLE_RE,
   findCollapsedSoftwareKeyboardNodes,
+  isKeyboardActionNode,
 } from "../tools/describe/format-tree";
 import { describeIos, iosRequires } from "../tools/describe/platforms/ios";
 import { describeIosDevice } from "../tools/describe/platforms/ios-device";
@@ -69,6 +75,8 @@ export interface ResolveTargetTreeOptions {
   mode?: TargetResolutionMode;
   /** Device id used to redact any previously typed secrets from candidate quotes. */
   deviceId?: string;
+  /** Tree source (used to interpret multi-window Z-order on Android). */
+  source?: DescribeSource;
 }
 
 const DEFAULT_RESOLVE_TIMEOUT_MS = 1200;
@@ -116,6 +124,20 @@ const INTERACTIVE_ROLES = new Set([
   "imagebutton",
 ]);
 
+const MODAL_OVERLAY_ROLES = new Set(["dialog", "alertdialog", "axsheet", "axpopover"]);
+
+const BACKDROP_MARKER_RE = /\b(?:backdrop|overlay|scrim|modal|dimmer|mask)\b/i;
+
+const ANDROID_SOURCES = new Set<DescribeSource>([
+  "uiautomator",
+  "android-devtools",
+  "uiautomator+cdp",
+  "android-devtools+cdp",
+]);
+
+const ANDROID_IME_ID_RE =
+  /^(?:com\.google\.android\.inputmethod\.|com\.android\.inputmethod\.|com\.samsung\.android\.honeyboard|com\.sec\.android\.inputmethod|com\.touchtype\.swiftkey|com\.microsoft\.swiftkey|[^:]*\.(?:inputmethod|keyboard)(?:\.[^:]*)?):id\//i;
+
 function clamp01(n: number): number {
   return Math.min(1, Math.max(0, Number.isFinite(n) ? n : 0));
 }
@@ -130,6 +152,10 @@ function frameArea(f: DescribeFrame): number {
 
 function equalsCI(a: string | undefined, b: string): boolean {
   return (a ?? "").toLowerCase() === b.toLowerCase();
+}
+
+function includesCI(haystack: string | undefined, needle: string): boolean {
+  return Boolean(haystack) && haystack!.toLowerCase().includes(needle.toLowerCase());
 }
 
 function exactFieldCount(node: DescribeNode, selector: Selector): number {
@@ -228,10 +254,21 @@ function formatCandidate(index: number, node: DescribeNode, deviceId: string | u
   const pt = nodeTapPoint(node);
   const bits = [node.role];
   const label = safeQuote(node.label, deviceId);
+  const value = node.password ? undefined : safeQuote(node.value, deviceId);
+  const id = safeQuote(node.identifier, deviceId);
+  if (label) bits.push(JSON.stringify(label));
+  if (value && value !== label) bits.push(`value=${JSON.stringify(value)}`);
+  if (id) bits.push(`id=${JSON.stringify(id)}`);
+  return `  [${index}] ${bits.join(" ")} @(${pt.x},${pt.y})`;
+}
+
+function formatNodeBrief(node: DescribeNode, deviceId: string | undefined): string {
+  const bits = [node.role];
+  const label = safeQuote(node.label, deviceId);
   const id = safeQuote(node.identifier, deviceId);
   if (label) bits.push(JSON.stringify(label));
   if (id) bits.push(`id=${JSON.stringify(id)}`);
-  return `  [${index}] ${bits.join(" ")} @(${pt.x},${pt.y})`;
+  return bits.join(" ");
 }
 
 function toResolvedTarget(node: DescribeNode, deviceId: string | undefined): ResolvedTarget {
@@ -251,6 +288,262 @@ function formatBounds(f: DescribeFrame): string {
   return `(${round3(f.x)},${round3(f.y)},${round3(f.width)},${round3(f.height)})`;
 }
 
+function pointInFrame(pt: { x: number; y: number }, f: DescribeFrame): boolean {
+  return pt.x >= f.x && pt.x <= f.x + f.width && pt.y >= f.y && pt.y <= f.y + f.height;
+}
+
+function addSubtree(node: DescribeNode, out: Set<DescribeNode>): void {
+  const stack: DescribeNode[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    out.add(cur);
+    for (const child of cur.children) stack.push(child);
+  }
+}
+
+interface KeyboardOverlayInfo {
+  excluded: Set<DescribeNode>;
+  /** Real UIKit software keyboard action keys (Search/Return/Done) inside the keyboard window. */
+  actionKeys: Set<DescribeNode>;
+  bandTop: number | undefined;
+}
+
+/**
+ * Identifies system keyboard / IME / iOS "Typing Predictions" nodes to exclude
+ * from target matching, along with the top `y` edge of the visible software
+ * keyboard band so controls hidden underneath it are refused.
+ */
+function collectKeyboardOverlayInfo(root: DescribeNode): KeyboardOverlayInfo {
+  const excluded = new Set<DescribeNode>();
+  const actionKeys = new Set<DescribeNode>();
+  let bandTop: number | undefined;
+
+  const iosKeyboard = findCollapsedSoftwareKeyboardNodes(root.children);
+  if (iosKeyboard) {
+    let firstIosKeyIdx = Infinity;
+    for (let i = 0; i < root.children.length; i++) {
+      const node = root.children[i]!;
+      if (iosKeyboard.collapsed.has(node)) {
+        excluded.add(node);
+        if (i < firstIosKeyIdx) firstIosKeyIdx = i;
+      }
+    }
+    bandTop = iosKeyboard.minY - 0.015;
+    for (let i = 0; i < root.children.length; i++) {
+      const child = root.children[i]!;
+      if (i < firstIosKeyIdx || child.frame.y < bandTop) continue;
+      if (child.identifier?.trim().toLowerCase() === "delete") {
+        // Exclude UIKit's backspace key so `{ text: "Delete" }` never collides with it.
+        excluded.add(child);
+      } else if (
+        isKeyboardActionNode(child) &&
+        child.frame.height <= 0.14 &&
+        child.frame.width <= 0.6
+      ) {
+        actionKeys.add(child);
+      }
+    }
+  }
+
+  let imeBandMinY = Infinity;
+  let imeMinX = Infinity;
+  let imeMaxX = -Infinity;
+  let imeVisibleCount = 0;
+  let hasWideImePanel = false;
+
+  const walk = (node: DescribeNode): void => {
+    if (node.identifier && ANDROID_IME_ID_RE.test(node.identifier)) {
+      addSubtree(node, excluded);
+      const stack: DescribeNode[] = [node];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        const f = cur.frame;
+        if (isVisible(cur) && f.y >= 0.35 && f.height <= 0.65 && f.y + f.height <= 1.05) {
+          imeVisibleCount++;
+          if (f.y < imeBandMinY) imeBandMinY = f.y;
+          if (f.x < imeMinX) imeMinX = f.x;
+          if (f.x + f.width > imeMaxX) imeMaxX = f.x + f.width;
+          if (f.width >= 0.6 && f.height >= 0.15) hasWideImePanel = true;
+        }
+        for (const child of cur.children) stack.push(child);
+      }
+      return;
+    }
+
+    if (node.label?.trim().toLowerCase() === "typing predictions") {
+      addSubtree(node, excluded);
+      if (node.frame.y >= 0.35 && node.frame.height <= 0.15) {
+        const predTop = node.frame.y - 0.005;
+        bandTop = bandTop === undefined ? predTop : Math.min(bandTop, predTop);
+      }
+      // On flat iOS trees, suggestion chips are siblings sitting in the predictions bar.
+      if (node.children.length === 0 && isVisible(node)) {
+        for (const sib of root.children) {
+          if (sib === node || !isVisible(sib) || isEditableNode(sib)) continue;
+          const insidePred = frameWithin(sib.frame, node.frame);
+          const inPredBand =
+            node.frame.height <= 0.12 &&
+            sib.frame.y >= node.frame.y - 0.01 &&
+            sib.frame.y + sib.frame.height <= node.frame.y + node.frame.height + 0.015 &&
+            sib.frame.width <= 0.55;
+          if (
+            (sib.frame.width <= 0.55 || sib.role === "AXStaticText") &&
+            (insidePred || inPredBand)
+          ) {
+            excluded.add(sib);
+          }
+        }
+      }
+      return;
+    }
+
+    for (const child of node.children) walk(child);
+  };
+
+  for (const child of root.children) walk(child);
+
+  if (
+    imeBandMinY < Infinity &&
+    imeMaxX - imeMinX >= 0.5 &&
+    (imeVisibleCount >= 2 || hasWideImePanel)
+  ) {
+    const androidBandTop = imeBandMinY - 0.005;
+    bandTop = bandTop === undefined ? androidBandTop : Math.min(bandTop, androidBandTop);
+  }
+
+  return { excluded, actionKeys, bandTop };
+}
+
+interface TreeOrderIndex {
+  nodes: DescribeNode[];
+  order: Map<DescribeNode, number>;
+  parent: Map<DescribeNode, DescribeNode>;
+  topWindowIndex: Map<DescribeNode, number>;
+  isFlat: boolean;
+}
+
+function buildTreeOrderIndex(root: DescribeNode): TreeOrderIndex {
+  const nodes: DescribeNode[] = [];
+  const order = new Map<DescribeNode, number>();
+  const parent = new Map<DescribeNode, DescribeNode>();
+  const topWindowIndex = new Map<DescribeNode, number>();
+
+  const walk = (node: DescribeNode, p: DescribeNode, winIdx: number): void => {
+    order.set(node, nodes.length);
+    nodes.push(node);
+    parent.set(node, p);
+    topWindowIndex.set(node, winIdx);
+    for (const child of node.children) {
+      walk(child, node, winIdx);
+    }
+  };
+
+  for (let i = 0; i < root.children.length; i++) {
+    walk(root.children[i]!, root, i);
+  }
+  const isFlat = root.children.every((child) => child.children.length === 0);
+  return { nodes, order, parent, topWindowIndex, isFlat };
+}
+
+function isDirectModalBackdrop(node: DescribeNode): boolean {
+  if (node.children.length !== 1) return false;
+  const child = node.children[0]!;
+  if (!isVisible(child) || !MODAL_OVERLAY_ROLES.has(child.role.toLowerCase())) return false;
+  // Require a large backdrop container wrapping a non-toast dialog (avoid
+  // flagging a full-screen portal wrapper around a small bottom cookie banner).
+  return frameArea(node.frame) > 0.5 && (child.frame.y < 0.7 || child.frame.height >= 0.25);
+}
+
+/**
+ * Returns the first visible foreground node that covers `chosen`'s tap point
+ * `pt`, excluding ancestors, descendants, exact duplicates, keyboard/IME nodes,
+ * and passive inner labels.
+ *
+ * On Android (`uiautomator` / `android-devtools`), separate top-level windows
+ * are emitted topmost-first (lower `topWindowIndex` is in front), while views
+ * inside the same window follow normal draw order (later pre-order is in front).
+ */
+function findCoveringNode(
+  tree: TreeOrderIndex,
+  chosen: DescribeNode,
+  pt: { x: number; y: number },
+  excludedNodes: ReadonlySet<DescribeNode>,
+  source: DescribeSource | undefined
+): DescribeNode | undefined {
+  const ancestors = new Set<DescribeNode>();
+  let cur = tree.parent.get(chosen);
+  while (cur) {
+    ancestors.add(cur);
+    cur = tree.parent.get(cur);
+  }
+  const descendants = new Set<DescribeNode>();
+  addSubtree(chosen, descendants);
+
+  const chosenOrder = tree.order.get(chosen) ?? -1;
+  const chosenLayer = chosen.layer ?? 0;
+  const chosenWin = tree.topWindowIndex.get(chosen) ?? 0;
+  const androidTopmostFirst = source !== undefined && ANDROID_SOURCES.has(source);
+
+  for (const other of tree.nodes) {
+    if (
+      other === chosen ||
+      !isVisible(other) ||
+      excludedNodes.has(other) ||
+      ancestors.has(other) ||
+      descendants.has(other) ||
+      sameControlDuplicates(chosen, other)
+    ) {
+      continue;
+    }
+
+    const layerDelta = (other.layer ?? 0) - chosenLayer;
+    if (layerDelta < 0) continue;
+    if (layerDelta === 0) {
+      const otherWin = tree.topWindowIndex.get(other) ?? 0;
+      if (androidTopmostFirst && otherWin !== chosenWin) {
+        if (otherWin > chosenWin) continue;
+      } else if ((tree.order.get(other) ?? -1) <= chosenOrder) {
+        continue;
+      }
+    }
+
+    if (!pointInFrame(pt, other.frame)) continue;
+
+    if (MODAL_OVERLAY_ROLES.has(other.role.toLowerCase()) || isDirectModalBackdrop(other)) {
+      return other;
+    }
+
+    // A passive label/icon strictly inside `chosen` is part of the control itself.
+    if (frameWithin(other.frame, chosen.frame) && !isInteractiveNode(other)) continue;
+    if (other.scrollable) continue;
+
+    // In flat trees, a wrapper containing `chosen` with `chosen`'s own label (or
+    // an unlabeled non-interactive group) is `chosen`'s own parent row.
+    if (tree.isFlat && frameWithin(chosen.frame, other.frame)) {
+      if (!isInteractiveNode(other) && !other.label && !other.identifier) continue;
+      if (
+        !isInteractiveNode(chosen) &&
+        chosen.label &&
+        other.label?.toLowerCase().includes(chosen.label.toLowerCase())
+      ) {
+        continue;
+      }
+    }
+
+    if (isInteractiveNode(other)) return other;
+    if (tree.isFlat) {
+      if (other.label || other.identifier) return other;
+    } else if (
+      (other.identifier && BACKDROP_MARKER_RE.test(other.identifier)) ||
+      (other.label && BACKDROP_MARKER_RE.test(other.label))
+    ) {
+      return other;
+    }
+  }
+
+  return undefined;
+}
+
 function sameControlDuplicates(a: DescribeNode, b: DescribeNode): boolean {
   return (
     a.role === b.role &&
@@ -258,16 +551,6 @@ function sameControlDuplicates(a: DescribeNode, b: DescribeNode): boolean {
     (a.identifier ?? "") === (b.identifier ?? "") &&
     (frameWithin(a.frame, b.frame) || frameWithin(b.frame, a.frame))
   );
-}
-
-function shouldMergeIntoCluster(a: DescribeNode, b: DescribeNode): boolean {
-  if (!(frameWithin(a.frame, b.frame) || frameWithin(b.frame, a.frame))) return false;
-  // Never merge two distinct interactive controls (e.g., two buttons inside a
-  // matched container, or adjacent toolbar buttons), except exact duplicate rows.
-  if (isInteractiveNode(a) && isInteractiveNode(b)) {
-    return sameControlDuplicates(a, b);
-  }
-  return true;
 }
 
 export class TargetNotFoundError extends FailureError {
@@ -297,14 +580,14 @@ export class TargetAmbiguousError extends FailureError {
 /**
  * Resolves a semantic `target` against a single `DescribeNode` tree.
  *
- * - Excludes collapsed iOS system software keyboard letter/utility keys so
- *   hidden keys never collide with app controls.
+ * - Excludes system software keyboard, Android IME, and iOS "Typing Predictions"
+ *   nodes so keyboard UI never collides with app controls.
  * - In `"editable"` mode (`keyboard`), restricts matches to editable input
  *   fields so a static label never steals focus from a text field.
- * - Prefers enabled controls over disabled controls, interactive controls over
- *   passive labels, and exact field matches over substring hits.
- * - Merges only a control and its contained passive label (or exact duplicate
- *   inner/outer rows), never two distinct interactive controls.
+ * - Ranks exact field matches ahead of substring hits (then interactive controls
+ *   within the exact tier), drops outer containers enclosing a more specific
+ *   match, and refuses matches covered by the software keyboard or a later
+ *   foreground element.
  * - Fails fast with a redacted candidate list on ambiguity unless `target.index`
  *   selects one explicitly.
  */
@@ -321,10 +604,9 @@ export function resolveTargetInTree(
     ...(target.role !== undefined ? { role: target.role } : {}),
   };
 
-  // Exclude collapsed iOS system keyboard keys from flat roots.
-  const keyboard = findCollapsedSoftwareKeyboardNodes(root.children);
+  const keyboardInfo = collectKeyboardOverlayInfo(root);
   const rawVisible = frontmost(findAll(root, selector).filter(isVisible)).filter(
-    (node) => !keyboard?.collapsed.has(node)
+    (node) => !keyboardInfo.excluded.has(node)
   );
 
   const modeFiltered = mode === "editable" ? rawVisible.filter(isEditableNode) : rawVisible;
@@ -347,43 +629,33 @@ export function resolveTargetInTree(
     );
   }
 
-  // Prefer interactive controls ahead of passive static labels/groups when both match.
-  const interactive = enabled.filter(isInteractiveNode);
-  const pool = interactive.length > 0 ? interactive : enabled;
-
+  // Rank exact field matches FIRST so an exact static-text tappable (e.g., an RN
+  // Pressable without a role) beats a substring-matching button ("Delete" over
+  // "Delete account"). Within the exact tier, prefer interactive controls.
   let maxExact = -1;
-  const scored = pool.map((node) => {
+  const scored = enabled.map((node) => {
     const exact = exactFieldCount(node, selector);
     if (exact > maxExact) maxExact = exact;
     return { node, exact };
   });
   const topTier = scored.filter((s) => s.exact === maxExact).map((s) => s.node);
+  const interactiveTop = topTier.filter(isInteractiveNode);
+  const pool = interactiveTop.length > 0 ? interactiveTop : topTier;
 
-  // Drop outer containers that strictly enclose 2+ disjoint matched nodes so a
-  // matched wrapper never collapses distinct child controls into one cluster.
-  const dedupedContainers = topTier.filter((candidate) => {
-    const enclosed = topTier.filter(
-      (other) =>
-        other !== candidate &&
-        frameWithin(other.frame, candidate.frame) &&
-        !frameWithin(candidate.frame, other.frame)
-    );
-    if (enclosed.length < 2) return true;
-    // Check if at least two enclosed matches are disjoint from each other.
-    for (let i = 0; i < enclosed.length; i++) {
-      for (let j = i + 1; j < enclosed.length; j++) {
-        const a = enclosed[i]!;
-        const b = enclosed[j]!;
-        if (!frameWithin(a.frame, b.frame) && !frameWithin(b.frame, a.frame)) {
-          return false;
-        }
-      }
-    }
-    return true;
-  });
+  // Drop outer containers that strictly contain another distinct match.
+  const specific = pool.filter(
+    (candidate) =>
+      !pool.some(
+        (other) =>
+          other !== candidate &&
+          !sameControlDuplicates(candidate, other) &&
+          frameWithin(other.frame, candidate.frame) &&
+          !frameWithin(candidate.frame, other.frame)
+      )
+  );
 
-  // Sort smallest-first before clustering so specific leaves anchor clusters.
-  const ordered = dedupedContainers.slice().sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  // Collapse only exact same-control duplicates (preferring tapPoint / smaller frame).
+  const ordered = specific.slice().sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
 
   interface Cluster {
     members: DescribeNode[];
@@ -391,7 +663,7 @@ export function resolveTargetInTree(
   }
   const clusters: Cluster[] = [];
   for (const node of ordered) {
-    const existing = clusters.find((c) => c.members.every((m) => shouldMergeIntoCluster(node, m)));
+    const existing = clusters.find((c) => c.members.every((m) => sameControlDuplicates(node, m)));
     if (existing) {
       existing.members.push(node);
       if (compareClusterRep(node, existing.rep) < 0) existing.rep = node;
@@ -403,36 +675,81 @@ export function resolveTargetInTree(
   // Strict, transitive reading-order sort by top-left frame (matching `describe`).
   clusters.sort((a, b) => a.rep.frame.y - b.rep.frame.y || a.rep.frame.x - b.rep.frame.x);
 
+  const treeOrder = buildTreeOrderIndex(root);
+  const unoccluded: Cluster[] = [];
+  let keyboardOccluded: { rep: DescribeNode; pt: { x: number; y: number } } | undefined;
+  let nodeOccluded:
+    { rep: DescribeNode; pt: { x: number; y: number }; cover: DescribeNode } | undefined;
+
+  for (const cluster of clusters) {
+    const pt = nodeTapPoint(cluster.rep);
+    if (
+      keyboardInfo.bandTop !== undefined &&
+      pt.y >= keyboardInfo.bandTop &&
+      (mode === "editable" || !keyboardInfo.actionKeys.has(cluster.rep))
+    ) {
+      keyboardOccluded ??= { rep: cluster.rep, pt };
+      continue;
+    }
+    const cover = findCoveringNode(
+      treeOrder,
+      cluster.rep,
+      pt,
+      keyboardInfo.excluded,
+      options.source
+    );
+    if (cover) {
+      nodeOccluded ??= { rep: cluster.rep, pt, cover };
+      continue;
+    }
+    unoccluded.push(cluster);
+  }
+
+  if (unoccluded.length === 0) {
+    if (keyboardOccluded && keyboardInfo.bandTop !== undefined) {
+      throw new InvalidToolInputError(
+        `Target ${formatTargetSummary(target)} at @(${keyboardOccluded.pt.x},${keyboardOccluded.pt.y}) is covered by the on-screen software keyboard (y>=${round3(keyboardInfo.bandTop)}). Dismiss the keyboard or scroll the target into view first.`,
+        { failure_stage: "target_occluded_by_keyboard" }
+      );
+    }
+    if (nodeOccluded) {
+      throw new InvalidToolInputError(
+        `Target ${formatTargetSummary(target)} at @(${nodeOccluded.pt.x},${nodeOccluded.pt.y}) is covered by ${formatNodeBrief(nodeOccluded.cover, deviceId)}. Dismiss the covering overlay or scroll before targeting it.`,
+        { failure_stage: "target_occluded" }
+      );
+    }
+  }
+
   let chosen: DescribeNode;
   if (target.index !== undefined) {
-    const entry = clusters[target.index];
+    const entry = unoccluded[target.index];
     if (!entry) {
-      const shown = clusters
+      const shown = unoccluded
         .slice(0, MAX_CANDIDATES_SHOWN)
         .map((c, i) => formatCandidate(i, c.rep, deviceId));
       const more =
-        clusters.length > MAX_CANDIDATES_SHOWN
-          ? `\n  ... (+${clusters.length - MAX_CANDIDATES_SHOWN} more)`
+        unoccluded.length > MAX_CANDIDATES_SHOWN
+          ? `\n  ... (+${unoccluded.length - MAX_CANDIDATES_SHOWN} more)`
           : "";
       throw new InvalidToolInputError(
-        `Target ${formatTargetSummary(target)} matched ${clusters.length} element(s), so index ${target.index} is out of range (valid: 0..${clusters.length - 1}):\n${shown.join("\n")}${more}`,
+        `Target ${formatTargetSummary(target)} matched ${unoccluded.length} element(s), so index ${target.index} is out of range (valid: 0..${unoccluded.length - 1}):\n${shown.join("\n")}${more}`,
         { failure_stage: "target_index_out_of_range" }
       );
     }
     chosen = entry.rep;
-  } else if (clusters.length > 1) {
-    const shown = clusters
+  } else if (unoccluded.length > 1) {
+    const shown = unoccluded
       .slice(0, MAX_CANDIDATES_SHOWN)
       .map((c, i) => formatCandidate(i, c.rep, deviceId));
     const more =
-      clusters.length > MAX_CANDIDATES_SHOWN
-        ? `\n  ... (+${clusters.length - MAX_CANDIDATES_SHOWN} more)`
+      unoccluded.length > MAX_CANDIDATES_SHOWN
+        ? `\n  ... (+${unoccluded.length - MAX_CANDIDATES_SHOWN} more)`
         : "";
     throw new TargetAmbiguousError(
-      `Ambiguous target ${formatTargetSummary(target)} matched ${clusters.length} distinct elements — refine with identifier, role, target.index (0-based), or explicit x/y:\n${shown.join("\n")}${more}`
+      `Ambiguous target ${formatTargetSummary(target)} matched ${unoccluded.length} distinct elements — refine with identifier, role, target.index (0-based), or explicit x/y:\n${shown.join("\n")}${more}`
     );
   } else {
-    chosen = clusters[0]!.rep;
+    chosen = unoccluded[0]!.rep;
   }
 
   const boundsReason = mode === "tap" ? explicitBoundsReasonForTap(chosen) : undefined;
@@ -463,21 +780,65 @@ function isTransientTreeError(err: unknown): boolean {
   return err.message.includes("in the middle of an update");
 }
 
-/** Checks if a focused node in `root` overlaps the previously resolved target frame. */
-function hasFocusedElementNear(root: DescribeNode, x: number, y: number): boolean {
+/**
+ * Checks if a visible focused editable element in `root` matches the targeted
+ * field — checking identity first so a nearby field with a conflicting id/label
+ * is never accepted, then allowing exact identity match (for scroll-into-view)
+ * or tight geometric overlap when identity is absent.
+ */
+function hasFocusedTarget(
+  root: DescribeNode,
+  resolved: ResolvedTarget,
+  target: TargetSelector | undefined
+): boolean {
   const stack: DescribeNode[] = [...root.children];
   while (stack.length > 0) {
     const node = stack.pop()!;
-    if (node.focused && isVisible(node)) {
-      const f = node.frame;
-      const slack = 0.05;
-      if (
-        x >= f.x - slack &&
-        x <= f.x + f.width + slack &&
-        y >= f.y - slack &&
-        y <= f.y + f.height + slack
-      ) {
-        return true;
+    if (node.focused && isVisible(node) && (isEditableNode(node) || node.role === resolved.role)) {
+      const idConflict = Boolean(
+        resolved.identifier &&
+        node.identifier &&
+        !identifierMatches(node.identifier, resolved.identifier)
+      );
+      const labelConflict = Boolean(
+        resolved.label &&
+        node.label &&
+        !includesCI(node.label, resolved.label) &&
+        !includesCI(resolved.label, node.label)
+      );
+      if (!idConflict && !labelConflict) {
+        if (
+          resolved.identifier &&
+          node.identifier &&
+          identifierMatches(node.identifier, resolved.identifier)
+        ) {
+          return true;
+        }
+        if (resolved.label && node.label && equalsCI(node.label, resolved.label)) {
+          return true;
+        }
+        const f = node.frame;
+        const slack = 0.015;
+        if (
+          resolved.x >= f.x - slack &&
+          resolved.x <= f.x + f.width + slack &&
+          resolved.y >= f.y - slack &&
+          resolved.y <= f.y + f.height + slack
+        ) {
+          return true;
+        }
+        if (
+          !resolved.identifier &&
+          !resolved.label &&
+          target &&
+          target.index === undefined &&
+          ((target.identifier !== undefined &&
+            identifierMatches(node.identifier, target.identifier)) ||
+            (target.text !== undefined &&
+              (equalsCI(node.label, target.text) || equalsCI(node.value, target.text))))
+        ) {
+          return true;
+        }
       }
     }
     for (const child of node.children) stack.push(child);
@@ -615,7 +976,10 @@ export async function resolveTargetOnDevice(
     lastData = data;
 
     try {
-      const resolved = resolveTargetInTree(data.tree, target, treeOpts);
+      const resolved = resolveTargetInTree(data.tree, target, {
+        ...treeOpts,
+        source: data.source,
+      });
       // If the element wasn't present on attempt 1 (just appeared during a push
       // animation), pause briefly and re-read once so coordinates reflect its
       // settled position rather than mid-slide.
@@ -626,7 +990,10 @@ export async function resolveTargetOnDevice(
         try {
           const settledData = await readTree();
           if (options.signal?.aborted) throw abortError();
-          return resolveTargetInTree(settledData.tree, target, treeOpts);
+          return resolveTargetInTree(settledData.tree, target, {
+            ...treeOpts,
+            source: settledData.source,
+          });
         } catch (err) {
           if (err instanceof TargetNotFoundError) return resolved;
           throw err;
@@ -655,19 +1022,20 @@ export async function resolveTargetOnDevice(
 }
 
 /**
- * Verifies that focus landed on an element overlapping `(x, y)` on platforms
- * that expose input focus (`ios` simulator, `chromium`). Used before typing a
- * `{{secret:...}}` after a `keyboard` `target` tap.
+ * Verifies that focus landed on the targeted field on platforms that report
+ * input focus (`ios` simulator, `android`, `chromium`). Used before clearing or
+ * typing after a `keyboard` `target` tap so input never lands in the wrong field.
  */
-export async function verifyFocusForSecret(
+export async function verifyTargetFocused(
   registry: Registry,
   device: DeviceInfo,
-  x: number,
-  y: number,
+  resolved: ResolvedTarget,
+  target?: TargetSelector,
   signal?: AbortSignal
 ): Promise<boolean> {
   if (
     device.platform !== "chromium" &&
+    device.platform !== "android" &&
     !(device.platform === "ios" && device.kind === "simulator")
   ) {
     return true;
@@ -675,5 +1043,5 @@ export async function verifyFocusForSecret(
   if (signal?.aborted) throw abortError();
   const readTree = await prepareDeviceTreeReader(registry, device, undefined);
   const data = await readTree();
-  return hasFocusedElementNear(data.tree, x, y);
+  return hasFocusedTarget(data.tree, resolved, target);
 }

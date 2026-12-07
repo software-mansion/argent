@@ -126,6 +126,10 @@ function mayStartTransition(step: Step): boolean {
   return typeof text === "string" && /[\r\n]/.test(text);
 }
 
+function hasTargetArg(step: Step | undefined): boolean {
+  return step !== undefined && step.args?.target !== undefined;
+}
+
 function repeatsTap(step: Step, next: Step): boolean {
   return (
     step.tool === "gesture-tap" &&
@@ -152,15 +156,28 @@ function settleFingerprint(root: DescribeNode): string {
   return `${treeFingerprint(root)}\nfocus:${treeFingerprint(root, (node) => node.focused === true)}`;
 }
 
-async function waitForStillTree(readTree: ReadTree, signal?: AbortSignal): Promise<void> {
+async function waitForStillTree(
+  readTree: ReadTree,
+  signal?: AbortSignal,
+  mustChangeFrom?: string
+): Promise<void> {
   const deadline = Date.now() + SETTLE_TIMEOUT_MS;
   let previous: string | undefined;
+  let sawChange = mustChangeFrom === undefined;
   while (Date.now() < deadline) {
     const read = await settleWithin(readTree(), deadline - Date.now(), signal);
     if (read.type !== "value") return;
     const fingerprint = settleFingerprint(read.value.tree);
-    if (fingerprint === previous) return;
-    previous = fingerprint;
+    if (!sawChange) {
+      if (fingerprint !== mustChangeFrom) {
+        sawChange = true;
+        previous = fingerprint;
+      }
+    } else if (fingerprint === previous) {
+      return;
+    } else {
+      previous = fingerprint;
+    }
     if (!(await sleepOrAbort(SETTLE_POLL_MS, signal))) return;
   }
 }
@@ -247,6 +264,24 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
           }
         }
 
+        const next = steps[index + 1];
+        const shouldSettleAfterStep = Boolean(
+          readSettleTree &&
+          next &&
+          next.tool !== AWAIT_UI_ELEMENT_TOOL_ID &&
+          !repeatsTap(step, next) &&
+          mayStartTransition(step)
+        );
+        // When the next step resolves a semantic `target`, capture the pre-step
+        // tree so settle waits for a real screen change rather than returning
+        // immediately on two identical pre-transition reads.
+        let preStepFingerprint: string | undefined;
+        if (shouldSettleAfterStep && hasTargetArg(next) && readSettleTree) {
+          const pre = await settleWithin(readSettleTree(), SETTLE_TIMEOUT_MS, signal);
+          if (pre.type === "aborted" || signal?.aborted) break;
+          if (pre.type === "value") preStepFingerprint = settleFingerprint(pre.value.tree);
+        }
+
         const toolArgs = { ...step.args, udid };
 
         try {
@@ -271,15 +306,8 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
           break;
         }
 
-        const next = steps[index + 1];
-        if (
-          readSettleTree &&
-          next &&
-          next.tool !== AWAIT_UI_ELEMENT_TOOL_ID &&
-          !repeatsTap(step, next) &&
-          mayStartTransition(step)
-        ) {
-          await waitForStillTree(readSettleTree, signal);
+        if (shouldSettleAfterStep && readSettleTree) {
+          await waitForStillTree(readSettleTree, signal, preStepFingerprint);
         }
 
         const delay = step.delayMs ?? DEFAULT_INTER_STEP_DELAY_MS;

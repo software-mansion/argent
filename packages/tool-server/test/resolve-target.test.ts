@@ -3,9 +3,18 @@ import { Registry } from "@argent/registry";
 import type { DescribeNode } from "../src/tools/describe/contract";
 import { InvalidToolInputError } from "../src/utils/capability";
 
-const { describeIosMock, isTvOsSimulatorMock, sendCommandMock, pressKeyMock } = vi.hoisted(() => ({
+const {
+  describeIosMock,
+  describeAndroidMock,
+  isTvOsSimulatorMock,
+  isAndroidTvMock,
+  sendCommandMock,
+  pressKeyMock,
+} = vi.hoisted(() => ({
   describeIosMock: vi.fn(),
+  describeAndroidMock: vi.fn(),
   isTvOsSimulatorMock: vi.fn(async () => false),
+  isAndroidTvMock: vi.fn(async () => false),
   sendCommandMock: vi.fn(async () => ({ ok: true })),
   pressKeyMock: vi.fn(),
 }));
@@ -15,9 +24,19 @@ vi.mock("../src/tools/describe/platforms/ios", async (importOriginal) => ({
   describeIos: describeIosMock,
 }));
 
+vi.mock("../src/tools/describe/platforms/android", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/tools/describe/platforms/android")>()),
+  describeAndroid: describeAndroidMock,
+}));
+
 vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/ios-devices")>()),
   isTvOsSimulator: isTvOsSimulatorMock,
+}));
+
+vi.mock("../src/utils/adb", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/adb")>()),
+  isAndroidTv: isAndroidTvMock,
 }));
 
 vi.mock("../src/utils/check-deps", async (importOriginal) => ({
@@ -47,6 +66,7 @@ function leaf(
 }
 
 const IOS_UDID = "809A848B-1671-4A72-B9C9-B1683D95973E";
+const ANDROID_UDID = "emulator-5554";
 
 describe("resolveTargetInTree", () => {
   it("resolves an unambiguous element to its clipped center coordinate", () => {
@@ -373,6 +393,357 @@ describe("resolveTargetInTree", () => {
     expect(JSON.stringify(single)).not.toContain("hunter2secret");
     expect("value" in single).toBe(false);
   });
+
+  it("ranks exact static-text tappables ahead of substring-matching interactive buttons", () => {
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXStaticText",
+          label: "Delete",
+          frame: { x: 0.1, y: 0.3, width: 0.2, height: 0.04 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Delete account",
+          frame: { x: 0.1, y: 0.5, width: 0.4, height: 0.05 },
+        }),
+      ],
+    };
+
+    const resolved = resolveTargetInTree(root, { text: "Delete" });
+    expect(resolved).toMatchObject({ role: "AXStaticText", label: "Delete", y: 0.32 });
+  });
+
+  it("refuses targets occluded by the software keyboard band while allowing keyboard action keys in tap mode", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keys: DescribeNode[] = [];
+    qwerty.forEach((row, r) =>
+      row.forEach((l, c) =>
+        keys.push(
+          leaf({
+            role: "AXGroup",
+            label: l,
+            frame: { x: 0.01 + c * 0.098, y: 0.675 + r * 0.062, width: 0.095, height: 0.06 },
+          })
+        )
+      )
+    );
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXTextField",
+          label: "Notes",
+          frame: { x: 0.05, y: 0.72, width: 0.9, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Done",
+          identifier: "done",
+          frame: { x: 0.05, y: 0.86, width: 0.25, height: 0.06 },
+        }),
+        ...keys,
+        leaf({
+          role: "AXButton",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Search",
+          identifier: "Search",
+          frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
+        }),
+      ],
+    };
+
+    expect(() => resolveTargetInTree(root, { text: "Notes" }, { mode: "editable" })).toThrow(
+      /software keyboard/i
+    );
+    expect(() => resolveTargetInTree(root, { text: "Notes" }, { mode: "tap" })).toThrow(
+      /software keyboard/i
+    );
+    // An app button with identifier "done" behind the keyboard is still refused.
+    expect(() => resolveTargetInTree(root, { text: "Done" }, { mode: "tap" })).toThrow(
+      /software keyboard/i
+    );
+    // Tapping a real keyboard action button (Search) remains allowed in tap mode.
+    expect(resolveTargetInTree(root, { text: "Search" }, { mode: "tap" })).toMatchObject({
+      role: "AXButton",
+      label: "Search",
+    });
+  });
+
+  it("excludes Android IME keys and iOS Typing Predictions suggestions from matching", () => {
+    const androidRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "Button",
+          label: "Delete",
+          clickable: true,
+          identifier: "com.example.app:id/delete_btn",
+          frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.06 },
+        }),
+        leaf({
+          role: "EditText",
+          label: "Notes",
+          clickable: true,
+          identifier: "com.example.app:id/notes",
+          frame: { x: 0.1, y: 0.75, width: 0.8, height: 0.06 },
+        }),
+        {
+          role: "FrameLayout",
+          identifier: "com.google.android.inputmethod.latin:id/keyboard_holder",
+          frame: { x: 0, y: 0.6, width: 1, height: 0.4 },
+          children: [
+            leaf({
+              role: "ImageView",
+              label: "Delete",
+              clickable: true,
+              identifier: "com.google.android.inputmethod.latin:id/key_pos_del",
+              frame: { x: 0.85, y: 0.78, width: 0.13, height: 0.06 },
+            }),
+          ],
+        },
+      ],
+    };
+
+    expect(resolveTargetInTree(androidRoot, { text: "Delete" })).toMatchObject({
+      identifier: "com.example.app:id/delete_btn",
+      y: 0.23,
+    });
+    // Field behind Gboard band is also refused.
+    expect(() => resolveTargetInTree(androidRoot, { text: "Notes" }, { mode: "editable" })).toThrow(
+      /software keyboard/i
+    );
+
+    const iosPredictionsRoot: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXButton",
+          label: "General",
+          frame: { x: 0.04, y: 0.34, width: 0.92, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "Typing Predictions",
+          frame: { x: 0, y: 0.61, width: 1, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Generalnie",
+          frame: { x: 0.02, y: 0.615, width: 0.3, height: 0.045 },
+        }),
+      ],
+    };
+
+    expect(resolveTargetInTree(iosPredictionsRoot, { text: "General" })).toMatchObject({
+      label: "General",
+      y: 0.37,
+    });
+    expect(() => resolveTargetInTree(iosPredictionsRoot, { text: "Generalnie" })).toThrow(
+      TargetNotFoundError
+    );
+  });
+
+  it("refuses matches whose tap point is covered by a later overlay or web modal backdrop", () => {
+    // Flat iOS overlay (Settings Search): Developer sits on top of General at the same point.
+    const iosOverlay: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXButton",
+          label: "General",
+          frame: { x: 0.04, y: 0.34, width: 0.92, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Developer",
+          frame: { x: 0.04, y: 0.34, width: 0.92, height: 0.06 },
+        }),
+      ],
+    };
+    expect(() => resolveTargetInTree(iosOverlay, { text: "General" })).toThrow(
+      /covered by AXButton "Developer"/
+    );
+    // The foreground node itself still resolves.
+    expect(resolveTargetInTree(iosOverlay, { text: "Developer" })).toMatchObject({
+      label: "Developer",
+    });
+
+    // Nested Chromium modal: backdrop covers Settings button behind it, while Close inside modal resolves.
+    const webModal: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "main",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "button",
+              value: "Settings",
+              clickable: true,
+              frame: { x: 0.05, y: 0.05, width: 0.15, height: 0.05 },
+            }),
+          ],
+        },
+        {
+          role: "div",
+          clickable: true,
+          identifier: "modal-backdrop",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            {
+              role: "dialog",
+              label: "Confirm",
+              frame: { x: 0.2, y: 0.25, width: 0.6, height: 0.4 },
+              children: [
+                leaf({
+                  role: "button",
+                  value: "Close",
+                  clickable: true,
+                  frame: { x: 0.3, y: 0.52, width: 0.4, height: 0.06 },
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(() => resolveTargetInTree(webModal, { text: "Settings" })).toThrow(
+      InvalidToolInputError
+    );
+    expect(() => resolveTargetInTree(webModal, { text: "Settings" })).toThrow(/covered by/);
+    expect(resolveTargetInTree(webModal, { text: "Close" })).toMatchObject({
+      role: "button",
+      x: 0.5,
+      y: 0.55,
+    });
+
+    // Android multi-window dump emits windows topmost-first: dialog window at index 0
+    // is in front of background app window at index 1.
+    const androidWindows: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "AlertDialog",
+          label: "Allow notifications",
+          frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.35 },
+          children: [
+            leaf({
+              role: "Button",
+              label: "Allow",
+              clickable: true,
+              frame: { x: 0.5, y: 0.55, width: 0.35, height: 0.07 },
+            }),
+          ],
+        },
+        {
+          role: "FrameLayout",
+          clickable: true,
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "Button",
+              label: "Background Action",
+              clickable: true,
+              frame: { x: 0.2, y: 0.45, width: 0.6, height: 0.08 },
+            }),
+          ],
+        },
+      ],
+    };
+    expect(
+      resolveTargetInTree(androidWindows, { text: "Allow" }, { source: "android-devtools" })
+    ).toMatchObject({ label: "Allow" });
+    expect(() =>
+      resolveTargetInTree(
+        androidWindows,
+        { text: "Background Action" },
+        { source: "android-devtools" }
+      )
+    ).toThrow(/covered by AlertDialog/);
+  });
+
+  it("includes value in candidate lists for non-password Chromium buttons while hiding password values", () => {
+    const webButtons: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "button",
+          value: "Apply filter",
+          clickable: true,
+          frame: { x: 0.8, y: 0.17, width: 0.16, height: 0.04 },
+        }),
+        leaf({
+          role: "button",
+          value: "Apply coupon",
+          clickable: true,
+          frame: { x: 0.8, y: 0.246, width: 0.16, height: 0.04 },
+        }),
+      ],
+    };
+    try {
+      resolveTargetInTree(webButtons, { text: "Apply" });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(TargetAmbiguousError);
+      expect((err as Error).message).toContain('value="Apply filter"');
+      expect((err as Error).message).toContain('value="Apply coupon"');
+    }
+
+    const passwordFields: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "input",
+          label: "New Password",
+          value: "topsecret1",
+          password: true,
+          frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 },
+        }),
+        leaf({
+          role: "input",
+          label: "Confirm Password",
+          value: "topsecret2",
+          password: true,
+          frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+        }),
+      ],
+    };
+    try {
+      resolveTargetInTree(passwordFields, { text: "Password" }, { mode: "editable" });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(TargetAmbiguousError);
+      expect((err as Error).message).not.toContain("topsecret1");
+      expect((err as Error).message).not.toContain("topsecret2");
+    }
+  });
 });
 
 describe("gesture-tap with semantic target", () => {
@@ -431,6 +802,7 @@ describe("keyboard with semantic target and submit", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isTvOsSimulatorMock.mockResolvedValue(false);
+    isAndroidTvMock.mockResolvedValue(false);
   });
 
   function makeKeyboardRig() {
@@ -446,20 +818,37 @@ describe("keyboard with semantic target and submit", () => {
   }
 
   it("focuses target, types text, and submits with Enter when submit: true", async () => {
-    describeIosMock.mockResolvedValue({
-      source: "ax-service",
-      tree: {
-        role: "AXGroup",
-        frame: { x: 0, y: 0, width: 1, height: 1 },
-        children: [
-          leaf({
-            role: "AXTextField",
-            value: "Search",
-            frame: { x: 0.08, y: 0.9, width: 0.84, height: 0.04 },
-          }),
-        ],
-      },
-    });
+    describeIosMock
+      .mockResolvedValueOnce({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextField",
+              value: "Search",
+              focused: false,
+              frame: { x: 0.08, y: 0.9, width: 0.84, height: 0.04 },
+            }),
+          ],
+        },
+      })
+      .mockResolvedValue({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextField",
+              value: "Search",
+              focused: true,
+              frame: { x: 0.08, y: 0.9, width: 0.84, height: 0.04 },
+            }),
+          ],
+        },
+      });
     const { keyboardTool } = makeKeyboardRig();
     const res = await keyboardTool.execute(
       {},
@@ -474,6 +863,109 @@ describe("keyboard with semantic target and submit", () => {
     );
     // Typed "hi" + pressed Enter (HID usage 40)
     expect(pressKeyMock).toHaveBeenCalledWith("Down", 40);
+  });
+
+  it("refuses to type plain text on iOS and Android when focus stays on a different field", async () => {
+    // iOS simulator: focus remains on adjacent Email (y=0.2..0.25) instead of Notes (y=0.26..0.31).
+    describeIosMock.mockResolvedValue({
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          leaf({
+            role: "AXTextField",
+            label: "Email",
+            identifier: "email",
+            focused: true,
+            frame: { x: 0.08, y: 0.2, width: 0.84, height: 0.05 },
+          }),
+          leaf({
+            role: "AXTextField",
+            label: "Notes",
+            identifier: "notes",
+            focused: false,
+            frame: { x: 0.08, y: 0.26, width: 0.84, height: 0.05 },
+          }),
+        ],
+      },
+    });
+    const { keyboardTool } = makeKeyboardRig();
+    await expect(
+      keyboardTool.execute(
+        {},
+        { udid: IOS_UDID, target: { text: "Notes" }, text: "note", submit: true }
+      )
+    ).rejects.toThrow(/did not gain input focus/);
+    expect(pressKeyMock).not.toHaveBeenCalled();
+
+    // Android emulator: same check runs via describeAndroid.
+    describeAndroidMock.mockResolvedValue({
+      source: "uiautomator",
+      tree: {
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          leaf({
+            role: "EditText",
+            label: "Email",
+            focused: true,
+            clickable: true,
+            frame: { x: 0.08, y: 0.2, width: 0.84, height: 0.05 },
+          }),
+          leaf({
+            role: "EditText",
+            label: "Notes",
+            focused: false,
+            clickable: true,
+            frame: { x: 0.08, y: 0.5, width: 0.84, height: 0.05 },
+          }),
+        ],
+      },
+    });
+    await expect(
+      keyboardTool.execute({}, { udid: ANDROID_UDID, target: { text: "Notes" }, text: "note" })
+    ).rejects.toThrow(/did not gain input focus/);
+  });
+
+  it("accepts focus when raising the keyboard scrolls the targeted field upward", async () => {
+    describeIosMock
+      .mockResolvedValueOnce({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextField",
+              label: "Notes",
+              focused: false,
+              frame: { x: 0.08, y: 0.65, width: 0.84, height: 0.05 },
+            }),
+          ],
+        },
+      })
+      .mockResolvedValue({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextField",
+              label: "Notes",
+              focused: true,
+              frame: { x: 0.08, y: 0.35, width: 0.84, height: 0.05 },
+            }),
+          ],
+        },
+      });
+    const { keyboardTool } = makeKeyboardRig();
+    const res = await keyboardTool.execute(
+      {},
+      { udid: IOS_UDID, target: { text: "Notes" }, text: "ok", delayMs: 0 }
+    );
+    expect(res.resolved).toMatchObject({ label: "Notes", y: 0.675 });
   });
 
   it("rejects submit with key, submit without text, and submit on TV before resolving secrets", async () => {
@@ -538,8 +1030,8 @@ describe("run-sequence with target steps", () => {
     isTvOsSimulatorMock.mockResolvedValue(false);
   });
 
-  it("settles between two consecutive target gesture-taps (never treats them as a coordinate double-tap)", async () => {
-    describeIosMock.mockResolvedValue({
+  it("waits for the tree to change from the pre-step screen before running the next target step", async () => {
+    const screen1 = {
       source: "ax-service",
       tree: {
         role: "AXGroup",
@@ -547,13 +1039,40 @@ describe("run-sequence with target steps", () => {
         children: [
           leaf({
             role: "AXButton",
-            label: "About",
+            label: "Next",
+            identifier: "step1",
             frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
           }),
         ],
       },
+    };
+    const screen2 = {
+      source: "ax-service",
+      tree: {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          leaf({
+            role: "AXButton",
+            label: "Next",
+            identifier: "step2",
+            frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 },
+          }),
+        ],
+      },
+    };
+    // Pre-step read + first two post-step reads still show screen1 (delayed
+    // transition); reads 4 & 5 show settled screen2.
+    let reads = 0;
+    describeIosMock.mockImplementation(async () => {
+      reads++;
+      return reads <= 3 ? screen1 : screen2;
     });
-    const invokeTool = vi.fn(async () => ({ tapped: true }));
+    const seenAtInvoke: number[] = [];
+    const invokeTool = vi.fn(async () => {
+      seenAtInvoke.push(reads);
+      return { tapped: true };
+    });
     const registry = {
       getTool: vi.fn(() => undefined),
       invokeTool,
@@ -565,14 +1084,17 @@ describe("run-sequence with target steps", () => {
       {
         udid: IOS_UDID,
         steps: [
-          { tool: "gesture-tap", args: { target: { text: "General" } }, delayMs: 0 },
-          { tool: "gesture-tap", args: { target: { text: "About" } }, delayMs: 0 },
+          { tool: "gesture-tap", args: { target: { text: "Next" } }, delayMs: 0 },
+          { tool: "gesture-tap", args: { target: { text: "Next" } }, delayMs: 0 },
         ],
       }
     );
 
     expect(result.completed).toBe(2);
-    // waitForStillTree called describeIos at least twice between the two target taps.
-    expect(describeIosMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // Step 1 ran after the pre-step read (reads === 1); step 2 did NOT run after
+    // the two matching screen1 reads (reads 2 & 3) and waited until two matching
+    // screen2 reads completed (reads >= 5).
+    expect(seenAtInvoke[0]).toBe(1);
+    expect(seenAtInvoke[1]).toBeGreaterThanOrEqual(5);
   });
 });
