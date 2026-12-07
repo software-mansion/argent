@@ -22,6 +22,7 @@ vi.setConfig({ testTimeout: 30_000 });
 let root: string;
 let state: string;
 let log: string;
+const DEVICE = "emulator-5554";
 const e2e = (file: string) => path.join(root, ".argent", "e2e", file);
 
 function registry(): Registry {
@@ -68,8 +69,8 @@ function recorder(r: Registry, signal?: AbortSignal) {
         {
           name: "t",
           project_root: root,
-          command: "e2e-execute",
-          args: JSON.stringify({ name: flow, project_root: root }),
+          udid: DEVICE,
+          step: `run: ${flow}.yaml`,
         },
         opts
       ),
@@ -239,16 +240,15 @@ describe("a fragment recorded as run: in steps:", () => {
     const refused = r.invokeTool("e2e-add-step", {
       name: "t",
       project_root: root,
-      command: "await-ui-element",
-      args: JSON.stringify({
-        udid: "u",
-        condition: "visible",
-        selector: { text: "{{output:nope}}" },
-      }),
+      udid: DEVICE,
+      // A step line refuses a recording tool after the shutdown ran.
+      step: "{ tool: e2e-add-script, args: { path: ../../scripts/need-out.mjs } }",
       shutdown: true,
     });
 
-    await expect(refused).rejects.toThrow(/ran the kept shutdown: of the fragments/);
+    await expect(refused).rejects.toThrow(
+      /recording tool.*ran the kept shutdown: of the fragments/s
+    );
     expect(await readState()).toBe("out");
   });
 

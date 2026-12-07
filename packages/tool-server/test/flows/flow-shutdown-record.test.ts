@@ -6,7 +6,6 @@ import { CLIENT_FILE_MARKER, type Registry } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
-import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import {
@@ -20,6 +19,7 @@ import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flo
 
 vi.setConfig({ testTimeout: 30_000 });
 
+const DEVICE = "emulator-5554";
 let root: string;
 const e2e = (file: string) => path.join(root, ".argent", "e2e", file);
 const onDisk = async () => parseFlow(await fs.readFile(e2e("t.yaml"), "utf8"));
@@ -75,8 +75,8 @@ describe("recording into shutdown:", () => {
       {
         name: "t",
         project_root: root,
-        command: "stop-metro",
-        args: '{"port":8081}',
+        udid: DEVICE,
+        step: "{ tool: stop-metro, args: { port: 8081 } }",
         shutdown: true,
       }
     );
@@ -134,63 +134,6 @@ describe("recording into shutdown:", () => {
     expect(out.stepCount).toBe(1);
   });
 
-  it("says when a fragment recorded as run: could not keep its shutdown for later", async () => {
-    await fs.mkdir(e2e(""), { recursive: true });
-    await fs.writeFile(
-      e2e("frag.yaml"),
-      "steps:\n  - echo: frag\nshutdown:\n  - echo: frag down\n",
-      "utf8"
-    );
-    const { registry } = mockRegistry({
-      ok: true,
-      steps: [
-        { kind: "echo", status: "pass" },
-        { kind: "echo", status: "pass", shutdown: true },
-      ],
-    });
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-
-    const out = (await createFlowAddStepTool(registry).execute(
-      {},
-      {
-        name: "t",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-      }
-    )) as { message: string };
-
-    expect((await onDisk()).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
-    expect(out.message).toMatch(
-      /frag\.yaml ran its shutdown: steps at the end of this call \(its files came with the call, or it started its own chromium app\); a replay runs them at the end/
-    );
-  });
-
-  it("does not say a cancelled fragment ran its shutdown", async () => {
-    await fs.mkdir(e2e(""), { recursive: true });
-    await fs.writeFile(e2e("frag.yaml"), "steps:\n  - echo: frag\nshutdown:\n  - echo: down\n");
-    const { registry } = mockRegistry({
-      ok: false,
-      steps: [
-        { kind: "echo", status: "skip", reason: "run aborted" },
-        { kind: "echo", status: "skip", reason: "run aborted", shutdown: true },
-      ],
-    });
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-
-    const out = (await createFlowAddStepTool(registry).execute(
-      {},
-      {
-        name: "t",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-      }
-    )) as { message: string };
-
-    expect(out.message).not.toContain("ran its shutdown");
-  });
-
   it("keeps what a shutdown script returns out of the later steps, as a replay does", async () => {
     await fs.mkdir(path.join(root, "scripts"), { recursive: true });
     await fs.writeFile(
@@ -224,77 +167,60 @@ describe("recording into shutdown:", () => {
   });
 
   it("does not claim a different order for a run: recorded into shutdown:", async () => {
+    // Recorded into shutdown:, the fragment's own shutdown runs in the call,
+    // right after its steps, as a replay runs it.
+    await fs.mkdir(path.join(root, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "scripts", "mark.mjs"),
+      `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(path.join(root, "log"))}, process.env.WHAT + "\\n");\n`
+    );
     await fs.mkdir(e2e(""), { recursive: true });
-    await fs.writeFile(e2e("frag.yaml"), "steps:\n  - echo: frag\nshutdown:\n  - echo: down\n");
-    const { registry } = mockRegistry({
-      ok: true,
-      steps: [{ kind: "echo", status: "pass", shutdown: true }],
-    });
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-
-    const out = (await createFlowAddStepTool(registry).execute(
-      {},
-      {
-        name: "t",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-        shutdown: true,
-      }
-    )) as { message: string };
-
-    expect((await onDisk()).shutdown).toEqual([{ kind: "run", flow: "frag.yaml" }]);
-    expect(out.message).not.toContain("ran its shutdown");
-  });
-
-  it("counts the shutdown list when e2e-add-step records nothing", async () => {
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    await echo("a");
-    await echo("b");
-    await echo("down", true);
+    await fs.writeFile(
+      e2e("frag.yaml"),
+      "steps:\n  - script: { path: ../../scripts/mark.mjs, env: { WHAT: frag } }\n" +
+        "shutdown:\n  - script: { path: ../../scripts/mark.mjs, env: { WHAT: down } }\n"
+    );
     const { registry } = mockRegistry();
+    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
 
     const out = await createFlowAddStepTool(registry).execute(
       {},
-      { name: "t", project_root: root, command: "e2e-add-echo", shutdown: true }
+      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", shutdown: true }
     );
 
-    expect(out.message).toContain("no step was recorded");
-    expect(out.stepCount).toBe(1);
+    expect(out.message).toBe("Recorded shutdown step 1.");
+    expect(await fs.readFile(path.join(root, "log"), "utf8")).toBe("frag\ndown\n");
+    expect((await onDisk()).shutdown).toEqual([{ kind: "run", flow: "frag.yaml" }]);
+    // Nothing was kept for a later call.
+    expect(
+      (await flowFinishRecordingTool.execute({}, { name: "t", project_root: root }))
+        .fragmentShutdown
+    ).toBeUndefined();
   });
 
   it("keeps a recorded run: fragment's shutdown output away from the later steps", async () => {
-    // The nested run shares the recording's document; its shutdown writes
-    // what only the recording's shutdown steps may see.
-    const { registry } = mockRegistry();
-    (registry.invokeTool as ReturnType<typeof vi.fn>).mockImplementation(
-      async (
-        _id: string,
-        _args: unknown,
-        opts?: { flowOutput?: { doc: object; shutdownDoc?: object } }
-      ) => {
-        opts!.flowOutput!.doc = { user: "u1" };
-        opts!.flowOutput!.shutdownDoc = { user: "u1", cleaned: "yes" };
-        return { ok: true, steps: [] };
-      }
-    );
-    await fs.mkdir(e2e(""), { recursive: true });
-    await fs.writeFile(e2e("frag.yaml"), "steps:\n  - echo: frag\n");
+    // The fragment's shutdown writes what only the recording's shutdown steps
+    // may see: a replay runs it before them.
     await fs.mkdir(path.join(root, "scripts"), { recursive: true });
+    await fs.writeFile(path.join(root, "scripts", "up.mjs"), "output.user = 'u1';\n");
+    await fs.writeFile(path.join(root, "scripts", "down.mjs"), "output.cleaned = 'yes';\n");
+    await fs.mkdir(e2e(""), { recursive: true });
+    await fs.writeFile(
+      e2e("frag.yaml"),
+      "steps:\n  - script: { path: ../../scripts/up.mjs }\n" +
+        "shutdown:\n  - script: { path: ../../scripts/down.mjs }\n"
+    );
     await fs.writeFile(
       path.join(root, "scripts", "check.mjs"),
       'if (output.user !== "u1") throw new Error("no user");\nif (output.cleaned !== process.env.WANT) throw new Error("cleaned=" + output.cleaned);\n'
     );
+    const { registry } = mockRegistry();
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    await createFlowAddStepTool(registry).execute(
+    const run = await createFlowAddStepTool(registry).execute(
       {},
-      {
-        name: "t",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-      }
+      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml" }
     );
+    expect(run.message).toBe("Recorded step 1.");
     const check = (want: string | undefined, shutdown?: boolean) =>
       flowAddScriptTool.execute(
         {},
@@ -308,9 +234,9 @@ describe("recording into shutdown:", () => {
       );
 
     expect((await check(undefined)).status).toBe("pass");
-    // A later shutdown step sees the steps' document, also the output of a step
-    // recorded after the fragment.
-    expect((await check(undefined, true)).status).toBe("pass");
+    // A later shutdown step sees the steps' document, and what the fragment's
+    // shutdown wrote.
+    expect((await check("yes", true)).status).toBe("pass");
   });
 
   it("leaves a shared document as the steps left it, and the rest in shutdownDoc", async () => {
@@ -345,63 +271,25 @@ describe("recording into shutdown:", () => {
     expect(shared.shutdownDoc).toEqual({ user: "u1", cleaned: true });
   });
 
-  it("repeats a failed wait recorded into shutdown: under its shutdown line at finish", async () => {
-    const { registry } = mockRegistry({
-      success: false,
-      elapsed: 1500,
-      note: "no element matched",
-    });
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    await echo("main");
-
-    await createFlowAddStepTool(registry).execute(
-      {},
-      {
-        name: "t",
-        project_root: root,
-        command: "await-ui-element",
-        args: JSON.stringify({ udid: "u", condition: "visible", selector: { text: "Bye" } }),
-        shutdown: true,
-      }
-    );
-    const finished = await flowFinishRecordingTool.execute({}, { name: "t", project_root: root });
-
-    const at = finished.summary.findIndex((line) => line.startsWith("shutdown 1."));
-    expect(finished.summary[at + 1]).toMatch(
-      /^ {3}warning: recorded, but the wait itself never held/
-    );
-    expect(finished.message).toContain("1 step recorded a wait that did not pass");
-  });
-
   it("gives a shutdown step the output of a step recorded after a fragment's run:", async () => {
-    const { registry } = mockRegistry();
-    (registry.invokeTool as ReturnType<typeof vi.fn>).mockImplementation(
-      async (
-        _id: string,
-        _args: unknown,
-        opts?: { flowOutput?: { doc: object; shutdownDoc?: object } }
-      ) => {
-        opts!.flowOutput!.shutdownDoc = { cleaned: true };
-        return { ok: true, steps: [] };
-      }
-    );
-    await fs.mkdir(e2e(""), { recursive: true });
-    await fs.writeFile(e2e("frag.yaml"), "steps:\n  - echo: frag\n");
     await fs.mkdir(path.join(root, "scripts"), { recursive: true });
+    await fs.writeFile(path.join(root, "scripts", "clean.mjs"), "output.cleaned = true;\n");
+    await fs.mkdir(e2e(""), { recursive: true });
+    await fs.writeFile(
+      e2e("frag.yaml"),
+      "steps:\n  - echo: frag\nshutdown:\n  - script: { path: ../../scripts/clean.mjs }\n"
+    );
     await fs.writeFile(path.join(root, "scripts", "token.mjs"), "output.token = 'abc';\n");
     await fs.writeFile(
       path.join(root, "scripts", "need.mjs"),
-      "if (output.token !== 'abc') throw new Error('no token');\n"
+      "if (output.token !== 'abc') throw new Error('no token');\n" +
+        "if (output.cleaned !== true) throw new Error('no cleaned');\n"
     );
+    const { registry } = mockRegistry();
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
     await createFlowAddStepTool(registry).execute(
       {},
-      {
-        name: "t",
-        project_root: root,
-        command: "e2e-execute",
-        args: JSON.stringify({ name: "frag", project_root: root }),
-      }
+      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml" }
     );
     const add = (file: string, shutdown?: boolean) =>
       flowAddScriptTool.execute(
@@ -416,35 +304,6 @@ describe("recording into shutdown:", () => {
 
     expect((await add("token.mjs")).status).toBe("pass");
     expect((await add("need.mjs", true)).status).toBe("pass");
-  });
-
-  it("counts a shutdown wait verdict that a later one replaced after a hand edit", async () => {
-    const { registry } = mockRegistry({
-      success: false,
-      elapsed: 1500,
-      note: "no element matched",
-    });
-    const wait = (text: string) =>
-      createFlowAddStepTool(registry).execute(
-        {},
-        {
-          name: "t",
-          project_root: root,
-          command: "await-ui-element",
-          args: JSON.stringify({ udid: "u", condition: "visible", selector: { text } }),
-          shutdown: true,
-        }
-      );
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-    await wait("A");
-    // Delete the shutdown step by hand, then record another one in its place.
-    const flow = await onDisk();
-    await fs.writeFile(e2e("t.yaml"), serializeFlow({ ...flow, shutdown: undefined }));
-    await wait("B");
-
-    const finished = await flowFinishRecordingTool.execute({}, { name: "t", project_root: root });
-
-    expect(finished.message).toMatch(/1 warning raised during this recording is NOT in `summary`/);
   });
 
   it("gives a shutdown step the output of a step recorded after an earlier shutdown script", async () => {
@@ -530,92 +389,5 @@ describe("recording into shutdown:", () => {
       expect((await add("rm.mjs", true)).status).toBe("pass");
       expect((await add("check.mjs", true)).status).toBe("pass");
     });
-  });
-
-  describe("drops a shutdown wait verdict that a hand edit moved between two identical waits", () => {
-    for (const after of [
-      "finish",
-      "an append",
-      "e2e-set-vars",
-      "a call that records nothing",
-    ] as const) {
-      it(`then ${after}`, async () => {
-        let pass = false;
-        const registry = {
-          invokeTool: vi.fn(async () =>
-            pass
-              ? { success: true, elapsed: 10 }
-              : { success: false, elapsed: 1500, note: "no element matched" }
-          ),
-          getTool: vi.fn(() => ({})),
-        } as unknown as Registry;
-        const wait = () =>
-          createFlowAddStepTool(registry).execute(
-            {},
-            {
-              name: "t",
-              project_root: root,
-              command: "await-ui-element",
-              args: JSON.stringify({ udid: "u", condition: "visible", selector: { text: "Bye" } }),
-              shutdown: true,
-            }
-          );
-        await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-        expect((await wait()).message).toMatch(/never held/);
-        pass = true;
-        expect((await wait()).message).not.toMatch(/never held/);
-        // Delete the failed wait by hand: the passing one moves to its number.
-        const flow = await onDisk();
-        await fs.writeFile(
-          e2e("t.yaml"),
-          serializeFlow({ ...flow, shutdown: flow.shutdown!.slice(1) })
-        );
-        if (after === "an append") {
-          await flowInsertEchoTool.execute(
-            {},
-            { name: "t", project_root: root, message: "x", shutdown: true }
-          );
-        } else if (after === "e2e-set-vars") {
-          await flowSetVarsTool.execute({}, { name: "t", project_root: root, vars: { A: "1" } });
-        } else if (after === "a call that records nothing") {
-          await createFlowAddStepTool(registry).execute(
-            {},
-            { name: "t", project_root: root, command: "e2e-add-echo", args: "{}", shutdown: true }
-          );
-        }
-
-        const finished = await flowFinishRecordingTool.execute(
-          {},
-          { name: "t", project_root: root }
-        );
-
-        expect(finished.summary.some((line) => line.includes("never held"))).toBe(false);
-      });
-    }
-  });
-
-  it("says an unmet wait stops the run in steps:, and only fails it in shutdown:", async () => {
-    const { registry } = mockRegistry({
-      success: false,
-      elapsed: 1500,
-      note: "no element matched",
-    });
-    const wait = (shutdown: boolean) =>
-      createFlowAddStepTool(registry).execute(
-        {},
-        {
-          name: "t",
-          project_root: root,
-          command: "await-ui-element",
-          args: JSON.stringify({ udid: "u", condition: "visible", selector: { text: "A" } }),
-          shutdown,
-        }
-      );
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
-
-    expect((await wait(false)).message).toContain("FAILS the step and stops the run there");
-    const shutdown = (await wait(true)).message;
-    expect(shutdown).toContain("FAILS the step and the run");
-    expect(shutdown).not.toContain("stops the run");
   });
 });

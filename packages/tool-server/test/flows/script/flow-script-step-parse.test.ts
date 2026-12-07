@@ -262,8 +262,8 @@ describe("a hand-written script step under the recorder", () => {
       {
         name: "seeded",
         project_root: root,
-        command: "keyboard",
-        args: JSON.stringify({ text: "after" }),
+        udid: "device-1",
+        step: "{ tool: keyboard, args: { text: after } }",
       }
     );
 

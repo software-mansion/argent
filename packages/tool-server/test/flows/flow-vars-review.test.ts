@@ -104,9 +104,17 @@ describe("vars that a script's output fills", () => {
   });
 });
 
-describe("recording a fragment through e2e-execute", () => {
-  async function recordFragmentRun(callVars?: Record<string, string>) {
-    await write("print.mjs", 'console.log("WHO=" + process.env.WHO_ENV);');
+describe("recording a fragment run", () => {
+  // No device is booted with this id: a script step needs none.
+  const DEVICE = "00000000-0000-0000-0000-0000000000ab";
+
+  async function recordFragmentRun(step: string) {
+    await write(
+      "print.mjs",
+      'import { writeFileSync } from "node:fs";\n' +
+        'writeFileSync(new URL("./who.txt", import.meta.url), "WHO=" + process.env.WHO_ENV);\n' +
+        'console.log("WHO=" + process.env.WHO_ENV);\n'
+    );
     await write(
       ".argent/e2e/frag.yaml",
       'steps:\n  - script: { path: ../../print.mjs, env: { WHO_ENV: "{{var:WHO}}" } }\n'
@@ -119,30 +127,29 @@ describe("recording a fragment through e2e-execute", () => {
     const result = (await createFlowAddStepTool(createRegistry()).execute({}, {
       name: "t",
       project_root: root,
-      command: "e2e-execute",
-      args: JSON.stringify({
-        name: "frag",
-        project_root: root,
-        ...(callVars ? { vars: callVars } : {}),
-      }),
-    } as never)) as { recorded: string; toolResult: FlowRunResult; message: string };
+      udid: DEVICE,
+      step,
+    } as never)) as { recorded?: string; toolResult?: FlowRunResult; message: string };
     const yaml = await fs.readFile(path.join(root, ".argent/e2e/t.yaml"), "utf8");
-    return { result, yaml };
+    const who = await fs.readFile(path.join(root, "who.txt"), "utf8");
+    return { result, yaml, who };
   }
 
-  it("runs the fragment with the recording's vars, as a replay of the run: step does", async () => {
-    const { result, yaml } = await recordFragmentRun();
+  it("runs a run: step with the recording's vars, as a replay of it does", async () => {
+    const { result, yaml, who } = await recordFragmentRun("run: frag.yaml");
 
-    expect(result.toolResult.ok).toBe(true);
-    expect(result.toolResult.steps[0]!.scriptLog!.trim()).toBe("WHO=alice");
+    expect(result.recorded).toBeDefined();
+    expect(who).toBe("WHO=alice");
     expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
   });
 
-  it("keeps a call with its own vars as the raw step, which keeps them", async () => {
-    const { result, yaml } = await recordFragmentRun({ WHO: "bob" });
+  it("runs an e2e-execute step with its own vars, and keeps them in the step", async () => {
+    const { result, yaml, who } = await recordFragmentRun(
+      `{ tool: e2e-execute, args: { name: frag, project_root: ${JSON.stringify(root)}, device: "${DEVICE}", vars: { WHO: bob } } }`
+    );
 
-    expect(result.toolResult.steps[0]!.scriptLog!.trim()).toBe("WHO=bob");
-    expect(result.message).toContain("call's own `vars` would be lost at replay");
+    expect(result.toolResult!.steps[0]!.scriptLog!.trim()).toBe("WHO=bob");
+    expect(who).toBe("WHO=bob");
     const [step] = parseFlow(yaml).steps;
     expect(step).toMatchObject({
       kind: "tool",

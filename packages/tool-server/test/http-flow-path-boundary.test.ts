@@ -1176,51 +1176,6 @@ describe("flow-execute over a link, from the real argent client", () => {
     expect(await fs.readFile(title)).toEqual(capture);
   });
 
-  it("records a nested flow over a link from the files of that one step: its flow, fragment and baselines", async () => {
-    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
-    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
-    // The real path, so the recording and its siblings have one key each.
-    const project = await fs.realpath(projectRoot);
-    // A recording is saved in .argent/e2e, and its siblings beside it.
-    const flows = path.join(project, ".argent", "e2e");
-    await write(".argent/e2e/child.yaml", "steps:\n  - run: frag\n  - snapshot: snap\n");
-    await write(".argent/e2e/frag.yaml", "steps:\n  - echo: frag\n");
-    await write(".argent/e2e/unrelated.yaml", "steps:\n  - echo: unrelated\n");
-    await write(".argent/e2e/__baselines__/child/other__ios-30x60.png", "another snapshot");
-    await fs.writeFile(path.join(flows, "__baselines__", "child", "snap__ios-30x60.png"), capture);
-    let members: Parameters<typeof memberShape>[0][] = [];
-    let onSend = async (_body: string): Promise<void> => {};
-    const client = await toolsClient(true, "flow-add-step", (body) => onSend(body));
-    const recording = { name: "rec", project_root: project };
-    const addFlow = (args: object) =>
-      client.callTool("flow-add-step", {
-        ...recording,
-        command: "flow-execute",
-        args: JSON.stringify({ project_root: project, device: DEVICE, ...args }),
-      });
-
-    await client.callTool("flow-start-recording", recording);
-    // An earlier step of the take runs a flow that the next step does not read.
-    await addFlow({ name: "unrelated" });
-    onSend = async (body) => {
-      members = JSON.parse(body).project_root.members;
-      await fs.rename(projectRoot, `${projectRoot}-moved`);
-    };
-    // A sibling by e2e_test_path, which the recorder runs and records by its name.
-    await addFlow({ e2e_test_path: path.join(flows, "child.yaml") });
-
-    expect(members.map(memberShape)).toEqual([
-      ["flow", "e2e/rec.yaml", undefined, "string"],
-      ["flow", "e2e/child.yaml", undefined, "string"],
-      ["flow", "e2e/frag.yaml", undefined, "string"],
-      ["baseline", "child/snap__ios-30x60.png", undefined, "string"],
-    ]);
-    expect(parseFlow(await fs.readFile(path.join(flows, "rec.yaml"), "utf8")).steps).toEqual([
-      { kind: "run", flow: "unrelated.yaml" },
-      { kind: "run", flow: "child.yaml" },
-    ]);
-  });
-
   it("finds nothing past a missing directory and its .., as the co-located run, and sends nothing", async () => {
     // The kernel stops at the missing `x`, so no `..` after it leads back. A
     // lexical collapse would land on a .yaml link to a .env, on a file behind

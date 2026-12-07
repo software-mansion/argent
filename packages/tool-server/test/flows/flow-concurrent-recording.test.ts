@@ -59,6 +59,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  */
 
 const IOS_DEVICE = "00000000-0000-0000-0000-0000000000ab";
+/** The device the recorded steps run on. */
+const DEVICE = "emulator-5554";
 
 // ── Harness ──────────────────────────────────────────────────────────
 
@@ -133,13 +135,17 @@ function start(root: string, name: string, executionPrerequisite?: string) {
   return flowStartRecordingTool.execute({}, { name, project_root: root, executionPrerequisite });
 }
 
-function addRawStep(root: string, name: string, command: string, args: Record<string, unknown>) {
-  return addStepTool.execute({}, { name, project_root: root, command, args: JSON.stringify(args) });
-}
-
 /** Record a `tool` step tagged with `marker`, so its file of origin is provable. */
 function addStep(root: string, name: string, marker: string) {
-  return addRawStep(root, name, "keyboard", { text: marker });
+  return addStepTool.execute(
+    {},
+    {
+      name,
+      project_root: root,
+      udid: DEVICE,
+      step: `{ tool: keyboard, args: { text: ${JSON.stringify(marker)} } }`,
+    }
+  );
 }
 
 function addEcho(root: string, name: string, message: string) {
@@ -1985,105 +1991,6 @@ describe("the concurrent-recording cap", () => {
     // instead leaves `restarted` undefined here, so this separates the two.
     expect(res.restarted).toBe(true);
     expect(res.discardedSteps).toBe(1);
-  });
-});
-
-// ── Recording a flow-execute step ────────────────────────────────────
-
-describe("recording a flow-execute step while several projects are in play", () => {
-  const fragment: FlowFile = {
-    executionPrerequisite: "",
-    steps: [{ kind: "echo", message: "helper" }],
-  };
-
-  it("keeps the raw step when the target is not a sibling of the RECORDING", async () => {
-    const recordingRoot = await makeRoot("run-target-recording");
-    const executedRoot = await makeRoot("run-target-executed");
-
-    // The fragment exists in the project the nested flow-execute ran in, but
-    // NOT next to the flow being recorded — so `run: helper` would be a
-    // dangling reference at replay, which resolves siblings of the recording.
-    await writeSavedFlow(executedRoot, "helper", fragment);
-
-    await start(recordingRoot, "wrapper");
-    const res = await addRawStep(recordingRoot, "wrapper", "flow-execute", {
-      name: "helper",
-      project_root: executedRoot,
-      udid: IOS_DEVICE,
-    });
-
-    expect(res.message).toContain('could not resolve "helper" as a sibling fragment');
-    expect(res.message).toContain("kept the raw e2e-execute step");
-    expect(await readSteps(recordingRoot, "wrapper")).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "helper", project_root: executedRoot } },
-    ]);
-  });
-
-  it("keeps the raw step when the executed project has no file to compare against", async () => {
-    const recordingRoot = await makeRoot("run-target-sibling");
-    const executedRoot = await makeRoot("run-target-elsewhere");
-
-    // Mirror image: the fragment is a sibling of the flow being recorded and is
-    // absent from the executed project. Being a sibling is necessary for `run:`
-    // but not sufficient — the recorded directive must replay the file that
-    // just RAN, and nothing verifiable ran from the executed project's flows
-    // dir, so the two cannot be shown to be one file. The raw step, which
-    // replays via name + project_root, is then the only honest record.
-    await writeSavedFlow(recordingRoot, "helper", fragment);
-    await fs.mkdir(path.join(executedRoot, ".argent", "e2e"), { recursive: true });
-
-    await start(recordingRoot, "wrapper");
-    const res = await addRawStep(recordingRoot, "wrapper", "flow-execute", {
-      name: "helper",
-      project_root: executedRoot,
-      udid: IOS_DEVICE,
-    });
-
-    expect(res.message).toContain("could not verify which file the live e2e-execute ran");
-    expect(await readSteps(recordingRoot, "wrapper")).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "helper", project_root: executedRoot } },
-    ]);
-  });
-
-  it("keeps the raw step when a same-named fragment exists in BOTH projects", async () => {
-    const recordingRoot = await makeRoot("run-target-both");
-    const executedRoot = await makeRoot("run-target-both-other");
-
-    // The ambiguous case concurrent recording makes routine: a generic fragment
-    // name that exists in two projects. `run: helper` resolves against the
-    // recording, so replay would run a DIFFERENT file than the one that just
-    // ran — same name, different flow, both green and nothing said. The
-    // recorder refuses the substitution and keeps the raw call, which names
-    // both files and reproduces exactly what ran.
-    await writeSavedFlow(recordingRoot, "helper", fragment);
-    await writeSavedFlow(executedRoot, "helper", {
-      executionPrerequisite: "",
-      steps: [{ kind: "echo", message: "the other project's helper" }],
-    });
-
-    await start(recordingRoot, "wrapper");
-    const res = await addRawStep(recordingRoot, "wrapper", "flow-execute", {
-      name: "helper",
-      project_root: executedRoot,
-      udid: IOS_DEVICE,
-    });
-
-    expect(res.message).toContain("not the file the live e2e-execute ran");
-    expect(res.message).toContain(executedRoot);
-    expect(await readSteps(recordingRoot, "wrapper")).toEqual([
-      { kind: "tool", name: "e2e-execute", args: { name: "helper", project_root: executedRoot } },
-    ]);
-
-    // Same project on both sides is the unambiguous case: the file that ran and
-    // the sibling that would replay are one file, so it composes and stays quiet.
-    await start(recordingRoot, "quiet");
-    const same = await addRawStep(recordingRoot, "quiet", "flow-execute", {
-      name: "helper",
-      project_root: recordingRoot,
-      udid: IOS_DEVICE,
-    });
-    expect(same.message).toBe('Step added to "quiet" e2e test');
-    expect(await readSteps(recordingRoot, "quiet")).toEqual([{ kind: "run", flow: "helper.yaml" }]);
   });
 });
 
