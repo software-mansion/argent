@@ -690,14 +690,18 @@ function centerWithin(a: DescribeFrame, b: DescribeFrame): boolean {
   return center >= b.y && center <= b.y + b.height;
 }
 
-// Top edge, then left edge, then the larger frame first; `major` picks the axis that leads.
+// Top edge, then left edge, then the larger frame first, then the taller one,
+// so only equal frames tie; `major` picks the axis that leads.
 function compareReading(major: "x" | "y"): (a: DescribeNode, b: DescribeNode) => number {
   const minor = major === "y" ? "x" : "y";
   return (a, b) =>
     a.frame[major] - b.frame[major] ||
     a.frame[minor] - b.frame[minor] ||
-    frameArea(b.frame) - frameArea(a.frame);
+    frameArea(b.frame) - frameArea(a.frame) ||
+    b.frame.height - a.frame.height;
 }
+const BY_Y = compareReading("y");
+const BY_X = compareReading("x");
 
 /**
  * `nodes` in reading order, grouped into rows. Sorted by top edge, then left
@@ -708,12 +712,13 @@ function compareReading(major: "x" | "y"): (a: DescribeNode, b: DescribeNode) =>
  * is then sorted by left edge, then top edge, then the larger frame first. The
  * sorts are stable: equal frames keep their order in `nodes`.
  *
- * The `e2e-tree` text lists a flow tree in this order.
+ * The `e2e-tree` text lists a flow tree in this order, and a `text` check reads
+ * the first of its matches in it ({@link firstInReadingOrder}).
  */
 export function readingRows(nodes: readonly DescribeNode[]): DescribeNode[][] {
   const rows: DescribeNode[][] = [];
   let start: DescribeFrame | undefined;
-  for (const node of [...nodes].sort(compareReading("y"))) {
+  for (const node of [...nodes].sort(BY_Y)) {
     if (start !== undefined && centerWithin(node.frame, start) && centerWithin(start, node.frame)) {
       rows[rows.length - 1]!.push(node);
     } else {
@@ -721,27 +726,45 @@ export function readingRows(nodes: readonly DescribeNode[]): DescribeNode[][] {
       start = node.frame;
     }
   }
-  for (const row of rows) row.sort(compareReading("x"));
+  for (const row of rows) row.sort(BY_X);
   return rows;
 }
 
-// The element a reader "sees first": in the frontmost layer, smallest (y, then
-// x), matching the order format-tree renders flat iOS leaves in.
-export function firstInReadingOrder(matches: DescribeNode[]): DescribeNode | undefined {
-  let best: DescribeNode | undefined;
-  let bestFrame: DescribeFrame | undefined;
-  for (const n of frontmost(matches)) {
-    const f = n.frame;
-    if (
-      bestFrame === undefined ||
-      f.y < bestFrame.y ||
-      (f.y === bestFrame.y && f.x < bestFrame.x)
-    ) {
-      best = n;
-      bestFrame = f;
-    }
+// The nodes of the first row of {@link readingRows}, in their order in
+// `nodes`. Linear, since replay reads it on every `text` check and every
+// `any: true` action: the first row is the run of the sorted order from its
+// starter up to the first node that does not join it.
+function firstReadingRow(nodes: readonly DescribeNode[]): DescribeNode[] {
+  let starter: DescribeNode | undefined;
+  for (const n of nodes) if (starter === undefined || BY_Y(n, starter) < 0) starter = n;
+  if (starter === undefined) return [];
+  const start = starter;
+  const joins = (n: DescribeNode) =>
+    n === start || (centerWithin(n.frame, start.frame) && centerWithin(start.frame, n.frame));
+  // The first node after `start` in the stable sort that does not join its row.
+  let breakAt = nodes.length;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    if (joins(n) || (breakAt < nodes.length && BY_Y(n, nodes[breakAt]!) >= 0)) continue;
+    breakAt = i;
   }
-  return best;
+  return nodes.filter((n, i) => {
+    if (!joins(n)) return false;
+    if (breakAt === nodes.length) return true;
+    const order = BY_Y(n, nodes[breakAt]!);
+    return order < 0 || (order === 0 && i < breakAt);
+  });
+}
+
+// The element a reader "sees first": in the frontmost layer, the first in
+// {@link readingRows}, so of several matches in one layer, the one `e2e-tree`
+// lists first.
+export function firstInReadingOrder(matches: DescribeNode[]): DescribeNode | undefined {
+  let first: DescribeNode | undefined;
+  for (const n of firstReadingRow(frontmost(matches))) {
+    if (first === undefined || BY_X(n, first) < 0) first = n;
+  }
+  return first;
 }
 
 const MAC_TEXT_FIELD_ROLES: ReadonlySet<string> = new Set([
@@ -1146,14 +1169,30 @@ const TARGET_TIE_BREAKS: readonly TieBreak[] = [
   // same text, and the leaf is the one meant. Not for a field-less selector,
   // where it would degenerate to a hairline spacer.
   (a, b, byFields) => (byFields ? frameArea(a.node.frame) - frameArea(b.node.frame) : 0),
-  // Reading order. For a field-less selector, an exact positional tie goes on
-  // to the most specific frame (two different extents are two different tap
-  // centres), not to adapter emission order.
+  // Reading order. A field-less selector's matches that tie this far go to
+  // {@link regionPick} instead.
   (a, b, byFields) =>
-    byFields
-      ? a.node.frame.y - b.node.frame.y || a.node.frame.x - b.node.frame.x
-      : compareBelowPick(a.node.frame, b.node.frame),
+    byFields ? a.node.frame.y - b.node.frame.y || a.node.frame.x - b.node.frame.x : 0,
 ];
+
+// A field-less selector's pick among its best-ranked matches: the first in
+// the first reading row, as a `text` check reads a match set
+// ({@link firstInReadingOrder}). A match flush at that one's top-left corner
+// ties it on position; the most specific frame then wins (two different
+// extents are two different tap centres), not adapter emission order.
+function regionPick(nodes: readonly DescribeNode[]): DescribeNode | undefined {
+  let first: DescribeNode | undefined;
+  for (const n of firstReadingRow(nodes)) if (first === undefined || BY_X(n, first) < 0) first = n;
+  if (first === undefined) return undefined;
+  const corner = first.frame;
+  let pick = first;
+  for (const n of nodes) {
+    if (n.frame.x === corner.x && n.frame.y === corner.y && comparePick(n.frame, pick.frame) < 0) {
+      pick = n;
+    }
+  }
+  return pick;
+}
 
 function compareTargets(a: TargetCandidate, b: TargetCandidate, byFields: boolean): number {
   for (const tieBreak of TARGET_TIE_BREAKS) {
@@ -1192,15 +1231,23 @@ export function selectorToNode(
   const byFields = hasOwnConstraint(selector);
   const fullTextRegex = fullConsumptionRegex(selector);
   let best: TargetCandidate | undefined;
+  // Every match that ranks as `best`, for a field-less selector's region pick.
+  let tied: DescribeNode[] = [];
   const visible = findAll(root, selector, matchFieldValues).filter(isVisible);
   for (const node of byFields ? visible : preferInner(visible, (n) => n.tapOnly === true)) {
     const candidate = {
       node,
       exact: byFields ? exactFieldCount(node, selector, fullTextRegex) : 0,
     };
-    if (best === undefined || compareTargets(candidate, best, byFields) < 0) best = candidate;
+    const order = best === undefined ? -1 : compareTargets(candidate, best, byFields);
+    if (order < 0) {
+      best = candidate;
+      tied = [node];
+    } else if (order === 0) {
+      tied.push(node);
+    }
   }
-  return best?.node;
+  return byFields ? best?.node : regionPick(tied);
 }
 
 /** The frame of {@link selectorToNode}'s match. `matchFieldValues` is as in {@link findAll}. */

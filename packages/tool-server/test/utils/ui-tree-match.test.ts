@@ -18,6 +18,7 @@ import {
   stampKeyboardCovers,
   KEYBOARD_COVER,
   readingRows,
+  firstInReadingOrder,
   type Selector,
 } from "../../src/utils/ui-tree-match";
 import { parseDescribeResult } from "../../src/tools/describe/contract";
@@ -1711,6 +1712,54 @@ describe("after / next (sibling) scoping", () => {
     expect(evaluateCondition("text", "Confirm order", matches)).toBe(true);
   });
 
+  it("a universal selector takes the left one of a row whose right one starts higher", () => {
+    // An Android settings row: the switch's top is above its title's, but each
+    // one's vertical center is inside the other, so they share a row and the
+    // title reads first, for the action and the condition alike.
+    const screen = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({
+          identifier: "row",
+          role: "ViewGroup",
+          frame: { x: 0, y: 0.4, width: 1, height: 0.1 },
+        }),
+        node({ label: "Airplane mode", frame: { x: 0.175, y: 0.438, width: 0.317, height: 0.03 } }),
+        node({ role: "Switch", frame: { x: 0.834, y: 0.427, width: 0.127, height: 0.052 } }),
+      ],
+    });
+    const scoped: Selector = { within: { identifier: "row" } };
+    expect(selectorToNode(screen, scoped)?.label).toBe("Airplane mode");
+    expect(textCheckTarget(findAll(screen, scoped), false)?.label).toBe("Airplane mode");
+  });
+
+  it("orders two frames of one corner and one area the same whatever the emission order", () => {
+    // Same top-left and area, different shapes: the starter decides who joins
+    // its row, so tree order must not pick it.
+    const tall = node({ label: "tall", frame: { x: 0.05, y: 0, width: 0.1, height: 0.1 } });
+    const wide = node({ label: "wide", frame: { x: 0.05, y: 0, width: 0.2, height: 0.05 } });
+    const left = node({ label: "left", frame: { x: 0, y: 0.04, width: 0.1, height: 0.04 } });
+    const box = node({
+      identifier: "box",
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 0.5, height: 0.5 },
+    });
+    const screen = (inner: DescribeNode[]): DescribeNode =>
+      node({
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [box, ...inner],
+      });
+    const any: Selector = { within: { identifier: "box" } };
+    expect(selectorToNode(screen([tall, wide, left]), any)?.label).toBe(
+      selectorToNode(screen([wide, tall, left]), any)?.label
+    );
+    expect(readingRows([tall, wide, left]).map((r) => r.map((n) => n.label))).toEqual(
+      readingRows([wide, tall, left]).map((r) => r.map((n) => n.label))
+    );
+  });
+
   it("resolves a universal selector to the same frame whatever the emission order", () => {
     // A container and the leaf flush at its top-left corner tie on position, so
     // a bare reading order would hand the tap to whichever the adapter listed
@@ -2370,5 +2419,54 @@ describe("readingRows", () => {
     expect(rows([at("b", ...frame), at("a", ...frame), at("c", ...frame)])).toEqual([
       ["b", "a", "c"],
     ]);
+  });
+});
+
+describe("firstInReadingOrder", () => {
+  const at = (name: string, x: number, y: number, width: number, height: number) =>
+    node({ role: "AXStaticText", label: name, frame: { x, y, width, height } });
+
+  it("takes the left one of two matches in one row, also when the right one is higher", () => {
+    // The right one is higher by less than its height, so the two share a row.
+    const left = at("left", 0.1, 0.5, 0.3, 0.05);
+    const right = at("right", 0.6, 0.48, 0.3, 0.05);
+    expect(firstInReadingOrder([right, left])).toBe(left);
+  });
+
+  it("takes the top one of two rows", () => {
+    const top = at("top", 0.6, 0.3, 0.3, 0.05);
+    const bottom = at("bottom", 0.1, 0.5, 0.3, 0.05);
+    expect(firstInReadingOrder([bottom, top])).toBe(top);
+  });
+
+  it("is the match a text check reads", () => {
+    const tree = node({
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [at("Total 2", 0.6, 0.48, 0.3, 0.05), at("Total 1", 0.1, 0.5, 0.3, 0.05)],
+    });
+    const matches = findAll(tree, { text: "Total" });
+    expect(textCheckTarget(matches, false)?.label).toBe("Total 1");
+    expect(evaluateCondition("text", "Total 1", matches, "equals")).toBe(true);
+  });
+
+  it("is the first node of the first reading row of the frontmost layer", () => {
+    // A seeded generator with a coarse grid, so equal edges, equal frames, and
+    // rows that break before a node that would have joined them all occur.
+    let seed = 1;
+    const rnd = (steps: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return Math.floor((seed / 2 ** 31) * steps) / steps;
+    };
+    for (let round = 0; round < 2000; round++) {
+      const matches = Array.from({ length: 1 + Math.floor(rnd(12) * 12) }, (_, i) => ({
+        ...at(`n${i}`, rnd(5), rnd(8), 0.1 + rnd(4), 0.05 + rnd(6) / 3),
+        layer: rnd(4) < 0.25 ? 1 : 0,
+      }));
+      const top = matches.some((n) => n.layer === 1)
+        ? matches.filter((n) => n.layer === 1)
+        : matches;
+      expect(firstInReadingOrder(matches)).toBe(readingRows(top)[0]![0]);
+    }
   });
 });

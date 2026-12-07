@@ -228,7 +228,7 @@ A selector can scope its matches by the frames of other elements:
 - tap: { role: Switch, next: { text: Wi-Fi } }
 ```
 
-`within` uses the visual frame, not the source tree. Reading order is top to bottom, left to right, as the user sees the UI. This is also true for a landscape UI (for example, on a rotated device or an unfolded foldable). `after`, `next`, `any: true`, and a `text` condition use this reading order. Scopes nest, with at most six scope keys in one selector. The `await-ui-element` tool does not support scopes.
+`within` uses the visual frame, not the source tree. Reading order is top to bottom, left to right, as the user sees the UI. This is also true for a landscape UI (for example, on a rotated device or an unfolded foldable). `after`, `next`, `any: true`, and a `text` condition use this reading order. A `text` condition, an `any: true` selector, and `e2e-tree` group elements in rows. Two elements share a row when the vertical center of each one is inside the height of the other. A row reads left to right, also when its right element starts higher. Scopes nest, with at most six scope keys in one selector. The `await-ui-element` tool does not support scopes.
 
 When the agent records a tap and the selector alone matches more than one element, Argent adds a `within` or `next` scope to the step.
 
