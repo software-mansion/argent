@@ -1,6 +1,6 @@
 # Physical iPhone interaction
 
-Read this only for a physical iPhone. `argent-targets` still applies for everything not listed here.
+Read this only for a physical iPhone. Core interaction rules in the MCP instructions apply for everything not listed here.
 
 ## Contract
 
@@ -10,6 +10,6 @@ Read this only for a physical iPhone. `argent-targets` still applies for everyth
 
 ## Tools on hardware
 
-- Only these exist: `list-devices`, `launch-app`, `restart-app`, `reinstall-app`, `open-url`, `describe`, `screenshot`, `screenshot-diff`, `gesture-tap`, `gesture-swipe`, `gesture-custom`, `gesture-pinch`, `gesture-rotate`, `button` (`home`, `volumeUp`, `volumeDown`, `actionButton` on models that have one), `keyboard`, `await-ui-element`, `await-screen-idle`, `run-sequence`, `screen-recording-start` and `screen-recording-stop` on a cabled phone (`argent-ui-testing (references/screen-recording.md)`), the e2e tools, `stop-simulator-server` and `stop-all-simulator-servers` (session end), and for launch time `native-profiler-launch-analysis` with `profiler-load` and `profiler-stack-query` on its session (`argent-profiler (references/native-profiler.md)` §4). Every other device tool fails with `not supported on ios device`.
+- Only these exist: `list-devices`, `launch-app`, `restart-app`, `reinstall-app`, `open-url`, `describe`, `screenshot`, `screenshot-diff`, `gesture-tap`, `gesture-swipe`, `gesture-custom`, `gesture-pinch`, `gesture-rotate`, `button` (`home`, `volumeUp`, `volumeDown`, `actionButton` on models that have one), `keyboard`, `await-ui-element`, `await-screen-idle`, `run-sequence`, `screen-recording-start` and `screen-recording-stop` on a cabled phone (load `argent-ui-testing` and read `references/screen-recording.md`), the e2e tools, `stop-simulator-server` and `stop-all-simulator-servers` (session end), and for launch time `native-profiler-launch-analysis` with `profiler-load` and `profiler-stack-query` on its session (load `argent-profiler` and read `references/native-profiler.md` §4). Every other device tool fails with `not supported on ios device`.
 - No `rotate` (the orientation tool), `shake`, `paste`, `settings-permissions`, `debugger-*`, `react-profiler-*`, `native-*` other than `native-profiler-launch-analysis`, `boot-device`: move the phone by hand, type with `keyboard`, change permissions in the phone's Settings, and debug or profile on a simulator.
 - Use the phone's Settings app for device-wide changes. On iOS, `system-settings` requires a local simulator.

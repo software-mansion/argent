@@ -9,7 +9,7 @@ description: Propose on-screen UI design variants in Argent Lens. Use when prese
 
 You implement several candidate designs, capture each one running on the device, and stage them with `propose_variant` (non-blocking, once per variant). The Argent Lens window opens on its own and shows each element as a card beside the live device stream; the human picks per element, may pin comments, and presses **Complete**. `await_user_selection` is the single blocking call that returns their decision. Both tools' descriptions cover their parameters and return shapes.
 
-Resolve a simulator/emulator first (`argent-targets`) and, for React Native, `argent-metro-debugger` (`references/react-native-app-workflow.md`) to run the app and reload the bundle.
+Resolve a simulator/emulator first (call `list-devices`; load `argent-targets` if you need to boot one) and, for React Native, load `argent-metro-debugger` and read `references/react-native-app-workflow.md` to run the app and reload the bundle.
 
 ## 2. Workflow
 
@@ -25,7 +25,7 @@ For each element, run `describe` on its screen and read its exact `identifier` /
 
 1. **Build the variant** in code.
 2. **Apply it on the device.** Reload the RN bundle (`debugger-reload-metro`) or rebuild as needed so the running app shows this variant.
-3. **Navigate to it** (`argent-targets`): a screenshot is only meaningful if the element is on screen.
+3. **Navigate to it** with the core interaction tools (`describe`, `gesture-tap`, `gesture-swipe`, `keyboard`): a screenshot is only meaningful if the element is on screen.
 4. **Screenshot.** Call `screenshot` and pass the returned path **straight through** as `variant.previewImage`. **NEVER hand-crop, resize, re-encode, or copy the screenshot to another folder**: that double-crops against the preview window's own cropping and writes the image where the server won't serve it ("No preview"). If you suspect the variant didn't apply (no visible change vs. the previous capture), compare with the previous path (`shasum -a 256`): byte-identical captures mean the variant is not on screen yet. Fix that; never propose anyway.
 5. **Propose** with `element`, `match`, `udid` (the device you captured on) and `previewImage`, plus a `summary` and `code`/`filePath` when useful. The tool **auto-captures the crop frame** by describing the device at propose time, so propose right after the screenshot, while the variant is still on screen. Pass `variant.frame` only to override that, e.g. when the element can't stay on screen at propose time.
 6. **Revert** the change before building the next variant.

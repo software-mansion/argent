@@ -1,6 +1,6 @@
 # Physical iPhone setup
 
-Read this only for a physical iPhone. Simulators use `argent-targets (references/ios-simulator-setup.md)`.
+Read this only for a physical iPhone. Simulators use [iOS simulator setup](ios-simulator-setup.md).
 
 ## First run
 
@@ -14,4 +14,4 @@ Signing needs no configuration: the first call on a phone names the team it pick
 
 For a network device, a missing tunnel requires reconnecting in Xcode or through its fleet provider. If the runner stops answering on its tunnel, Argent restarts it on the current address and retries the call once.
 
-Then read `argent-targets (references/ios-device-interact.md)`.
+Then read [iOS device interact](ios-device-interact.md).

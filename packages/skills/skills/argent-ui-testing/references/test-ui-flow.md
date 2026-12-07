@@ -1,8 +1,8 @@
 ## Before testing
 
-Resolve the device first: call `list-devices`, use the platform the user named or else prefer a device that is already running, and don't pick a cabled phone without explicit intent. Setup: `argent-targets (references/ios-simulator-setup.md)` / `argent-targets (references/android-emulator-setup.md)`. The interaction tool names are identical on iOS and Android.
+Resolve the device first: call `list-devices`, use the platform the user named or else prefer a device that is already running, and don't pick a cabled phone without explicit intent. To boot a device, load `argent-targets` and read `references/ios-simulator-setup.md` or `references/android-emulator-setup.md`. The interaction tool names are identical on iOS and Android.
 
-Physical iPhone (`kind: "device"`): read `argent-targets (references/ios-device-interact.md)` first. `launch-app` before anything; `describe` fails while the app is backgrounded.
+Physical iPhone (`kind: "device"`): load `argent-targets` and read `references/ios-device-interact.md` first. `launch-app` before anything; `describe` fails while the app is backgrounded.
 
 ## 1. Workflow
 
@@ -10,7 +10,7 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 
 1. **Baseline screenshot**: call `screenshot` to see the current UI state. For visual regression comparison or UI change verification, capture the baseline at `scale: 1.0` with `includeImageInContext: false` and a run-unique absolute `out` path before editing whenever feasible.
 2. **Find target**: get element coordinates from a discovery tool before tapping:
-   - **App screens (React Native included), in-app modals and system dialogs**: `describe`. Fall back to `screenshot` only if an overlay is not exposed reliably. When the app raises its own permission dialog, answer it here; that's the real flow under test. To take a prompt _out_ of the flow, use `argent-ui-testing (references/settings-permissions.md)` during setup.
+   - **App screens (React Native included), in-app modals and system dialogs**: `describe`. Fall back to `screenshot` only if an overlay is not exposed reliably. When the app raises its own permission dialog, answer it here; that's the real flow under test. To take a prompt _out_ of the flow, read [Settings permissions](settings-permissions.md) during setup.
 3. **Interact**: perform the action (`gesture-tap`, `gesture-swipe`, `keyboard`, `button`, ...); you receive a screenshot and element tree automatically (an unchanged screenshot or identical/slightly changed tree references the earlier `Screenshot id` / `Tree id` with a note or `-`/`+` line diff instead of repeating it).
 4. **Verify**: check the returned screenshot. If it shows a loading/transitional state, block with `await-ui-element` (expected element `visible`, or a spinner `hidden`) rather than a guessed delay (its result carries the new screenshot and element tree), but only with a selector you can trust (`text`/`identifier`/`role`) that the screen is known to have or that you saw in a prior `describe`; a guessed one just times out. Otherwise use a short fixed wait. Pick evidence by what's being asserted:
    - **Visual** (layout, spacing, color, typography, image/icon rendering, clipping, overflow, text rendering): prefer `screenshot-diff` against the step 1 baseline: it surfaces pixel-visible changes the auto-screenshot might miss. Fall back to inspecting the auto-screenshot only when a stable baseline isn't available.
@@ -46,10 +46,9 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 
 | Skill                                                             | When to use                                              |
 | ----------------------------------------------------------------- | -------------------------------------------------------- |
-| `argent-targets`                                                  | Tool usage for tapping, swiping, typing (iOS + Android)  |
-| `argent-ui-testing (references/screenshot-diff.md)`               | Visual regression and before/after screenshot comparison |
-| `argent-targets (references/ios-simulator-setup.md)`              | Booting and connecting an iOS simulator                  |
-| `argent-targets (references/android-emulator-setup.md)`           | Booting and connecting an Android emulator               |
-| `argent-metro-debugger (references/react-native-app-workflow.md)` | Starting the app, Metro, build issues                    |
+| [Screenshot diff](screenshot-diff.md)                             | Visual regression and before/after screenshot comparison |
+| `argent-targets` (`references/ios-simulator-setup.md`)            | Booting and connecting an iOS simulator                  |
+| `argent-targets` (`references/android-emulator-setup.md`)         | Booting and connecting an Android emulator               |
+| `argent-metro-debugger` (`references/react-native-app-workflow.md`) | Starting the app, Metro, build issues                    |
 | `argent-metro-debugger`                                           | Console logs, JS evaluation, component inspection        |
 | `argent-create-e2e`                                               | Record a test sequence as a replayable e2e test          |

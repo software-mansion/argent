@@ -1,6 +1,6 @@
 # Chromium (CDP) Targets
 
-Everything in the related SKILL.md still applies; this page covers what differs.
+Core interaction rules in the MCP instructions apply; this page covers what differs on Chromium.
 
 A Chromium (CDP) target is an Electron app or a Chromium-family browser (Chrome/Brave/Edge) exposing a Chrome DevTools Protocol endpoint. `describe`, `gesture-tap`, `keyboard` and `screenshot` work as on a phone. What differs:
 

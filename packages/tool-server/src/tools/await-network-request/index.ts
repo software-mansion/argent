@@ -89,7 +89,9 @@ const zodSchema = z
     outcome: z
       .enum(["complete", "failed", "any", "sent"])
       .optional()
-      .describe("Match state (default `sent` with `absent: true`, else `complete`)."),
+      .describe(
+        "Match state (default `sent` with `absent: true`, else `complete`). `complete` includes HTTP error responses (e.g. 4xx/5xx); `failed` matches network/transport errors only."
+      ),
     header: headerCheckSchema.optional().describe("Request header check (exactly one comparator)."),
     requestBody: valueCheckSchema
       .optional()

@@ -9,9 +9,9 @@ The Android SDK (platform tools and emulator) and an AVD, created in Android Stu
 
 ## 3. Using the device
 
-Pass the Android serial as `udid` to the same interaction tools as on iOS. See `argent-targets` (and its `references/advanced.md` for Android notes). If a React Native app can't reach Metro, see `argent-metro-debugger` §1.
+Pass the Android serial as `udid` to the same interaction tools as on iOS (see [Advanced driving](advanced.md) for Android edge cases). If a React Native app can't reach Metro, load `argent-metro-debugger` (§1).
 
 ## 4. Notes
 
-- **Android TV / leanback AVDs** boot through this exact flow, but once running `list-devices` tags them `runtimeKind: "tv"` and they are focus-driven: use the `argent-targets (references/tv.md)` skill, not the gesture tools.
+- **Android TV / leanback AVDs** boot through this exact flow, but once running `list-devices` tags them `runtimeKind: "tv"` and they are focus-driven: read [TV interact](tv.md), not the gesture tools.
 - To stop the emulator, run `adb -s <serial> emu kill` from a shell (clean shutdown). Never `pkill -9`/`kill -9` qemu: a hard kill leaves the userdata image dirty, after which cold boots can hang for many minutes doing recovery (runaway writes, `boot_completed` never flips). If an image gets into that state, boot once with `-wipe-data` to reset it.

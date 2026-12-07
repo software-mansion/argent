@@ -1,9 +1,9 @@
-This skill is complementary to `argent-profiler (references/react-native-optimization.md)`, not a replacement for it.
+This workflow is complementary to [React Native optimization](react-native-optimization.md), not a replacement for it.
 
 Physical iPhone: not supported; `react-profiler-*` reject `kind: "device"`. Profile on a simulator.
 
 Mac profiling supports react-native-macos 0.76 or later and React Native built for Mac Catalyst.
-Start Metro, then use `argent-targets (references/macos.md)` to launch a Debug build with Hermes. In
+Start Metro, then load `argent-targets` and read `references/macos.md` to launch a Debug build with Hermes. In
 `react-profiler-start`, pass `id` from the app's `list-devices` entry as `device_id`. Use the same ID
 and Metro port throughout the session.
 If Metro cannot find the runtime, make sure the app is running, wait for its bundle to load, and
@@ -27,11 +27,11 @@ If the retry fails, report the error.
 - `profiler-combined-report`: correlates native hangs with React commits when both profilers ran.
 - `profiler-load`: reload an earlier session from disk for the query tools.
 
-For native profiling on its own, see the `argent-profiler (references/native-profiler.md)` skill.
+For native profiling on its own, see [Native profiler](native-profiler.md).
 
 ## 2. Guidelines
 
-- Start `react-profiler-start` and `native-profiler-start` together, as `react-profiler-start` describes. If the user wants only native profiling, follow `argent-profiler (references/native-profiler.md)`.
+- Start `react-profiler-start` and `native-profiler-start` together, as `react-profiler-start` describes. If the user wants only native profiling, follow [Native profiler](native-profiler.md).
 - **Never move on silently after a report.** The report is the starting point: ask the user whether to investigate further with the query tools, implement fixes and re-profile, or stop.
 - **Record the interaction as an e2e test** (`argent-create-e2e` skill) before the first run when profiling needs a specific interaction sequence (scroll a list, navigate screens, trigger an animation), then replay it for every later run. This removes interaction variance from before/after comparisons. It matters most when re-profiling after a fix, comparing several sessions, or when the path is more than 2-3 steps.
 
@@ -45,7 +45,7 @@ Before starting, define lightweight success criteria with the user: which metric
 
 Start the profilers as described in §2. **Save `startedAtEpochMs` from the response** for annotations. Every later profiler and query call in this session must use the same `device_id`. Then:
 
-- If the user asked you to profile, drive the interaction yourself (`argent-targets` skill).
+- If the user asked you to profile, drive the interaction yourself with the core interaction tools (`describe`, `gesture-tap`, `gesture-swipe`, `keyboard`, `run-sequence`; load `argent-targets` for Mac or physical iPhone).
 - If the user wants to interact themselves, suggest what to do (e.g. "scroll the list", "switch tabs") and wait for their reply.
 
 While a profiler records, interaction tools return no automatic screenshot or element tree, so the capture does not load the app. Call `screenshot` or `describe` when you need to see the screen; interaction tools still wait for the screen to settle before they return, so add no wait of your own; on an Android emulator each screenshot during a profile takes one frame in about 100 ms and does not wake the screen capture; on a physical Android device it takes about 150–200 ms and briefly wakes the device screen capture, so take them sparingly there.

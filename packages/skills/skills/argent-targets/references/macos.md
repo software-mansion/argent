@@ -1,4 +1,4 @@
-`argent-targets` still applies for everything not listed here (`run-sequence`, `await-ui-element`, secrets).
+Core interaction rules in the MCP instructions (and [Advanced driving](advanced.md) for edge cases) apply for everything not listed here (`run-sequence`, `await-ui-element`, secrets).
 
 ## Contract
 
@@ -43,7 +43,7 @@
 
 ## Profiling
 
-Use `argent-profiler (references/native-profiler.md)` for native profiling or `argent-profiler (references/react-native-profiler.md)` to capture React performance on a react-native-macos or Mac Catalyst React Native app. Instruments can pause the app during leak checks, delaying actions and inspection. After `MACOS_APP_RPC_TIMEOUT`, use `describe` before retrying because the action may already have taken effect.
+Use `argent-profiler` (`references/native-profiler.md`) for native profiling or `argent-profiler` (`references/react-native-profiler.md`) to capture React performance on a react-native-macos or Mac Catalyst React Native app. Instruments can pause the app during leak checks, delaying actions and inspection. After `MACOS_APP_RPC_TIMEOUT`, use `describe` before retrying because the action may already have taken effect.
 
 ## E2E tests
 
@@ -51,4 +51,4 @@ Read `macos-e2e.md` before recording or writing a test for a Mac app.
 
 ## React Native
 
-For React Native Debug builds on macOS, including Mac Catalyst, start Metro before `boot-device` (see `argent-metro-debugger (references/react-native-app-workflow.md)`). Use `describe` for UI targets. For JavaScript debugging and network capture, load `argent-metro-debugger` and follow [React Native Mac apps](../../argent-metro-debugger/SKILL.md#react-native-mac-apps) and [Inspect network requests](../../argent-metro-debugger/SKILL.md#inspect-network-requests).
+For React Native Debug builds on macOS, including Mac Catalyst, start Metro before `boot-device` (see `argent-metro-debugger`, `references/react-native-app-workflow.md`). Use `describe` for UI targets. For JavaScript debugging and network capture, load `argent-metro-debugger` and follow [React Native Mac apps](../../argent-metro-debugger/SKILL.md#react-native-mac-apps) and [Inspect network requests](../../argent-metro-debugger/SKILL.md#inspect-network-requests).

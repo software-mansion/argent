@@ -1,6 +1,6 @@
 # Foldable Devices
 
-Read this for a device `list-devices` marks `foldable: true`: a foldable iOS simulator (the iPhone Duo) or Android emulator. Everything in the related SKILL.md still applies, and the `fold` description covers postures, panels and the result fields. What it does not say:
+Read this for a device `list-devices` marks `foldable: true`: a foldable iOS simulator (the iPhone Duo) or Android emulator. Core interaction rules in the MCP instructions apply, and the `fold` description covers postures, panels and the result fields. What it does not say:
 
 - Keep one screenshot-diff baseline per posture: the screenshot size changes with the panel.
 - Fold between gestures, not during one. A gesture stays on the panel where it started.

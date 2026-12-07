@@ -29,7 +29,7 @@
 
 ### Android TV (leanback emulator)
 
-- Boot the leanback AVD like any emulator; see `argent-targets (references/android-emulator-setup.md)`.
+- Boot the leanback AVD like any emulator; see [Android emulator setup](android-emulator-setup.md).
 - Dev build: `open-url` `<scheme>://expo-development-client/?url=http%3A%2F%2F10.0.2.2%3A8081` (`<scheme>`: the app's URL scheme, or its package name if it sets none), then dismiss the first dev menu with `tv-remote` `select` (not `back`: it exits the app).
 
 ## Fast Refresh (dev builds)

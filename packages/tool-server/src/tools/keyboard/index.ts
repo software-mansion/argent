@@ -42,14 +42,14 @@ const zodSchema = z.object({
     .optional()
     .describe(
       "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
-        "Supports `{{secret:NAME}}` (first match wins at MCP start: `ARGENT_SECRET_NAME`, `.argent/secrets.env`, `.env.local`, `.env`, `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
+        "Supports `{{secret:NAME}}` (first match wins at MCP start: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
     ),
   key: z
     .string()
     .optional()
     .describe(
       "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
-        "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete, home, end, page-up/down, command+a.</flag:macos-apps>"
+        "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
     ),
   clear: z
     .boolean()
@@ -103,7 +103,7 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
     id: "keyboard",
     description: `Type text or press a named key on the focused field (tap/focus first; unfocused input is dropped).
 Use when entering text or pressing named keys (enter, escape, backspace, arrows).
-Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; \`key: "enter"\` submits without an extra tap.`,
+Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; on fields that submit on return, \`key: "enter"\` submits without an extra tap.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

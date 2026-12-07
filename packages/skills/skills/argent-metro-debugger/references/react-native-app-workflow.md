@@ -1,6 +1,6 @@
-Physical iPhone (`kind: "device"`): Metro debugging and profiling tools reject it. Use a simulator. Exception: measure and profile app launch on the iPhone with `native-profiler-launch-analysis` (`argent-profiler (references/native-profiler.md)` §4).
+Physical iPhone (`kind: "device"`): Metro debugging and profiling tools reject it. Use a simulator. Exception: measure and profile app launch on the iPhone with `native-profiler-launch-analysis` (load `argent-profiler` and read `references/native-profiler.md` §4).
 
-react-native-macos app: start Metro (§1.2), then follow `argent-targets (references/macos.md)` instead of `run-macos`.
+react-native-macos app: start Metro (§1.2), then load `argent-targets` and read `references/macos.md` instead of `run-macos`.
 
 ## 1. Starting the React Native App
 
@@ -22,7 +22,7 @@ Once you know how the project starts Metro, builds and runs the app, and what en
 
 Start the app only once Metro is ready, from the project root. Use the project's build/run script if one exists (e.g. `npm run ios`, `npm run android`, `yarn ios:debug`); fall back to the defaults below only if there is none.
 
-**Pass the target device explicitly**, taken from `list-devices`: use the platform the user named, and do not pick a cabled physical phone just because it is listed. If the device isn't booted yet, boot it with `boot-device` (see `argent-targets (references/ios-simulator-setup.md)` / `argent-targets (references/android-emulator-setup.md)`).
+**Pass the target device explicitly**, taken from `list-devices`: use the platform the user named, and do not pick a cabled physical phone just because it is listed. If the device isn't booted yet, boot it with `boot-device` (load `argent-targets` and read `references/ios-simulator-setup.md` or `references/android-emulator-setup.md`).
 
 ```bash
 npx expo run:ios --device <UDID>                     # Expo
@@ -76,4 +76,4 @@ Do not open the React Native DevMenu by default; use the argent tools instead.
 
 Ask the user before running tests: which suite (unit, E2E, or both), whether to use existing CI commands, and whether they want you to run existing tests, write new ones, or explore test cases yourself. Find the test commands in `package.json` and the test config (Jest, Detox, …).
 
-For interactive UI testing with screenshot verification after each action, use the `argent-ui-testing (references/test-ui-flow.md)` skill. For visible UI changes, follow the `argent-ui-testing (references/screenshot-diff.md)` skill when stable before/after screenshots add meaningful pixel-visible evidence.
+For interactive UI testing with screenshot verification after each action, load `argent-ui-testing` and read `references/test-ui-flow.md`. For visible UI changes, read `references/screenshot-diff.md` in `argent-ui-testing` when stable before/after screenshots add meaningful pixel-visible evidence.

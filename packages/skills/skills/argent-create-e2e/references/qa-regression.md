@@ -1,10 +1,10 @@
 # Create a QA regression e2e test
 
-Load `argent-create-e2e` as the authoring engine. Follow its required references for recorder syntax, selectors, polish, platform exceptions, and repair. This skill adds the QA contract and completion gate.
+Load `argent-create-e2e` as the authoring engine. Follow its required references for recorder syntax, selectors, polish, platform exceptions, and repair. This guide adds the QA contract and completion gate.
 
-**Vega** supports `launch: { vega: ... }`, `await:`/`assert:` selectors, `snapshot:`, and `idle`. Network checks are unavailable on Vega. Navigate with recorded `tool: tv-remote` steps and type with `tool: keyboard`, which leaves item 5 with nothing to govern. A D-pad path is relative to where focus already is, so gate every move with item 4's identity check rather than assuming the cursor landed. Read `argent-targets (references/tv.md)` for focus reading and remote navigation.
+**Vega** supports `launch: { vega: ... }`, `await:`/`assert:` selectors, `snapshot:`, and `idle`. Network checks are unavailable on Vega. Navigate with recorded `tool: tv-remote` steps and type with `tool: keyboard`, which leaves item 5 with nothing to govern. A D-pad path is relative to where focus already is, so gate every move with item 4's identity check rather than assuming the cursor landed. Load `argent-targets` and read `references/tv.md` for focus reading and remote navigation.
 
-**Apple TV and Android TV are out of scope.** The runner does not reject touch directives there: on Apple TV they fail at the gesture layer, and on Android TV a `tap:` can pass without doing anything. Use `argent-targets (references/tv.md)` and report the limitation.
+**Apple TV and Android TV are out of scope.** The runner does not reject touch directives there: on Apple TV they fail at the gesture layer, and on Android TV a `tap:` can pass without doing anything. Load `argent-targets` and read `references/tv.md` to drive them interactively, and report the limitation.
 
 **Physical iPhones** run QA e2e tests under the hardware limits listed in `argent-create-e2e`. Expect a selector authored on a simulator to miss on the phone's `describe`-based runner tree.
 

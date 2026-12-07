@@ -17,13 +17,13 @@ If `native-profiler-start` returns `NATIVE_PROFILER_APP_HAS_WEBKIT_HEAP` or `NAT
 
 While logging is off, avoid `Leaks`, `Allocations`, and other templates that use the Allocations instrument on these apps. They can freeze the app.
 
-`argent-profiler (references/react-native-profiler.md)` starts native profiling alongside React profiling by default; this skill's workflow and investigation patterns apply in both cases.
+[React Native profiler](react-native-profiler.md) starts native profiling alongside React profiling by default; this guide's workflow and investigation patterns apply in both cases.
 
 ## 2. Workflow
 
 **Complete all steps in order; do not break mid-flow.**
 
-1. **Start.** Launch the app through Argent if needed, then call `native-profiler-start`. On iOS and Android, use `app_process` if auto-detection is ambiguous or selects the wrong app. On a Mac, the device ID identifies the app. Then let the user interact, or follow `argent-targets` on mobile and `argent-targets (references/macos.md)` on Mac. During recording, use `screenshot` or `describe` when needed because interaction tools omit the automatic screenshot and tree. Actions still wait for the screen to settle. On Android emulators, screenshots capture one frame in about 100 ms. On physical Android devices, they briefly wake screen capture and take about 150–200 ms, so use them sparingly.
+1. **Start.** Launch the app through Argent if needed, then call `native-profiler-start`. On iOS and Android, use `app_process` if auto-detection is ambiguous or selects the wrong app. On a Mac, the device ID identifies the app. Then let the user interact, or drive the app with the core interaction tools on mobile (load `argent-targets` and read `references/macos.md` on Mac). During recording, use `screenshot` or `describe` when needed because interaction tools omit the automatic screenshot and tree. Actions still wait for the screen to settle. On Android emulators, screenshots capture one frame in about 100 ms. On physical Android devices, they briefly wake screen capture and take about 150–200 ms, so use them sparingly.
 2. **Stop.** Keep the app running through `native-profiler-stop`. For Instruments, read `warning` and `exportDiagnostics` before interpreting the report. If the app ended, Instruments stalled, or exports were skipped, repeat the recording when you need the missing data.
 3. **Analyze.** `native-profiler-analyze`. Findings are 🔴 RED (act on it) or 🟡 YELLOW (worth investigating, may be acceptable).
 4. **Present and ask.** Summarize the key findings, then ask the user whether to investigate further, implement fixes, or stop. Do not move on silently.
@@ -47,10 +47,10 @@ While logging is off, avoid `Leaks`, `Allocations`, and other templates that use
 
 For any iOS app (Swift, Objective-C, React Native, Flutter) when the user asks about launch or startup time.
 
-1. Build a Release build and install it yourself with the project's own scripts or build setup (for React Native, find them as `argent-metro-debugger (references/react-native-app-workflow.md)` describes); the tool only measures an installed build. Debug-build timings are not meaningful.
+1. Build a Release build and install it yourself with the project's own scripts or build setup (for React Native, load `argent-metro-debugger` and read `references/react-native-app-workflow.md`); the tool only measures an installed build. Debug-build timings are not meaningful.
 2. Target a physical iPhone on USB. Ask the user before you use a booted simulator: its timings reflect the Mac hardware.
-3. Run `native-profiler-launch-analysis`: `mode: "measure"` for the baseline and to verify fixes, `mode: "profile"` to find the cause of a slow launch. On an iPhone, `measure` runs on Argent's on-device runner (see `argent-targets (references/ios-device-setup.md)`); `profile` does not need it. If the runner cannot be signed, tell the user how to fix it. A profile still shows the cause, but it does not replace the five-launch baseline.
+3. Run `native-profiler-launch-analysis`: `mode: "measure"` for the baseline and to verify fixes, `mode: "profile"` to find the cause of a slow launch. On an iPhone, `measure` runs on Argent's on-device runner (load `argent-targets` and read `references/ios-device-setup.md`); `profile` does not need it. If the runner cannot be signed, tell the user how to fix it. A profile still shows the cause, but it does not replace the five-launch baseline.
 4. For a profile, run `profiler-stack-query` `thread_breakdown` on the main thread, then `function_callers` for the dominant function. Typical causes: static initializers, dylib loading, heavy `didFinishLaunching` work.
 5. Rebuild and reinstall the Release build after each native or JS change, before you measure again.
 
-`native-profiler-launch-analysis` ends at the first frame. Framework work before it (e.g. React Native runtime creation) appears in the launch profile. Work after it (e.g. a JS bundle, startup data loading, the first screen's render) is not in the result, and the first frame is often only a splash screen. For the time until the app is usable, investigate that work separately; for React Native, see Startup time in `argent-profiler (references/react-native-optimization.md)`.
+`native-profiler-launch-analysis` ends at the first frame. Framework work before it (e.g. React Native runtime creation) appears in the launch profile. Work after it (e.g. a JS bundle, startup data loading, the first screen's render) is not in the result, and the first frame is often only a splash screen. For the time until the app is usable, investigate that work separately; for React Native, see Startup time in [React Native optimization](react-native-optimization.md).

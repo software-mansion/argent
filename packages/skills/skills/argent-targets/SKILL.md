@@ -1,6 +1,6 @@
 ---
 name: argent-targets
-description: Set up or drive physical iPhones, Mac apps, TVs, HarmonyOS, foldables, or boot devices. Use when targeting specialized platforms, setting up devices, or troubleshooting driving issues.
+description: Set up or drive Apple TV, Android TV, Fire TV (Vega), physical iPhones, Mac apps, HarmonyOS, or foldables. Use when targeting specialized platforms, booting iOS simulators or Android emulators, or troubleshooting Android SDK/AVD discovery and driving issues.
 ---
 
 # Specialized targets and device setup

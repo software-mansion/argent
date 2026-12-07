@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRegistry } from "../src/utils/setup-registry";
 import { renderFlagGated } from "../src/utils/flag-gated-text";
+import { SERVER_INSTRUCTIONS } from "../../argent-mcp/src/instructions";
 import { definitionsById } from "./helpers/catalog";
 
 vi.mock("@argent/configuration-core", async (importOriginal) => {
@@ -20,12 +21,25 @@ vi.mock("@argent/configuration-core", async (importOriginal) => {
 const CLAUDE_CODE_DESCRIPTION_LIMIT = 4096;
 
 describe("tool descriptions", () => {
-  const tools = [...definitionsById(createRegistry())].map(([id, def]) => ({
+  const registryDefs = definitionsById(createRegistry());
+  const tools = [...registryDefs].map(([id, def]) => ({
     id,
     length: renderFlagGated(def.description ?? "", () => true).length,
   }));
 
   it(`fit in Claude Code's ${CLAUDE_CODE_DESCRIPTION_LIMIT}-character limit`, () => {
     expect(tools.filter(({ length }) => length > CLAUDE_CODE_DESCRIPTION_LIMIT)).toEqual([]);
+  });
+
+  it("lists only alwaysLoad tools on the Core tools line of SERVER_INSTRUCTIONS", () => {
+    const coreLine = SERVER_INSTRUCTIONS.split("\n").find((line) =>
+      line.startsWith("Core tools (call directly, no search needed):")
+    );
+    expect(coreLine).toBeDefined();
+    const listed = [...coreLine!.matchAll(/`([a-z0-9-]+)\(/g)].map((m) => m[1]!);
+    expect(listed.length).toBeGreaterThan(0);
+    for (const id of listed) {
+      expect(registryDefs.get(id)?.alwaysLoad, `${id} must be alwaysLoad`).toBe(true);
+    }
   });
 });

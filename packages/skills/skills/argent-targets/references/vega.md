@@ -1,6 +1,6 @@
 # Fire TV (Vega / VVD)
 
-Everything in the related SKILL.md still applies; this page covers what is Vega-only.
+Everything in [TV interact](tv.md) applies; this page covers what is Vega-only.
 
 ## Device
 
