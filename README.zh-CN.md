@@ -8,9 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** 是一套为智能体优化的工具集，用于验证、检查和诊断移动应用和 Web 应用。它为你的编程智能体提供在应用中点按操作的手指，以及检查应用和分析性能的高效工具。你可以用它确认改动是否生效或追查问题，操作更快，消耗的上下文也更少。
+**[Argent](https://argent.swmansion.com)** 是一套为智能体优化的工具集，用于验证、检查和诊断移动应用、Web 应用和桌面应用。它为你的编程智能体提供在应用中点按操作的手指，以及检查应用和分析性能的高效工具。你可以用它确认改动是否生效或追查问题，操作更快，消耗的上下文也更少。
 
-Argent 支持用 React Native、Expo、Flutter 开发的应用和原生应用，可运行在 iOS、Android、HarmonyOS、Apple TV、Android TV 和 Fire TV 上。它还支持 Electron 应用、Chromium 应用和原生 Mac 应用。
+Argent 覆盖移动端、Web、桌面和电视平台（[查看支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)）。它支持原生应用以及 React Native、Expo、Flutter 等框架。你可以通过 MCP 或 CLI 将它接入 Claude Code、Codex、Cursor 等智能体：
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -28,10 +28,6 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 - **React Native：** 无需额外配置，即可构建、启动和迭代开发应用。
 
 想查看工具列表，可以问智能体：“Argent 能做什么？”
-
-## 在任何智能体中使用
-
-你的智能体可以通过 MCP 服务器、CLI 或技能来使用 Argent。`init` 命令会为 Claude Code、Codex、Cursor 和[其他编辑器](https://docs.swmansion.com/argent/docs/reference/editors/)完成配置。
 
 ## 文档（英文）
 
