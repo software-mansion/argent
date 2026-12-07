@@ -4,6 +4,11 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.37.2": [
+    "Hosted iOS simulators now use `argent-cloud stream-info` (with fallback to `moq-info` on older CLIs or routers), and login hints tell `argent-cloud` users to run `acquire --platform ios`.",
+    "`argent init` and `argent update` set Zed's MCP request timeout to 600 seconds (Zed's maximum) while keeping any timeout you configured.",
+    "Chromium network request details trim oversized initiator call stacks to the first 10 frames with a URL.",
+  ],
   "0.37.1": [
     "Global installs and updates now detect read-only global package directories (such as the Nix store) before running npm and suggest how to configure a writable prefix or use a local install.",
   ],
