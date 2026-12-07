@@ -5,6 +5,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   SESSION_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
   canonicalToolId,
   assertPrivateArgentHome,
   ensureToolsServer,
@@ -12,11 +13,14 @@ import {
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
   autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
   containsSecretPlaceholder,
   getUdidFromArgs,
   shouldAutoScreenshot,
   autoDescribeEnabled,
   shouldAutoDescribe,
+  isVisualActionTool,
+  evaluateAdaptiveScreenshot,
   describedTree,
   awaitScreenSettled,
   captureSettledScreen,
@@ -24,9 +28,12 @@ import {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
+  type AdaptiveScreenshotDecision,
+  type AdaptiveScreenshotReason,
   type CaptureToolCall,
   type ScreenSettledResult,
   type ToolsServerPaths,
+  callerPreferenceHeaders,
 } from "@argent/tools-client";
 import {
   canonicalizeAiClient,
@@ -93,6 +100,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   // isFlagEnabled hits disk, so resolve it once at startup rather than on every
   // tool call. A flag change therefore needs an MCP restart to take effect.
   const autoScreenshotOn = autoScreenshotEnabled();
+  const alwaysAutoScreenshotOn = alwaysAutoScreenshotEnabled();
   const autoDescribeOn = autoDescribeEnabled();
   const whatsNewOn = whatsNewEnabled();
   const installedVersion = getInstalledVersion();
@@ -198,7 +206,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   async function captureScreenshotBlocks(
     udid: string,
     toolName: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    reason?: AdaptiveScreenshotReason
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
@@ -223,6 +232,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         bytes: png.length,
         identical: shown.identical,
         note: shown.note,
+        ...(reason ? { reason } : {}),
       });
       if (shown.note) {
         return [{ type: "text" as const, text: `--- Screen after action ---\n${shown.noteText}` }];
@@ -234,9 +244,23 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         },
         ...blocks,
       ];
-    } catch {
+    } catch (e) {
+      await spyLog({
+        ts: new Date().toISOString(),
+        event: "auto_screenshot",
+        name: toolName,
+        durationMs: Date.now() - t1,
+        ...(reason ? { reason } : {}),
+        error: String(e instanceof Error ? e.message : e),
+      });
       return []; /* best-effort */
     }
+  }
+
+  interface TreeCaptureOutcome {
+    describeResult: unknown;
+    treeText: string | undefined;
+    unchangedFromPrevious: boolean;
   }
 
   /**
@@ -249,13 +273,23 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   async function captureTreeBlocks(
     udid: string,
     toolName: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onOutcome?: (outcome: TreeCaptureOutcome) => void
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool("describe", { udid }, { signal });
+      const d = await callTool(
+        "describe",
+        { udid },
+        { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
+      );
       const tree = describedTree(d.result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
+      onOutcome?.({
+        describeResult: d.result,
+        treeText: tree,
+        unchangedFromPrevious: shown?.unchangedFromPrevious ?? false,
+      });
       await spyLog({
         ts: new Date().toISOString(),
         event: "auto_describe",
@@ -271,6 +305,11 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (shown === undefined) return [];
       return [{ type: "text" as const, text: `${AUTO_DESCRIBE_HEADER}\n${shown.text}` }];
     } catch (e) {
+      onOutcome?.({
+        describeResult: undefined,
+        treeText: undefined,
+        unchangedFromPrevious: false,
+      });
       await spyLog({
         ts: new Date().toISOString(),
         event: "auto_describe",
@@ -427,20 +466,32 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         content = [...content, { type: "text" as const, text: SECRET_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree) && profiling) {
         // The screenshot and describe load the app a profiler is recording on
-        // this device, distorting the profile. The idle wait stays: without it,
-        // a `describe` sent right after the action reads the screen from before
-        // it. `describe` has already answered with the tree, so it needs no
-        // pointer to itself.
-        if (params.name !== "describe") {
-          await logReadiness(
-            params.name,
-            await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
-          );
-          content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
-        }
+        // this device, distorting the profile. Keep the idle wait so any
+        // follow-up screen read the agent issues sees the post-action state.
+        await logReadiness(
+          params.name,
+          await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
+        );
+        content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree)) {
-        if (wantScreenshot) screenshotUdid = udid;
         if (wantTree) treeUdid = udid;
+        const visualAction = isVisualActionTool(params.name, params.arguments);
+        const deferScreenshotToTree =
+          wantScreenshot && wantTree && !alwaysAutoScreenshotOn && !visualAction;
+        let settledOutcome = false;
+        let treeOutcome: TreeCaptureOutcome | undefined;
+        let screenshotDecision: AdaptiveScreenshotDecision | undefined;
+        const defaultScreenshotReason = (): AdaptiveScreenshotReason =>
+          alwaysAutoScreenshotOn
+            ? "always-flag"
+            : visualAction
+              ? "visual-action"
+              : !wantTree
+                ? "no-tree"
+                : !settledOutcome
+                  ? "unsettled"
+                  : "no-tree";
+
         const captured = await captureSettledScreen({
           call: callForCapture,
           udid,
@@ -448,11 +499,50 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
           signal,
           captureTimeoutMs,
           screenshot: wantScreenshot
-            ? (s) => captureScreenshotBlocks(udid, params.name, s)
+            ? (s) => {
+                screenshotUdid = udid;
+                return captureScreenshotBlocks(
+                  udid,
+                  params.name,
+                  s,
+                  screenshotDecision?.reason ?? defaultScreenshotReason()
+                );
+              }
             : undefined,
-          tree: wantTree ? (s) => captureTreeBlocks(udid, params.name, s) : undefined,
-          onSettled: (settled) => logReadiness(params.name, settled),
+          tree: wantTree
+            ? (s) =>
+                captureTreeBlocks(udid, params.name, s, (outcome) => {
+                  treeOutcome = outcome;
+                })
+            : undefined,
+          shouldCaptureScreenshotAfterTree: deferScreenshotToTree
+            ? () => {
+                screenshotDecision = evaluateAdaptiveScreenshot({
+                  toolName: params.name,
+                  args: params.arguments,
+                  alwaysFlag: alwaysAutoScreenshotOn,
+                  settled: settledOutcome,
+                  treeEnabled: wantTree,
+                  describeResult: treeOutcome?.describeResult,
+                  treeText: treeOutcome?.treeText,
+                  treeUnchanged: treeOutcome?.unchangedFromPrevious,
+                });
+                return screenshotDecision.capture;
+              }
+            : undefined,
+          onSettled: async (settled) => {
+            settledOutcome = settled.settled;
+            await logReadiness(params.name, settled);
+          },
         });
+        if (screenshotDecision && !screenshotDecision.capture) {
+          await spyLog({
+            ts: new Date().toISOString(),
+            event: "auto_screenshot_skipped",
+            name: params.name,
+            reason: screenshotDecision.reason,
+          });
+        }
         content = [...content, ...captured];
       }
 
@@ -525,7 +615,12 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     if (!sessionCalledTools) return Promise.resolve();
     release ??= fetch(`${TOOLS_URL}/tools/release-device`, {
       method: "POST",
-      headers: { ...authHeader(), ...callerHeaders(), "Content-Type": "application/json" },
+      headers: {
+        ...authHeader(),
+        ...callerHeaders(),
+        ...callerPreferenceHeaders(),
+        "Content-Type": "application/json",
+      },
       body: "{}",
       signal: AbortSignal.timeout(2_000),
     }).catch(() => {});

@@ -72,7 +72,7 @@ export const NO_RENDERERS_ATTACHED_ERROR =
  */
 const UNKNOWN_DEVICE_NOTE =
   "Two or more devices share this Metro, and Argent could not tell which of them runs this app. " +
-  "So taps and swipes on that device still return a screenshot and an element tree, and the " +
+  "So taps and swipes on that device still run post-action screen captures, and the " +
   "capture loads the app while the profiler records. To avoid this, run the app on its own Metro port.";
 
 type ReadStateResult =

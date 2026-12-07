@@ -28,7 +28,7 @@ import { simulatorServerRef } from "../../../blueprints/simulator-server";
 import { axServiceRef } from "../../../blueprints/ax-service";
 import { foldablePostureHint } from "../../../utils/foldable";
 import { requireArtifacts, type ArtifactHandle } from "../../../artifacts";
-import { clientBaselinePath, type ProjectAccess } from "../project-access";
+import type { ProjectAccess } from "../project-access";
 
 /** Default visual tolerance (percent of pixels) when a step sets none. */
 export const DEFAULT_MAX_MISMATCH = 0.5;
@@ -103,10 +103,6 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
 
 function cropIdentity(s: FlowSelector): string {
   return JSON.stringify(cropIdentityParts(s));
-}
-
-function baselineDir(flowsDir: string, flowName: string): string {
-  return path.join(flowsDir, "__baselines__", flowName);
 }
 
 /**
@@ -220,32 +216,22 @@ async function settleScreen(env: ActionEnv): Promise<void> {
  * directives), and the CROPPED image is what gets compared, stored as the
  * baseline, and registered as the `current` artifact.
  *
- * The baseline is read and written through `project`: on this host beside the
- * root flow, or, for an upload whose client sent the run's baselines with it,
- * in those files, keyed beside the root flow's real file on the client, and a
- * new one goes back to the client with the result. The capture, the differ
- * and every artifact stay on this host.
+ * The baseline is read and written through `project`: in `baselineDir` on this
+ * host, or, for an upload whose client sent the run's baselines with it, in
+ * those files, keyed by their client paths, and a new one goes back to the
+ * client with the result. The capture, the differ and every artifact stay on
+ * this host.
  */
 export async function runSnapshot(
   env: ActionEnv,
   opts: {
-    /** The root flow's canonical directory on this host; the baselines' anchor in host mode. */
-    flowsDir: string;
     /**
-     * The `__baselines__/<segment>` key, NOT necessarily the name the run
-     * reports under: the ROOT flow's canonical stem (`baselineKeyFor` in
-     * flow-run.ts), so the key and `flowsDir` identify the same file — a
-     * disagreement lets two distinct flows share a store.
+     * The directory of the run's baselines: a path on this host, or on the
+     * client when `project` is the client (flow-run's `ExecState.baselineDir`).
      */
-    flowName: string;
+    baselineDir: string;
     /** Where the baseline is read and written. */
     project: ProjectAccess;
-    /**
-     * The real CLIENT path of the root flow, set exactly when `project` is the
-     * client: the baseline then lives beside it, and `flowsDir` is only the
-     * temp dir the upload landed in.
-     */
-    clientFlowPath?: string;
     name: string;
     maxMismatch: number;
     updateBaselines: boolean;
@@ -311,10 +297,9 @@ export async function runSnapshot(
   // different device classes, which is the check the key exists for.
   const keyFor = (width: number, height: number) =>
     `${opts.name}__${authoringPlatform(env.device.platform)}-${width}x${height}${cropSuffix}`;
+  const onClient = opts.project.mode === "client";
   const baselineFor = (file: string) =>
-    opts.clientFlowPath === undefined
-      ? path.join(baselineDir(opts.flowsDir, opts.flowName), file)
-      : clientBaselinePath(opts.clientFlowPath, opts.flowName, file);
+    onClient ? path.posix.join(opts.baselineDir, file) : path.join(opts.baselineDir, file);
   const snapshotKey = keyFor(w, h);
   let key = `${snapshotKey}.png`;
   let baselinePath = baselineFor(key);
@@ -368,7 +353,7 @@ export async function runSnapshot(
   let baselineCopyDir: string | undefined;
   let keepBaselineCopy = false;
   const hostBaseline = async (bytes: Buffer): Promise<string> => {
-    if (opts.clientFlowPath === undefined) return baselinePath;
+    if (!onClient) return baselinePath;
     baselineCopyDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-baseline-"));
     const copy = path.join(baselineCopyDir, key);
     await fs.writeFile(copy, bytes);
@@ -413,7 +398,7 @@ export async function runSnapshot(
       // names the client path instead, and a crop file is swept like any
       // other scratch file. The client writes the file only once the result
       // reaches it, so the reason does not say it is written yet.
-      if (opts.clientFlowPath !== undefined) {
+      if (onClient) {
         const write = replaced ? "updates" : "writes";
         return {
           ...captureWarned,
@@ -514,9 +499,7 @@ export async function runSnapshot(
       }).catch((err: unknown) => {
         // A client baseline that is not a PNG (empty, truncated, a Git LFS
         // pointer): name the client's file, not the copy the finally deletes.
-        throw opts.clientFlowPath === undefined
-          ? err
-          : namingClientBaseline(err, localBaseline, baselinePath);
+        throw onClient ? namingClientBaseline(err, localBaseline, baselinePath) : err;
       });
 
       // The differ reports a dimension bail as mismatchPercentage 0, which the

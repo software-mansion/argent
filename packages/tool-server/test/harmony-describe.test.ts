@@ -102,7 +102,9 @@ describe("describeHarmony", () => {
     const { tree, source } = await describeHarmony(CONNECT_KEY);
     const out = formatDescribeTree(tree, { source });
 
-    expect(out).toContain("Source: harmony-uitest | Mode: nested | Frame: (x,y,w,h) [0,1]");
+    expect(out).toContain(
+      "Source: harmony-uitest | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]"
+    );
     expect(out).not.toContain("gesture-rotate");
     expect(out).not.toContain("gesture-custom");
   });
