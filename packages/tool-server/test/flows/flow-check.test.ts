@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { ArtifactStore, Registry } from "@argent/registry";
+import { ArtifactStore, FAILURE_CODES, Registry } from "@argent/registry";
 import { z } from "zod";
 import { resolveFileInputs } from "../../src/file-inputs";
 import { createAudioInputTool } from "../../src/tools/audio/audio-input";
@@ -279,6 +279,25 @@ describe("e2e-check", () => {
     const at = problems[0]!.at!;
     expect(at[0]).toEqual({ step: 2, run: "c1.yaml" });
     expect(at.slice(-2)).toEqual([{ step: 1, run: "s.yaml" }, { step: 1 }]);
+  });
+
+  it("reports an e2e.baselinesDirectory outside the project as e2e-execute refuses it, here and over a link", async () => {
+    const config = path.join(root, ".argent", "config.json");
+    await fsp.writeFile(config, JSON.stringify({ e2e: { baselinesDirectory: "../outside" } }));
+    try {
+      expect((await check("good")).problems).toEqual([
+        {
+          code: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+          message: expect.stringContaining("outside"),
+        },
+      ]);
+      await expect(checkLinked("good")).rejects.toMatchObject({
+        errorKind: "validation",
+        errorCode: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+      });
+    } finally {
+      await fsp.rm(config);
+    }
   });
 
   it("finds a nested test by name as e2e-execute does, refusing a mis-cased name", async () => {

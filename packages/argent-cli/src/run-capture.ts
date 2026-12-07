@@ -31,6 +31,8 @@ interface AfterActionCaptureOptions {
   toolName: string;
   payload: Record<string, unknown>;
   profiling: boolean;
+  /** Also read the element tree where the tool gets one; the screenshot is always taken. */
+  includeTree: boolean;
   result?: unknown;
 }
 
@@ -46,10 +48,10 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 export async function captureAfterAction(
   options: AfterActionCaptureOptions
 ): Promise<AfterActionCapture> {
-  const { client, toolName, payload, profiling, result } = options;
+  const { client, toolName, payload, profiling, includeTree, result } = options;
   const udid = getUdidFromArgs(payload);
   const wantScreenshot = shouldAutoScreenshot(toolName, payload);
-  const wantTree = shouldAutoDescribe(toolName, payload);
+  const wantTree = includeTree && shouldAutoDescribe(toolName, payload);
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
   if (containsSecretPlaceholder(payload)) {
     return { lines: [], note: secretCaptureSkippedNote(toolName, payload, result) };

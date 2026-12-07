@@ -81,6 +81,7 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
+      includeTree: true,
     });
 
     expect(callTool.mock.calls[0]).toEqual([
@@ -120,6 +121,7 @@ describe("captureAfterAction", () => {
           toolName: "gesture-tap",
           payload: tap,
           profiling,
+          includeTree: true,
         });
       } finally {
         server.close();
@@ -155,6 +157,7 @@ describe("captureAfterAction", () => {
         toolName: "gesture-tap",
         payload: tap,
         profiling: false,
+        includeTree: true,
       });
     } finally {
       server.close();
@@ -191,6 +194,7 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
+      includeTree: true,
     });
 
     expect(order.indexOf("start:describe")).toBeGreaterThan(order.indexOf("end:screenshot"));
@@ -208,10 +212,27 @@ describe("captureAfterAction", () => {
       toolName,
       payload,
       profiling: false,
+      includeTree: true,
     });
 
     expect(callTool).not.toHaveBeenCalled();
     expect(capture.lines).toEqual([]);
+  });
+
+  it("takes only the screenshot when the tree is not asked for", async () => {
+    const { client, callTool } = fakeClient({ idle: { settled: true } });
+
+    const capture = await captureAfterAction({
+      client,
+      toolName: "gesture-tap",
+      payload: tap,
+      profiling: false,
+      includeTree: false,
+    });
+
+    expect(toolNames(callTool)).toEqual(["await-screen-idle", "screenshot"]);
+    expect(capture.lines).toEqual(["Screen after action: /tmp/after.png"]);
+    expect(capture.screenshot).toBe(SHOT);
   });
 
   it("captures nothing after describe, whose result is already the tree", async () => {
@@ -222,6 +243,7 @@ describe("captureAfterAction", () => {
       toolName: "describe",
       payload: { udid: "SIM-1" },
       profiling: false,
+      includeTree: true,
     });
 
     expect(callTool).not.toHaveBeenCalled();
@@ -236,6 +258,7 @@ describe("captureAfterAction", () => {
       toolName: "keyboard",
       payload: { udid: "SIM-1", text: "{{secret:PASSWORD}}" },
       profiling: false,
+      includeTree: true,
     });
 
     expect(callTool).not.toHaveBeenCalled();
@@ -250,6 +273,7 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: true,
+      includeTree: true,
     });
 
     expect(toolNames(callTool)).toEqual(["await-screen-idle"]);
@@ -264,6 +288,7 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
+      includeTree: true,
     });
 
     expect(capture.lines).toEqual(["Screen after action: /tmp/after.png"]);
@@ -278,6 +303,7 @@ describe("captureAfterAction", () => {
       toolName: "keyboard",
       payload: { udid: "SIM-1", text: "hi" },
       profiling: false,
+      includeTree: true,
     });
 
     expect(Date.now() - started).toBeGreaterThanOrEqual(290);
@@ -293,6 +319,7 @@ describe("captureAfterAction", () => {
       toolName: "describe",
       payload: { udid: "SIM-1" },
       profiling: true,
+      includeTree: true,
     });
 
     expect(callTool).not.toHaveBeenCalled();

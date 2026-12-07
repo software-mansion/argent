@@ -78,7 +78,7 @@ Each entry also has `destructive` and `openWorld`, with the value `true` or `fal
 
 ## The e2e test file input
 
-Over a link, the client replaces the file argument with a file-input object. This is also true for a link to a tool-server on the same computer. For an input with `collect`, the object has three more fields:
+Over a link, the client replaces the file argument with a file-input object. This is also true for a link to a tool-server on the same computer. For an input with `collect`, the object has four more fields:
 
 ```json
 {
@@ -89,6 +89,7 @@ Over a link, the client replaces the file argument with a file-input object. Thi
   "content": "<base64>",
   "canonical": "/work/proj/.argent/e2e/withrun.yaml",
   "spelling": { "state": "listed" },
+  "baselineDir": "/work/proj/.argent/e2e/__baselines__/withrun",
   "members": [
     {
       "role": "flow",
@@ -104,11 +105,12 @@ Over a link, the client replaces the file argument with a file-input object. Thi
 }
 ```
 
-| Field       | Value                                                                                                                                                                                                                                          |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canonical` | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                             |
-| `spelling`  | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                              |
-| `members`   | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step, or file argument exists |
+| Field         | Value                                                                                                                                                                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canonical`   | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                             |
+| `spelling`    | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                              |
+| `baselineDir` | The client directory of the baselines of the run. See [Baselines](#baselines)                                                                                                                                                                  |
+| `members`     | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step, or file argument exists |
 
 The client sends these fields only when it can read the e2e test file.
 
@@ -133,6 +135,7 @@ An e2e test member has these fields:
 | `path`        | The real directory of the file that names the target, a path separator, and the target as written. For a nested e2e test, `<project_root>/.argent/e2e/<name>.yaml` or `<project_root>/.argent/flows/<name>.yaml`                                                          |
 | `canonical`   | The real path of the target on the client. For a missing file, the real path of the nearest directory that exists, with the rest of the path                                                                                                                              |
 | `spelling`    | How the directory of `path` lists the basename of the target                                                                                                                                                                                                              |
+| `baselineDir` | For a nested e2e test, the client directory of the baselines of its run. See [Baselines](#baselines)                                                                                                                                                                      |
 | `content`     | The file as base64, when the file is in the call body                                                                                                                                                                                                                     |
 | `uploadId`    | The id that `POST /upload` returned, when the client sent the file to `POST /upload`. Set together with `contentHash`                                                                                                                                                     |
 | `contentHash` | The SHA-256 digest of the uploaded archive                                                                                                                                                                                                                                |
@@ -160,6 +163,7 @@ The client sends a member only when the real path of the member is under one of 
 - `project_root` and its `.argent/e2e` and `.argent/flows` directories
 - the directory of the e2e test file and the directory of its real file
 - the project `<P>` of an e2e test file under `<P>/.argent/e2e/` or `<P>/.argent/flows/`, by its path or by its real path
+- for a baseline only, the `e2e.baselinesDirectory` of the project of a run, by its real path
 
 The client marks a member `refused` in these cases:
 
@@ -177,7 +181,12 @@ When the environment of the client has `ARGENT_E2E_FILES_LOG=1`, the client prin
 
 ### Baselines
 
-When the e2e test or a fragment that it reaches has a `snapshot:` step, the client also sends the baselines of the run. The baselines are in the directory `<dir>/__baselines__/<key>/`. `<dir>` is the directory of `canonical` of the e2e test file. `<key>` is the stem of `canonical`, or the stem of `path` when the first is not a valid e2e test name. The runner looks for the baselines at the same paths. A nested e2e test is a run of its own. Its baselines are beside `canonical` of that e2e test, and the `name` of its step takes the place of the stem of `path`.
+When the e2e test or a fragment that it reaches has a `snapshot:` step, the client also sends the baselines of the run. The baselines are in the directory `baselineDir` of the e2e test file. The client sets `baselineDir` to `<dir>/__baselines__/<key>/`:
+
+- `<dir>` is the directory of `canonical` of the e2e test file.
+- `<key>` is the stem of `canonical`, or the stem of `path` when the first is not a valid e2e test name.
+
+When `canonical` is in `.argent/e2e` or `.argent/flows` of a project that sets `e2e.baselinesDirectory`, `baselineDir` is `<baselines directory>/<directory of canonical, relative to .argent/e2e or .argent/flows>/<key>/` instead. The runner reads and writes the baselines in `baselineDir`. When the client does not send `baselineDir`, the runner uses `<dir>/__baselines__/<key>/`. A nested e2e test is a run of its own, with the `baselineDir` of its member. The `name` of its step takes the place of the stem of `path`.
 
 | Run                           | Members                                                                                                                                                                                                                                               |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -248,7 +257,7 @@ Then the runner uses the members as the files of the client:
    - a `tool: e2e-execute` step that does not name its e2e test with `name` and an absolute `project_root` without a `..` segment
    - a `tool:` step with a file input that is not a file argument: a directory, an app, an output directory, a path that the tool builds from two or more arguments, a relative path, or a file that does not end in one of the extensions of [Tool files](#tool-files)
    - a `refused` e2e test member
-2. When the e2e test has a `run:` or `snapshot:` step, the `run:` targets and the baselines of the e2e test resolve beside the `canonical` path of the e2e test file. A `case_folded` spelling of the e2e test file stops the run, as it does without a link.
+2. When the e2e test has a `run:` or `snapshot:` step, the `run:` targets of the e2e test resolve beside the `canonical` path of the e2e test file, and the baselines are in `baselineDir`. A `case_folded` spelling of the e2e test file stops the run, as it does without a link.
 3. A `run:` step finds its member by `key`. The step fails when no member has that key. The runner applies the same checks as without a link: A cycle, a chain deeper than 20 levels, and a `case_folded` spelling each fail the step. The runner never opens the `canonical` path. It uses the path only as a key and in messages.
 4. A `missing` member makes its `run:` step report `could not load fragment "<target>": ENOENT: no such file or directory, open '<canonical>'`. A `run:` step in a `when:` block that does not run needs no file.
 5. A `tool: e2e-execute` step looks up its e2e test by `key`. The nested run gets that e2e test and all members of the call, and finds its own fragments, nested e2e tests, baselines, and file arguments there. The cycle guard and the depth limit count `run:` fragments and nested runs together. A `missing` e2e test makes the step report `error`: `ENOENT: no such file or directory, open '<canonical>'`. A `case_folded` spelling makes the step report `error` with `Invalid e2e test name`, as on one computer.

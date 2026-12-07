@@ -5,6 +5,7 @@ import {
   materializeArtifacts,
   getDeviceIdFromArgs,
   ToolInvocationError,
+  containsSecretPlaceholder,
   shouldAutoDescribe,
   shouldAutoScreenshot,
   type ToolMeta,
@@ -482,6 +483,19 @@ settled=false or debugger-status's not_connected.
     });
   }
 
+  // A capture after a call that types a secret could show it, so none is taken. Refused before
+  // the call: failing after it would make a wrapper that retries type the secret again.
+  if (outPath && meta.outputHint !== "image" && containsSecretPlaceholder(payload)) {
+    await failInvocation(
+      "--out cannot save the screen after a call with a {{secret:...}} placeholder: the screen could show the secret",
+      null,
+      {
+        error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
+        failure_stage: "cli_run_out_secret",
+      }
+    );
+  }
+
   let result: unknown;
   let note: string | undefined;
   let failure: string | undefined;
@@ -588,7 +602,15 @@ settled=false or debugger-status's not_connected.
     shouldAutoScreenshot(toolName, payload) || shouldAutoDescribe(toolName, payload);
 
   if ((capture && canCaptureAfterAction) || wantsScreenOut) {
-    const observation = await captureAfterAction({ client, toolName, payload, profiling, result });
+    // `--out` alone saves only the screenshot; reading the tree would spend the capture budget.
+    const observation = await captureAfterAction({
+      client,
+      toolName,
+      payload,
+      profiling,
+      includeTree: capture,
+      result,
+    });
     if (readerClosed) return;
     const { screenshot } = observation;
     if (screenOut && screenshot) {
@@ -606,6 +628,11 @@ settled=false or debugger-status's not_connected.
         ? "A profiler is recording on this device"
         : "No screen was captured";
       console.error(`${reason}, so ${screenOut} was not written.`);
+    } else if (!observation.note && observation.lines.length === 0) {
+      // A recording profiler comes with its own note, so only a failed capture gets here.
+      console.error(
+        "Note: no screen was captured after the action because the capture failed or timed out."
+      );
     }
   } else if (capture) {
     await drainStdout();
