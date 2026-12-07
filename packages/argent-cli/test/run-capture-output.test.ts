@@ -140,7 +140,7 @@ describe("argent run after an interaction tool", () => {
   });
 
   it.each([
-    { label: "keyboard", args: [...tapArgs, "--args", '{"text":"{{secret:PIN}}"}'] },
+    { label: "keyboard", args: ["keyboard", "--udid", "SIM-1", "--text", "{{secret:PIN}}"] },
     {
       label: "run-sequence",
       args: [
@@ -161,8 +161,6 @@ describe("argent run after an interaction tool", () => {
         type: "object",
         properties: {
           udid: { type: "string" },
-          x: { type: "number" },
-          y: { type: "number" },
           text: { type: "string" },
           steps: { type: "array" },
         },

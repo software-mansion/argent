@@ -48,7 +48,12 @@ By default, `argent run` returns the interaction result without waiting for the 
 
 Pass `--capture` to wait for the screen to settle and print the screenshot path and element tree on stderr. Pass `--out <path>` to wait for the screen to settle and save the screenshot; `--out` alone does not read the element tree. Both options work with `--json`; stdout still contains only the tool result. Both options still capture when the `disable-auto-screenshot` or `disable-auto-describe` flag is on.
 
-`argent run` refuses `--out` and exits with code `2` before calling the tool when the call neither returns an image nor captures after an action, or when its arguments contain a `{{secret:NAME}}` placeholder, since the screen could show the typed secret. When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. It also prints a note when it captures nothing after the action, because the capture failed or timed out or because a profiler is recording on the device. In those two cases, `--out` leaves the file unchanged and `argent run` exits with code `1`.
+`argent run` refuses `--out` and exits with code `2` before it calls the tool in these cases:
+
+- The call does not return an image and does not capture after an action.
+- The arguments contain a `{{secret:NAME}}` placeholder. The screen could show the typed secret.
+
+When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. `--capture` also prints a note on stderr when it gets no screen after the action. The note gives the cause: a capture that failed or timed out, or a profiler that records on the device. For these causes, `--out` leaves the file unchanged and `argent run` exits with code `1`.
 
 When a command such as `grep -q` or `head -n1` closes the output pipe early, `argent run` exits with code `0`. It exits with code `1` when the tool reports a failure or when `argent run` leaves the `--out` file unchanged.
 
