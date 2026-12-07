@@ -4,7 +4,6 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { setFlag, type FlagsPathOptions } from "@argent/configuration-core";
 import {
   AUTO_DESCRIBE_HEADER,
   CAPTURE_TIMEOUT_MS,
@@ -61,19 +60,15 @@ function toolNames(callTool: ReturnType<typeof vi.fn>): string[] {
 }
 
 describe("captureAfterAction", () => {
-  let flagsPath: FlagsPathOptions;
+  let tmpDir: string;
 
   beforeEach(() => {
-    const homeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "run-capture-home-")));
-    const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "run-capture-proj-")));
-    fs.writeFileSync(path.join(cwd, "package.json"), "{}");
-    flagsPath = { homeDir, cwd };
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "run-capture-home-")));
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
-    fs.rmSync(flagsPath.homeDir!, { recursive: true, force: true });
-    fs.rmSync(flagsPath.cwd!, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   const tap = { udid: "SIM-1", x: 0.5, y: 0.5 };
@@ -86,7 +81,6 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
-      flagsPath,
     });
 
     expect(callTool.mock.calls[0]).toEqual([
@@ -126,7 +120,6 @@ describe("captureAfterAction", () => {
           toolName: "gesture-tap",
           payload: tap,
           profiling,
-          flagsPath,
         });
       } finally {
         server.close();
@@ -148,7 +141,7 @@ describe("captureAfterAction", () => {
   );
 
   async function captureLegacyScreenshot(body: Buffer) {
-    vi.stubEnv("ARGENT_ARTIFACTS_DIR", path.join(flagsPath.homeDir!, "artifacts"));
+    vi.stubEnv("ARGENT_ARTIFACTS_DIR", path.join(tmpDir, "artifacts"));
     const server = http.createServer((_req, res) => res.end(body));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
@@ -162,7 +155,6 @@ describe("captureAfterAction", () => {
         toolName: "gesture-tap",
         payload: tap,
         profiling: false,
-        flagsPath,
       });
     } finally {
       server.close();
@@ -178,7 +170,7 @@ describe("captureAfterAction", () => {
     const capture = await captureLegacyScreenshot(png);
 
     const printed = capture.lines[0]!.replace("Screen after action: ", "");
-    expect(printed.startsWith(path.join(flagsPath.homeDir!, "artifacts"))).toBe(true);
+    expect(printed.startsWith(path.join(tmpDir, "artifacts"))).toBe(true);
     expect(fs.readFileSync(printed)).toEqual(png);
     expect(capture.screenshot?.data).toEqual(png);
   });
@@ -188,7 +180,7 @@ describe("captureAfterAction", () => {
 
     expect(capture.screenshot).toBeUndefined();
     expect(capture.lines[0]).toBe(AUTO_DESCRIBE_HEADER);
-    expect(fs.existsSync(path.join(flagsPath.homeDir!, "artifacts"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, "artifacts"))).toBe(false);
   });
 
   it("reads the tree only after the screenshot when the screen did not settle", async () => {
@@ -199,60 +191,9 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
-      flagsPath,
     });
 
     expect(order.indexOf("start:describe")).toBeGreaterThan(order.indexOf("end:screenshot"));
-  });
-
-  it("skips the tree with disable-auto-describe", async () => {
-    setFlag("disable-auto-describe", true, "global", flagsPath);
-    const { client, callTool } = fakeClient({ idle: { settled: true } });
-
-    const capture = await captureAfterAction({
-      client,
-      toolName: "gesture-tap",
-      payload: tap,
-      profiling: false,
-      flagsPath,
-    });
-
-    expect(toolNames(callTool)).toEqual(["await-screen-idle", "screenshot"]);
-    expect(capture.lines).toEqual(["Screen after action: /tmp/after.png"]);
-  });
-
-  it("skips the screenshot with disable-auto-screenshot", async () => {
-    setFlag("disable-auto-screenshot", true, "global", flagsPath);
-    const { client, callTool } = fakeClient({ idle: { settled: true } });
-
-    const capture = await captureAfterAction({
-      client,
-      toolName: "gesture-tap",
-      payload: tap,
-      profiling: false,
-      flagsPath,
-    });
-
-    expect(toolNames(callTool)).toEqual(["await-screen-idle", "describe"]);
-    expect(capture.lines[0]).toBe(AUTO_DESCRIBE_HEADER);
-    expect(capture.screenshot).toBeUndefined();
-  });
-
-  it("neither waits nor captures with both flags set", async () => {
-    setFlag("disable-auto-screenshot", true, "global", flagsPath);
-    setFlag("disable-auto-describe", true, "project", flagsPath);
-    const { client, callTool } = fakeClient({ idle: { settled: true } });
-
-    const capture = await captureAfterAction({
-      client,
-      toolName: "gesture-tap",
-      payload: tap,
-      profiling: false,
-      flagsPath,
-    });
-
-    expect(callTool).not.toHaveBeenCalled();
-    expect(capture).toEqual({ lines: [] });
   });
 
   it.each([
@@ -267,7 +208,6 @@ describe("captureAfterAction", () => {
       toolName,
       payload,
       profiling: false,
-      flagsPath,
     });
 
     expect(callTool).not.toHaveBeenCalled();
@@ -282,7 +222,6 @@ describe("captureAfterAction", () => {
       toolName: "describe",
       payload: { udid: "SIM-1" },
       profiling: false,
-      flagsPath,
     });
 
     expect(toolNames(callTool)).toEqual(["await-screen-idle", "screenshot"]);
@@ -297,7 +236,6 @@ describe("captureAfterAction", () => {
       toolName: "keyboard",
       payload: { udid: "SIM-1", text: "{{secret:PASSWORD}}" },
       profiling: false,
-      flagsPath,
     });
 
     expect(callTool).not.toHaveBeenCalled();
@@ -312,7 +250,6 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: true,
-      flagsPath,
     });
 
     expect(toolNames(callTool)).toEqual(["await-screen-idle"]);
@@ -327,7 +264,6 @@ describe("captureAfterAction", () => {
       toolName: "gesture-tap",
       payload: tap,
       profiling: false,
-      flagsPath,
     });
 
     expect(capture.lines).toEqual(["Screen after action: /tmp/after.png"]);
@@ -342,7 +278,6 @@ describe("captureAfterAction", () => {
       toolName: "keyboard",
       payload: { udid: "SIM-1", text: "hi" },
       profiling: false,
-      flagsPath,
     });
 
     expect(Date.now() - started).toBeGreaterThanOrEqual(290);
@@ -358,7 +293,6 @@ describe("captureAfterAction", () => {
       toolName: "describe",
       payload: { udid: "SIM-1" },
       profiling: true,
-      flagsPath,
     });
 
     expect(callTool).not.toHaveBeenCalled();

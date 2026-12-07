@@ -6,8 +6,6 @@ import {
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
   artifactDir,
-  autoDescribeEnabled,
-  autoScreenshotEnabled,
   awaitScreenSettled,
   captureSettledScreen,
   containsSecretPlaceholder,
@@ -20,7 +18,6 @@ import {
   type MaterializedImage,
   type ToolsClient,
 } from "@argent/tools-client";
-import type { FlagsPathOptions } from "@argent/configuration-core";
 
 interface AfterActionCapture {
   lines: string[];
@@ -33,7 +30,6 @@ interface AfterActionCaptureOptions {
   toolName: string;
   payload: Record<string, unknown>;
   profiling: boolean;
-  flagsPath?: FlagsPathOptions;
 }
 
 interface CapturedPart {
@@ -50,9 +46,8 @@ export async function captureAfterAction(
 ): Promise<AfterActionCapture> {
   const { client, toolName, payload, profiling } = options;
   const udid = getUdidFromArgs(payload);
-  const wantScreenshot =
-    shouldAutoScreenshot(toolName, payload) && autoScreenshotEnabled(options.flagsPath);
-  const wantTree = shouldAutoDescribe(toolName, payload) && autoDescribeEnabled(options.flagsPath);
+  const wantScreenshot = shouldAutoScreenshot(toolName, payload);
+  const wantTree = shouldAutoDescribe(toolName, payload);
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
   if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
 
