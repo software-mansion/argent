@@ -110,6 +110,7 @@ import {
   type WaitCondition,
 } from "../../utils/ui-tree-match";
 import { quotedText } from "../../utils/typed-secrets";
+import { addStepLine, parseStepLine, type StepLineResult } from "./flow-step-line";
 
 // Replay gates on the platform's full-hierarchy source (`treeSourceGate` in
 // flow-run.ts) and refuses to degrade to the fallback tree, so a selector
@@ -1674,8 +1675,21 @@ const fileInputs: FileInputSpec[] = [
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
   project_root: z.string().describe("Project root from `e2e-start-recording`."),
+  step: z
+    .string()
+    .optional()
+    .describe(
+      "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
+        "The runner does the step on `udid`. The step is saved only if it passes. Do not use it with `command`."
+    ),
+  udid: z.string().optional().describe("With `step`: the device that the step runs on."),
+  tree: z
+    .boolean()
+    .optional()
+    .describe("With `step`: also return the e2e tree after the step. Default false."),
   command: z
     .string()
+    .optional()
     .describe(
       'MCP tool id to run and record (e.g. "gesture-tap"; call `e2e-add-script` directly for scripts).'
     ),
@@ -1689,25 +1703,60 @@ const zodSchema = z.object({
     ),
 });
 
-export function createFlowAddStepTool(registry: Registry): ToolDefinition<
-  z.infer<typeof zodSchema>,
-  {
-    message: string;
-    toolResult: unknown;
-    stepCount: number;
-    recorded?: string;
-    savedTo: FlowSavedTo;
-    /** A shutdown call: the deferred shutdown of the recorded `run:` fragments, run before it. */
-    fragmentShutdown?: FragmentShutdownReport;
-    /** Over a link: the baselines a nested run of the step wrote, which the client writes. */
-    baselineWrites?: ClientFileDirective[];
+type Params = z.infer<typeof zodSchema>;
+
+/** The answer of the `command` form. */
+interface CommandResult {
+  message: string;
+  toolResult: unknown;
+  stepCount: number;
+  recorded?: string;
+  savedTo: FlowSavedTo;
+  /** A shutdown call: the deferred shutdown of the recorded `run:` fragments, run before it. */
+  fragmentShutdown?: FragmentShutdownReport;
+  /** Over a link: the baselines a nested run of the step wrote, which the client writes. */
+  baselineWrites?: ClientFileDirective[];
+}
+
+type AddStepResult =
+  CommandResult | (StepLineResult & { fragmentShutdown?: FragmentShutdownReport });
+
+/** The input rules of the two forms and the parse of a step line, checked before anything runs. */
+function checkAddStepInput(params: Params): void {
+  const refuse = (message: string) =>
+    new FailureError(message, {
+      error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
+      failure_stage: "flow_add_step_line_params",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  if ((params.step === undefined) === (params.command === undefined)) {
+    throw refuse("Pass `step` (one YAML step) or `command` (one tool call), not the two.");
   }
-> {
-  return deferredShutdownFirst({
+  if (params.step === undefined) {
+    // `udid` is not refused here: a `tool: e2e-add-step` step of a replay gets
+    // the run's device bound into `udid`, as every tool that declares one does.
+    // A `command` call names its device in `args` and ignores it.
+    if (params.tree !== undefined) throw refuse("`tree` is only for `step`.");
+    return;
+  }
+  if (params.args !== undefined || params.delayMs !== undefined) {
+    throw refuse(
+      "`args` and `delayMs` are only for `command`. For a pause, send a `wait: <ms>` step before this one."
+    );
+  }
+  if (!params.udid) throw refuse("A step needs `udid`: the device that the step runs on.");
+  parseStepLine(params.step);
+}
+
+export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params, AddStepResult> {
+  const stepKind = (params: Params) =>
+    params.step !== undefined ? "a step line" : `${params.command} step`;
+  const tool = deferredShutdownFirst<Params, AddStepResult>({
     id: "e2e-add-step",
-    description: `Execute one MCP tool live and append it to an open e2e recording (\`gesture-tap\` records as a \`tap\` selector by id, text or role, scoped with \`within\`/\`next\` when repeated; \`restart-app\` as \`launch\`; supports \`{{output:PATH}}\` references).
-Use when recording steps after \`e2e-start-recording\` (pass \`shutdown: true\` for cleanup steps; call recording tools like \`e2e-add-script\` directly).
-Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no recording is open or the step errors (nothing recorded).`,
+    description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
+Returns { message, recorded, stepCount, savedTo, resolved }. No \`recorded\` means nothing was saved: \`message\` gives the reason. \`resolved\` shows the element that each selector matched.
+The older \`command\` form runs one tool call. Call recording tools, including \`e2e-add-script\`, directly.`,
     zodSchema,
     aliases: ["flow-add-step"],
     destructive: true,
@@ -1715,13 +1764,13 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
     interaction: {
       // Name the flow: recordings are concurrent, so several of these lines can
       // interleave in one log and "the recorded flow" would not say which.
-      startedMsg: ({ params }) => `Adding ${params.command} step to e2e test ${params.name}`,
+      startedMsg: ({ params }) => `Adding ${stepKind(params)} to e2e test ${params.name}`,
       completedMsg: ({ params, result }) =>
         result.recorded === undefined
-          ? `Recorded no ${params.command} step in e2e test ${params.name}`
-          : `Added ${params.command} step to e2e test ${params.name}`,
+          ? `Recorded no ${stepKind(params)} in e2e test ${params.name}`
+          : `Added ${stepKind(params)} to e2e test ${params.name}`,
       failedMsg: ({ params, failureSignal }) =>
-        `Failed to add ${params.command} step to e2e test ${params.name}: ${failureSignal.error_code}`,
+        `Failed to add ${stepKind(params)} to e2e test ${params.name}: ${failureSignal.error_code}`,
     },
     // The recorded tool RUNS here, so this call lasts as long as whatever it
     // wraps, and the three it most often wraps declare this too. Without it the
@@ -1733,508 +1782,527 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
     services: () => ({}),
     async execute(_services, params, ctx) {
       const session = await requireRecordingSession(params.project_root, params.name);
-      const block: RecordedBlock = params.shutdown ? "shutdown" : "steps";
-      // Compared and recorded by the tool's current id; run by the id as called.
-      const command = canonicalToolId(params.command);
-
-      // Before parsing `args`, so a malformed payload cannot pre-empt this
-      // guidance with a bare JSON error. `Object.hasOwn`, not a bare index: an
-      // inherited member would read truthy off the prototype chain.
-      const nested = Object.hasOwn(NESTED_RECORDER_TOOLS, command)
-        ? NESTED_RECORDER_TOOLS[command]
-        : undefined;
-      if (nested) return recordNothing(session, nested, block);
-
-      let args: Record<string, unknown>;
-      try {
-        args = params.args ? JSON.parse(params.args) : {};
-      } catch (err) {
-        // The hint normally fires from the sub-invoke catch below, which a
-        // malformed payload never reaches. Gated on the registry, not the hint
-        // table alone, so a real tool of that name still reports its own error.
-        if (registry.getTool(params.command) === undefined) {
-          const hint = directiveCommandHint(params.command);
-          if (hint) return recordNothing(session, hint, block);
-        }
-        throw err;
-      }
-
-      // Snapshot before the rewrite below mutates `args` in place, so a schema
-      // miss can be re-rendered against the keys the author wrote. Shallow is
-      // enough: `rewriteSiblingFlowPath` only deletes and adds top-level keys.
-      const authoredArgs = { ...args };
-      try {
-        args = canonicalToolArgs(command, args);
-      } catch {
-        // Both names of one param: the step's own tool refuses the call.
-      }
-
-      // Over a link the project is on the client, and the recorder records only
-      // what a replay over the same link runs. One predicate decides "over a
-      // link" for every check below. The files the step reads are those the
-      // client sent with the call; an older client sends none.
-      const linked = isLinkedRecorderCall(session, ctx);
-      const stepFiles = ctx?.fileInputs?.project_root?.members;
-      const project: ProjectAccess = stepFiles
-        ? new ClientProjectAccess(stepFiles)
-        : new HostProjectAccess();
-
-      if (command === RUN_TARGET_COMMAND) {
-        await rewriteSiblingFlowPath(session, args, project, linked);
-      }
-
-      // A read changes nothing, so a replay has nothing to repeat.
-      if (command === SYSTEM_SETTINGS_TOOL_ID && args.settings === undefined) {
-        return recordNothing(
-          session,
-          `A system-settings call without settings only reads them, so there is nothing to ` +
-            `replay. To read settings, call system-settings directly. To record a change, pass settings.`,
-          block
-        );
-      }
-
-      // The call runs with each var reference resolved against the test's
-      // `vars:` and each output reference against what this recording's
-      // scripts returned, and the step keeps the references. It is recorded as
-      // the raw tool step: a directive the call would convert to (a captured
-      // tap selector, a `launch`) is built from resolved values.
-      const authored: FlowStep = { kind: "tool", name: command, args };
-      const referencedArgs = holdsReference(authored) ? args : undefined;
-      if (referencedArgs) {
-        const problem = stepReferenceProblem(authored);
-        if (problem)
-          throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${problem}`);
-        try {
-          args = resolveStepReferences(
-            authored,
-            recordingOutput(session, block),
-            session.flow.vars ?? {}
-          ).args;
-        } catch (err) {
-          if (!(err instanceof StepReferenceError)) throw err;
-          throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${err.message}`);
-        }
-      }
-
-      // Refused before the tap capture and the invoke, so nothing runs.
-      if (linked) {
-        const issue = toolStepUploadIssue(
-          registry,
-          params.command,
-          args,
-          project.mode === "client"
-        );
-        if (issue) throw replayRefusal(issue, args);
-      }
-
-      // Selector capture must read the tree BEFORE the tap runs: a navigating
-      // tap (e.g. a list row that opens a detail screen) replaces the screen, so
-      // the tapped element is gone by the time the tap returns.
-      const isTap =
-        !referencedArgs &&
-        command === "gesture-tap" &&
-        params.delayMs === undefined &&
-        typeof args.udid === "string" &&
-        typeof args.x === "number" &&
-        typeof args.y === "number";
-
-      let captured: { selector?: Selector; warning?: string } | undefined;
-      if (isTap) {
-        captured = await captureTapSelector(
-          registry,
-          session,
-          args.udid as string,
-          { x: args.x as number, y: args.y as number },
-          block,
-          ctx?.signal
-        );
-      }
-
-      // Over a link the call reads its files from those the client sent, as a
-      // replay does: a file argument, or the flow a nested flow-execute names,
-      // which finds its own files there too. The step is recorded from `args`,
-      // which keep the client paths.
-      // Running a fragment via flow-execute mid-recording is recorded as a
-      // `run:` composition directive rather than a raw, non-portable tool call.
-      // Decided before the call: a call that records as `run:` shares the
-      // recording's document, as the fragment shares the run's at replay, and
-      // one kept raw starts from an empty one, as its replay does.
-      const runTarget =
-        command === RUN_TARGET_COMMAND && params.delayMs === undefined && !referencedArgs
-          ? await captureRunTarget(session, args, project)
-          : undefined;
-      const ranAgainst = recordingOutput(session, block);
-      // Recorded into `steps:`, the run keeps its fragment's shutdown for the
-      // recording to run where a replay does (runDeferredShutdown).
-      const sharedOutput: NonNullable<ToolContext["flowOutput"]> | undefined = runTarget?.flow
-        ? { doc: structuredClone(ranAgainst), deferShutdown: block === "steps" }
-        : undefined;
-      // A deferred shutdown whose `run:` step is not recorded runs now: a
-      // replay has no step to run it for. Unless a drain already ran it from
-      // the session, which takes it before the append (below). Returns the
-      // clause the call's error gives it.
-      let queued = false;
-      const runUnrecordedShutdown = async (): Promise<string> => {
-        const run = sharedOutput?.deferredShutdown;
-        if (!run) return "";
-        delete sharedOutput.deferredShutdown;
-        const at = session.deferredShutdown?.indexOf(run) ?? -1;
-        if (at >= 0) session.deferredShutdown!.splice(at, 1);
-        else if (queued) return "";
-        const steps: object[] = [];
-        await run(ctx, { doc: sharedOutput.doc }, steps).catch(() => undefined);
-        const ok = !steps.some((s) =>
-          ["fail", "error"].includes((s as { status?: string }).status ?? "")
-        );
-        return ` No step was recorded, so the shutdown: of the fragment ran now (${
-          ok ? "it passed" : "a step failed"
-        }), and the device is as it would be after a replay of it.`;
-      };
-      let prepared: PreparedToolStep | undefined;
-      let toolResult: unknown;
-      try {
-        // Refused as the runner refuses a raw `tool:` step: a sub-invocation
-        // skips the HTTP capability gate.
-        const deviceId = args.udid ?? args.device_id;
-        const device = typeof deviceId === "string" ? resolveDevice(deviceId) : undefined;
-        if (device?.platform === "macos") {
-          assertSupported(params.command, registry.getTool(params.command)?.capability, device);
-        }
-        prepared = await prepareToolStepInputs(registry, project, params.command, args);
-        const nestedFromClient =
-          command === RUN_TARGET_COMMAND && prepared.fileInputs !== undefined;
-        // A call recorded as `run:` runs with the recording's vars, which the
-        // fragment gets from the e2e test that runs it at replay.
-        const invokeArgs =
-          runTarget?.flow && session.flow.vars
-            ? { ...prepared.args, vars: session.flow.vars }
-            : prepared.args;
-        toolResult = await invokeSubTool(registry, ctx, params.command, invokeArgs, {
-          ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
-          // A nested run whose flow came from the client gets a run stack even
-          // with no enclosing run, which marks it as nested: its refusals name
-          // the flow it runs, and this call returns the baselines it writes.
-          ...(nestedFromClient ? { flowStack: ctx?.flowStack ?? [] } : {}),
-          ...(sharedOutput ? { flowOutput: sharedOutput } : {}),
-        });
-      } catch (err) {
-        const hint = isToolNotFound(err, params.command)
-          ? directiveCommandHint(params.command)
-          : undefined;
-        if (hint) return recordNothing(session, hint, block);
-
-        const reframed = describeNestedParamError(
-          registry,
-          err,
-          params.command,
-          prepared?.args ?? args,
-          authoredArgs
-        );
-        if (reframed === undefined) {
-          // A reason the tool wrote about a temp file names the client path.
-          if (prepared && err instanceof Error)
-            err.message = withClientPaths(prepared, err.message);
-          throw err;
-        }
-        throw new FailureError(reframed, {
-          error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
-          failure_stage: "flow_add_step_nested_params",
-          failure_area: "tool_server",
-          error_kind: "validation",
-        });
-      } finally {
-        await prepared?.cleanup();
-      }
-
-      // A nested run that did not pass returns its report instead of throwing.
-      // A replay over a link fails at the same step, so over a link it is not
-      // recorded. Without a link the call is recorded.
-      if (linked && command === RUN_TARGET_COMMAND) {
-        const outcome = nestedOrchestratorOutcome(RUN_TARGET_COMMAND, toolResult);
-        if (outcome) {
-          const ranShutdown = await runUnrecordedShutdown();
-          throw new FailureError(
-            (outcome.status === "fail"
-              ? `Cannot record this call: the nested e2e test did not pass (${outcome.reason}). A ` +
-                `replay over the same link fails at the same step. No step was recorded. Fix ` +
-                `the nested e2e test, then call e2e-add-step again.`
-              : `Cannot record this call: the nested e2e test did not run (${outcome.reason}). No ` +
-                `step was recorded.`) + ranShutdown,
-            {
-              error_code: FAILURE_CODES.FLOW_FILE_INVALID,
-              failure_stage: "flow_add_step_nested_failed",
-              failure_area: "tool_server",
-              error_kind: "validation",
-            }
-          );
-        }
-      }
-
-      // A blocked native-devtools precheck RESOLVES its block instead of
-      // throwing, and returns before the tool does any work — so recording the
-      // step would write an action the device never took, and the runner scores
-      // that same result a failure at replay (toolResultVerdict in
-      // utils/tool-result-verdict.ts). Refusing here keeps the two verdicts identical.
-      if (isNativeDevtoolsBlockResult(params.command, toolResult)) {
-        throw new FailureError(
-          `${params.command} did not run (${toolResult.status}): ${toolResult.message} — nothing was recorded, so the take still matches what is on screen; clear the block and call e2e-add-step again`,
-          {
-            error_code: FAILURE_CODES.NATIVE_DEVTOOLS_NOT_CONNECTED,
-            failure_stage: "flow_add_step_native_devtools_block",
-            failure_area: "tool_server",
-            error_kind: "not_found",
-          }
-        );
-      }
-      if (isDebuggerNotConnectedResult(params.command, toolResult)) {
-        // debugger-log-registry's note is consumed as it is read, so this
-        // message is the only place it can still reach the agent.
-        const note = (toolResult as { note?: unknown }).note;
-        throw new FailureError(
-          `${params.command}: debugger not connected (${toolResult.reason}) - nothing was recorded. ${toolResult.detail} ${toolResult.guidance}${typeof note === "string" ? ` ${note}` : ""}`,
-          {
-            error_code: FAILURE_CODES.DEBUGGER_NOT_CONNECTED,
-            failure_stage: "flow_add_step_debugger_not_connected",
-            failure_area: "tool_server",
-            error_kind: "not_found",
-          }
-        );
-      }
-
-      // A wait that HELD is asked the runner's tree as well, so the author
-      // learns now — rather than after polish — whether the conversion is safe.
-      // One that came back success:false is reported by CAUSE instead: only a
-      // genuine miss fails the step at replay (see {@link unmetWaitWarning});
-      // an unreadable tree or a cancellation observed nothing (see
-      // {@link UNREADABLE_WAIT_WARNING}).
-      //
-      // The two are filed under different kinds because only the probe's answer
-      // is about converting the step, and the finish counts them separately.
-      let waitWarning: { warning: string; kind: "conversion" | "wait" } | undefined;
-      if (isUnmetWaitResult(command, toolResult)) {
-        const cause = unmetWaitCause(command, toolResult);
-        waitWarning = {
-          warning:
-            command === AWAIT_NETWORK_REQUEST_TOOL_ID
-              ? unmetNetworkWaitWarningFor(cause, args.absent === true)
-              : unmetWaitWarningFor(cause, block),
-          kind: "wait",
-        };
-      } else if (command === AWAIT_UI_ELEMENT_TOOL_ID) {
-        const probed = (await probeAgainstRunnerTree(registry, ctx, args)).warning;
-        if (probed) waitWarning = { warning: probed, kind: "conversion" };
-      }
-
-      // A recorded `restart-app` is captured as the portable `launch` directive
-      // (same terminate-and-relaunch semantics, plus the runner's post-launch
-      // settle and readiness gate at replay). Recorded first, it makes the flow
-      // standalone. Only the plain bundleId form maps, plus `launchArgs` on an
-      // iOS device, which records as the `ios: { app, args }` entry beside a
-      // `native` id so the flow still replays elsewhere; other extra args (e.g.
-      // an Android `activity`) keep the raw tool step. An empty `launchArgs` is
-      // no args. On a Mac app the step records the arguments the new process
-      // got, as a `macos: { app, args }` entry: without `launchArgs` the restart
-      // reuses those of the app's last start. `launch-app` is NOT rewritten — it
-      // foregrounds without terminating.
-      const strippedArgs = stripDeviceKeys(args);
-      const { bundleId: _bundleId, launchArgs, ...extraLaunchArgs } = strippedArgs;
-      const noLaunchArgs =
-        launchArgs === undefined || (Array.isArray(launchArgs) && launchArgs.length === 0);
-      const iosArgs =
-        !noLaunchArgs &&
-        Array.isArray(launchArgs) &&
-        launchArgs.every((a) => typeof a === "string") &&
-        platformOf(args.udid) === "ios"
-          ? (launchArgs as string[])
-          : undefined;
-      const isMacos = platformOf(args.udid) === "macos";
-      const macosArgs = isMacos ? (toolResult as { args?: string[] } | null)?.args : undefined;
-      const isLaunch =
-        command === "restart-app" &&
-        params.delayMs === undefined &&
-        typeof strippedArgs.bundleId === "string" &&
-        Object.keys(extraLaunchArgs).length === 0 &&
-        (noLaunchArgs || iosArgs !== undefined || isMacos);
-
-      // A recorded `fold` becomes the `fold:` directive, the same posture change
-      // the tool made; args the directive does not take keep the raw tool step.
-      const foldStep =
-        command === "fold" && params.delayMs === undefined
-          ? foldStepFromArgs(strippedArgs)
-          : undefined;
-
-      // A recorded settings change becomes the `system-settings:` directive.
-      const systemSettingsStep =
-        command === SYSTEM_SETTINGS_TOOL_ID && params.delayMs === undefined
-          ? systemSettingsStepFromArgs(strippedArgs)
-          : undefined;
-
-      // A multi-tap (`clickCount: 2` = double-tap) must survive the rewrite as
-      // `times`, or replay would fire a single tap for a recorded double.
-      // Bounds match the tool's clickCount; 1 is the default (absent).
-      const cc = args.clickCount;
-      const tapTimes =
-        isTap && typeof cc === "number" && Number.isInteger(cc) && cc >= 2 && cc <= 10
-          ? { times: cc }
-          : {};
-      // A right-click must survive it as `button`, or replay would left-click.
-      // Left is the default (absent).
-      const tapButton = isTap && args.button === "right" ? { button: "right" as const } : {};
-      const heldKeys = Array.isArray(args.modifiers)
-        ? MACOS_MODIFIERS.filter((m) => (args.modifiers as unknown[]).includes(m))
-        : [];
-      const tapModifiers = isTap && heldKeys.length > 0 ? { modifiers: heldKeys } : {};
-
-      let step: FlowStep;
-      let warning: string | undefined;
-      if (referencedArgs) {
-        step = {
-          kind: "tool",
-          name: command,
-          args: withRecordedPanelKind(
-            command,
-            stripDeviceKeys(referencedArgs),
-            toolResult,
-            args.action
-          ),
-          delayMs: params.delayMs,
-        };
-        warning = waitWarning?.warning;
-      } else if (captured?.selector) {
-        step = {
-          kind: "tap",
-          selector: captured.selector,
-          ...tapTimes,
-          ...tapButton,
-          ...tapModifiers,
-        };
-        warning = captured.warning;
-      } else if (isTap) {
-        // No stable selector — keep a coordinate tap, but still as a `tap:`
-        // directive so every tap reads uniformly.
-        step = {
-          kind: "tap",
-          x: args.x as number,
-          y: args.y as number,
-          ...tapTimes,
-          ...tapButton,
-          ...tapModifiers,
-        };
-        warning = captured?.warning;
-      } else if (isLaunch) {
-        const bundleId = strippedArgs.bundleId as string;
-        step = {
-          kind: "launch",
-          app: iosArgs
-            ? { native: bundleId, ios: { app: bundleId, args: iosArgs } }
-            : macosArgs?.length
-              ? { macos: { app: bundleId, args: macosArgs } }
-              : bundleId,
-        };
-      } else if (foldStep) {
-        step = foldStep;
-      } else if (systemSettingsStep) {
-        step = systemSettingsStep;
-      } else if (runTarget?.flow) {
-        step = { kind: "run", flow: runTarget.flow };
-        warning = ranOnIosSimulator(toolResult) ? runTarget.iosSimulatorWarning : undefined;
-      } else {
-        warning = waitWarning?.warning ?? runTarget?.warning;
-        // The step ran live with the full args (incl. the device id), but the
-        // recorded form drops it so the flow stays portable — the runner injects
-        // whatever device it resolves at replay.
-        step = {
-          kind: "tool",
-          name: command,
-          args: withRecordedPanelKind(command, strippedArgs, toolResult),
-          delayMs: params.delayMs,
-        };
-      }
-
-      // Queued before the append, which waits for the flow-file lock: a
-      // finish that holds it then runs the block, or ends the session, and the
-      // append fails and runs it now.
-      if (step.kind === "run" && sharedOutput?.deferredShutdown) {
-        (session.deferredShutdown ??= []).push(sharedOutput.deferredShutdown);
-        queued = true;
-      }
-      let savedTo: FlowSavedTo;
-      let stepCount: number;
-      try {
-        ({ savedTo, stepCount } = await appendStepToFlow(session, step, block));
-      } catch (err) {
-        const ranShutdown = await runUnrecordedShutdown();
-        if (getFailureSignal(err)?.failure_stage !== "flow_output_reference") {
-          if (err instanceof Error) err.message += ranShutdown;
-          throw err;
-        }
-        const refused = (err instanceof Error ? err.message : String(err)) + ranShutdown;
-        // A host-mode append re-parses the file, so the scan that checks
-        // output references sees the steps ALREADY there as well — and a
-        // mid-recording hand edit is a supported way for one of those to break
-        // one. The call's own references were checked before it ran.
-        throw wrapFailure(
-          err,
-          {
-            error_code: FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED,
-            failure_stage: "flow_output_reference",
-            failure_area: "tool_server",
-            error_kind: "validation",
-          },
-          `The \`${params.command}\` call ran, but an existing e2e test step failed validation. ` +
-            `Fix the step named below. Check the call's changes before you retry. ${refused}`
-        );
-      }
-
-      // Only a recorded `run:` step keeps what its nested run returned, as a
-      // replay would; a step that failed to append leaves the document as it was.
-      // Recorded into `shutdown:`, the fragment's own shutdown ran in the call,
-      // right after its steps, as a replay runs it. Recorded into `steps:`, the
-      // recording keeps that shutdown for later (runDeferredShutdown).
-      if (step.kind === "run" && sharedOutput) {
-        const { doc, shutdownDoc = doc } = sharedOutput;
-        if (block === "shutdown") keepRecordingOutput(session, "shutdown", shutdownDoc, ranAgainst);
-        else keepRecordingOutput(session, "steps", doc, ranAgainst);
-      }
-
-      // Keep the probe's verdict for `flow-finish-recording`. It answers a
-      // polish-time question, and polish starts after the recording closes — by
-      // which point this `message` is many tool results back. Filed under the
-      // step's number and carrying the step itself, so a hand edit cannot pass
-      // the verdict to whatever inherits that number (see
-      // {@link RecordedStepWarning}).
-      //
-      // Only this warning is carried. The finish summary already shows the
-      // other two by rendering what was written: kept coordinates read as
-      // `N. tap: (x, y)`, and a kept raw step reads as `N. tool: flow-execute`.
-      // A step that breaks on conversion renders like one that does not.
-      if (waitWarning) {
-        const verdicts = block === "shutdown" ? "shutdownStepWarnings" : "stepWarnings";
-        (session[verdicts] ??= new Map()).set(stepCount, {
-          ...waitWarning,
-          step: stepAnchor(step),
+      if (params.step !== undefined) {
+        return addStepLine(registry, ctx, session, {
+          name: params.name,
+          udid: params.udid!,
+          step: parseStepLine(params.step),
+          ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
+          ...(params.tree !== undefined ? { tree: params.tree } : {}),
         });
       }
-
-      const baselineWrites =
-        project instanceof ClientProjectAccess && ctx?.flowStack === undefined
-          ? project.baselineDirectives()
-          : [];
-      // A fragment's shutdown is kept for later unless the run could not keep
-      // it (canDeferShutdown in flow-run.ts): then it ran in the call.
-      const ranShutdownNow =
-        block === "steps" && step.kind === "run" && reportsShutdown(toolResult)
-          ? `${step.flow} ran its shutdown: steps at the end of this call (its files came with the call, or it started its own chromium app); a replay runs them at the end of the e2e test`
-          : undefined;
-      const notes = [warning, ranShutdownNow].filter((n) => n !== undefined).join("; ");
-      return {
-        message: `${params.shutdown ? "Shutdown step" : "Step"} added to "${params.name}" e2e test${notes ? ` — ${notes}` : ""}`,
-        toolResult,
-        stepCount,
-        recorded: (params.shutdown ? summarizeShutdownStep : summarizeStep)(step, stepCount),
-        savedTo,
-        ...(baselineWrites.length > 0 ? { baselineWrites } : {}),
-      };
+      return recordCommand(params as Params & { command: string }, session, ctx);
     },
   });
+  // The input rules come first, so a refused call runs nothing, not even the
+  // deferred fragment shutdown of a `shutdown: true` call.
+  return {
+    ...tool,
+    async execute(services, params, ctx) {
+      checkAddStepInput(params);
+      return tool.execute(services, params, ctx);
+    },
+  };
+
+  async function recordCommand(
+    params: Params & { command: string },
+    session: RecordingSession,
+    ctx: ToolContext | undefined
+  ): Promise<CommandResult> {
+    const block: RecordedBlock = params.shutdown ? "shutdown" : "steps";
+    // Compared and recorded by the tool's current id; run by the id as called.
+    const command = canonicalToolId(params.command);
+
+    // Before parsing `args`, so a malformed payload cannot pre-empt this
+    // guidance with a bare JSON error. `Object.hasOwn`, not a bare index: an
+    // inherited member would read truthy off the prototype chain.
+    const nested = Object.hasOwn(NESTED_RECORDER_TOOLS, command)
+      ? NESTED_RECORDER_TOOLS[command]
+      : undefined;
+    if (nested) return recordNothing(session, nested, block);
+
+    let args: Record<string, unknown>;
+    try {
+      args = params.args ? JSON.parse(params.args) : {};
+    } catch (err) {
+      // The hint normally fires from the sub-invoke catch below, which a
+      // malformed payload never reaches. Gated on the registry, not the hint
+      // table alone, so a real tool of that name still reports its own error.
+      if (registry.getTool(params.command) === undefined) {
+        const hint = directiveCommandHint(params.command);
+        if (hint) return recordNothing(session, hint, block);
+      }
+      throw err;
+    }
+
+    // Snapshot before the rewrite below mutates `args` in place, so a schema
+    // miss can be re-rendered against the keys the author wrote. Shallow is
+    // enough: `rewriteSiblingFlowPath` only deletes and adds top-level keys.
+    const authoredArgs = { ...args };
+    try {
+      args = canonicalToolArgs(command, args);
+    } catch {
+      // Both names of one param: the step's own tool refuses the call.
+    }
+
+    // Over a link the project is on the client, and the recorder records only
+    // what a replay over the same link runs. One predicate decides "over a
+    // link" for every check below. The files the step reads are those the
+    // client sent with the call; an older client sends none.
+    const linked = isLinkedRecorderCall(session, ctx);
+    const stepFiles = ctx?.fileInputs?.project_root?.members;
+    const project: ProjectAccess = stepFiles
+      ? new ClientProjectAccess(stepFiles)
+      : new HostProjectAccess();
+
+    if (command === RUN_TARGET_COMMAND) {
+      await rewriteSiblingFlowPath(session, args, project, linked);
+    }
+
+    // A read changes nothing, so a replay has nothing to repeat.
+    if (command === SYSTEM_SETTINGS_TOOL_ID && args.settings === undefined) {
+      return recordNothing(
+        session,
+        `A system-settings call without settings only reads them, so there is nothing to ` +
+          `replay. To read settings, call system-settings directly. To record a change, pass settings.`,
+        block
+      );
+    }
+
+    // The call runs with each var reference resolved against the test's
+    // `vars:` and each output reference against what this recording's
+    // scripts returned, and the step keeps the references. It is recorded as
+    // the raw tool step: a directive the call would convert to (a captured
+    // tap selector, a `launch`) is built from resolved values.
+    const authored: FlowStep = { kind: "tool", name: command, args };
+    const referencedArgs = holdsReference(authored) ? args : undefined;
+    if (referencedArgs) {
+      const problem = stepReferenceProblem(authored);
+      if (problem)
+        throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${problem}`);
+      try {
+        args = resolveStepReferences(
+          authored,
+          recordingOutput(session, block),
+          session.flow.vars ?? {}
+        ).args;
+      } catch (err) {
+        if (!(err instanceof StepReferenceError)) throw err;
+        throw new InvalidToolInputError(`Nothing ran and no step was recorded: ${err.message}`);
+      }
+    }
+
+    // Refused before the tap capture and the invoke, so nothing runs.
+    if (linked) {
+      const issue = toolStepUploadIssue(registry, params.command, args, project.mode === "client");
+      if (issue) throw replayRefusal(issue, args);
+    }
+
+    // Selector capture must read the tree BEFORE the tap runs: a navigating
+    // tap (e.g. a list row that opens a detail screen) replaces the screen, so
+    // the tapped element is gone by the time the tap returns.
+    const isTap =
+      !referencedArgs &&
+      command === "gesture-tap" &&
+      params.delayMs === undefined &&
+      typeof args.udid === "string" &&
+      typeof args.x === "number" &&
+      typeof args.y === "number";
+
+    let captured: { selector?: Selector; warning?: string } | undefined;
+    if (isTap) {
+      captured = await captureTapSelector(
+        registry,
+        session,
+        args.udid as string,
+        { x: args.x as number, y: args.y as number },
+        block,
+        ctx?.signal
+      );
+    }
+
+    // Over a link the call reads its files from those the client sent, as a
+    // replay does: a file argument, or the flow a nested flow-execute names,
+    // which finds its own files there too. The step is recorded from `args`,
+    // which keep the client paths.
+    // Running a fragment via flow-execute mid-recording is recorded as a
+    // `run:` composition directive rather than a raw, non-portable tool call.
+    // Decided before the call: a call that records as `run:` shares the
+    // recording's document, as the fragment shares the run's at replay, and
+    // one kept raw starts from an empty one, as its replay does.
+    const runTarget =
+      command === RUN_TARGET_COMMAND && params.delayMs === undefined && !referencedArgs
+        ? await captureRunTarget(session, args, project)
+        : undefined;
+    const ranAgainst = recordingOutput(session, block);
+    // Recorded into `steps:`, the run keeps its fragment's shutdown for the
+    // recording to run where a replay does (runDeferredShutdown).
+    const sharedOutput: NonNullable<ToolContext["flowOutput"]> | undefined = runTarget?.flow
+      ? { doc: structuredClone(ranAgainst), deferShutdown: block === "steps" }
+      : undefined;
+    // A deferred shutdown whose `run:` step is not recorded runs now: a
+    // replay has no step to run it for. Unless a drain already ran it from
+    // the session, which takes it before the append (below). Returns the
+    // clause the call's error gives it.
+    let queued = false;
+    const runUnrecordedShutdown = async (): Promise<string> => {
+      const run = sharedOutput?.deferredShutdown;
+      if (!run) return "";
+      delete sharedOutput.deferredShutdown;
+      const at = session.deferredShutdown?.indexOf(run) ?? -1;
+      if (at >= 0) session.deferredShutdown!.splice(at, 1);
+      else if (queued) return "";
+      const steps: object[] = [];
+      await run(ctx, { doc: sharedOutput.doc }, steps).catch(() => undefined);
+      const ok = !steps.some((s) =>
+        ["fail", "error"].includes((s as { status?: string }).status ?? "")
+      );
+      return ` No step was recorded, so the shutdown: of the fragment ran now (${
+        ok ? "it passed" : "a step failed"
+      }), and the device is as it would be after a replay of it.`;
+    };
+    let prepared: PreparedToolStep | undefined;
+    let toolResult: unknown;
+    try {
+      // Refused as the runner refuses a raw `tool:` step: a sub-invocation
+      // skips the HTTP capability gate.
+      const deviceId = args.udid ?? args.device_id;
+      const device = typeof deviceId === "string" ? resolveDevice(deviceId) : undefined;
+      if (device?.platform === "macos") {
+        assertSupported(params.command, registry.getTool(params.command)?.capability, device);
+      }
+      prepared = await prepareToolStepInputs(registry, project, params.command, args);
+      const nestedFromClient = command === RUN_TARGET_COMMAND && prepared.fileInputs !== undefined;
+      // A call recorded as `run:` runs with the recording's vars, which the
+      // fragment gets from the e2e test that runs it at replay.
+      const invokeArgs =
+        runTarget?.flow && session.flow.vars
+          ? { ...prepared.args, vars: session.flow.vars }
+          : prepared.args;
+      toolResult = await invokeSubTool(registry, ctx, params.command, invokeArgs, {
+        ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
+        // A nested run whose flow came from the client gets a run stack even
+        // with no enclosing run, which marks it as nested: its refusals name
+        // the flow it runs, and this call returns the baselines it writes.
+        ...(nestedFromClient ? { flowStack: ctx?.flowStack ?? [] } : {}),
+        ...(sharedOutput ? { flowOutput: sharedOutput } : {}),
+      });
+    } catch (err) {
+      const hint = isToolNotFound(err, params.command)
+        ? directiveCommandHint(params.command)
+        : undefined;
+      if (hint) return recordNothing(session, hint, block);
+
+      const reframed = describeNestedParamError(
+        registry,
+        err,
+        params.command,
+        prepared?.args ?? args,
+        authoredArgs
+      );
+      if (reframed === undefined) {
+        // A reason the tool wrote about a temp file names the client path.
+        if (prepared && err instanceof Error) err.message = withClientPaths(prepared, err.message);
+        throw err;
+      }
+      throw new FailureError(reframed, {
+        error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
+        failure_stage: "flow_add_step_nested_params",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      });
+    } finally {
+      await prepared?.cleanup();
+    }
+
+    // A nested run that did not pass returns its report instead of throwing.
+    // A replay over a link fails at the same step, so over a link it is not
+    // recorded. Without a link the call is recorded.
+    if (linked && command === RUN_TARGET_COMMAND) {
+      const outcome = nestedOrchestratorOutcome(RUN_TARGET_COMMAND, toolResult);
+      if (outcome) {
+        const ranShutdown = await runUnrecordedShutdown();
+        throw new FailureError(
+          (outcome.status === "fail"
+            ? `Cannot record this call: the nested e2e test did not pass (${outcome.reason}). A ` +
+              `replay over the same link fails at the same step. No step was recorded. Fix ` +
+              `the nested e2e test, then call e2e-add-step again.`
+            : `Cannot record this call: the nested e2e test did not run (${outcome.reason}). No ` +
+              `step was recorded.`) + ranShutdown,
+          {
+            error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+            failure_stage: "flow_add_step_nested_failed",
+            failure_area: "tool_server",
+            error_kind: "validation",
+          }
+        );
+      }
+    }
+
+    // A blocked native-devtools precheck RESOLVES its block instead of
+    // throwing, and returns before the tool does any work — so recording the
+    // step would write an action the device never took, and the runner scores
+    // that same result a failure at replay (toolResultVerdict in
+    // utils/tool-result-verdict.ts). Refusing here keeps the two verdicts identical.
+    if (isNativeDevtoolsBlockResult(params.command, toolResult)) {
+      throw new FailureError(
+        `${params.command} did not run (${toolResult.status}): ${toolResult.message} — nothing was recorded, so the take still matches what is on screen; clear the block and call e2e-add-step again`,
+        {
+          error_code: FAILURE_CODES.NATIVE_DEVTOOLS_NOT_CONNECTED,
+          failure_stage: "flow_add_step_native_devtools_block",
+          failure_area: "tool_server",
+          error_kind: "not_found",
+        }
+      );
+    }
+    if (isDebuggerNotConnectedResult(params.command, toolResult)) {
+      // debugger-log-registry's note is consumed as it is read, so this
+      // message is the only place it can still reach the agent.
+      const note = (toolResult as { note?: unknown }).note;
+      throw new FailureError(
+        `${params.command}: debugger not connected (${toolResult.reason}) - nothing was recorded. ${toolResult.detail} ${toolResult.guidance}${typeof note === "string" ? ` ${note}` : ""}`,
+        {
+          error_code: FAILURE_CODES.DEBUGGER_NOT_CONNECTED,
+          failure_stage: "flow_add_step_debugger_not_connected",
+          failure_area: "tool_server",
+          error_kind: "not_found",
+        }
+      );
+    }
+
+    // A wait that HELD is asked the runner's tree as well, so the author
+    // learns now — rather than after polish — whether the conversion is safe.
+    // One that came back success:false is reported by CAUSE instead: only a
+    // genuine miss fails the step at replay (see {@link unmetWaitWarning});
+    // an unreadable tree or a cancellation observed nothing (see
+    // {@link UNREADABLE_WAIT_WARNING}).
+    //
+    // The two are filed under different kinds because only the probe's answer
+    // is about converting the step, and the finish counts them separately.
+    let waitWarning: { warning: string; kind: "conversion" | "wait" } | undefined;
+    if (isUnmetWaitResult(command, toolResult)) {
+      const cause = unmetWaitCause(command, toolResult);
+      waitWarning = {
+        warning:
+          command === AWAIT_NETWORK_REQUEST_TOOL_ID
+            ? unmetNetworkWaitWarningFor(cause, args.absent === true)
+            : unmetWaitWarningFor(cause, block),
+        kind: "wait",
+      };
+    } else if (command === AWAIT_UI_ELEMENT_TOOL_ID) {
+      const probed = (await probeAgainstRunnerTree(registry, ctx, args)).warning;
+      if (probed) waitWarning = { warning: probed, kind: "conversion" };
+    }
+
+    // A recorded `restart-app` is captured as the portable `launch` directive
+    // (same terminate-and-relaunch semantics, plus the runner's post-launch
+    // settle and readiness gate at replay). Recorded first, it makes the flow
+    // standalone. Only the plain bundleId form maps, plus `launchArgs` on an
+    // iOS device, which records as the `ios: { app, args }` entry beside a
+    // `native` id so the flow still replays elsewhere; other extra args (e.g.
+    // an Android `activity`) keep the raw tool step. An empty `launchArgs` is
+    // no args. On a Mac app the step records the arguments the new process
+    // got, as a `macos: { app, args }` entry: without `launchArgs` the restart
+    // reuses those of the app's last start. `launch-app` is NOT rewritten — it
+    // foregrounds without terminating.
+    const strippedArgs = stripDeviceKeys(args);
+    const { bundleId: _bundleId, launchArgs, ...extraLaunchArgs } = strippedArgs;
+    const noLaunchArgs =
+      launchArgs === undefined || (Array.isArray(launchArgs) && launchArgs.length === 0);
+    const iosArgs =
+      !noLaunchArgs &&
+      Array.isArray(launchArgs) &&
+      launchArgs.every((a) => typeof a === "string") &&
+      platformOf(args.udid) === "ios"
+        ? (launchArgs as string[])
+        : undefined;
+    const isMacos = platformOf(args.udid) === "macos";
+    const macosArgs = isMacos ? (toolResult as { args?: string[] } | null)?.args : undefined;
+    const isLaunch =
+      command === "restart-app" &&
+      params.delayMs === undefined &&
+      typeof strippedArgs.bundleId === "string" &&
+      Object.keys(extraLaunchArgs).length === 0 &&
+      (noLaunchArgs || iosArgs !== undefined || isMacos);
+
+    // A recorded `fold` becomes the `fold:` directive, the same posture change
+    // the tool made; args the directive does not take keep the raw tool step.
+    const foldStep =
+      command === "fold" && params.delayMs === undefined
+        ? foldStepFromArgs(strippedArgs)
+        : undefined;
+
+    // A recorded settings change becomes the `system-settings:` directive.
+    const systemSettingsStep =
+      command === SYSTEM_SETTINGS_TOOL_ID && params.delayMs === undefined
+        ? systemSettingsStepFromArgs(strippedArgs)
+        : undefined;
+
+    // A multi-tap (`clickCount: 2` = double-tap) must survive the rewrite as
+    // `times`, or replay would fire a single tap for a recorded double.
+    // Bounds match the tool's clickCount; 1 is the default (absent).
+    const cc = args.clickCount;
+    const tapTimes =
+      isTap && typeof cc === "number" && Number.isInteger(cc) && cc >= 2 && cc <= 10
+        ? { times: cc }
+        : {};
+    // A right-click must survive it as `button`, or replay would left-click.
+    // Left is the default (absent).
+    const tapButton = isTap && args.button === "right" ? { button: "right" as const } : {};
+    const heldKeys = Array.isArray(args.modifiers)
+      ? MACOS_MODIFIERS.filter((m) => (args.modifiers as unknown[]).includes(m))
+      : [];
+    const tapModifiers = isTap && heldKeys.length > 0 ? { modifiers: heldKeys } : {};
+
+    let step: FlowStep;
+    let warning: string | undefined;
+    if (referencedArgs) {
+      step = {
+        kind: "tool",
+        name: command,
+        args: withRecordedPanelKind(
+          command,
+          stripDeviceKeys(referencedArgs),
+          toolResult,
+          args.action
+        ),
+        delayMs: params.delayMs,
+      };
+      warning = waitWarning?.warning;
+    } else if (captured?.selector) {
+      step = {
+        kind: "tap",
+        selector: captured.selector,
+        ...tapTimes,
+        ...tapButton,
+        ...tapModifiers,
+      };
+      warning = captured.warning;
+    } else if (isTap) {
+      // No stable selector — keep a coordinate tap, but still as a `tap:`
+      // directive so every tap reads uniformly.
+      step = {
+        kind: "tap",
+        x: args.x as number,
+        y: args.y as number,
+        ...tapTimes,
+        ...tapButton,
+        ...tapModifiers,
+      };
+      warning = captured?.warning;
+    } else if (isLaunch) {
+      const bundleId = strippedArgs.bundleId as string;
+      step = {
+        kind: "launch",
+        app: iosArgs
+          ? { native: bundleId, ios: { app: bundleId, args: iosArgs } }
+          : macosArgs?.length
+            ? { macos: { app: bundleId, args: macosArgs } }
+            : bundleId,
+      };
+    } else if (foldStep) {
+      step = foldStep;
+    } else if (systemSettingsStep) {
+      step = systemSettingsStep;
+    } else if (runTarget?.flow) {
+      step = { kind: "run", flow: runTarget.flow };
+      warning = ranOnIosSimulator(toolResult) ? runTarget.iosSimulatorWarning : undefined;
+    } else {
+      warning = waitWarning?.warning ?? runTarget?.warning;
+      // The step ran live with the full args (incl. the device id), but the
+      // recorded form drops it so the flow stays portable — the runner injects
+      // whatever device it resolves at replay.
+      step = {
+        kind: "tool",
+        name: command,
+        args: withRecordedPanelKind(command, strippedArgs, toolResult),
+        delayMs: params.delayMs,
+      };
+    }
+
+    // Queued before the append, which waits for the flow-file lock: a
+    // finish that holds it then runs the block, or ends the session, and the
+    // append fails and runs it now.
+    if (step.kind === "run" && sharedOutput?.deferredShutdown) {
+      (session.deferredShutdown ??= []).push(sharedOutput.deferredShutdown);
+      queued = true;
+    }
+    let savedTo: FlowSavedTo;
+    let stepCount: number;
+    try {
+      ({ savedTo, stepCount } = await appendStepToFlow(session, step, block));
+    } catch (err) {
+      const ranShutdown = await runUnrecordedShutdown();
+      if (getFailureSignal(err)?.failure_stage !== "flow_output_reference") {
+        if (err instanceof Error) err.message += ranShutdown;
+        throw err;
+      }
+      const refused = (err instanceof Error ? err.message : String(err)) + ranShutdown;
+      // A host-mode append re-parses the file, so the scan that checks
+      // output references sees the steps ALREADY there as well — and a
+      // mid-recording hand edit is a supported way for one of those to break
+      // one. The call's own references were checked before it ran.
+      throw wrapFailure(
+        err,
+        {
+          error_code: FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED,
+          failure_stage: "flow_output_reference",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        },
+        `The \`${params.command}\` call ran, but an existing e2e test step failed validation. ` +
+          `Fix the step named below. Check the call's changes before you retry. ${refused}`
+      );
+    }
+
+    // Only a recorded `run:` step keeps what its nested run returned, as a
+    // replay would; a step that failed to append leaves the document as it was.
+    // Recorded into `shutdown:`, the fragment's own shutdown ran in the call,
+    // right after its steps, as a replay runs it. Recorded into `steps:`, the
+    // recording keeps that shutdown for later (runDeferredShutdown).
+    if (step.kind === "run" && sharedOutput) {
+      const { doc, shutdownDoc = doc } = sharedOutput;
+      if (block === "shutdown") keepRecordingOutput(session, "shutdown", shutdownDoc, ranAgainst);
+      else keepRecordingOutput(session, "steps", doc, ranAgainst);
+    }
+
+    // Keep the probe's verdict for `flow-finish-recording`. It answers a
+    // polish-time question, and polish starts after the recording closes — by
+    // which point this `message` is many tool results back. Filed under the
+    // step's number and carrying the step itself, so a hand edit cannot pass
+    // the verdict to whatever inherits that number (see
+    // {@link RecordedStepWarning}).
+    //
+    // Only this warning is carried. The finish summary already shows the
+    // other two by rendering what was written: kept coordinates read as
+    // `N. tap: (x, y)`, and a kept raw step reads as `N. tool: flow-execute`.
+    // A step that breaks on conversion renders like one that does not.
+    if (waitWarning) {
+      const verdicts = block === "shutdown" ? "shutdownStepWarnings" : "stepWarnings";
+      (session[verdicts] ??= new Map()).set(stepCount, {
+        ...waitWarning,
+        step: stepAnchor(step),
+      });
+    }
+
+    const baselineWrites =
+      project instanceof ClientProjectAccess && ctx?.flowStack === undefined
+        ? project.baselineDirectives()
+        : [];
+    // A fragment's shutdown is kept for later unless the run could not keep
+    // it (canDeferShutdown in flow-run.ts): then it ran in the call.
+    const ranShutdownNow =
+      block === "steps" && step.kind === "run" && reportsShutdown(toolResult)
+        ? `${step.flow} ran its shutdown: steps at the end of this call (its files came with the call, or it started its own chromium app); a replay runs them at the end of the e2e test`
+        : undefined;
+    const notes = [warning, ranShutdownNow].filter((n) => n !== undefined).join("; ");
+    return {
+      message: `${params.shutdown ? "Shutdown step" : "Step"} added to "${params.name}" e2e test${notes ? ` — ${notes}` : ""}`,
+      toolResult,
+      stepCount,
+      recorded: (params.shutdown ? summarizeShutdownStep : summarizeStep)(step, stepCount),
+      savedTo,
+      ...(baselineWrites.length > 0 ? { baselineWrites } : {}),
+    };
+  }
 }

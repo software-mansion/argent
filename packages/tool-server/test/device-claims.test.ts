@@ -176,6 +176,29 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [EMU])).ok).toBe(true);
   });
 
+  it("holds a capture that a passed step line started, and none for a step line that failed", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const line = {
+      step: "tool: network-capture-start\nargs: { bundleId: com.example }",
+      udid: SIM,
+    };
+    const failed = await claims.claim("a", [EMU], "e2e-add-step", { ...line, udid: EMU });
+    if (failed.ok)
+      failed.done(true, { message: "Not recorded: the app is not running.", resolved: [] });
+    const passed = await claims.claim("a", [SIM], "e2e-add-step", line);
+    if (passed.ok)
+      passed.done(true, {
+        message: "Recorded step 1.",
+        recorded: "1. tool: network-capture-start",
+        resolved: [],
+      });
+    time.advance(1_001);
+
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+  });
+
   it("gives the owner a full idle window after a recording's time limit, and holds nothing for an already running profiler", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);

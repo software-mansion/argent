@@ -3260,8 +3260,18 @@ describe("the flow-add-step schema the CLI tests hand-copy", () => {
   //
   // So the guard lives on this side, where the schema is. If this fails,
   // update those three fixtures in the same change.
-  const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "command", "args", "delayMs", "shutdown"];
-  const CLI_FIXTURE_REQUIRED = ["name", "project_root", "command"];
+  const CLI_FIXTURE_PROPERTIES = [
+    "name",
+    "project_root",
+    "step",
+    "udid",
+    "tree",
+    "command",
+    "args",
+    "delayMs",
+    "shutdown",
+  ];
+  const CLI_FIXTURE_REQUIRED = ["name", "project_root"];
 
   it("still declares exactly the properties and required keys those fixtures encode", () => {
     const schema = zodObjectToJsonSchema(

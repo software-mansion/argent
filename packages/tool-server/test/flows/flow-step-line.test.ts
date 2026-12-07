@@ -1,0 +1,368 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
+
+// A step line (`e2e-add-step { step }`) runs one YAML step with the runner and
+// saves it only when it passes. The runner's tree is served directly.
+let currentTree: () => DescribeNode;
+vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/flow-tree")>()),
+  fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
+    tree: currentTree(),
+    source: "android-uiautomator",
+  })),
+}));
+
+import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
+import { createFlowTreeTool } from "../../src/tools/flows/flow-tree-tool";
+import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
+import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
+import {
+  __resetRecordingsForTesting,
+  getRecordingSession,
+  parseFlow,
+} from "../../src/tools/flows/flow-utils";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
+
+useAutoAdvancingClock();
+
+const DEVICE = "emulator-5554";
+const OTHER = "emulator-5556";
+const FULL = { x: 0, y: 0, width: 1, height: 1 };
+
+let tmpDir: string;
+let calls: Array<{ tool: string; args: Record<string, unknown> }>;
+
+function n(partial: Partial<DescribeNode> & { frame: DescribeNode["frame"] }): DescribeNode {
+  return { role: "View", children: [], ...partial };
+}
+
+function serve(children: DescribeNode[]): void {
+  currentTree = () => n({ role: "Screen", frame: FULL, children: structuredClone(children) });
+}
+
+const LOCK = n({
+  role: "StaticText",
+  label: "Lock screen",
+  identifier: "android:id/title",
+  frame: { x: 0.1, y: 0.4, width: 0.5, height: 0.05 },
+});
+
+function registry(onTap?: () => Promise<void>): Registry {
+  return {
+    invokeTool: vi.fn(async (id: string, args: Record<string, unknown>) => {
+      calls.push({ tool: id, args });
+      if (id === "gesture-tap") {
+        await onTap?.();
+        return { tapped: true };
+      }
+      if (id === "restart-app") return { restarted: true };
+      throw new Error(`Tool "${id}" not found`);
+    }),
+    getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
+    resolveService: vi.fn(async () => ({ isReady: () => true })),
+  } as unknown as Registry;
+}
+
+async function start(name: string, executionPrerequisite = "on the home screen"): Promise<void> {
+  await flowStartRecordingTool.execute({}, { name, project_root: tmpDir, executionPrerequisite });
+}
+
+function addStep(
+  name: string,
+  step: string,
+  extra: { udid?: string; tree?: boolean; shutdown?: boolean } = {},
+  reg = registry()
+) {
+  return createFlowAddStepTool(reg).execute(
+    {},
+    { name, project_root: tmpDir, udid: DEVICE, step, ...extra }
+  );
+}
+
+function filePath(name: string): string {
+  return path.join(tmpDir, ".argent", "e2e", `${name}.yaml`);
+}
+
+async function savedSteps(name: string) {
+  return parseFlow(await fs.readFile(filePath(name), "utf8")).steps;
+}
+
+async function failure(promise: Promise<unknown>) {
+  try {
+    await promise;
+  } catch (err) {
+    return { message: (err as Error).message, code: getFailureSignal(err)?.error_code };
+  }
+  throw new Error("expected the call to fail");
+}
+
+beforeEach(async () => {
+  tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-step-line-"));
+  calls = [];
+  __resetRecordingsForTesting();
+  vi.mocked(fetchFlowTree).mockClear();
+});
+afterEach(async () => {
+  __resetRecordingsForTesting();
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe("a step line", () => {
+  it("does a passed tap and saves the step, with the element its selector matched", async () => {
+    serve([LOCK]);
+    await start("tour");
+
+    const result = await addStep("tour", "tap: { text: Lock screen }");
+
+    expect(result).toMatchObject({
+      message: "Recorded step 1.",
+      recorded: '1. tap: {"text":"Lock screen"}',
+      stepCount: 1,
+      savedTo: filePath("tour"),
+      resolved: [
+        {
+          selector: 'text="Lock screen"',
+          matched: 'StaticText "Lock screen" id=android:id/title  (0.1,0.4,0.5,0.05)',
+        },
+      ],
+    });
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([
+      { tool: "gesture-tap", args: { udid: DEVICE, x: 0.35, y: expect.closeTo(0.425, 9) } },
+    ]);
+    expect(await savedSteps("tour")).toEqual([{ kind: "tap", selector: { text: "Lock screen" } }]);
+  });
+
+  it("saves nothing when the step fails, and gives the runner's reason", async () => {
+    serve([LOCK]);
+    await start("miss");
+    const before = await fs.readFile(filePath("miss"), "utf8");
+
+    const result = await addStep("miss", "tap: { text: Wi-Fi }");
+
+    expect(result.message).toMatch(/^Not recorded: .*Wi-Fi/);
+    expect(result).not.toHaveProperty("recorded");
+    expect(result).not.toHaveProperty("savedTo");
+    expect(result).toMatchObject({ resolved: [{ selector: 'text="Wi-Fi"' }] });
+    expect(result.resolved[0]).not.toHaveProperty("matched");
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
+    expect(await fs.readFile(filePath("miss"), "utf8")).toBe(before);
+  });
+
+  it("gives one resolved entry for each selector of a when: guard and its tap", async () => {
+    serve([LOCK]);
+    await start("guard");
+
+    const result = await addStep(
+      "guard",
+      [
+        "when: { visible: { text: Lock screen } }",
+        "steps:",
+        "  - tap: { text: Lock screen }",
+      ].join("\n")
+    );
+
+    expect(result.message).toBe("Recorded step 1.");
+    expect(result.resolved).toEqual([
+      expect.objectContaining({ selector: 'text="Lock screen"', matched: expect.any(String) }),
+      expect.objectContaining({ selector: 'text="Lock screen"', matched: expect.any(String) }),
+    ]);
+  });
+
+  it("saves a when: whose guard is not met, with the guard's entry and no match", async () => {
+    serve([LOCK]);
+    await start("unmet");
+
+    const result = await addStep(
+      "unmet",
+      "{ when: { visible: { text: Allow } }, steps: [ { tap: { text: Allow } } ] }"
+    );
+
+    expect(result.message).toBe("Recorded step 1.");
+    expect(result.resolved).toEqual([{ selector: 'text="Allow"' }]);
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
+  });
+
+  it("takes a list of one step, a loose step and a multi-line block, and leaves out comments", async () => {
+    serve([LOCK]);
+    await start("shapes");
+
+    await addStep("shapes", "- tap: { text: Lock screen }");
+    await addStep("shapes", "tap: Lock screen # the row");
+    await addStep("shapes", "tap:\n  on: { text: Lock screen }\n  times: 2");
+
+    expect(await savedSteps("shapes")).toEqual([
+      { kind: "tap", selector: { text: "Lock screen" } },
+      { kind: "tap", selector: { text: "Lock screen", loose: true } },
+      { kind: "tap", selector: { text: "Lock screen" }, times: 2 },
+    ]);
+    expect(await fs.readFile(filePath("shapes"), "utf8")).not.toContain("the row");
+  });
+
+  it.each([
+    ["two steps", "- wait: 1\n- wait: 2", "Send one step. The text holds 2 steps."],
+    ["a YAML error", "tap: { text: [", "the step is not valid YAML"],
+    ["an unknown key", "tap: { idd: x }", "idd"],
+  ])("refuses %s before anything runs", async (_case, step, text) => {
+    serve([LOCK]);
+    await start("bad");
+
+    const refused = await failure(addStep("bad", step));
+
+    expect(refused.code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
+    expect(refused.message).toContain(text);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a version 1 e2e test file", async () => {
+    serve([LOCK]);
+    await start("old");
+    (await getRecordingSession(tmpDir, "old"))!.flow = parseFlow(
+      "version: 1\nexecutionPrerequisite: on the home screen\nsteps: []\n"
+    );
+
+    const refused = await failure(addStep("old", "tap: { text: Lock screen }"));
+
+    expect(refused.message).toContain("Step lines record version 2 e2e tests only.");
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a step that the e2e test file would refuse, before the step runs", async () => {
+    serve([LOCK]);
+    await start("prereq");
+
+    const refused = await failure(addStep("prereq", "launch: com.android.settings"));
+
+    expect(refused.code).toBe(FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    [{ command: "gesture-tap" }, "not the two"],
+    [{ udid: undefined }, "A step needs `udid`"],
+    [{ args: "{}" }, "`args` and `delayMs` are only for `command`"],
+  ])("checks the input rules first: %j", async (extra, text) => {
+    serve([LOCK]);
+    await start("input");
+
+    const refused = await failure(
+      createFlowAddStepTool(registry()).execute(
+        {},
+        {
+          name: "input",
+          project_root: tmpDir,
+          udid: DEVICE,
+          step: "tap: { text: Lock screen }",
+          ...extra,
+        }
+      )
+    );
+
+    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
+    expect(refused.message).toContain(text);
+    expect(calls).toEqual([]);
+  });
+
+  it("binds the recording to the device of its first step line", async () => {
+    serve([LOCK]);
+    await start("bound");
+    await addStep("bound", "tap: { text: Lock screen }");
+
+    const refused = await failure(addStep("bound", "tap: { text: Lock screen }", { udid: OTHER }));
+
+    expect(refused.message).toContain(`This recording runs on ${DEVICE}.`);
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
+  });
+
+  it("runs two step lines of one recording one after the other", async () => {
+    serve([LOCK]);
+    await start("serial");
+    const events: string[] = [];
+    let tap = 0;
+    const reg = registry(async () => {
+      const id = ++tap;
+      events.push(`start ${id}`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      events.push(`end ${id}`);
+    });
+
+    const results = await Promise.all([
+      addStep("serial", "tap: { text: Lock screen }", {}, reg),
+      addStep("serial", "tap: { text: Lock screen }", {}, reg),
+    ]);
+
+    expect(events).toEqual(["start 1", "end 1", "start 2", "end 2"]);
+    expect(results.map((r) => r.stepCount).sort()).toEqual([1, 2]);
+  });
+
+  it("returns the tree after the step when asked", async () => {
+    serve([LOCK]);
+    await start("tree");
+
+    const result = await addStep("tree", "tap: { text: Lock screen }", { tree: true });
+
+    expect(result.tree).toContain('StaticText "Lock screen" id=android:id/title');
+  });
+
+  it("returns no tree for a step that types a secret", async () => {
+    serve([LOCK]);
+    await start("secret");
+
+    const result = await addStep("secret", "echo: '{{secret:PIN}}'", { tree: true });
+
+    expect(result.message).toBe("Recorded step 1. No tree: the step types a secret.");
+    expect(result).not.toHaveProperty("tree");
+  });
+
+  it("records a step into the shutdown: block", async () => {
+    serve([LOCK]);
+    await start("cleanup");
+
+    const result = await addStep("cleanup", "tap: { text: Lock screen }", { shutdown: true });
+
+    expect(result).toMatchObject({ message: "Recorded shutdown step 1.", stepCount: 1 });
+    const flow = parseFlow(await fs.readFile(filePath("cleanup"), "utf8"));
+    expect(flow.steps).toEqual([]);
+    expect(flow.shutdown).toEqual([{ kind: "tap", selector: { text: "Lock screen" } }]);
+  });
+
+  it("refuses a step that runs a recording tool", async () => {
+    serve([LOCK]);
+    await start("nested");
+
+    const refused = await failure(addStep("nested", "tool: e2e-start-recording"));
+
+    expect(refused.message).toContain("e2e-start-recording is a recording tool");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("e2e-tree during a recording", () => {
+  it("reads with the app a step-line launch pinned", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
+    await addStep("pinned", "launch: com.android.settings");
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
+      bundleId: "com.android.settings",
+      pinned: true,
+    });
+  });
+
+  it("reads unpinned on a device with no recording", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
+    await addStep("pinned", "launch: com.android.settings");
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: OTHER });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toBeUndefined();
+  });
+});

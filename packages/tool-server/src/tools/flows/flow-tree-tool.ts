@@ -3,6 +3,7 @@ import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry"
 import { resolveDevice } from "../../utils/device-info";
 import { fetchFlowTree } from "./flow-tree";
 import { renderFlowTree } from "./flow-tree-text";
+import { recordingRunStateOn } from "./flow-utils";
 
 const zodSchema = z.object({
   udid: z.string().min(1).describe("Target device id from `list-devices`."),
@@ -20,7 +21,9 @@ const capability: ToolCapability = {
 
 /**
  * `e2e-tree`: the tree the e2e runner resolves selectors against, as text. One
- * read with no settle, as `describe` does, and with no launch pin.
+ * read with no settle, as `describe` does. It reads with the launch pin of the
+ * live recording whose step line ran last on the device, as that recording's
+ * next step would; with none, it reads unpinned.
  */
 export function createFlowTreeTool(
   registry: Registry
@@ -42,7 +45,8 @@ Returns { tree }. Fails if the device has no runner tree or the read fails.`,
     services: () => ({}),
     async execute(_services, params) {
       const device = resolveDevice(params.udid);
-      return { tree: renderFlowTree(await fetchFlowTree(registry, device), device.id) };
+      const target = recordingRunStateOn(device.id)?.treeTarget;
+      return { tree: renderFlowTree(await fetchFlowTree(registry, device, target), device.id) };
     },
   };
 }

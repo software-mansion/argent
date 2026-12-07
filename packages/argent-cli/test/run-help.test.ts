@@ -29,8 +29,8 @@ vi.mock("@argent/telemetry", () => telemetryMock);
 // description mirror what the registry advertises for the real tool -
 // zodObjectToJsonSchema over the zod schema in
 // packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings are keyed
-// by `name` + `project_root`, so both are required alongside `command` and only
-// `args` / `delayMs` are optional. The assertions below pin `required` in both
+// by `name` + `project_root`, so both are required. A call sends either `step`
+// or `command`, so neither is. The assertions below pin `required` in both
 // directions — each entry against its `(required)` marker, each non-entry
 // against a negative lookahead — so dropping or adding one here fails loudly.
 // The drift that does pass silently is the opposite one: if the real
@@ -45,18 +45,21 @@ const flowAddStepMeta = {
   name: "flow-add-step",
   // Leading sentence of the real tool description, verbatim.
   description:
-    "Execute a tool call and record it as a step in the flow named by `name` + `project_root` (the recording must already be open — see flow-start-recording).",
+    "Run one step on `udid` and record it in the open e2e test named by `name` + `project_root`.",
   inputSchema: {
     type: "object",
     properties: {
       name: { type: "string" },
       project_root: { type: "string" },
+      step: { type: "string" },
+      udid: { type: "string" },
+      tree: { type: "boolean" },
       command: { type: "string" },
       args: { type: "string" },
       delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
       shutdown: { type: "boolean" },
     },
-    required: ["name", "project_root", "command"],
+    required: ["name", "project_root"],
   },
 };
 
@@ -194,13 +197,14 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     const descriptionAt = help.indexOf(flowAddStepMeta.description);
     expect(descriptionAt).toBeGreaterThanOrEqual(0);
     expect(descriptionAt).toBeLessThan(help.indexOf("--name <value>"));
-    // The recording identity is required alongside `command`: omitting either
-    // flag fails the server's zod validation, so the help has to say so up front
-    // instead of presenting them as optional extras.
+    // The recording identity is required: omitting either flag fails the
+    // server's zod validation, so the help has to say so up front instead of
+    // presenting them as optional extras.
     expect(help).toMatch(/--name <value>\s+string \(required\)/);
     expect(help).toMatch(/--project_root <value>\s+string \(required\)/);
-    expect(help).toMatch(/--command <value>\s+string \(required\)/);
-    // ...while the two genuinely optional fields must NOT carry the marker.
+    // ...while the optional fields must NOT carry the marker.
+    expect(help).toMatch(/--step <value>\s+string(?! \(required\))/);
+    expect(help).toMatch(/--command <value>\s+string(?! \(required\))/);
     expect(help).toMatch(/--args <value>\s+string(?! \(required\))/);
     expect(help).toMatch(/--delayMs <value>\s+integer(?! \(required\))/);
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
