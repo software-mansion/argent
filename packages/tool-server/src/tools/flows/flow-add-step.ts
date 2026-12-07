@@ -1784,7 +1784,6 @@ The older \`command\` form runs one tool call. Call recording tools, including \
       const session = await requireRecordingSession(params.project_root, params.name);
       if (params.step !== undefined) {
         return addStepLine(registry, ctx, session, {
-          name: params.name,
           udid: params.udid!,
           step: parseStepLine(params.step),
           ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),

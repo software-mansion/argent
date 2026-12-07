@@ -30,7 +30,12 @@ import {
 import { settleTree, type SelectorResolution } from "./flow-actions";
 import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
 import { walkSteps } from "./flow-preflight";
-import { newRecordingRunState, runRecordingStep, type StepReport } from "./flow-run";
+import {
+  newRecordingRunState,
+  runRecordingStep,
+  type RecordingRunState,
+  type StepReport,
+} from "./flow-run";
 import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
 import { elementLine, renderFlowTree } from "./flow-tree-text";
 import { toolStepUploadIssue } from "./flow-tool-inputs";
@@ -51,6 +56,8 @@ export interface StepLineResult {
   recorded?: string;
   stepCount?: number;
   savedTo?: FlowSavedTo;
+  /** A saved `tool:` step: what the tool answered. */
+  toolResult?: unknown;
   resolved: ResolvedSelector[];
   warning?: string;
   /** With `tree: true`: the `e2e-tree` text of the screen after the step. */
@@ -58,7 +65,6 @@ export interface StepLineResult {
 }
 
 export interface StepLineParams {
-  name: string;
   udid: string;
   step: FlowStep;
   shutdown?: boolean;
@@ -211,6 +217,7 @@ export async function addStepLine(
         "flow_add_step_line_device"
       );
     }
+    const binding = session.runner === undefined;
     session.runner ??= { state: newRecordingRunState(device, session.flow), ranSeq: 0 };
     stepLineRan(session);
     const run = session.runner.state;
@@ -256,6 +263,10 @@ export async function addStepLine(
       notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
     }
 
+    // A first step line that saved nothing leaves the recording unbound: the
+    // next one may name another device.
+    if (binding && !saved) delete session.runner;
+
     const tree = params.tree ? await treeAfterStep(registry, ctx, run, result.typedSecret) : {};
     if (tree.note) notes.push(tree.note);
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
@@ -275,6 +286,8 @@ export async function addStepLine(
             savedTo: saved.savedTo,
           }
         : {}),
+      // What a `tool:` step's tool answered: a capture start says how long it holds the device.
+      ...(saved && step.kind === "tool" ? { toolResult: result.reports[0]?.result } : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
       ...(tree.text !== undefined ? { tree: tree.text } : {}),
@@ -319,7 +332,7 @@ async function runFragmentShutdown(
 async function treeAfterStep(
   registry: Registry,
   ctx: ToolContext | undefined,
-  run: Parameters<typeof runRecordingStep>[2]["run"],
+  run: RecordingRunState,
   typedSecret: boolean
 ): Promise<{ text?: string; note?: string }> {
   if (typedSecret) return { note: "No tree: the step types a secret." };

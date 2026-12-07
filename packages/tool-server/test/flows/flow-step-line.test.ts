@@ -17,6 +17,7 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 }));
 
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
+import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { createFlowTreeTool } from "../../src/tools/flows/flow-tree-tool";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
@@ -60,6 +61,7 @@ function registry(onTap?: () => Promise<void>): Registry {
         return { tapped: true };
       }
       if (id === "restart-app") return { restarted: true };
+      if (id === "launch-app") return { launched: true };
       throw new Error(`Tool "${id}" not found`);
     }),
     getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
@@ -275,6 +277,33 @@ describe("a step line", () => {
     expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
   });
 
+  it("leaves the recording unbound when its first step line saves nothing", async () => {
+    serve([LOCK]);
+    await start("unbound");
+    await addStep("unbound", "tap: { text: Nope }");
+
+    const result = await addStep("unbound", "tap: { text: Lock screen }", { udid: OTHER });
+
+    expect(result.message).toBe("Recorded step 1.");
+  });
+
+  it("lets a Chromium launch that failed be sent again", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "chr", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    await addStep("chr", "echo: before the launch", { udid: CHR });
+    await addStep("chr", "launch: { chromium: ./app }", { udid: CHR });
+    const attaching = registry();
+    vi.mocked(attaching.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => {},
+    }));
+
+    const result = await addStep("chr", "launch: { chromium: ./app }", { udid: CHR }, attaching);
+
+    expect(result.message).toBe("Recorded step 2.");
+  });
+
   it("runs two step lines of one recording one after the other", async () => {
     serve([LOCK]);
     await start("serial");
@@ -327,6 +356,18 @@ describe("a step line", () => {
     expect(flow.shutdown).toEqual([{ kind: "tap", selector: { text: "Lock screen" } }]);
   });
 
+  it("answers a tool: step with what the tool answered", async () => {
+    serve([LOCK]);
+    await start("tool");
+
+    const result = await addStep(
+      "tool",
+      "tool: restart-app\nargs: { bundleId: com.android.settings }"
+    );
+
+    expect(result).toMatchObject({ message: "Recorded step 1.", toolResult: { restarted: true } });
+  });
+
   it("refuses a step that runs a recording tool", async () => {
     serve([LOCK]);
     await start("nested");
@@ -338,11 +379,73 @@ describe("a step line", () => {
   });
 });
 
+describe("a step line that runs a fragment", () => {
+  const MISS =
+    "version: 2\nsteps:\n  - tap: { text: Missing }\nshutdown:\n  - tap: { text: Lock screen }\n";
+  const PASS =
+    "version: 2\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n";
+
+  async function fragment(name: string, yaml: string): Promise<void> {
+    await fs.mkdir(path.dirname(filePath(name)), { recursive: true });
+    await fs.writeFile(filePath(name), yaml);
+  }
+
+  it("lists only the selectors of the step, not those of the fragment shutdown run after a failure", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "frag-fail", project_root: tmpDir });
+    await fragment("miss", MISS);
+
+    const result = await addStep("frag-fail", "run: miss.yaml");
+
+    expect(result.message).toContain("the shutdown: of the fragment ran now");
+    expect(result.resolved).toEqual([{ selector: 'text="Missing"' }]);
+  });
+
+  it("runs the fragment shutdown at finish on the app the later step lines pinned", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "frag-pin", project_root: tmpDir });
+    await fragment("pass", PASS);
+    await addStep("frag-pin", "run: pass.yaml");
+    await addStep("frag-pin", "launch: com.android.settings");
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await flowFinishRecordingTool.execute({}, { name: "frag-pin", project_root: tmpDir });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls.at(-1)?.[2]).toEqual({
+      bundleId: "com.android.settings",
+      pinned: true,
+    });
+  });
+});
+
 describe("e2e-tree during a recording", () => {
   it("reads with the app a step-line launch pinned", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
     await addStep("pinned", "launch: com.android.settings");
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
+      bundleId: "com.android.settings",
+      pinned: true,
+    });
+  });
+
+  it("reads with the app a recorded launch-app tool call pinned, before any step line ran", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "tool-pin", project_root: tmpDir });
+    await createFlowAddStepTool(registry()).execute(
+      {},
+      {
+        name: "tool-pin",
+        project_root: tmpDir,
+        command: "launch-app",
+        args: JSON.stringify({ udid: DEVICE, bundleId: "com.android.settings" }),
+      }
+    );
+    await addStep("tool-pin", "tap: { text: Lock screen }");
     vi.mocked(fetchFlowTree).mockClear();
 
     await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });

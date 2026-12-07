@@ -199,6 +199,24 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [SIM])).ok).toBe(false);
   });
 
+  it("holds a capture that a step line started for its time limit only", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const line = { step: "tool: screen-recording-start\nargs: { timeLimitSeconds: 5 }", udid: SIM };
+    const start = await claims.claim("a", [SIM], "e2e-add-step", line);
+    if (start.ok) {
+      start.done(true, {
+        message: "Recorded step 1.",
+        recorded: "1. tool: screen-recording-start",
+        toolResult: { status: "recording", timeLimitSeconds: 5 },
+        resolved: [],
+      });
+    }
+    time.advance(6_001);
+
+    expect((await claims.claim("b", [SIM])).ok).toBe(true);
+  });
+
   it("gives the owner a full idle window after a recording's time limit, and holds nothing for an already running profiler", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
