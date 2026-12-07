@@ -161,6 +161,17 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
       esac`
     );
     await expect(moqInfo("remote:U")).rejects.toThrow(/has no lease API/);
+
+    forgetArgentCloudBin();
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) ${unknown("stream-info")};;
+        moq-info) echo 'error: not logged in' >&2; exit 1;;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/not logged in/);
   });
 
   it("does not fall back on ordinary stream-info errors and rejects malformed JSON", async () => {

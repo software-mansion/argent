@@ -15,10 +15,10 @@ argent-cloud [OPTIONS] <COMMAND>
 
 ## Global options
 
-| Option           | Environment variable   | Description                                                                                                                                                                                                                                           |
-| ---------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--server <URL>` | `ARGENT_CLOUD_URL`     | The URL of the Argent Cloud server. The release binary contains the default. Pass it only if we give you another URL. Legacy `SIM_ROUTER_URL` also works                                                                                              |
-| -                | `ARGENT_CLOUD_SESSION` | The name of the daemon. Each name has its own daemon and login, so you can use several sessions from one computer. Legacy `SIM_REMOTE_SESSION` also works. See [Sessions and limits](/docs/cloud/reference/sessions#several-sessions-on-one-computer) |
+| Option           | Environment variable   | Description                                                                                                                                                                                                   |
+| ---------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--server <URL>` | `ARGENT_CLOUD_URL`     | The URL of the Argent Cloud server. The release binary contains the default. Pass it only if we give you another URL                                                                                          |
+| -                | `ARGENT_CLOUD_SESSION` | The name of the daemon. Each name has its own daemon and login, so you can use several sessions from one computer. See [Sessions and limits](/docs/cloud/reference/sessions#several-sessions-on-one-computer) |
 
 ## Session commands
 
@@ -39,9 +39,9 @@ argent-cloud [OPTIONS] <COMMAND>
 
 `login` accepts these options:
 
-| Option            | Description                                                                                                                                                             |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY` (legacy `SIM_REMOTE_API_KEY` also works). The shell history keeps the key, so prefer the variable |
+| Option            | Description                                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable |
 
 Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal asks for the key. The input is hidden, and the key stays out of the shell history. Without a terminal—for example, in a script, a CI job, or an agent—`login` does not ask and exits with a usage error.
 

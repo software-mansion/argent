@@ -54,12 +54,12 @@ With more than two booted simulators, the session can stop starting new processe
 
 `argent-cloud` runs a background daemon on your computer. The daemon holds the login token in memory, sends a heartbeat to the server every 60 seconds, and owns the tunnels. Any command that needs a login starts the daemon.
 
-| Item             | Value                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------- |
-| Socket           | `$HOME/.sim-remote-daemon.sock`, or `$HOME/.sim-remote-daemon-<NAME>.sock` for a named daemon           |
-| Idle check       | Every 60 seconds                                                                                        |
-| Stop             | `argent-cloud daemon stop`. This releases every session of the daemon and logs you out                  |
-| Version mismatch | After an update, the old daemon refuses the new client. Run `argent-cloud daemon stop` and log in again |
+| Item             | Value                                                                                                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket           | `$HOME/.sim-remote-daemon.sock`, or `$HOME/.sim-remote-daemon-<NAME>.sock` for a named daemon                                                               |
+| Idle check       | Every 60 seconds                                                                                                                                            |
+| Stop             | `argent-cloud daemon stop`. This releases every session of the daemon and logs you out                                                                      |
+| Version mismatch | After an update, the old daemon refuses the new client. Run `argent-cloud daemon stop`, then `argent-cloud login` and `argent-cloud acquire --platform ios` |
 
 ## Several sessions on one computer
 

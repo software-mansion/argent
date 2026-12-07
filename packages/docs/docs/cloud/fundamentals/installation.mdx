@@ -78,13 +78,13 @@ The same binary serves the older `sim-remote` command name for backward compatib
 | `argent-cloud` | No                         | `acquire --platform ios`, `list`, `status`, and `stream-info` |
 | `sim-remote`   | Yes                        | `acquire` (no `--platform`), `list-machines`, and `moq-info`  |
 
-If you have existing scripts that call `sim-remote`, or if you are upgrading from an older `sim-remote` binary, replace it with a symlink to `argent-cloud`:
+If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`:
 
 ```bash
 ln -sf "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
 ```
 
-If an older daemon is still running after an upgrade, stop it with `argent-cloud daemon stop` and log in again.
+If a command prints `the running daemon is incompatible with this client`, run `argent-cloud daemon stop`, then `argent-cloud login` and `argent-cloud acquire --platform ios`.
 
 ## Next step
 
