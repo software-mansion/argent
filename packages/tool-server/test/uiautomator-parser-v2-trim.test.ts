@@ -270,6 +270,22 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(flatten(tree).find((n) => n.label === "Send")?.role).toBe("Button");
   });
 
+  it("drops small decorative ImageViews and scroll-clipped slivers, keeping large visible unlabeled ImageViews", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ImageView" bounds="[10,10][50,50]"/>
+  <node class="android.widget.ImageView" bounds="[0,100][1000,700]"/>
+  <node class="android.widget.ScrollView" bounds="[0,0][1000,200]" scrollable="true">
+    <node class="android.widget.ImageView" bounds="[0,190][1000,790]"/>
+  </node>
+  <node class="android.widget.TextView" bounds="[10,750][300,800]" text="Caption"/>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    const images = flatten(tree).filter((n) => n.role === "Image");
+    expect(images).toHaveLength(1);
+    expect(images[0]?.frame).toEqual({ x: 0, y: 0.1, width: 1, height: 0.6 });
+  });
+
   it("drops a node fully off-screen and contributing nothing", () => {
     const xml = `<?xml version='1.0' encoding='UTF-8'?>
 <hierarchy>

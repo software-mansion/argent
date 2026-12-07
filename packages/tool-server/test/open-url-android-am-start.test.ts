@@ -77,7 +77,21 @@ describe("open-url on Android judges am start by both of adb's streams", () => {
 
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_OPEN_URL_FAILED);
     expect((err as Error).message).toBe(
-      "open-url failed: Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nosuchscheme://x/... flg=0x10000000 }"
+      "open-url failed: Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nosuchscheme://x/... flg=0x10000000 } No installed app handles this URL: check its scheme, or open the app with `launch-app`."
+    );
+  });
+
+  it("fails when am start exits non-zero with output no failure pattern matches", async () => {
+    execFileMock.mockReturnValue({
+      stdout: "argent-am-start-exit:255\n",
+      stderr: "Exception occurred while executing 'start':\njava.lang.IllegalArgumentException\n",
+    });
+
+    const err = await openUrl("myapp://home").catch((e: unknown) => e);
+
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.ANDROID_OPEN_URL_FAILED);
+    expect((err as Error).message).toMatch(
+      /^open-url failed: Exception .*IllegalArgumentException$/s
     );
   });
 
@@ -162,7 +176,7 @@ describe("open-url on Android judges am start by both of adb's streams", () => {
       "-s",
       SERIAL,
       "shell",
-      `am start -a android.intent.action.VIEW -d 'https://x.test/?a=1&b='\\''2'\\'''`,
+      `am start -a android.intent.action.VIEW -d 'https://x.test/?a=1&b='\\''2'\\'''; echo argent-am-start-exit:$?`,
     ]);
   });
 });

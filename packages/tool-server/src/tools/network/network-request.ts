@@ -11,6 +11,7 @@ import {
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
 import type { CDPClient } from "../../utils/debugger/cdp-client";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
+import type { NetworkRequestRecord } from "../../chromium-server/network";
 import {
   ANDROID_NATIVE_REQUEST_ID,
   findAndroidNativeRecord,
@@ -31,6 +32,8 @@ import {
   makeNetworkDetailReadScript,
 } from "../../utils/debugger/scripts/network-interceptor";
 import { metroPortField } from "../../utils/debugger/metro-port";
+import type { SecretRedactor } from "../../utils/secrets";
+import { networkSecretRedactor, redactNetworkResult } from "./network-secrets";
 import {
   isRedirect,
   jsCaptureDebuggerRef,
@@ -55,7 +58,7 @@ const SENSITIVE_HEADER_PATTERNS = [
   "x-api-key",
 ];
 
-function isSensitiveHeader(name: string, value?: string): boolean {
+export function isSensitiveHeader(name: string, value?: string): boolean {
   const lower = name.toLowerCase();
   if (SENSITIVE_HEADER_PATTERNS.some((p) => lower.includes(p))) return true;
   // whatwg-fetch sends a [name, value] pair given as headers as "0: name,value".
@@ -111,10 +114,57 @@ function cutMarker(fullSize: string, mimeType?: string, shown = MAX_BODY_SIZE): 
   return `[TRUNCATED: first ${shown} chars shown, full size: ${fullSize}${mime}]`;
 }
 
-function truncateBody(body: string, mimeType: string): string {
+/**
+ * The first `shown` chars of a body the preview cuts, with each secret value
+ * replaced. The redaction runs on the shown text, after the cut, so a value it
+ * ends inside leaves no start of it.
+ */
+function shownText(text: string, shown: number, redact: SecretRedactor): string {
+  return redact(text.slice(0, shown), { cut: true });
+}
+
+/**
+ * Every body is redacted where it is built, cut or whole, and so is the app
+ * text in the notes around it (a MIME type, a Content-Encoding). The redaction
+ * of the whole result skips it: a second pass would rewrite the numbers in the
+ * preview's own header, such as `first 1000 chars shown`, with a short value.
+ */
+function truncateBody(body: string, mimeType: string, redact: SecretRedactor): string {
   return body.length > MAX_BODY_SIZE
-    ? `${cutMarker(`${body.length} chars`, mimeType)}\n${body.slice(0, MAX_BODY_SIZE)}...`
-    : body;
+    ? `${cutMarker(`${body.length} chars`, redact(mimeType))}\n${shownText(body, MAX_BODY_SIZE, redact)}...`
+    : redact(body);
+}
+
+/**
+ * The response body Chrome holds for a request. Chrome keeps no body for a fetch()
+ * whose no-store response the page has not read to its end, though every byte of it
+ * may have arrived and the recorder counts it finished. It still has those bytes
+ * buffered and hands them over through Network.streamResourceContent.
+ */
+async function chromiumResponseBody(
+  cdp: Pick<CDPClient, "send">,
+  rec: NetworkRequestRecord
+): Promise<{ body: string; base64Encoded: boolean } | undefined> {
+  try {
+    const out = (await cdp.send("Network.getResponseBody", { requestId: rec.requestId })) as {
+      body?: string;
+      base64Encoded?: boolean;
+    };
+    if (out.body != null) return { body: out.body, base64Encoded: out.base64Encoded === true };
+  } catch {
+    // Body not retained: navigated away, evicted, never had one, or not read yet.
+  }
+  // A body still arriving would come back cut short.
+  if (!rec.finished || rec.failed) return undefined;
+  try {
+    const out = (await cdp.send("Network.streamResourceContent", {
+      requestId: rec.requestId,
+    })) as { bufferedData?: string };
+    if (out.bufferedData != null) return { body: out.bufferedData, base64Encoded: true };
+  } catch {
+    // The request ended in Chrome already, or this Chrome has no such command.
+  }
+  return undefined;
 }
 
 /** The text of a body that CDP sent as base64, or its bytes when they are not UTF-8 text. */
@@ -127,11 +177,16 @@ function utf8Text(bytes: Buffer): string | Buffer {
 }
 
 /** A request body cut to MAX_BODY_SIZE; `truncated` says the interceptor kept only its start. */
-function truncatePostData(postData: string | undefined, truncated?: boolean): string | undefined {
+function truncatePostData(
+  postData: string | undefined,
+  truncated: boolean | undefined,
+  redact: SecretRedactor
+): string | undefined {
   // A body the interceptor cut is always longer than MAX_BODY_SIZE.
-  if (postData == null || postData.length <= MAX_BODY_SIZE) return postData;
+  if (postData == null) return postData;
+  if (postData.length <= MAX_BODY_SIZE) return redact(postData);
   const fullSize = truncated ? `more than ${postData.length} chars` : `${postData.length} chars`;
-  return `${cutMarker(fullSize)}\n${postData.slice(0, MAX_BODY_SIZE)}...`;
+  return `${cutMarker(fullSize)}\n${shownText(postData, MAX_BODY_SIZE, redact)}...`;
 }
 
 interface RawEntry {
@@ -181,7 +236,7 @@ interface NetworkRequestDetails {
     headersNote?: string;
     postData?: string;
   };
-  /** Android native layer: the hops before the final response, oldest first. */
+  /** Native layers: the hops before the final response, oldest first. */
   redirects?: Array<{
     url: string;
     method: string;
@@ -205,7 +260,7 @@ interface NetworkRequestDetails {
     body?: string;
   };
   errorText?: string;
-  initiator?: { type: string; url?: string; lineNumber?: number };
+  initiator?: NetworkRequestRecord["initiator"];
 }
 
 const zodSchema = z.object({
@@ -213,17 +268,14 @@ const zodSchema = z.object({
   device_id: z
     .string()
     .describe(
-      "Device id used to list the request<flag:macos-apps>. For macOS, use the Mac app id</flag:macos-apps>."
+      "Device ID for the log (or `logicalDeviceId` if JS capture used it)<flag:macos-apps>; Mac app: Mac app id</flag:macos-apps>."
     ),
   requestId: z
     .string()
     .describe(
-      "The requestId from view-network-logs, or a native ID (ios-, android-<flag:macos-apps> or macos-</flag:macos-apps>) from native-network-logs."
+      "Request ID from `view-network-logs`, `native-network-logs`, or `await-network-request`."
     ),
-  includeBody: z
-    .boolean()
-    .default(true)
-    .describe("Whether to include the response body (if captured)."),
+  includeBody: z.boolean().default(true).describe("Include response body (default true)."),
 });
 
 export const networkRequestTool: ToolDefinition<
@@ -231,11 +283,9 @@ export const networkRequestTool: ToolDefinition<
   NetworkRequestDetails | string
 > = {
   id: "view-network-request-details",
-  description: `Read the details of one request after listing captured traffic. Native requests can be read without a debugger connection.
-Returns request/response headers (sensitive headers redacted), status, timing, the request body, and optionally the response body.
-Request and response bodies over 1000 chars are cut to 1000 under a "[TRUNCATED: ...]" line that gives the full size; a binary response body is omitted, as is a binary request body of a native ID. For a native ID, a body that cannot be read shows "[unavailable: <reason>]"; when the reason says the app may still be sending the request body, call again once the request has ended. Use when you need headers, body, or timing for a specific request after listing logs.
-Returns an error message if the request is missing: list requests again. When the response says capture is off, start it and repeat the app action. On Vega<flag:macos-apps> and React Native Mac apps</flag:macos-apps>, a JS request lookup can start capture. Use view-network-logs to start capture before triggering a request.
-IDs from stopped capture still work. After a JavaScript reload, list requests again because an old JS ID may now refer to a different request.`,
+  description: `Read full details (status, timing, redacted headers, and bodies truncated to 1000 chars) for one captured HTTP request ID. Secret values exposed to Argent show as their {{secret:NAME}} placeholders; other credentials do not.
+Use when inspecting payloads or headers of a request from a network log or \`await-network-request\`.
+Returns request/response details, or a not-found message (refresh the log after JS reloads). Fails if the backing debugger/CDP target is unreachable.`,
   zodSchema,
   readOnly: true,
   interaction: {
@@ -266,184 +316,196 @@ IDs from stopped capture still work. After a JavaScript reload, list requests ag
      */
     if (nativeIdPlatform(params.requestId)) return {};
     const payload = jsCapturePayload(jsReadPort(params), canonicalDeviceId(params.device_id)!);
-    // JS capture starts on read for Vega and Mac apps.
-    if (device.platform === "vega" || device.platform === "macos")
-      return { inspector: `NetworkInspector:${payload}` };
+    // JS capture starts on read for Vega, which network-capture-start does not cover.
+    if (device.platform === "vega") return { inspector: `NetworkInspector:${payload}` };
     // A read never starts capture: before a start it reaches nothing in the app.
     const capture = jsCapture(payload);
     return capture ? { debugger: jsCaptureDebuggerRef(params, capture) } : {};
   },
-  async execute(services, params) {
-    if (ANDROID_NATIVE_REQUEST_ID.test(params.requestId)) {
-      const found = findAndroidNativeRecord(params.requestId);
-      return found
-        ? nativeRequestDetails(found.record, found.inspector, params.includeBody)
-        : nativeNotFound(params.requestId, params.device_id, "android");
-    }
-    if (IOS_NATIVE_REQUEST_ID.test(params.requestId)) {
-      const found = findIosNativeRecord(params.requestId);
-      return found
-        ? nativeRequestDetails(found.record, found.records, params.includeBody)
-        : nativeNotFound(params.requestId, params.device_id, "ios");
-    }
-    if (MACOS_NATIVE_REQUEST_ID.test(params.requestId)) {
-      const found = findMacosNativeRecord(params.requestId);
-      return found
-        ? nativeRequestDetails(found.record, found.records, params.includeBody)
-        : nativeNotFound(params.requestId, params.device_id, "macos");
-    }
-
-    const device = resolveDevice(params.device_id);
-    if (device.platform === "chromium") {
-      const chromium = services.chromium as ChromiumCdpApi;
-      const rec = chromium.server.network.get(params.requestId);
-      if (!rec) {
-        return `Request ${params.requestId} not found. Use view-network-logs to list available requests.`;
-      }
-      const details: NetworkRequestDetails = {
-        requestId: rec.requestId,
-        state: rec.failed ? "failed" : rec.status != null ? "complete" : "pending",
-        resourceType: rec.resourceType,
-        durationMs: rec.durationMs != null ? Math.round(rec.durationMs) : undefined,
-        encodedDataLength: rec.encodedDataLength,
-        errorText: rec.errorText,
-        initiator: rec.initiator,
-      };
-      if (rec.url) {
-        details.request = {
-          url: rec.url,
-          method: rec.method,
-          headers: redactHeaders(rec.requestHeaders),
-          postData: truncatePostData(rec.postData),
-        };
-      }
-      if (rec.status != null) {
-        const resp: NetworkRequestDetails["response"] = {
-          status: rec.status,
-          statusText: rec.statusText ?? "",
-          headers: redactHeaders(rec.responseHeaders),
-          mimeType: rec.mimeType ?? "",
-        };
-        if (params.includeBody) {
-          try {
-            const out = (await chromium.cdp.send("Network.getResponseBody", {
-              requestId: rec.requestId,
-            })) as { body?: string; base64Encoded?: boolean };
-            if (out.body != null) {
-              const body = out.base64Encoded ? utf8Text(Buffer.from(out.body, "base64")) : out.body;
-              if (typeof body !== "string") {
-                resp.body = `[body omitted: binary ${resp.mimeType || "data"}, ${body.length} bytes]`;
-              } else {
-                resp.body = truncateBody(body, resp.mimeType);
-              }
-            }
-          } catch {
-            // Body not retained: navigated away, evicted, or never had one.
-          }
-        }
-        details.response = resp;
-      }
-      return details;
-    }
-
-    const nativePlatform = nativeIdPlatform(params.requestId);
-    if (nativePlatform) return nativeNotFound(params.requestId, params.device_id, nativePlatform);
-
-    let cdp: CDPClient;
-    let noLog: string | undefined;
-    if (device.platform === "vega" || device.platform === "macos") {
-      const api = services.inspector as NetworkInspectorApi;
-      // Idempotent: the script no-ops if already installed.
-      await api.cdp.evaluate(NETWORK_INTERCEPTOR_SCRIPT).catch(() => {});
-      cdp = api.cdp;
-    } else {
-      const port = jsReadPort(params);
-      const deviceId = canonicalDeviceId(params.device_id)!;
-      const dbg = services.debugger as JsRuntimeDebuggerApi | undefined;
-      const capture = dbg && jsCaptureForRead(jsCapturePayload(port, deviceId), dbg.runtimeApp);
-      if (!dbg || !capture) {
-        return jsNotStarted(
-          deviceId,
-          port,
-          "list the requests with view-network-logs",
-          `Request ${params.requestId} not found. `
-        );
-      }
-      cdp = dbg.cdp;
-      noLog = `Request ${params.requestId} not found. ${jsNoLog(capture)}`;
-    }
-
-    const script = makeNetworkDetailReadScript(params.requestId);
-    const raw = await cdp.evaluate(script);
-    const data = JSON.parse(raw as string) as RawEntry | { error: string; installed?: false };
-
-    if ("error" in data) {
-      if (data.installed === false && noLog) return noLog;
-      return `${data.error}. Use view-network-logs to list available requests.`;
-    }
-
-    const entry = data as RawEntry;
-
-    const details: NetworkRequestDetails = {
-      requestId: entry.requestId,
-      state: entry.state,
-      resourceType: entry.resourceType,
-      durationMs: entry.durationMs,
-      encodedDataLength: entry.encodedDataLength,
-      errorText: entry.errorText,
-    };
-
-    if (entry.request) {
-      details.request = {
-        url: entry.request.url,
-        method: entry.request.method,
-        headers: redactHeaders(entry.request.headers),
-        postData: truncatePostData(entry.request.postData, entry.request.postDataTruncated),
-      };
-    }
-
-    if (entry.response) {
-      const resp: NetworkRequestDetails["response"] = {
-        status: entry.response.status,
-        statusText: reasonPhrase(entry.response.status),
-        headers: redactHeaders(entry.response.headers),
-        mimeType: entry.response.mimeType,
-      };
-      if (isRedirect(entry.request?.url, entry.response.url)) {
-        resp.redirectedTo = entry.response.url;
-      }
-
-      if (params.includeBody && entry.bodyOmitted) {
-        // A length in characters, of a binary body read as text, is close to its size in bytes.
-        const size =
-          entry.encodedDataLength != null
-            ? `, ${entry.encodedDataLength} bytes`
-            : entry.bodyLength != null
-              ? `, ~${entry.bodyLength} bytes`
-              : "";
-        resp.body = `[body omitted: binary ${entry.response.mimeType || "data"}${size}]`;
-      } else if (params.includeBody && entry.responseBody != null) {
-        const body = entry.responseBody;
-        if (body.length > MAX_BODY_SIZE) {
-          const fullSize = !entry.bodyTruncated
-            ? `${body.length} chars`
-            : entry.encodedDataLength != null
-              ? `${entry.encodedDataLength} bytes`
-              : entry.bodyLength != null
-                ? `${entry.bodyLength} chars`
-                : `more than ${body.length} chars`;
-          resp.body = `${cutMarker(fullSize, entry.response.mimeType)}\n${body.slice(0, MAX_BODY_SIZE)}...`;
-        } else {
-          resp.body = body;
-        }
-      }
-
-      details.response = resp;
-    }
-
-    return details;
+  async execute(services, params, ctx) {
+    const redact = networkSecretRedactor(ctx);
+    const details = await readDetails(services, params, redact);
+    // A string is argent's own message, which quotes no app data.
+    if (typeof details === "string") return details;
+    // Argent's own id and state, which a short secret value must not break.
+    return redactNetworkResult(details, redact, [
+      "requestId",
+      "initiator.requestId",
+      "state",
+      "request.postData",
+      "response.body",
+    ]);
   },
 };
+
+async function readDetails(
+  services: Record<string, unknown>,
+  params: z.infer<typeof zodSchema>,
+  redact: SecretRedactor
+): Promise<NetworkRequestDetails | string> {
+  if (ANDROID_NATIVE_REQUEST_ID.test(params.requestId)) {
+    const found = findAndroidNativeRecord(params.requestId);
+    return found
+      ? nativeRequestDetails(found.record, found.inspector, params.includeBody, redact)
+      : nativeNotFound(params.requestId, params.device_id, "android");
+  }
+  if (IOS_NATIVE_REQUEST_ID.test(params.requestId)) {
+    const found = findIosNativeRecord(params.requestId);
+    return found
+      ? nativeRequestDetails(found.record, found.records, params.includeBody, redact)
+      : nativeNotFound(params.requestId, params.device_id, "ios");
+  }
+  if (MACOS_NATIVE_REQUEST_ID.test(params.requestId)) {
+    const found = findMacosNativeRecord(params.requestId);
+    return found
+      ? nativeRequestDetails(found.record, found.records, params.includeBody, redact)
+      : nativeNotFound(params.requestId, params.device_id, "macos");
+  }
+
+  const device = resolveDevice(params.device_id);
+  if (device.platform === "chromium") {
+    const chromium = services.chromium as ChromiumCdpApi;
+    const rec = chromium.server.network.get(params.requestId);
+    if (!rec) {
+      return `Request ${params.requestId} not found. Use view-network-logs to list available requests.`;
+    }
+    const details: NetworkRequestDetails = {
+      requestId: rec.requestId,
+      state: rec.failed ? "failed" : rec.status != null ? "complete" : "pending",
+      resourceType: rec.resourceType,
+      durationMs: rec.durationMs != null ? Math.round(rec.durationMs) : undefined,
+      encodedDataLength: rec.encodedDataLength,
+      errorText: rec.errorText,
+      initiator: rec.initiator,
+    };
+    if (rec.url) {
+      details.request = {
+        url: rec.url,
+        method: rec.method,
+        headers: redactHeaders(rec.requestHeaders),
+        postData: truncatePostData(rec.postData, false, redact),
+      };
+    }
+    if (rec.status != null) {
+      const resp: NetworkRequestDetails["response"] = {
+        status: rec.status,
+        statusText: rec.statusText ?? "",
+        headers: redactHeaders(rec.responseHeaders),
+        mimeType: rec.mimeType ?? "",
+      };
+      if (params.includeBody) {
+        const out = await chromiumResponseBody(chromium.cdp, rec);
+        if (out) {
+          const body = out.base64Encoded ? utf8Text(Buffer.from(out.body, "base64")) : out.body;
+          if (typeof body !== "string") {
+            resp.body = `[body omitted: binary ${redact(resp.mimeType) || "data"}, ${body.length} bytes]`;
+          } else {
+            resp.body = truncateBody(body, resp.mimeType, redact);
+          }
+        }
+      }
+      details.response = resp;
+    }
+    return details;
+  }
+
+  const nativePlatform = nativeIdPlatform(params.requestId);
+  if (nativePlatform) return nativeNotFound(params.requestId, params.device_id, nativePlatform);
+
+  let cdp: CDPClient;
+  let noLog: string | undefined;
+  if (device.platform === "vega") {
+    const api = services.inspector as NetworkInspectorApi;
+    // Idempotent: the script no-ops if already installed.
+    await api.cdp.evaluate(NETWORK_INTERCEPTOR_SCRIPT).catch(() => {});
+    cdp = api.cdp;
+  } else {
+    const port = jsReadPort(params);
+    const deviceId = canonicalDeviceId(params.device_id)!;
+    const dbg = services.debugger as JsRuntimeDebuggerApi | undefined;
+    const capture = dbg && jsCaptureForRead(jsCapturePayload(port, deviceId), dbg.runtimeApp);
+    if (!dbg || !capture) {
+      return jsNotStarted(
+        deviceId,
+        port,
+        "list the requests with view-network-logs",
+        `Request ${params.requestId} not found. `
+      );
+    }
+    cdp = dbg.cdp;
+    noLog = `Request ${params.requestId} not found. ${jsNoLog(capture)}`;
+  }
+
+  const script = makeNetworkDetailReadScript(params.requestId);
+  const raw = await cdp.evaluate(script);
+  const data = JSON.parse(raw as string) as RawEntry | { error: string; installed?: false };
+
+  if ("error" in data) {
+    if (data.installed === false && noLog) return noLog;
+    return `${data.error}. Use view-network-logs to list available requests.`;
+  }
+
+  const entry = data as RawEntry;
+
+  const details: NetworkRequestDetails = {
+    requestId: entry.requestId,
+    state: entry.state,
+    resourceType: entry.resourceType,
+    durationMs: entry.durationMs,
+    encodedDataLength: entry.encodedDataLength,
+    errorText: entry.errorText,
+  };
+
+  if (entry.request) {
+    details.request = {
+      url: entry.request.url,
+      method: entry.request.method,
+      headers: redactHeaders(entry.request.headers),
+      postData: truncatePostData(entry.request.postData, entry.request.postDataTruncated, redact),
+    };
+  }
+
+  if (entry.response) {
+    const resp: NetworkRequestDetails["response"] = {
+      status: entry.response.status,
+      statusText: reasonPhrase(entry.response.status),
+      headers: redactHeaders(entry.response.headers),
+      mimeType: entry.response.mimeType,
+    };
+    if (isRedirect(entry.request?.url, entry.response.url)) {
+      resp.redirectedTo = entry.response.url;
+    }
+
+    if (params.includeBody && entry.bodyOmitted) {
+      // A length in characters, of a binary body read as text, is close to its size in bytes.
+      const size =
+        entry.encodedDataLength != null
+          ? `, ${entry.encodedDataLength} bytes`
+          : entry.bodyLength != null
+            ? `, ~${entry.bodyLength} bytes`
+            : "";
+      resp.body = `[body omitted: binary ${redact(entry.response.mimeType) || "data"}${size}]`;
+    } else if (params.includeBody && entry.responseBody != null) {
+      const body = entry.responseBody;
+      if (body.length > MAX_BODY_SIZE) {
+        const fullSize = !entry.bodyTruncated
+          ? `${body.length} chars`
+          : entry.encodedDataLength != null
+            ? `${entry.encodedDataLength} bytes`
+            : entry.bodyLength != null
+              ? `${entry.bodyLength} chars`
+              : `more than ${body.length} chars`;
+        resp.body = `${cutMarker(fullSize, redact(entry.response.mimeType))}\n${shownText(body, MAX_BODY_SIZE, redact)}...`;
+      } else {
+        resp.body = redact(body);
+      }
+    }
+
+    details.response = resp;
+  }
+
+  return details;
+}
 
 function isNativeRequestId(requestId: string): boolean {
   return (
@@ -485,7 +547,7 @@ function nativeNotFound(requestId: string, deviceId: string, layer: NativePlatfo
 }
 
 /** The body reads of a native layer's store. */
-interface NativeBodies {
+export interface NativeBodies {
   responseBody(id: string): Promise<NativeNetworkBody>;
   requestPostData(id: string): Promise<NativeNetworkBody>;
 }
@@ -493,7 +555,8 @@ interface NativeBodies {
 async function nativeRequestDetails(
   record: NativeNetworkRecord,
   bodies: NativeBodies,
-  includeBody: boolean
+  includeBody: boolean,
+  redact: SecretRedactor
 ): Promise<NetworkRequestDetails> {
   const { wireHeaders } = record.request;
   /**
@@ -513,14 +576,18 @@ async function nativeRequestDetails(
   const headersNote = requestHeadersNote(record);
   if (headersNote) request.headersNote = headersNote;
   if (record.request.hasPostData) {
-    request.postData = await readNativeBody(() => bodies.requestPostData(record.id), {
-      contentType: requestHeader("content-type"),
-      contentEncoding: requestHeader("content-encoding"),
-      wholeSize: sizeInBytes(
-        Number(requestHeader("content-length") || NaN),
-        "as the app sent them"
-      ),
-    });
+    request.postData = await readNativeBody(
+      () => bodies.requestPostData(record.id),
+      {
+        contentType: requestHeader("content-type"),
+        contentEncoding: requestHeader("content-encoding"),
+        wholeSize: sizeInBytes(
+          Number(requestHeader("content-length") || NaN),
+          "as the app sent them"
+        ),
+      },
+      redact
+    );
   }
 
   const details: NetworkRequestDetails = {
@@ -556,16 +623,20 @@ async function nativeRequestDetails(
     };
     if (record.response.fromCache) resp.fromCache = true;
     if (includeBody) {
-      resp.body = await readNativeBody(() => bodies.responseBody(record.id), {
-        mimeType: record.response.mimeType,
-        contentType: headerValue(record.response.headers, "content-type"),
-        // An iOS or Mac app response body is read decoded, so its Content-Encoding is not applied again.
-        contentEncoding:
-          record.layer === "ios-native" || record.layer === "macos-native"
-            ? ""
-            : headerValue(record.response.headers, "content-encoding"),
-        wholeSize: sizeInBytes(record.encodedDataLength ?? NaN, "as the app received them"),
-      });
+      resp.body = await readNativeBody(
+        () => bodies.responseBody(record.id),
+        {
+          mimeType: record.response.mimeType,
+          contentType: headerValue(record.response.headers, "content-type"),
+          // An iOS or Mac app response body is read decoded, so its Content-Encoding is not applied again.
+          contentEncoding:
+            record.layer === "ios-native" || record.layer === "macos-native"
+              ? ""
+              : headerValue(record.response.headers, "content-encoding"),
+          wholeSize: sizeInBytes(record.encodedDataLength ?? NaN, "as the app received them"),
+        },
+        redact
+      );
     }
     details.response = resp;
   }
@@ -604,43 +675,252 @@ interface NativeBodyFraming {
 
 async function readNativeBody(
   read: () => Promise<NativeNetworkBody>,
-  framing: NativeBodyFraming
+  framing: NativeBodyFraming,
+  redact: SecretRedactor
 ): Promise<string> {
   const mimeType = framing.mimeType ?? framing.contentType.split(";")[0]!.trim();
   let body: NativeNetworkBody;
   try {
     body = await read();
   } catch (err) {
-    return `[unavailable: ${err instanceof Error ? err.message : String(err)}]`;
+    return `[unavailable: ${redact(err instanceof Error ? err.message : String(err))}]`;
   }
-  if (!body.available) return `[unavailable: ${body.reason ?? "no body"}]`;
+  if (!body.available) return `[unavailable: ${redact(body.reason ?? "no body")}]`;
   // A request body that the upload cut has no known whole size.
   if (body.incomplete) framing = { ...framing, wholeSize: undefined };
   if (body.inlineChars !== undefined) {
-    return inlineBody(body.body, body.inlineChars, body.truncated, mimeType, framing);
+    return inlineBody(body.body, body.inlineChars, body.truncated, mimeType, framing, redact);
   }
   const asSent = (): string => {
     const text = inDeclaredCharset(body.body, framing.contentType, body.truncated);
     return body.truncated
-      ? cutByAgent(text, mimeType, Buffer.byteLength(body.body), framing, body.incomplete)
-      : truncateBody(text, mimeType);
+      ? cutByAgent(text, mimeType, Buffer.byteLength(body.body), framing, redact, body.incomplete)
+      : truncateBody(text, mimeType, redact);
   };
   // A text body with no Content-Encoding reads as it came, with no copy of its bytes.
   if (!body.base64Encoded && contentCodings(framing.contentEncoding).length === 0) return asSent();
   // A body sent as text has the body's own bytes as UTF-8, so its Content-Encoding applies to them.
   const kept = Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8");
   const bytes = decodeContent(kept, framing.contentEncoding, body.truncated);
-  if (!bytes) return decodesTooLarge(framing);
+  if (!bytes) return decodesTooLarge(framing, redact);
   if (!body.base64Encoded && bytes === kept) return asSent();
   const text = decodeText(bytes, charsetOf(framing.contentType), body.truncated);
   if (text === null) {
     return body.truncated
-      ? `[body omitted: binary ${mimeType || "data"}, ${framing.wholeSize ?? "size unknown"}; ${agentKept(kept.length, body.incomplete)}]`
-      : `[body omitted: binary ${mimeType || "data"}, ${bytes.length} bytes]`;
+      ? `[body omitted: binary ${redact(mimeType) || "data"}, ${framing.wholeSize ?? "size unknown"}; ${agentKept(kept.length, body.incomplete)}]`
+      : `[body omitted: binary ${redact(mimeType) || "data"}, ${bytes.length} bytes]`;
   }
   return body.truncated
-    ? cutByAgent(text, mimeType, kept.length, framing, body.incomplete)
-    : truncateBody(text, mimeType);
+    ? cutByAgent(text, mimeType, kept.length, framing, redact, body.incomplete)
+    : truncateBody(text, mimeType, redact);
+}
+
+/**
+ * A body as the network matcher compares it: its whole decoded text, with no
+ * preview cut and no redaction. `none`: the request or response has no body.
+ * `binary`: the body is not text. `unknown`: argent cannot give the whole
+ * body; `final` says no later read can, as for a body the capture cut at its
+ * size cap.
+ */
+export type BodyText =
+  | { kind: "text"; text: string }
+  | { kind: "none" }
+  | { kind: "binary"; mimeType: string }
+  | { kind: "unknown"; reason: string; final: boolean };
+
+export type BodyKind = "request" | "response";
+
+const CUT_AT_CAPTURE = "the capture kept only the start of the body";
+
+/**
+ * The whole text of a native record's body, decoded as `readNativeBody`
+ * decodes it for the preview. `bodies` is the store that holds the record; it
+ * asks the app for a body it has not read yet.
+ */
+export async function nativeBodyText(
+  record: NativeNetworkRecord,
+  bodies: NativeBodies,
+  kind: BodyKind
+): Promise<BodyText> {
+  const id = record.id;
+  if (kind === "request") {
+    if (!record.request.hasPostData) return { kind: "none" };
+    const bodyHeaders = record.redirects?.[0]?.requestHeaders ?? record.request.wireHeaders ?? {};
+    const requestHeader = (name: string): string =>
+      headerValue(bodyHeaders, name) || headerValue(record.request.headers, name);
+    return decodedNativeText(() => bodies.requestPostData(id), {
+      contentType: requestHeader("content-type"),
+      contentEncoding: requestHeader("content-encoding"),
+    });
+  }
+  if (record.state !== "complete" || !record.response) {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  if (record.encodedDataLength === 0) return { kind: "none" };
+  return decodedNativeText(() => bodies.responseBody(id), {
+    mimeType: record.response.mimeType,
+    contentType: headerValue(record.response.headers, "content-type"),
+    // An iOS or Mac app response body is read decoded, so its Content-Encoding is not applied again.
+    contentEncoding:
+      record.layer === "ios-native" || record.layer === "macos-native"
+        ? ""
+        : headerValue(record.response.headers, "content-encoding"),
+  });
+}
+
+async function decodedNativeText(
+  read: () => Promise<NativeNetworkBody>,
+  framing: NativeBodyFraming
+): Promise<BodyText> {
+  const mimeType = framing.mimeType ?? framing.contentType.split(";")[0]!.trim();
+  let body: NativeNetworkBody;
+  try {
+    body = await read();
+  } catch (err) {
+    return {
+      kind: "unknown",
+      reason: err instanceof Error ? err.message : String(err),
+      final: false,
+    };
+  }
+  if (!body.available) return { kind: "unknown", reason: body.reason ?? "no body", final: false };
+  if (body.truncated || body.incomplete) {
+    return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+  }
+  const tooLarge: BodyText = {
+    kind: "unknown",
+    reason: `the body decodes to more than ${MAX_DECODED_BODY_BYTES / (1024 * 1024)} MiB`,
+    final: true,
+  };
+  const binary: BodyText = { kind: "binary", mimeType };
+  const codings = contentCodings(framing.contentEncoding).length > 0;
+  if (body.inlineChars !== undefined) {
+    if (BINARY_BODY_TYPES.test(mimeType.toLowerCase())) return binary;
+    if (!codings)
+      return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  } else if (!body.base64Encoded && !codings) {
+    return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  }
+  // A body sent as text has the body's own bytes as UTF-8, so its Content-Encoding applies to them.
+  const kept = Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8");
+  const bytes = decodeContent(kept, framing.contentEncoding);
+  if (!bytes) return tooLarge;
+  if (!body.base64Encoded && bytes === kept) {
+    return { kind: "text", text: inDeclaredCharset(body.body, framing.contentType, false) };
+  }
+  const text = decodeText(bytes, charsetOf(framing.contentType), false);
+  return text === null ? binary : { kind: "text", text };
+}
+
+/** A JS layer entry as the detail read gives it: the fields the body comes from. */
+export interface JsBodyEntry {
+  state?: string;
+  request?: {
+    method?: string;
+    headers?: Record<string, string>;
+    postData?: string;
+    postDataTruncated?: boolean;
+    /** What `postData` stands in for when the body was not text, or was not decoded. */
+    postDataShown?: "form" | "blob" | "binary" | "bytes";
+  };
+  response?: { status?: number; mimeType?: string };
+  responseBody?: string;
+  encodedDataLength?: number;
+  bodyTruncated?: boolean;
+  bodyOmitted?: boolean;
+}
+
+/** What the JS interceptor writes for a request body that is not text. */
+const PLACEHOLDER_BODY = /^\[(FormData\]|Blob \d+ bytes\]$|binary \d+ bytes\]$)/;
+
+/** A response that carries no body, whatever the app did with it. */
+function bodiless(method: string | undefined, status: number | undefined): boolean {
+  return (
+    method?.toUpperCase() === "HEAD" ||
+    status === 204 ||
+    status === 304 ||
+    (status !== undefined && status >= 100 && status < 200)
+  );
+}
+
+/** The whole text of a JS layer entry's body, from `makeNetworkDetailReadScript`. */
+export function jsBodyText(entry: JsBodyEntry, kind: BodyKind): BodyText {
+  if (kind === "request") {
+    const post = entry.request?.postData;
+    if (post == null) return { kind: "none" };
+    // An interceptor from before postDataShown describes such a body the same way, unflagged.
+    const shown =
+      entry.request?.postDataShown ?? (PLACEHOLDER_BODY.test(post) ? "described" : undefined);
+    if (shown === "binary") {
+      const type = Object.entries(entry.request?.headers ?? {}).find(
+        ([name]) => name.toLowerCase() === "content-type"
+      );
+      return { kind: "binary", mimeType: type?.[1] ?? "" };
+    }
+    if (shown === "form" || shown === "blob" || shown === "described") {
+      const what =
+        shown === "form" ? "a FormData body" : shown === "blob" ? "a Blob body" : "a body";
+      return {
+        kind: "unknown",
+        reason: `the app sent ${what} that the capture keeps only as a description`,
+        final: true,
+      };
+    }
+    if (shown === "bytes") {
+      return {
+        kind: "unknown",
+        reason: "the app sent the body as bytes, which the capture did not decode",
+        final: true,
+      };
+    }
+    if (entry.request?.postDataTruncated) {
+      return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+    }
+    return { kind: "text", text: post };
+  }
+  if (entry.state !== "finished") {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  if (entry.bodyOmitted) return { kind: "binary", mimeType: entry.response?.mimeType ?? "" };
+  if (entry.bodyTruncated) return { kind: "unknown", reason: CUT_AT_CAPTURE, final: true };
+  if (entry.responseBody == null) {
+    if (bodiless(entry.request?.method, entry.response?.status) || entry.encodedDataLength === 0) {
+      return { kind: "none" };
+    }
+    // The app did not read the body (yet: a later read stores it), or read it in a form the
+    // interceptor does not keep. A known size means the response was read.
+    return {
+      kind: "unknown",
+      reason: "the capture did not keep the response body",
+      final: entry.encodedDataLength !== undefined,
+    };
+  }
+  return { kind: "text", text: entry.responseBody };
+}
+
+/** The whole text of a Chromium request's body, as `view-network-request-details` reads it. */
+export async function chromiumBodyText(
+  cdp: Pick<CDPClient, "send">,
+  rec: NetworkRequestRecord,
+  kind: BodyKind
+): Promise<BodyText> {
+  if (kind === "request") {
+    if (rec.postData != null) return { kind: "text", text: rec.postData };
+    // Chrome leaves a large or streamed upload out of its event.
+    return rec.hasPostData
+      ? { kind: "unknown", reason: "Chrome did not report the request body", final: true }
+      : { kind: "none" };
+  }
+  if (!rec.finished || rec.failed) {
+    return { kind: "unknown", reason: "the response has not finished", final: false };
+  }
+  const out = await chromiumResponseBody(cdp, rec);
+  if (!out)
+    return { kind: "unknown", reason: "Chrome holds no body for the response", final: false };
+  const body = out.base64Encoded ? utf8Text(Buffer.from(out.body, "base64")) : out.body;
+  return typeof body === "string"
+    ? { kind: "text", text: body }
+    : { kind: "binary", mimeType: rec.mimeType ?? "" };
 }
 
 /**
@@ -671,35 +951,37 @@ function inlineBody(
   wholeChars: number,
   truncated: boolean,
   mimeType: string,
-  framing: NativeBodyFraming
+  framing: NativeBodyFraming,
+  redact: SecretRedactor
 ): string {
   if (BINARY_BODY_TYPES.test(mimeType.toLowerCase())) {
-    return `[body omitted: binary ${mimeType}, ${framing.wholeSize ?? "size unknown"}]`;
+    return `[body omitted: binary ${redact(mimeType)}, ${framing.wholeSize ?? "size unknown"}]`;
   }
   // A body with no Content-Encoding reads as it came, with no copy of its bytes.
   const sent = contentCodings(framing.contentEncoding).length ? Buffer.from(text, "utf8") : null;
   const bytes = sent && decodeContent(sent, framing.contentEncoding, truncated);
-  if (sent && !bytes) return decodesTooLarge(framing);
+  if (sent && !bytes) return decodesTooLarge(framing, redact);
   const encoded = bytes && bytes !== sent ? bytes : null;
   const decoded = encoded
     ? decodeText(encoded, charsetOf(framing.contentType), truncated)
     : inDeclaredCharset(text, framing.contentType, truncated);
   if (decoded === null) {
     const size = truncated ? (framing.wholeSize ?? "size unknown") : `${encoded!.length} bytes`;
-    return `[body omitted: binary ${mimeType || "data"}, ${size}]`;
+    return `[body omitted: binary ${redact(mimeType) || "data"}, ${size}]`;
   }
-  if (!truncated) return truncateBody(decoded, mimeType);
+  if (!truncated) return truncateBody(decoded, mimeType, redact);
   // In another charset, or under a Content-Encoding, the whole body has more chars than its kept start.
   const fullSize =
     !encoded && namesUtf8(framing.contentType)
       ? `${wholeChars} chars`
       : `more than ${decoded.length} chars`;
   const shown = Math.min(decoded.length, MAX_BODY_SIZE);
-  return `${cutMarker(fullSize, mimeType, shown)}\n${decoded.slice(0, shown)}${decoded.length > shown ? "..." : ""}`;
+  // The host kept only the start, so the text ends at a cut even when all of it shows.
+  return `${cutMarker(fullSize, redact(mimeType), shown)}\n${shownText(decoded, shown, redact)}${decoded.length > shown ? "..." : ""}`;
 }
 
-function decodesTooLarge(framing: NativeBodyFraming): string {
-  return `[unavailable: the ${framing.contentEncoding.trim()} body decodes to more than ${MAX_DECODED_BODY_BYTES / (1024 * 1024)} MiB]`;
+function decodesTooLarge(framing: NativeBodyFraming, redact: SecretRedactor): string {
+  return `[unavailable: the ${redact(framing.contentEncoding.trim())} body decodes to more than ${MAX_DECODED_BODY_BYTES / (1024 * 1024)} MiB]`;
 }
 
 /**
@@ -712,11 +994,13 @@ function cutByAgent(
   mimeType: string,
   keptBytes: number,
   framing: NativeBodyFraming,
+  redact: SecretRedactor,
   incomplete?: boolean
 ): string {
   const shown = Math.min(text.length, MAX_BODY_SIZE);
   const fullSize = `${framing.wholeSize ?? "unknown"}; ${agentKept(keptBytes, incomplete)}`;
-  return `${cutMarker(fullSize, mimeType, shown)}\n${text.slice(0, shown)}${text.length > shown ? "..." : ""}`;
+  // The agent kept only the start, so the text ends at a cut even when all of it shows.
+  return `${cutMarker(fullSize, redact(mimeType), shown)}\n${shownText(text, shown, redact)}${text.length > shown ? "..." : ""}`;
 }
 
 function agentKept(keptBytes: number, incomplete?: boolean): string {

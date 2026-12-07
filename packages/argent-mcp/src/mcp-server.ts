@@ -1,17 +1,39 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import { homedir } from "node:os";
-import { setTimeout as sleep } from "node:timers/promises";
+import { join } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Server } from "@modelcontextprotocol/sdk/server";
 import {
+  SESSION_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
   canonicalToolId,
+  assertPrivateArgentHome,
   ensureToolsServer,
+  linkedCloudCredentialNotice,
   getResolvedToolsUrl,
   getDeviceIdFromArgs,
+  autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
+  containsSecretPlaceholder,
+  getUdidFromArgs,
+  shouldAutoScreenshot,
+  autoDescribeEnabled,
+  shouldAutoDescribe,
+  isVisualActionTool,
+  evaluateAdaptiveScreenshot,
+  describedTree,
+  awaitScreenSettled,
+  captureSettledScreen,
+  AUTO_DESCRIBE_HEADER,
+  CAPTURE_TIMEOUT_MS,
+  PROFILING_CAPTURE_SKIPPED_NOTE,
+  SECRET_CAPTURE_SKIPPED_NOTE,
+  type AdaptiveScreenshotDecision,
+  type AdaptiveScreenshotReason,
+  type CaptureToolCall,
+  type ScreenSettledResult,
   type ToolsServerPaths,
+  callerPreferenceHeaders,
 } from "@argent/tools-client";
 import {
   canonicalizeAiClient,
@@ -19,34 +41,29 @@ import {
   markFirstRunNoticeShown,
   shouldShowFirstRunNotice,
 } from "@argent/telemetry";
+import { argentHomeDir } from "@argent/configuration-core";
 import {
   toMcpContent,
   flowRunToMcpContent,
   screenshotDiffToMcpContent,
   isScreenshotDiffResult,
+  joinTextOnlyContent,
   type ContentContext,
   type ContentBlock,
   type FlowExecuteResult,
 } from "./content.js";
-import {
-  autoScreenshotEnabled,
-  containsSecretPlaceholder,
-  getUdidFromArgs,
-  shouldAutoScreenshot,
-  getAutoScreenshotDelayMs,
-  autoDescribeEnabled,
-  shouldAutoDescribe,
-  AUTO_DESCRIBE_HEADER,
-  CAPTURE_TIMEOUT_MS,
-  PROFILING_CAPTURE_SKIPPED_NOTE,
-} from "./auto-capture.js";
-import { createTreeMemory, describedTree, treeIdLine } from "./unchanged-tree.js";
+import { createTreeMemory, treeIdLine } from "./unchanged-tree.js";
+import { createScreenshotMemory, screenshotIdLine } from "./unchanged-screenshot.js";
 import { toMcpToolList } from "./tool-mapping.js";
 import { listDevicesText } from "./list-devices-text.js";
+import { nativeNetworkLogsText } from "./native-network-logs-text.js";
+import { debuggerLogRegistryText } from "./debugger-log-registry-text.js";
 import { showsSchemaKeywords } from "./keyword-facts.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
 import { createToolCaller } from "./tool-caller.js";
+import { releaseOnExit } from "./release-on-exit.js";
+import { createCallLog } from "./call-log.js";
 import { takeWhatsNewNote, whatsNewEnabled } from "./whats-new.js";
 
 export { fetchWithReconnect } from "./tool-caller.js";
@@ -54,6 +71,9 @@ export { fetchWithReconnect } from "./tool-caller.js";
 // These end their session whatever the client does, and their result is the only
 // reference to the file: a retry after a dropped result finds no session.
 const SAVES_FILES_AFTER_CANCEL = new Set(["screen-recording-stop", "native-profiler-stop"]);
+
+// esbuild stamps the public package version into the bundle, including canaries.
+declare const ARGENT_CLI_VERSION: string | undefined;
 
 export interface StartMcpServerOptions {
   /**
@@ -67,30 +87,8 @@ export interface StartMcpServerOptions {
   captureTimeoutMs?: number;
 }
 
-/**
- * Runs `work` with a signal that aborts at `signal` or after `ms`. Node 20 and
- * 22 can collect an `AbortSignal.timeout()` that only `AbortSignal.any()`
- * references, which then never fires; the timer here keeps its controller alive.
- */
-async function withDeadline<T>(
-  signal: AbortSignal,
-  ms: number,
-  work: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  const deadline = new AbortController();
-  const timer = setTimeout(
-    () =>
-      deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-    ms
-  );
-  try {
-    return await work(AbortSignal.any([signal, deadline.signal]));
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function startMcpServer(options: StartMcpServerOptions): Promise<void> {
+  assertPrivateArgentHome();
   // Once per installation. `argent update` runs the OLD binary, so the editor
   // relaunching `argent mcp` is often the first run of the new code. stdout is
   // the JSON-RPC channel — the notice MUST go to stderr.
@@ -102,14 +100,22 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   // isFlagEnabled hits disk, so resolve it once at startup rather than on every
   // tool call. A flag change therefore needs an MCP restart to take effect.
   const autoScreenshotOn = autoScreenshotEnabled();
+  const alwaysAutoScreenshotOn = alwaysAutoScreenshotEnabled();
   const autoDescribeOn = autoDescribeEnabled();
   const whatsNewOn = whatsNewEnabled();
+  const installedVersion = getInstalledVersion();
+  // The updater can replace the package while this adapter is serving calls.
+  // Its highlights belong to the loaded bundle; the handshake reports the
+  // installed manifest, including canaries restamped after the bundle build.
+  const highlightsVersion =
+    typeof ARGENT_CLI_VERSION === "string" ? ARGENT_CLI_VERSION : installedVersion;
   const captureTimeoutMs = options.captureTimeoutMs ?? CAPTURE_TIMEOUT_MS;
   const trees = createTreeMemory();
+  const screenshots = createScreenshotMemory();
 
   let TOOLS_URL: string;
   let AUTH_TOKEN: string;
-  // Honor a configured remote target (ARGENT_TOOLS_URL env or ~/.argent/link.json)
+  // Honor a configured remote target (ARGENT_TOOLS_URL env or <argent-home>/link.json)
   // before auto-spawning; it carries its own token, while the local auto-spawn
   // path mints one.
   const resolved = await getResolvedToolsUrl();
@@ -120,6 +126,8 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   if (resolved.url) {
     TOOLS_URL = resolved.url;
     AUTH_TOKEN = resolved.token ?? "";
+    const notice = linkedCloudCredentialNotice();
+    if (notice) process.stderr.write(`${notice}\n`);
   } else {
     try {
       const handle = await ensureToolsServer(options.paths);
@@ -146,6 +154,15 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     return {};
   }
 
+  const sessionId = crypto.randomUUID();
+  let sessionCalledTools = false;
+  let sessionEnded = false;
+
+  function callerHeaders(): Record<string, string> {
+    if (sessionEnded) return aiClientHeaders();
+    return { ...aiClientHeaders(), [SESSION_HEADER]: sessionId };
+  }
+
   let reconnectPromise: Promise<void> | null = null;
 
   async function reconnect(): Promise<void> {
@@ -163,68 +180,36 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     return reconnectPromise;
   }
 
-  const LOG_FILE = process.env.ARGENT_MCP_LOG ?? `${homedir()}/.argent/mcp-calls.log`;
-  let logDirReady = false;
-
-  async function spyLog(entry: Record<string, unknown>) {
-    try {
-      if (!logDirReady) {
-        await mkdir(dirname(LOG_FILE), { recursive: true });
-        logDirReady = true;
-      }
-      await appendFile(LOG_FILE, JSON.stringify(entry) + "\n");
-    } catch {
-      /* non-fatal */
-    }
-  }
+  const LOG_FILE = process.env.ARGENT_MCP_LOG ?? join(argentHomeDir(), "mcp-calls.log");
+  const spyLog = createCallLog(LOG_FILE);
 
   const { fetchTools, callTool } = createToolCaller({
     getHandle: () => ({ url: TOOLS_URL, token: AUTH_TOKEN }),
     remote,
     reconnect,
-    extraHeaders: aiClientHeaders,
+    extraHeaders: callerHeaders,
   });
 
-  /**
-   * Lets the screen settle before capturing, bounded by the per-tool budget:
-   * `await-screen-idle` polls the tree server-side and usually returns well
-   * under the cap. If the call fails (e.g. a tool-server without that tool),
-   * falls back to sleeping out the rest of the budget or until the call is
-   * cancelled. Resolves whether it settled.
-   */
-  async function awaitScreenSettled(
-    udid: string,
-    toolName: string,
-    signal: AbortSignal
-  ): Promise<boolean> {
-    const maxWaitMs = getAutoScreenshotDelayMs(toolName);
-    if (maxWaitMs === 0) return true;
-    const started = Date.now();
-    try {
-      // The tool bounds its poll to maxWaitMs; the rest covers its setup.
-      const idle = await withDeadline(signal, maxWaitMs + captureTimeoutMs, (s) =>
-        callTool("await-screen-idle", { udid, timeoutMs: maxWaitMs }, { signal: s })
-      );
-      await spyLog({
-        ts: new Date().toISOString(),
-        event: "auto_screenshot_readiness",
-        name: toolName,
-        maxWaitMs,
-        ...(idle.result as Record<string, unknown>),
-      });
-      return (idle.result as { settled?: unknown } | null)?.settled === true;
-    } catch {
-      await sleep(Math.max(0, maxWaitMs - (Date.now() - started)), undefined, { signal }).catch(
-        () => {}
-      );
-      return false;
-    }
+  const callForCapture: CaptureToolCall = async (name, args, signal) =>
+    (await callTool(name, args, { signal })).result;
+
+  async function logReadiness(toolName: string, settled: ScreenSettledResult): Promise<void> {
+    if (!settled.readiness) return;
+    await spyLog({
+      ts: new Date().toISOString(),
+      event: "auto_screenshot_readiness",
+      name: toolName,
+      ...settled.readiness,
+    });
   }
 
   async function captureScreenshotBlocks(
     udid: string,
-    signal: AbortSignal
+    toolName: string,
+    signal: AbortSignal,
+    reason?: AdaptiveScreenshotReason
   ): Promise<ContentBlock[]> {
+    const t1 = Date.now();
     try {
       const { result } = await callTool("screenshot", { udid }, { signal });
       const blocks = await toMcpContent(result, "image", {
@@ -233,11 +218,49 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         deviceId: udid,
         signal,
       });
-      if (!blocks.some((b) => b.type === "image")) return [];
-      return [{ type: "text" as const, text: "--- Screen after action ---" }, ...blocks];
-    } catch {
+      const img = blocks.find(
+        (b): b is { type: "image"; data: string; mimeType: string } => b.type === "image"
+      );
+      if (!img) return [];
+      const png = Buffer.from(img.data, "base64");
+      const shown = screenshots.afterAction(udid, png, toolName);
+      await spyLog({
+        ts: new Date().toISOString(),
+        event: "auto_screenshot",
+        name: toolName,
+        durationMs: Date.now() - t1,
+        bytes: png.length,
+        identical: shown.identical,
+        note: shown.note,
+        ...(reason ? { reason } : {}),
+      });
+      if (shown.note) {
+        return [{ type: "text" as const, text: `--- Screen after action ---\n${shown.noteText}` }];
+      }
+      return [
+        {
+          type: "text" as const,
+          text: `--- Screen after action ---\n${screenshotIdLine(shown.id!)}`,
+        },
+        ...blocks,
+      ];
+    } catch (e) {
+      await spyLog({
+        ts: new Date().toISOString(),
+        event: "auto_screenshot",
+        name: toolName,
+        durationMs: Date.now() - t1,
+        ...(reason ? { reason } : {}),
+        error: String(e instanceof Error ? e.message : e),
+      });
       return []; /* best-effort */
     }
+  }
+
+  interface TreeCaptureOutcome {
+    describeResult: unknown;
+    treeText: string | undefined;
+    unchangedFromPrevious: boolean;
   }
 
   /**
@@ -250,19 +273,31 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   async function captureTreeBlocks(
     udid: string,
     toolName: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onOutcome?: (outcome: TreeCaptureOutcome) => void
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool("describe", { udid }, { signal });
+      const d = await callTool(
+        "describe",
+        { udid },
+        { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
+      );
       const tree = describedTree(d.result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
+      onOutcome?.({
+        describeResult: d.result,
+        treeText: tree,
+        unchangedFromPrevious: shown?.unchangedFromPrevious ?? false,
+      });
       await spyLog({
         ts: new Date().toISOString(),
         event: "auto_describe",
         name: toolName,
         durationMs: Date.now() - t1,
         chars: tree?.length ?? 0,
+        sentChars: shown?.text.length ?? 0,
+        mode: shown?.mode,
         // `identical` is the repeat rate; `note` is what the agent was spared.
         identical: shown?.identical ?? false,
         note: shown?.note ?? false,
@@ -270,6 +305,11 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (shown === undefined) return [];
       return [{ type: "text" as const, text: `${AUTO_DESCRIBE_HEADER}\n${shown.text}` }];
     } catch (e) {
+      onOutcome?.({
+        describeResult: undefined,
+        treeText: undefined,
+        unchangedFromPrevious: false,
+      });
       await spyLog({
         ts: new Date().toISOString(),
         event: "auto_describe",
@@ -287,7 +327,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     if (!whatsNewOn || whatsNewChecked) return [];
     whatsNewChecked = true;
     try {
-      const note = takeWhatsNewNote(getInstalledVersion());
+      const note = takeWhatsNewNote(highlightsVersion);
       return note ? [{ type: "text" as const, text: note }] : [];
     } catch {
       return [];
@@ -295,7 +335,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   }
 
   const server = new Server(
-    { name: "argent", version: getInstalledVersion() },
+    { name: "argent", version: installedVersion },
     {
       capabilities: { tools: {} },
       instructions: SERVER_INSTRUCTIONS,
@@ -324,11 +364,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
 
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const t0 = Date.now();
+    sessionCalledTools = true;
     const callSignal = SAVES_FILES_AFTER_CANCEL.has(canonicalToolId(params.name))
       ? undefined
       : signal;
-    // The device whose tree memory this call wrote to, if any.
+    // The device whose tree or screenshot memory this call wrote to, if any.
     let treeUdid: string | undefined;
+    let screenshotUdid: string | undefined;
     await spyLog({
       ts: new Date().toISOString(),
       event: "tool_called",
@@ -358,13 +400,20 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         signal: callSignal,
       };
 
-      const devicesText =
-        canonicalToolId(params.name) === "list-devices" ? listDevicesText(result) : undefined;
+      const toolId = canonicalToolId(params.name);
+      const compactText =
+        toolId === "list-devices"
+          ? listDevicesText(result)
+          : toolId === "native-network-logs"
+            ? nativeNetworkLogsText(result)
+            : toolId === "debugger-log-registry"
+              ? debuggerLogRegistryText(result)
+              : undefined;
       let content: ContentBlock[];
-      if (devicesText !== undefined) {
-        content = [{ type: "text" as const, text: devicesText }];
+      if (compactText !== undefined) {
+        content = [{ type: "text" as const, text: compactText }];
       } else if (
-        canonicalToolId(params.name) === "e2e-execute" &&
+        toolId === "e2e-execute" &&
         result &&
         typeof result === "object" &&
         ("e2eTest" in result || "flow" in result) &&
@@ -378,9 +427,28 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       }
 
       const udid = getUdidFromArgs(params.arguments);
-      if (udid && autoDescribeOn && canonicalToolId(params.name) === "describe") {
+      if (udid && autoScreenshotOn && canonicalToolId(params.name) === "screenshot") {
+        // Only record when the image actually reached the agent (not
+        // `includeImageInContext: false` or a failed fetch).
+        const img = content.find(
+          (b): b is { type: "image"; data: string; mimeType: string } => b.type === "image"
+        );
+        if (img) {
+          screenshotUdid = udid;
+          const id = screenshots.sent(udid, Buffer.from(img.data, "base64"), "screenshot");
+          content = [...content, { type: "text" as const, text: screenshotIdLine(id) }];
+        }
+      }
+      if (
+        udid &&
+        autoDescribeOn &&
+        canonicalToolId(params.name) === "describe" &&
+        params.arguments?.raw !== true
+      ) {
         // The agent now has this tree, so the next action's tree is compared
-        // with it. The id lets a later note name it.
+        // with it. The id lets a later note name it. Raw describes are skipped
+        // so the next pruned auto-describe stays diffed against the last pruned
+        // tree instead of emitting spurious removals for pruned lines.
         const tree = describedTree(result);
         if (tree !== undefined) {
           treeUdid = udid;
@@ -394,44 +462,87 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (udid && (wantScreenshot || wantTree) && containsSecretPlaceholder(params.arguments)) {
         // The tool-server typed the *resolved* secret; a screenshot of a
         // non-secure-entry field would hand the plaintext back to the model as
-        // pixels, and the element tree would hand it back as text. Every
-        // instruction in the note must be safe to follow AFTER the typing,
-        // since this branch only fires on a call that already typed it: hence
-        // it forbids re-sending the typing step (a rebuilt `run-sequence`
-        // would type the secret a second time on top of the first) and states
-        // that only this call is skipped, the decision being per call's args.
-        content = [
-          ...content,
-          {
-            type: "text" as const,
-            text: "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. The secret is already typed — do not send the typing step again, or the field will hold two copies of it. Submit or navigate away, then verify the resulting screen as usual. Only this call is covered: the next call is captured normally, and shows the secret if the field is still on screen. To cover the submit as well, put the typing and the submit in ONE `run-sequence` the next time you type a secret.",
-          },
-        ];
+        // pixels, and the element tree would hand it back as text.
+        content = [...content, { type: "text" as const, text: SECRET_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree) && profiling) {
         // The screenshot and describe load the app a profiler is recording on
-        // this device, distorting the profile. The idle wait stays: without it,
-        // a `describe` sent right after the action reads the screen from before
-        // it. `describe` has already answered with the tree, so it needs no
-        // pointer to itself.
-        if (params.name !== "describe") {
-          await awaitScreenSettled(udid, params.name, signal);
-          content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
-        }
+        // this device, distorting the profile. Keep the idle wait so any
+        // follow-up screen read the agent issues sees the post-action state.
+        await logReadiness(
+          params.name,
+          await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
+        );
+        content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree)) {
-        const screenSettled = await awaitScreenSettled(udid, params.name, signal);
         if (wantTree) treeUdid = udid;
-        const captured = await withDeadline(signal, captureTimeoutMs, async (captureSignal) => {
-          const screenshot = wantScreenshot
-            ? captureScreenshotBlocks(udid, captureSignal)
-            : Promise.resolve([]);
-          // An unsettled screen can leave a tree read in flight, which a
-          // concurrent describe would reuse (physical iPhone).
-          if (!screenSettled) await screenshot;
-          const tree = wantTree
-            ? captureTreeBlocks(udid, params.name, captureSignal)
-            : Promise.resolve([]);
-          return [...(await screenshot), ...(await tree)];
+        const visualAction = isVisualActionTool(params.name, params.arguments);
+        const deferScreenshotToTree =
+          wantScreenshot && wantTree && !alwaysAutoScreenshotOn && !visualAction;
+        let settledOutcome = false;
+        let treeOutcome: TreeCaptureOutcome | undefined;
+        let screenshotDecision: AdaptiveScreenshotDecision | undefined;
+        const defaultScreenshotReason = (): AdaptiveScreenshotReason =>
+          alwaysAutoScreenshotOn
+            ? "always-flag"
+            : visualAction
+              ? "visual-action"
+              : !wantTree
+                ? "no-tree"
+                : !settledOutcome
+                  ? "unsettled"
+                  : "no-tree";
+
+        const captured = await captureSettledScreen({
+          call: callForCapture,
+          udid,
+          toolName: params.name,
+          signal,
+          captureTimeoutMs,
+          screenshot: wantScreenshot
+            ? (s) => {
+                screenshotUdid = udid;
+                return captureScreenshotBlocks(
+                  udid,
+                  params.name,
+                  s,
+                  screenshotDecision?.reason ?? defaultScreenshotReason()
+                );
+              }
+            : undefined,
+          tree: wantTree
+            ? (s) =>
+                captureTreeBlocks(udid, params.name, s, (outcome) => {
+                  treeOutcome = outcome;
+                })
+            : undefined,
+          shouldCaptureScreenshotAfterTree: deferScreenshotToTree
+            ? () => {
+                screenshotDecision = evaluateAdaptiveScreenshot({
+                  toolName: params.name,
+                  args: params.arguments,
+                  alwaysFlag: alwaysAutoScreenshotOn,
+                  settled: settledOutcome,
+                  treeEnabled: wantTree,
+                  describeResult: treeOutcome?.describeResult,
+                  treeText: treeOutcome?.treeText,
+                  treeUnchanged: treeOutcome?.unchangedFromPrevious,
+                });
+                return screenshotDecision.capture;
+              }
+            : undefined,
+          onSettled: async (settled) => {
+            settledOutcome = settled.settled;
+            await logReadiness(params.name, settled);
+          },
         });
+        if (screenshotDecision && !screenshotDecision.capture) {
+          await spyLog({
+            ts: new Date().toISOString(),
+            event: "auto_screenshot_skipped",
+            name: params.name,
+            reason: screenshotDecision.reason,
+          });
+        }
         content = [...content, ...captured];
       }
 
@@ -441,13 +552,15 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       content = [...content, ...whatsNewBlocks()];
 
       // The client gave up on this call (an interrupt, its tool timeout), and
-      // the SDK drops the response. The agent never gets the tree recorded
-      // above, so a later note must not name it.
+      // the SDK drops the response. The agent never gets the tree or screenshot
+      // recorded above, so a later note must not name them.
       if (treeUdid !== undefined && signal.aborted) trees.forget(treeUdid);
+      if (screenshotUdid !== undefined && signal.aborted) screenshots.forget(screenshotUdid);
 
-      return { content };
+      return { content: joinTextOnlyContent(content) };
     } catch (err) {
       if (treeUdid !== undefined) trees.forget(treeUdid);
+      if (screenshotUdid !== undefined) screenshots.forget(screenshotUdid);
       await spyLog({
         ts: new Date().toISOString(),
         event: "tool_result",
@@ -496,6 +609,28 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     }, HEALTH_INTERVAL_MS);
     healthInterval.unref();
   }
+
+  let release: Promise<unknown> | undefined;
+  function releaseSessionDevices(): Promise<unknown> {
+    if (!sessionCalledTools) return Promise.resolve();
+    release ??= fetch(`${TOOLS_URL}/tools/release-device`, {
+      method: "POST",
+      headers: {
+        ...authHeader(),
+        ...callerHeaders(),
+        ...callerPreferenceHeaders(),
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(2_000),
+    }).catch(() => {});
+    // Follow-up calls of a call still in flight would claim the device again.
+    sessionEnded = true;
+    return release;
+  }
+
+  server.onclose = () => void releaseSessionDevices();
+  if (!options.transport) releaseOnExit(releaseSessionDevices);
 
   if (process.env.ARGENT_TOOL_SERVER_SHUTDOWN_ON_MCP_EXIT === "1") {
     process.stdin.on("close", () => {

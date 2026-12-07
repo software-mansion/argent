@@ -7,16 +7,17 @@
 # Drives the tools through the tool-server's HTTP API, so it exercises the real
 # code:
 #   - list-devices       → discovers the VVD and its serial
+#   - launch-app         → enables automation toolkit + launches via `vega` CLI
+#   - describe           → `adb forward` + on-device automation toolkit
 #   - screenshot         → `adb emu screenrecord` (PNG written host-side)
 #   - tv-remote          → `adb shell inputd-cli` button injection
-#   - describe           → `adb forward` + on-device automation toolkit
 #   - keyboard           → `adb shell inputd-cli send_text`
 #   - restart-app / reinstall-app
 #                        → the `vega`/`kepler` CLI
 #
-# Prereq: the package bundle is already built (`npm run build -w
-# @swmansion/argent` on the runner, bind-mounted in at /workspace), so
-# `packages/argent/dist/tool-server.cjs` exists. It is the tool-server that ships.
+# Prereq: `packages/argent/dist/tool-server.cjs` is already built on the runner
+# (`node packages/argent/scripts/bundle-tools.cjs --tool-server-only`),
+# bind-mounted in at /workspace. It is the tool-server that ships.
 #
 # NOT `set -e`: gated checks are captured for a per-tool summary, then we exit
 # non-zero if any failed.
@@ -42,9 +43,9 @@ fail() { echo "FAIL: $*"; FAILURES+=("$*"); }
 group() { echo "::group::$*"; }
 endg() { echo "::endgroup::"; }
 
-# post_tool <id> <json-args> — prints the raw response.
+# post_tool <id> <json-args> [timeout-secs] — prints the raw response.
 post_tool() {
-  curl -fsS -m 60 -X POST "${TOOLS_URL}/tools/$1" \
+  curl -fsS -m "${3:-60}" -X POST "${TOOLS_URL}/tools/$1" \
     -H 'Content-Type: application/json' -d "$2" 2>/dev/null
 }
 
@@ -129,43 +130,24 @@ timeout 60 adb wait-for-device || { echo "ERROR: adb never saw the device"; exit
 adb devices -l
 endg
 
-group "Install + launch kepler video app"
+group "Install kepler video app"
 VPKG_ABS="$(readlink -f "$KEPLER_VPKG" 2>/dev/null || echo "$KEPLER_VPKG")"
 [ -f "$VPKG_ABS" ] || { echo "ERROR: fixture vpkg not found at ${VPKG_ABS}"; exit 1; }
 echo "vpkg: ${VPKG_ABS} ($(stat -c%s "$VPKG_ABS" 2>/dev/null || echo '?') bytes)"
-# adb seeing the device isn't enough: the Vega device agent attaches a beat after
-# adb, so an early `vega device install-app` hits "No connected Vega devices".
-# Wait for `vega virtual-device status` running:true, then retry the install to
-# ride out a late attach.
-for attempt in $(seq 1 30); do
-  if vega virtual-device status 2>/dev/null | grep -qE '"running"[[:space:]]*:[[:space:]]*true'; then
-    echo "VVD reports running"; break
-  fi
-  echo "attempt ${attempt}: vega virtual-device status not running yet; waiting..."
-  sleep 2
-done
+# Do not poll `vega virtual-device status` here: start-vvd.sh launches QEMU
+# directly with `-gpu host`, so `status` never reports running:true. Retry
+# `install-app` directly to ride out any late Vega device-agent attach.
 vega device uninstall-app -a "$APP_ID" >/dev/null 2>&1 || true
 install_ok=""
-for attempt in $(seq 1 10); do
+for attempt in $(seq 1 30); do
   vega device install-app -p "$VPKG_ABS" >/tmp/install-app.log 2>&1 || true
   if grep -qi success /tmp/install-app.log; then install_ok=1; echo "install-app succeeded"; break; fi
   echo "attempt ${attempt}: install-app not ready; retrying..."
-  sleep 3
+  sleep 2
 done
 if [ -z "$install_ok" ]; then
   echo "ERROR: vega install-app did not report success"; cat /tmp/install-app.log; exit 1
 fi
-vega device launch-app -a "$APP_ID" >/tmp/launch-app.log 2>&1 || true
-tail -3 /tmp/launch-app.log 2>/dev/null || true
-running=""
-for attempt in $(seq 1 30); do
-  apps="$(vega device running-apps 2>/dev/null || true)"
-  if [[ "$apps" == *"$APP_PKG"* ]]; then running=1; echo "app ${APP_ID} is running"; break; fi
-  echo "attempt ${attempt}: ${APP_ID} not running yet; retrying..."
-  sleep 2
-done
-[ -z "$running" ] && echo "WARNING: ${APP_ID} not in running-apps; continuing anyway"
-sleep 10
 endg
 
 group "Discover Vega device"
@@ -190,13 +172,61 @@ done
 echo "Vega serial: ${SERIAL}"
 endg
 
-# The bootstrap `vega device launch-app` above does NOT set the toolkit-enable
-# flag, which is read only at app launch, so describe would return an empty tree.
-# argent's restart-app asserts the flag, then terminate+launches.
-group "Relaunch via argent (attach automation toolkit)"
-resp="$(post_tool restart-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")")" || resp=""
-echo "  restart-app response: ${resp:0:200}"
-sleep 10
+# Launch via argent's launch-app so the automation-toolkit enable flag is set
+# before the first launch (it is read only at app start). Allow 105s to cover
+# adb console-port discovery (~13s), toolkit setup (~15s), and the 60s CLI
+# launch timeout.
+group "Launch app via argent (attach automation toolkit)"
+resp="$(post_tool launch-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")" 105)" || resp=""
+echo "  launch-app response: ${resp:0:200}"
+if ! printf '%s' "$resp" | grep -qiE '"launched"[[:space:]]*:[[:space:]]*true'; then
+  fail "launch-app did not report success for ${APP_ID}"
+fi
+running=""
+for attempt in $(seq 1 30); do
+  apps="$(vega device running-apps 2>/dev/null || true)"
+  if [[ "$apps" == *"$APP_PKG"* ]]; then running=1; echo "app ${APP_ID} is running"; break; fi
+  echo "attempt ${attempt}: ${APP_ID} not running yet; retrying..."
+  sleep 1
+done
+[ -z "$running" ] && echo "WARNING: ${APP_ID} not in running-apps; continuing anyway"
+endg
+
+# Run describe first: a non-empty vega-automation tree that isn't the launcher
+# fallback proves the kepler app itself has mounted and rendered (whereas the
+# VVD home screen is already non-black), avoiding blind sleeps before
+# screenshot/remote checks.
+group "TEST describe"
+desc_ok=""
+for attempt in 1 2 3 4 5 6; do
+  resp="$(post_tool describe "$(printf '{"udid":"%s"}' "$SERIAL")")" || resp=""
+  src="$(jget "$resp" source)"
+  desc="$(jget "$resp" description)"
+  # An unreachable toolkit still returns source:"vega-automation" and a non-empty
+  # description (format-tree always emits the header + hint), so only element
+  # lines prove a real tree. Header lines start at column 0 and element lines
+  # are indented; ROOT is printed only for a non-default root. Also reject the
+  # launcher-only fallback (source-parser renders com.amazon.keplerlauncherapp
+  # when no foreground app has mounted yet).
+  elems="$(printf '%s\n' "$desc" | awk '/^[[:space:]]+[^[:space:]]/{c++} END{print c+0}')"
+  if [ "$src" = "vega-automation" ] && [ "${elems:-0}" -ge 1 ] 2>/dev/null \
+     && ! printf '%s' "$desc" | grep -qiE 'Kepler Virtual Device is ready|Register this device'; then
+    desc_ok=1; break
+  fi
+  echo "attempt ${attempt}: describe empty/launcher-only (element lines beyond header: ${elems:-0}); retrying..."
+  echo "  response: ${resp:0:200}"
+  if [ "$attempt" -ge 3 ]; then
+    post_tool restart-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")" 150 >/dev/null 2>&1 || true
+    sleep 4
+  else
+    sleep 2
+  fi
+done
+if [ -n "$desc_ok" ]; then
+  echo "OK: describe returned a vega-automation tree with ${elems} element line(s) beyond the header"
+else
+  fail "describe did not return a tree with element content beyond the header"
+fi
 endg
 
 group "TEST screenshot"
@@ -211,7 +241,7 @@ for attempt in 1 2 3 4 5; do
   if nonblack "$SHOT_BEFORE"; then captured=1; break; fi
   echo "attempt ${attempt}: screenshot missing/black; retrying..."
   echo "  response: ${resp:0:200}"
-  sleep 5
+  sleep 3
 done
 if [ -n "$captured" ]; then
   echo "OK: screenshot is non-black -> ${SHOT_BEFORE}"
@@ -238,31 +268,6 @@ src="$(jget "$resp" image.hostPath)"; [ -n "$src" ] || src="$(jget "$resp" path)
 [ -n "$src" ] && [ -f "$src" ] && cp "$src" "${OUT_DIR}/kepler-after.png" 2>/dev/null && echo "saved ${OUT_DIR}/kepler-after.png"
 endg
 
-# The toolkit attaches only at app launch, so an empty tree is retried with a
-# relaunch to ride out a late attach.
-group "TEST describe"
-desc_ok=""
-for attempt in 1 2 3 4 5; do
-  resp="$(post_tool describe "$(printf '{"udid":"%s"}' "$SERIAL")")" || resp=""
-  src="$(jget "$resp" source)"
-  desc="$(jget "$resp" description)"
-  # An unreachable toolkit still returns source:"vega-automation" and a non-empty
-  # description (format-tree always emits the Source/Mode/ROOT header + hint), so
-  # only element lines beyond the ROOT header prove a real tree.
-  elems="$(printf '%s\n' "$desc" | awk '/^ROOT /{seen=1; next} seen && NF {c++} END{print c+0}')"
-  if [ "$src" = "vega-automation" ] && [ "${elems:-0}" -ge 1 ] 2>/dev/null; then desc_ok=1; break; fi
-  echo "attempt ${attempt}: describe empty/not ready (element lines beyond header: ${elems:-0}); relaunch + retry..."
-  echo "  response: ${resp:0:200}"
-  post_tool restart-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")" >/dev/null 2>&1 || true
-  sleep 4
-done
-if [ -n "$desc_ok" ]; then
-  echo "OK: describe returned a vega-automation tree with ${elems} element line(s) beyond the header"
-else
-  fail "describe did not return a tree with element content beyond the header"
-fi
-endg
-
 # No focused field is needed: this only checks that the send_text channel accepts
 # the text.
 group "TEST keyboard"
@@ -276,10 +281,12 @@ else
 fi
 endg
 
+# Allow 150s to cover adb console-port discovery (~13s), toolkit setup (~15s),
+# terminate (40s), and launch (60s) so curl does not abort an in-flight CLI call.
 group "TEST restart-app"
 restarted=""
 for attempt in 1 2 3; do
-  resp="$(post_tool restart-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")")" || resp=""
+  resp="$(post_tool restart-app "$(printf '{"udid":"%s","bundleId":"%s"}' "$SERIAL" "$APP_ID")" 150)" || resp=""
   if printf '%s' "$resp" | grep -qiE '"restarted"[[:space:]]*:[[:space:]]*true'; then restarted=1; break; fi
   echo "attempt ${attempt}: restart not confirmed; retrying..."
   echo "  response: ${resp:0:200}"
@@ -290,7 +297,6 @@ if [ -n "$restarted" ]; then
 else
   fail "restart-app did not report success for ${APP_ID}"
 fi
-sleep 5
 endg
 
 # Runs last: it leaves the app freshly installed and not running.
@@ -315,8 +321,8 @@ endg
 echo "::group::Summary"
 if [ "${#FAILURES[@]}" -eq 0 ]; then
   echo "PASS: all Vega tool checks passed against the kepler app on the VVD —"
-  echo "      list-devices, screenshot, tv-remote, describe, keyboard,"
-  echo "      restart-app, reinstall-app."
+  echo "      list-devices, launch-app, describe, screenshot, tv-remote,"
+  echo "      keyboard, restart-app, reinstall-app."
   endg
   exit 0
 fi

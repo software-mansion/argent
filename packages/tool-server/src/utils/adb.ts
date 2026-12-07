@@ -1,3 +1,4 @@
+import { isForeignCloudAndroidSerial } from "./cloud-android/config";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -6,6 +7,7 @@ import { parse as parseIni } from "ini";
 import {
   FAILURE_CODES,
   FailureError,
+  getFailureSignal,
   subprocessFailureMetadata,
   type FailureSignal,
 } from "@argent/registry";
@@ -98,6 +100,7 @@ export async function emulatorSupportsFlag(
       // this await has no deadline of its own.
       killSignal: "SIGKILL",
       maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
     });
     output = stdout + stderr;
   } catch (err) {
@@ -178,7 +181,9 @@ export function adbArgv(args: string[]): string[] {
      */
     assertExternalCapabilitySync("adb", argument, "adb");
 
-    return externalNativeId(argument);
+    const id = externalNativeId(argument);
+    if (isForeignCloudAndroidSerial(id)) throw new Error("Device not found.");
+    return id;
   });
 }
 
@@ -219,6 +224,7 @@ export async function runAdb(
       maxBuffer: 64 * 1024 * 1024,
       encoding: "utf-8",
       env: envWithoutAdbTrace(),
+      windowsHide: true,
     });
     return { stdout, stderr };
   } catch (err) {
@@ -240,11 +246,27 @@ async function runAdbBinary(args: string[], options: { timeoutMs?: number } = {}
       killSignal: ADB_KILL_SIGNAL,
       maxBuffer: 64 * 1024 * 1024,
       encoding: "buffer",
+      windowsHide: true,
     });
     return stdout as unknown as Buffer;
   } catch (err) {
     throw describeAdbFailure(argv, err);
   }
+}
+
+/**
+ * `adb disconnect` for an Argent Cloud emulator whose tool-server is gone. The
+ * ownership guard in {@linkcode adbArgv} hides that serial from every
+ * tool-server, so only this cleanup may name it.
+ */
+export async function disconnectOrphanedCloudSerial(serial: string): Promise<void> {
+  const adbPath = await resolveAdbOrThrow();
+  await execFileAsync(adbPath, ["disconnect", serial], {
+    timeout: 5_000,
+    killSignal: ADB_KILL_SIGNAL,
+    encoding: "utf-8",
+    env: envWithoutAdbTrace(),
+  });
 }
 
 /**
@@ -288,6 +310,7 @@ export async function adbShellInput(
         killSignal: ADB_KILL_SIGNAL,
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf-8",
+        windowsHide: true,
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -314,18 +337,20 @@ export async function adbExecOutBinary(
 
 /**
  * With `hostPort` 0 adb picks a free host port and prints it, and that output
- * is what this returns; it is empty otherwise.
+ * is what this returns; it is empty otherwise. `devicePort` is a TCP port, or
+ * a `{ localabstract }` socket name.
  */
 export async function adbForward(
   serial: string,
   hostPort: number,
-  devicePort: number,
+  devicePort: number | { localabstract: string },
   options: { timeoutMs?: number } = {}
 ): Promise<string> {
-  const { stdout } = await runAdb(
-    ["-s", serial, "forward", `tcp:${hostPort}`, `tcp:${devicePort}`],
-    options
-  );
+  const device =
+    typeof devicePort === "number"
+      ? `tcp:${devicePort}`
+      : `localabstract:${devicePort.localabstract}`;
+  const { stdout } = await runAdb(["-s", serial, "forward", `tcp:${hostPort}`, device], options);
   return stdout.trim();
 }
 
@@ -413,7 +438,7 @@ export function parseAdbDevices(stdout: string): Array<{ serial: string; state: 
     if (!match) continue;
     const state = match[2]!;
     if (!ADB_DEVICE_STATES.has(state)) continue;
-    devices.push({ serial: match[1]!, state });
+    if (!isForeignCloudAndroidSerial(match[1]!)) devices.push({ serial: match[1]!, state });
   }
   return devices;
 }
@@ -769,13 +794,38 @@ const TERMINAL_ADB_ERROR_PATTERNS: RegExp[] = [
 
 /**
  * True when an adb error message names a device state no retry can fix
- * (unauthorized / not found / offline / no devices). Lets callers tell a genuine
- * transport/device failure, which should propagate with adb's own cause, apart
- * from a command-level rejection they can classify themselves (e.g. `pm`
- * refusing a permission).
+ * (unauthorized / not found / offline / no devices). Part of
+ * {@linkcode isAdbTransportFailure}, and on its own the fail-fast check in
+ * `waitForBootCompleted`.
  */
-export function isTerminalAdbError(message: string): boolean {
+function isTerminalAdbError(message: string): boolean {
   return TERMINAL_ADB_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// The client-to-daemon leg: `protocol fault ... Connection reset by peer` from
+// the shared adb server restarting mid-command, `cannot connect to daemon` from
+// it being down. Kept out of `isTerminalAdbError` because that predicate also
+// gates `waitForBootCompleted`, where a reconnecting daemon mid-boot is a
+// transient it deliberately swallows and retries.
+const ADB_DAEMON_TRANSPORT_PATTERNS: RegExp[] = [
+  /connection reset by peer/i,
+  /cannot connect to daemon/i,
+  /protocol fault/i,
+];
+
+/**
+ * True when an `adb shell` call failed because adb could not run it (the device
+ * or the daemon is gone, or the call timed out), so the command never ran and
+ * every later one is unreliable. Callers propagate these with adb's own cause
+ * and classify everything else as the device command refusing.
+ */
+export function isAdbTransportFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return (
+    isTerminalAdbError(message) ||
+    ADB_DAEMON_TRANSPORT_PATTERNS.some((pattern) => pattern.test(message)) ||
+    getFailureSignal(err)?.error_kind === "timeout"
+  );
 }
 
 /**
@@ -850,6 +900,7 @@ export async function listAvds(): Promise<AvdInfo[]> {
     const { stdout } = await execFileAsync(emulatorPath, ["-list-avds"], {
       timeout: 5_000,
       killSignal: "SIGKILL",
+      windowsHide: true,
     });
     return stdout
       .split("\n")
@@ -894,6 +945,7 @@ export async function checkSnapshotLoadable(
       timeout: options.timeoutMs ?? 10_000,
       killSignal: "SIGKILL",
       maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
     });
     const tail = stdout.split("\n").slice(-6).join("\n");
     // "WARNING | change of renderer detected" is noise; real incompatibility

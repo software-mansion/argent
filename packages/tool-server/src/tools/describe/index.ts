@@ -21,16 +21,20 @@ import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
+import { consumeSettledTree } from "../../utils/settled-tree-cache";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
-// never pays for the JSON tree. Pruning stays in the per-platform adapters.
-function withDescription(data: DescribeTreeData): DescribeResult {
+// never pays for the JSON tree. Most pruning stays in the per-platform adapters.
+function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
   const out: DescribeResult = {
-    description: formatDescribeTree(data.tree, { source: data.source }),
+    description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
+  if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
+  if (data.partial) out.partial = data.partial;
+  if (data.stale) out.stale = data.stale;
   return out;
 }
 
@@ -65,6 +69,15 @@ function makeDescribeExecute(
   params: Params,
   options?: InvokeToolOptions
 ) => Promise<DescribeResult> {
+  const tryCached = (
+    deviceId: string,
+    params: Params,
+    options?: InvokeToolOptions
+  ): DescribeTreeData | undefined =>
+    options?.reuseSettledTree === true && !params.raw && !params.bundleId
+      ? consumeSettledTree(deviceId)
+      : undefined;
+
   return dispatchByPlatform<
     Record<string, unknown>,
     Record<string, unknown>,
@@ -77,80 +90,101 @@ function makeDescribeExecute(
     capability,
     ios: {
       requires: iosRequires,
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         // Probe tvOS once here, then pass the verdict into describeIos.
         (await isTvOsSimulator(device.id))
-          ? describeTv(registry, device)
+          ? describeTv(registry, device, params.raw)
           : withDescription(
               withBootCaveatOncePerDevice(
                 device.id,
-                await describeIos(registry, device, params, { isTvOs: false })
-              )
+                tryCached(device.id, params, options) ??
+                  (await describeIos(registry, device, params, { isTvOs: false }))
+              ),
+              params.raw
             ),
     },
     iosDevice: {
       requires: iosRequires,
-      handler: async (_services, _params, device) =>
-        withDescription(await describeIosDevice(registry, device)),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
+          params.raw
+        ),
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
       // sim-remote for an ios-remote device, so only the preflight dep differs
       // from the ios branch.
       requires: ["sim-remote"],
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         withDescription(
           withBootCaveatOncePerDevice(
             device.id,
-            await describeIos(registry, device, params, { isTvOs: false })
-          )
+            tryCached(device.id, params, options) ??
+              (await describeIos(registry, device, params, { isTvOs: false }))
+          ),
+          params.raw
         ),
     },
     android: {
       requires: androidRequires,
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
         (await isAndroidTv(device.id))
-          ? describeTv(registry, device)
-          : withDescription(await describeAndroid(registry, params.udid, params.bundleId, false)),
+          ? describeTv(registry, device, params.raw)
+          : withDescription(
+              tryCached(device.id, params, options) ??
+                (await describeAndroid(registry, params.udid, params.bundleId, false)),
+              params.raw
+            ),
     },
     chromium: {
-      handler: async (services) => withDescription(await describeChromium(services.chromium)),
+      handler: async (services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
+          params.raw
+        ),
     },
     vega: {
       requires: vegaRequires,
-      handler: async (_services, params) => withDescription(await describeVega(params.udid)),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
+          params.raw
+        ),
     },
     harmony: {
       requires: harmonyRequires,
-      handler: async (_services, _params, device) =>
-        withDescription(await describeHarmony(harmonyConnectKey(device.id))),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ??
+            (await describeHarmony(harmonyConnectKey(device.id))),
+          params.raw
+        ),
     },
     // The in-app library's connection resolves through the closed-over
     // registry, after the macos-apps flag check, as the iOS services do.
     macos: {
-      handler: async (_services, _params, device) =>
-        withDescription(await describeMacos(registry, device)),
+      handler: async (_services, params, device) =>
+        withDescription(await describeMacos(registry, device), params.raw),
     },
   });
 }
 
 const zodSchema = z.object({
-  udid: z
-    .string()
-    .min(1)
-    .describe(
-      "Target device id from `list-devices` (iOS UDID, Android serial, Vega serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos><flag:macos-apps>Mac app id, </flag:macos-apps>or Chromium id)."
-    ),
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
   bundleId: z
     .string()
     .optional()
     .describe(
-      "App bundle ID, used as a target hint on iOS when the AX-service returns no elements " +
-        "and describe falls back to native-devtools inspection. " +
-        "If omitted, the fallback auto-detects the frontmost connected app. Ignored on every other platform, " +
-        "including a physical iOS device."
+      "iOS simulator only: fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
+    ),
+  raw: z
+    .boolean()
+    .optional()
+    .describe(
+      "Return the unpruned tree with full `(x,y,w,h)` frames on every node, keeping wrapper containers, duplicate child labels, and software keyboard keys."
     ),
 });
 
@@ -161,20 +195,9 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     id: "describe",
     // Android's device probes plus the tree dump can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Get the accessibility / DOM element tree for the current screen.
-Use when you need element frames or labels and have no fresh tree: most interaction tools (not shake) already return one after each action, or name an identical earlier one by its tree id.
-On iOS it reads the AXRuntime accessibility service, so it sees whatever is visible, including system dialogs and permission prompts. While a system dialog is visible it returns the dialog's elements (buttons, text); otherwise the foreground app's. On a physical iOS device it covers only the app started with launch-app; to read system dialogs there, launch-app \`com.apple.springboard\` first. On a local iOS simulator a text field shows its placeholder as its value, with no label, so an empty field reads like one holding that text. A text field with no accessibility label or identifier (e.g. the Settings search field) can also be missing from the tree, even with text typed in it. Check a screenshot in both cases.
-On Android it reads the tree through Argent's UiAutomation helper, falling back to \`uiautomator dump\`. On Chromium it walks the DOM over the Chrome DevTools Protocol: every visible element with its ARIA role, accessible name and the visible part of its bounding rect; content scrolled or clipped out of view, or skipped by a closed \`<details>\` or \`content-visibility: hidden\`, has a zero-area frame.
-On Vega (Fire TV) it reads the on-device automation toolkit; \`[focused]\`/\`[selected]\` mark the D-pad cursor, which you move with \`tv-remote\` (Vega has no touch).<flag:harmonyos>
-On HarmonyOS it runs the device's \`uitest dumpLayout\` (\`source: "harmony-uitest"\`); each top-level child is a window whose \`identifier\` (not its label) is the owning bundle, so an app plus the status bar reads as two windows. A suspended display still dumps its last frame, so the result then carries a \`hint\`, as it does for an empty dump.</flag:harmonyos><flag:macos-apps>
-On a Mac app it reads the app's accessibility tree with web view content and React Native testIDs merged in; frames are fractions of the app window, grown to include sheets and menus past it.</flag:macos-apps>
-On a TV target (Apple TV / Android TV: a \`list-devices\` entry with runtimeKind 'tv') it returns the FOCUSED element and the FOCUSABLE elements instead, since a TV UI has no tap coordinates. Move the highlight with \`tv-remote\`, then read where focus landed from the tree in its result, or call describe again when it is missing.
-
-Returns \`{ description, source }\`: \`description\` renders the tree one line per element, with its role, label/value/id, VoiceOver hint (iOS simulator), interactivity flags and frame. Frames are normalized [0,1] fractions of the screen / window width and height (not pixels); tap an element at the centre of its frame. The tree has no z-order or occlusion information: an element may be covered by an overlay (e.g. a toolbar over list rows), so check a screenshot when a tap lands unexpectedly.
-Fails if the tree cannot be read, e.g. on a physical iOS device before launch-app has started an app.
-
-For UIKit properties of a view (class name, accessibilityIdentifier), use native-find-views (iOS simulator only).
-For React Native component names, or a testID describe does not list, use debugger-component-tree.`,
+    description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
+Use when no fresh tree covers the screen (interaction tools attach one after each action).
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

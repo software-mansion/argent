@@ -3,7 +3,7 @@ import { createServer, type Server, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { stringify as yamlStringify } from "yaml";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
 
@@ -25,7 +25,13 @@ afterAll(() => {
 
 let server: Server;
 let url: string;
-let sent: Array<{ url: string; secrets: string | undefined; pad?: string }>;
+let sent: Array<{
+  url: string;
+  secrets: string | undefined;
+  sources?: string;
+  linked?: string;
+  pad?: string;
+}>;
 let project: string;
 
 function readBody(req: IncomingMessage): Promise<void> {
@@ -64,6 +70,10 @@ beforeEach(async () => {
               { target: "e2e_test_path", path: "${e2e_test_path}", kind: "file", collect: "flow" },
             ],
           },
+          { name: "e2e-add-script", description: "", inputSchema: {} },
+          { name: "e2e-add-step", description: "", inputSchema: {} },
+          { name: "e2e-start-recording", description: "", inputSchema: {} },
+          { name: "e2e-finish-recording", description: "", inputSchema: {} },
         ],
       });
     }
@@ -73,6 +83,8 @@ beforeEach(async () => {
       sent.push({
         url: req.url,
         secrets: Array.isArray(header) ? header[0] : header,
+        sources: req.headers["x-argent-client-secret-sources"] as string | undefined,
+        linked: req.headers["x-argent-linked"] as string | undefined,
         pad: req.headers["x-pad"] as string | undefined,
       });
       if (req.headers.accept?.includes("application/x-ndjson")) {
@@ -108,6 +120,13 @@ function lastSecrets(): Record<string, string> | undefined {
     : (JSON.parse(Buffer.from(header, "base64").toString("utf8")) as Record<string, string>);
 }
 
+/** The request-head size a refusal states, the number it says is past Node's header limit. */
+function statedHeadBytes(message: string): number {
+  const stated = /request headers to about (\d+) bytes, past the 16384 bytes/.exec(message);
+  expect(stated, message).not.toBeNull();
+  return Number(stated![1]);
+}
+
 describe("forward-secrets", () => {
   it("sends the value of each secret a call names, and only those", async () => {
     await client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
@@ -119,17 +138,15 @@ describe("forward-secrets", () => {
     expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2" });
   });
 
-  it("sends nothing when the flag is off, the call is local, or names no secret", async () => {
-    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
-    expect(lastSecrets()).toBeUndefined();
-
+  it("sends nothing over a link when the flag is off, or the call names no secret", async () => {
     await client().callTool("keyboard", { text: "plain" });
     expect(lastSecrets()).toBeUndefined();
 
     writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
     await client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
     expect(lastSecrets()).toBeUndefined();
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(2);
+    expect(sent.every((call) => call.sources === undefined)).toBe(true);
   });
 
   it("sends an empty header for a call naming only secrets this machine lacks", async () => {
@@ -217,9 +234,14 @@ describe("forward-secrets", () => {
   it("counts the other request headers against Node's header limit", async () => {
     // Under 16384 bytes on its own, over it with the rest of the head.
     writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
-    await expect(client().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      /16280 bytes.*16384 bytes/
-    );
+    const message = await client()
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header of 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
     expect(sent).toEqual([]);
   });
 
@@ -241,7 +263,7 @@ describe("forward-secrets", () => {
     // This server keeps Node's default limit, so a refused head would come back as a 431.
     expect(new Set(outcomes.values())).toEqual(new Set(["sent", "held"]));
     expect(Math.max(...[...outcomes].filter(([, o]) => o === "sent").map(([size]) => size))).toBe(
-      11_963
+      11_909
     );
   });
 
@@ -289,7 +311,7 @@ describe("forward-secrets", () => {
       await expect(
         client().callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
       ).rejects.toThrow(
-        "The tool-server answered 307 Temporary Redirect to keyboard. forward-secrets"
+        "The tool-server answered 307 Temporary Redirect to keyboard. argent does not follow"
       );
       expect(elsewhere).toEqual([]);
     } finally {
@@ -354,12 +376,12 @@ describe("forward-secrets", () => {
     expect(sent.map((call) => call.pad)).toEqual([pad["X-Pad"]]);
 
     // The largest secret that fits without the caller's headers.
-    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(11_963)}\n`);
+    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(11_909)}\n`);
     await client().callTool("keyboard", { text: "{{secret:BIG}}" });
     expect(sent).toHaveLength(2);
 
     await expect(padded().callTool("keyboard", { text: "{{secret:BIG}}" })).rejects.toThrow(
-      "takes the request headers past the 16384 bytes a tool-server accepts, so the call was not sent."
+      /request headers to about \d+ bytes, past the 16384 bytes a tool-server accepts, so the call/
     );
     expect(sent).toHaveLength(2);
   });
@@ -481,5 +503,282 @@ describe("forward-secrets", () => {
     });
     expect(lastSecrets()).toEqual({ A: "1", B: "2" });
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("a call to a tool-server on this machine", () => {
+  /** The source summaries the last call sent, decoded; undefined when it sent none. */
+  function lastSources(): Array<{ label: string; names: string[] }> | undefined {
+    const header = sent.at(-1)?.sources;
+    return header === undefined
+      ? undefined
+      : (JSON.parse(Buffer.from(header, "base64").toString("utf8")) as Array<{
+          label: string;
+          names: string[];
+        }>);
+  }
+
+  it("sends the values of the secrets the call names, with the flag off too", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2" });
+    expect(sent.at(-1)?.linked).toBeUndefined();
+  });
+
+  it("sends an empty map for a call that names no secret, and reads no source", async () => {
+    await client(false).callTool("keyboard", { text: "plain" });
+    expect(lastSecrets()).toEqual({});
+    expect(lastSources()).toBeUndefined();
+  });
+
+  it("looks the names up in the directory and environment it runs in", async () => {
+    const other = mkdtempSync(join(TEST_HOME, "other-"));
+    mkdirSync(join(other, ".argent"), { recursive: true });
+    writeFileSync(join(other, ".argent", "secrets.env"), "APP_PASSWORD=other-pass\n");
+
+    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2" });
+
+    vi.spyOn(process, "cwd").mockReturnValue(other);
+    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "other-pass" });
+
+    vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "from-the-shell");
+    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "from-the-shell" });
+  });
+
+  it("describes its sources by name, without a value", async () => {
+    await client(false).callTool("keyboard", { text: "{{secret:NOT_HERE}}" });
+    expect(lastSecrets()).toEqual({});
+    const sources = lastSources()!;
+    expect(sources.map((s) => s.label)).toContain(join(project, ".argent", "secrets.env"));
+    expect(sources.find((s) => s.label.endsWith(join(".argent", "secrets.env")))?.names).toEqual([
+      "APP_PASSWORD",
+      "UNUSED",
+    ]);
+    expect(Buffer.from(sent.at(-1)!.sources!, "base64").toString("utf8")).not.toContain("hunter2");
+  });
+
+  it("drops the source names before the values when the headers would be too large", async () => {
+    const many = Array.from({ length: 800 }, (_, i) => `NAME_NUMBER_${i}=v`).join("\n");
+    writeFileSync(join(project, ".argent", "secrets.env"), `APP_PASSWORD=hunter2\n${many}\n`);
+    await client(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2" });
+    expect(lastSources()?.every((s) => s.names.length === 0)).toBe(true);
+  });
+
+  it("refuses values that take the request head past Node's header limit, and names its size", async () => {
+    // Under 16384 bytes on its own, over it with the rest of the head.
+    writeFileSync(join(project, ".argent", "secrets.env"), `BIG=${"s".repeat(12_200)}\n`);
+    const message = await client(false)
+      .callTool("keyboard", { text: "{{secret:BIG}}" })
+      .then(
+        () => "sent",
+        (err: Error) => err.message
+      );
+    expect(message).toContain("x-argent-client-secrets header to 16280 bytes");
+    expect(statedHeadBytes(message)).toBeGreaterThan(16_384);
+    expect(message).toContain("One call can send about 11 KiB of secret values");
+    expect(sent).toEqual([]);
+  });
+
+  it("reads the names in the e2e test the call runs and the fragments it reaches", async () => {
+    writeFileSync(
+      join(project, ".argent", "secrets.env"),
+      "APP_PASSWORD=hunter2\nPIN=4321\nTOKEN=t0k\nUNUSED=never-sent\n"
+    );
+    // A fragment outside the project: the tool-server here reads it in place.
+    const shared = mkdtempSync(join(tmpdir(), "argent-shared-fragments-"));
+    try {
+      writeFileSync(
+        join(shared, "pin.yaml"),
+        'steps:\n  - type: { into: { id: pin }, text: "{{secret:PIN}}" }\n'
+      );
+      const e2e = join(project, ".argent", "e2e");
+      mkdirSync(e2e, { recursive: true });
+      const flowPath = join(e2e, "login.yaml");
+      writeFileSync(
+        flowPath,
+        'env:\n  TOKEN: "{{secret:TOKEN}}"\n' +
+          'steps:\n  - type: { into: { id: pw }, text: "{{secret:APP_PASSWORD}}" }\n' +
+          `  - run: ${relative(e2e, join(shared, "pin.yaml"))}\n`
+      );
+
+      await client(false).callTool("run-flow", { e2e_test_path: flowPath, project_root: project });
+
+      expect(lastSecrets()).toEqual({ APP_PASSWORD: "hunter2", PIN: "4321", TOKEN: "t0k" });
+      // The call itself still sends the path only.
+      expect(sent.at(-1)?.linked).toBeUndefined();
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the names in a test a nested tool: e2e-execute step runs by its path", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "PIN=4321\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    const child = join(e2e, "child.yaml");
+    writeFileSync(child, 'steps:\n  - type: { into: { id: pin }, text: "{{secret:PIN}}" }\n');
+    const parent = join(e2e, "parent.yaml");
+    writeFileSync(parent, `steps:\n  - tool: e2e-execute\n    args: { e2e_test_path: ${child} }\n`);
+
+    await client(false).callTool("run-flow", { e2e_test_path: parent, project_root: project });
+
+    expect(lastSecrets()).toEqual({ PIN: "4321" });
+  });
+
+  it("reads the vars of the recording an e2e-add-script call runs a script under", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "TOKEN=t0k\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(join(e2e, "seed.yaml"), 'vars:\n  TOKEN: "{{secret:TOKEN}}"\nsteps: []\n');
+
+    await client(false).callTool("e2e-add-script", {
+      name: "seed",
+      project_root: project,
+      path: "scripts/seed.mjs",
+    });
+
+    expect(lastSecrets()).toEqual({ TOKEN: "t0k" });
+  });
+
+  it("reads the vars of the recording an e2e-add-step call types a {{var:...}} from", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "PASSWORD=pa55\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(join(e2e, "login.yaml"), 'vars:\n  PASSWORD: "{{secret:PASSWORD}}"\nsteps: []\n');
+
+    await client(false).callTool("e2e-add-step", {
+      name: "login",
+      project_root: project,
+      command: "keyboard",
+      args: { udid: "D", text: "{{var:PASSWORD}}" },
+    });
+
+    expect(lastSecrets()).toEqual({ PASSWORD: "pa55" });
+  });
+
+  it("reads the shutdown of each fragment a recording ran, which a recorder call runs deferred", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "TOKEN=t0k\nUNUSED=never-sent\n");
+    const e2e = join(project, ".argent", "e2e");
+    mkdirSync(e2e, { recursive: true });
+    writeFileSync(
+      join(e2e, "login.yaml"),
+      'steps:\n  - echo: in\nshutdown:\n  - script: { path: out.mjs, env: { TOKEN: "{{secret:TOKEN}}" } }\n'
+    );
+    writeFileSync(join(e2e, "t.yaml"), "steps:\n  - run: login.yaml\n");
+
+    for (const tool of ["e2e-finish-recording", "e2e-start-recording", "e2e-add-step"]) {
+      await client(false).callTool(tool, { name: "t", project_root: project, command: "echo" });
+      expect(lastSecrets(), tool).toEqual({ TOKEN: "t0k" });
+    }
+  });
+});
+
+describe("a secrets file named for the client's calls", () => {
+  let runFile: string;
+  beforeEach(() => {
+    runFile = join(project, "run-42.env");
+    writeFileSync(
+      runFile,
+      "ARGENT_SECRET_APP_USER=run-user\nARGENT_SECRET_APP_PASSWORD=run-password\n" +
+        "ARGENT_SECRET_UNUSED=never-sent\n"
+    );
+  });
+
+  function clientWith(remote: boolean, secretsFile = runFile) {
+    return createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote }),
+      secretsFile,
+    });
+  }
+
+  it("wins over the environment and the project, which still supply the other names", async () => {
+    writeFileSync(join(project, ".argent", "secrets.env"), "APP_PASSWORD=hunter2\nAPI_KEY=k\n");
+    vi.stubEnv("ARGENT_SECRET_APP_USER", "from-the-shell");
+    await clientWith(false).callTool("keyboard", {
+      text: "{{secret:APP_USER}} {{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({
+      APP_USER: "run-user",
+      APP_PASSWORD: "run-password",
+      API_KEY: "k",
+    });
+  });
+
+  it("over a link with forward-secrets off, sends only the file's values", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password" });
+    expect(sent.at(-1)?.linked).toBe("1");
+
+    // Nothing in the file: the tool-server resolves the call itself, as without the file.
+    await clientWith(true).callTool("keyboard", { text: "{{secret:API_KEY}}" });
+    expect(lastSecrets()).toBeUndefined();
+  });
+
+  it("over a link with forward-secrets on, sends the file ahead of the other sources", async () => {
+    vi.stubEnv("ARGENT_SECRET_API_KEY", "from-the-shell");
+    await clientWith(true).callTool("keyboard", {
+      text: "{{secret:APP_PASSWORD}} {{secret:API_KEY}}",
+    });
+    expect(lastSecrets()).toEqual({ APP_PASSWORD: "run-password", API_KEY: "from-the-shell" });
+  });
+
+  it("refuses to send the file's values over plain http to another host", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    const fetchImpl = vi.fn(async (to: string) =>
+      Response.json(
+        to.endsWith("/tools")
+          ? { tools: [{ name: "keyboard", description: "", inputSchema: {} }] }
+          : { data: {} }
+      )
+    );
+    const linked = createToolsClient({
+      fetchImpl,
+      baseUrl: async () => ({ url: "http://192.0.2.10:3001", token: "t", remote: true }),
+      secretsFile: runFile,
+    });
+    await expect(linked.callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })).rejects.toThrow(
+      /only over https:\/\/.*APP_PASSWORD/
+    );
+    expect(fetchImpl.mock.calls.map(([to]) => to)).toEqual(["http://192.0.2.10:3001/tools"]);
+  });
+
+  it("does not name forward-secrets, which is off, when the file's values are refused", async () => {
+    writeFileSync(join(project, ".argent", "flags.json"), '{"flags":{}}');
+    writeFileSync(runFile, `ARGENT_SECRET_BIG=${"s".repeat(20_000)}\n`);
+    const tooLarge = clientWith(true).callTool("keyboard", { text: "{{secret:BIG}}" });
+    await expect(tooLarge).rejects.toThrow(/^This call would send BIG/);
+    await expect(tooLarge).rejects.not.toThrow(/forward-secrets/);
+
+    writeFileSync(runFile, "ARGENT_SECRET_APP_USER=run-user\n");
+    server.removeAllListeners("request");
+    server.on("request", (req: IncomingMessage, res) => {
+      if (req.url === "/tools") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ tools: [{ name: "keyboard", description: "", inputSchema: {} }] })
+        );
+        return;
+      }
+      res.writeHead(307, { Location: `${url}/x` });
+      res.end();
+    });
+    const redirected = clientWith(true).callTool("keyboard", { text: "{{secret:APP_USER}}" });
+    await expect(redirected).rejects.toThrow("argent does not follow a redirect");
+    await expect(redirected).rejects.not.toThrow(/forward-secrets/);
+  });
+
+  it("fails a call that names a secret when the file is gone", async () => {
+    rmSync(runFile);
+    await expect(
+      clientWith(false).callTool("keyboard", { text: "{{secret:APP_PASSWORD}}" })
+    ).rejects.toThrow(`Cannot read the secrets file ${runFile}: no such file`);
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "@argent/registry";
 import { assertExternalCapability } from "../utils/external-devices";
 import { pickIosHost, type IosEndpoint } from "../utils/ios-host";
+import { axServiceSocketPath } from "../utils/socket-tag";
 import { asUiOrientation, type UiOrientation } from "../tools/describe/contract";
 
 // Moved to ../utils/ax-prefs; re-exported so existing import paths keep working.
@@ -139,13 +140,13 @@ export interface AXFillResponse {
 }
 
 export interface AXServiceApi {
-  /** Entitlement bypass isn't active (sim booted outside argent) — AX reads may come back empty. */
+  /** The simulator lacks required accessibility preferences. AX reads may come back empty. */
   degraded: boolean;
   describe(): Promise<AXDescribeResponse>;
   /** The front app's full hierarchy; while a system alert shows, the system app first and the app under it second. */
   tree(): Promise<AXTreeResponse>;
   /** Which app is in front, without a tree walk. */
-  foregroundApp(): Promise<AXForegroundAppResponse>;
+  foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse>;
   alertCheck(): Promise<boolean>;
   ping(): Promise<boolean>;
   /**
@@ -184,10 +185,6 @@ const LIVE_PANEL_TIMEOUT_MS = 2_000;
  * daemon whose main thread is held by another command against a hung app.
  */
 const FILL_TIMEOUT_MS = 6_000;
-
-function getSocketPath(udid: string): string {
-  return `/tmp/ax-${udid.slice(0, 8)}.sock`;
-}
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -348,7 +345,7 @@ export function axDaemonCrashSignal(err: unknown): string | undefined {
   );
 }
 
-// A failed start, by whether the entitlement bypass was inactive when it began.
+// A failed start, by whether the required accessibility preferences were missing when it began.
 const startFailureDegraded = new WeakMap<Error, boolean>();
 
 /**
@@ -543,7 +540,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
     const endpoint: IosEndpoint =
       transport === "tcp"
         ? { transport: "tcp" }
-        : { transport: "unix", socketPath: getSocketPath(udid) };
+        : { transport: "unix", socketPath: axServiceSocketPath(udid) };
     const events = new TypedEventEmitter<ServiceEvents>();
 
     const pendingRpc = new Map<number, PendingRpc>();
@@ -574,10 +571,10 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
       events.emit("terminated", err);
     };
 
-    const { entitlementBypassActive } = await host.bootstrapAx(udid);
+    const { accessibilityPrefsEnabled } = await host.bootstrapAx(udid);
     // Every failure from here on is of a start whose boot state is known.
     const startFailed = (err: unknown): unknown => {
-      if (err instanceof Error) startFailureDegraded.set(err, !entitlementBypassActive);
+      if (err instanceof Error) startFailureDegraded.set(err, !accessibilityPrefsEnabled);
       return err;
     };
 
@@ -755,7 +752,7 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
     // an old daemon is not asked again before every touch.
     let lacksOrientationCommand = false;
     const api: AXServiceApi = {
-      degraded: !entitlementBypassActive,
+      degraded: !accessibilityPrefsEnabled,
 
       async describe(): Promise<AXDescribeResponse> {
         const result = (await query("describe", 10_000)) as AXDescribeResponse & {
@@ -802,8 +799,8 @@ export const axServiceBlueprint: ServiceBlueprint<AXServiceApi, DeviceInfo> = {
         };
       },
 
-      async foregroundApp(): Promise<AXForegroundAppResponse> {
-        return (await query("foreground_app")) as AXForegroundAppResponse;
+      async foregroundApp(timeoutMs?: number): Promise<AXForegroundAppResponse> {
+        return (await query("foreground_app", timeoutMs)) as AXForegroundAppResponse;
       },
 
       async orientation(): Promise<AXOrientationResponse> {

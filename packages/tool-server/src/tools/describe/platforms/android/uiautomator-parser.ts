@@ -538,9 +538,26 @@ function computeNodeOutput(
   // outermost selected view counts; the rest inherited the flag.
   const selected = attrIsTrue(attrs, "selected") && !inSelected;
 
-  // Decorative ImageView — drop it, passing surviving descendants through.
+  // Decorative ImageView — drop small unlabeled ones, passing surviving
+  // descendants through. Keep large visible ImageViews (>= 15% screen area) so
+  // `format-tree` and adaptive auto-screenshots can recognize hero photos and
+  // artwork on Android, matching iOS, Chromium, and Vega.
   if (cls.endsWith(".ImageView") && !interactive && !label && !selected) {
-    return keptChildren;
+    let clipped =
+      visible && bounds && opts.screenW > 0 && opts.screenH > 0
+        ? clipBoundsToScreen(bounds, opts.screenW, opts.screenH)
+        : null;
+    if (clipped && scrollClip) {
+      const x1 = Math.max(clipped.x, scrollClip.x);
+      const y1 = Math.max(clipped.y, scrollClip.y);
+      const x2 = Math.min(clipped.x + clipped.w, scrollClip.x + scrollClip.w);
+      const y2 = Math.min(clipped.y + clipped.h, scrollClip.y + scrollClip.h);
+      clipped = { x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+    }
+    const areaRatio = clipped ? (clipped.w * clipped.h) / (opts.screenW * opts.screenH) : 0;
+    if (areaRatio < 0.15) {
+      return keptChildren;
+    }
   }
 
   // Layout container with no own info — pass children through, flattening the

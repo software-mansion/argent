@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import { update } from "../src/update.js";
+import { ownsGlobalInstall } from "../src/package-manager.js";
+import * as utils from "../src/utils.js";
 import { hashBundledContent } from "../src/utils.js";
 import { resolveInstallableUpdateTarget } from "../src/update-target.js";
 
@@ -136,6 +139,8 @@ beforeEach(() => {
   savedAgent = process.env.npm_config_user_agent;
   delete process.env.npm_config_user_agent;
   vi.clearAllMocks();
+  // clearAllMocks keeps the per-test execFileSync implementations.
+  childProcessMock.execFileSync.mockReset();
   topologyState.globalInstalled = true;
   topologyState.globalVersion = "1.0.0";
   launchPaths.value = null;
@@ -193,7 +198,7 @@ describe("update — interactive decline", () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
     expect(promptsMock.cancel).toHaveBeenCalledWith("Update cancelled.");
     // No install ran, and the decline still completed (not failed) telemetry.
-    expect(childProcessMock.execFileSync).not.toHaveBeenCalled();
+    expect(npmInstallCalls()).toHaveLength(0);
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "installation:cli_update_complete",
       expect.anything()
@@ -207,14 +212,14 @@ describe("update — interactive decline", () => {
     promptsMock.confirm.mockResolvedValueOnce(true);
     // The mocked package-manager run "lands" the target version on disk —
     // success is decided from the disk, never the exit code alone.
-    childProcessMock.execFileSync.mockImplementationOnce((() => {
-      topologyState.globalVersion = "99.0.0";
+    childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) => {
+      if (args[0] === "install") topologyState.globalVersion = "99.0.0";
       return undefined;
     }) as never);
 
     await update([]);
 
-    expect(childProcessMock.execFileSync).toHaveBeenCalled();
+    expect(npmInstallCalls()).toHaveLength(1);
     expect(promptsMock.cancel).not.toHaveBeenCalled();
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "installation:cli_update_complete",
@@ -335,12 +340,119 @@ describe("update — interactive decline", () => {
   });
 });
 
-// Package-manager invocations among all mocked execFileSync calls — adapter
-// detection also shells out (e.g. `which opencode`), so tests must not count
-// raw call totals.
-function npmCalls(): Array<[string, string[]]> {
+describe("update — read-only global directory", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    [true, "update", "argent init --local"],
+    [false, "install", "npx @swmansion/argent init --local"],
+  ])(
+    "fails before the confirm prompt and never runs the install (installed: %s)",
+    async (installed, verb, localInit) => {
+      topologyState.globalInstalled = installed;
+      const globalRoot = path.join(tmpDir, "store", "lib", "node_modules");
+      fs.mkdirSync(globalRoot, { recursive: true });
+      fs.chmodSync(globalRoot, 0o555);
+      childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) =>
+        args[0] === "root" ? `${globalRoot}\n` : undefined) as never);
+
+      try {
+        await expect(update(["--global"])).rejects.toThrow(ExitSentinel);
+      } finally {
+        fs.chmodSync(globalRoot, 0o755);
+      }
+
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(promptsMock.confirm).not.toHaveBeenCalled();
+      expect(npmInstallCalls()).toHaveLength(0);
+      const message = stripVTControlCharacters(String(promptsMock.log.error.mock.calls[0]?.[0]));
+      expect(message).toContain(`cannot ${verb} @swmansion/argent globally`);
+      expect(message.split("\n").map((line) => line.trim())).toContain(localInit);
+    }
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "does not judge the installed copy's directory when npm cannot name its own",
+    async () => {
+      // argent on PATH from a prefix whose scope directory is read-only.
+      const scopeDir = path.join(tmpDir, "other", "lib", "node_modules", "@swmansion");
+      const packageRoot = path.join(scopeDir, "argent");
+      fs.mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+      fs.writeFileSync(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: "@swmansion/argent", version: "1.0.0" })
+      );
+      fs.writeFileSync(path.join(packageRoot, "dist", "cli.js"), "");
+      const binPath = path.join(tmpDir, "other", "bin", "argent");
+      fs.mkdirSync(path.dirname(binPath));
+      fs.symlinkSync(path.join(packageRoot, "dist", "cli.js"), binPath);
+      childProcessMock.which.mockReturnValue(`${binPath}\n`);
+      fs.chmodSync(scopeDir, 0o555);
+      childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) => {
+        if (args[0] === "root") return `${path.join(tmpDir, "***", "lib", "node_modules")}\n`;
+        if (args[0] === "install") topologyState.globalVersion = "99.0.0";
+        return undefined;
+      }) as never);
+
+      try {
+        await update(["--yes"]);
+      } finally {
+        fs.chmodSync(scopeDir, 0o755);
+        childProcessMock.which.mockReset();
+      }
+
+      expect(promptsMock.log.error).not.toHaveBeenCalled();
+      expect(npmInstallCalls()).toHaveLength(1);
+    }
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "still updates a local install",
+    async () => {
+      topologyState.globalInstalled = false;
+      const globalRoot = path.join(tmpDir, "store", "lib", "node_modules");
+      fs.mkdirSync(globalRoot, { recursive: true });
+      fs.chmodSync(globalRoot, 0o555);
+      fs.writeFileSync(
+        path.join(projDir, "package.json"),
+        JSON.stringify({ name: "proj", devDependencies: { "@swmansion/argent": "^1.0.0" } })
+      );
+      fs.writeFileSync(path.join(projDir, "package-lock.json"), "{}");
+      const pkgDir = path.join(projDir, "node_modules", "@swmansion", "argent");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const localPkgJson = path.join(pkgDir, "package.json");
+      fs.writeFileSync(
+        localPkgJson,
+        JSON.stringify({ name: "@swmansion/argent", version: "1.0.0" })
+      );
+      childProcessMock.execFileSync.mockImplementation(((_bin: string, args: string[]) => {
+        if (args[0] === "root") return `${globalRoot}\n`;
+        if (args[0] === "install") {
+          fs.writeFileSync(
+            localPkgJson,
+            JSON.stringify({ name: "@swmansion/argent", version: "99.0.0" })
+          );
+        }
+        return undefined;
+      }) as never);
+
+      try {
+        await update(["--yes", "--local"]);
+      } finally {
+        fs.chmodSync(globalRoot, 0o755);
+      }
+
+      expect(promptsMock.log.error).not.toHaveBeenCalled();
+      expect(npmInstallCalls().map(([, args]) => args)).toEqual([
+        ["install", "--save-dev", "@swmansion/argent@99.0.0"],
+      ]);
+    }
+  );
+});
+
+// Install runs only: adapter detection and the global-prefix preflight also
+// shell out.
+function npmInstallCalls(): Array<[string, string[]]> {
   return (childProcessMock.execFileSync.mock.calls as Array<[string, string[]]>).filter(
-    ([bin]) => bin === "npm"
+    ([bin, args]) => bin === "npm" && args[0] === "install"
   );
 }
 
@@ -359,12 +471,148 @@ describe("update — agent-triggered runs never install a missing global", () =>
       else process.env.ARGENT_UPDATE_TRIGGER = savedTrigger;
     }
 
-    expect(npmCalls()).toHaveLength(0);
+    expect(npmInstallCalls()).toHaveLength(0);
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "installation:cli_update_complete",
       expect.anything()
     );
   });
+});
+
+describe.skipIf(process.platform === "win32")("automatic global updates", () => {
+  let pkgRoot: string;
+  let modules: string;
+  let previousExitCode: typeof process.exitCode;
+
+  beforeEach(() => {
+    previousExitCode = process.exitCode;
+    vi.stubEnv("ARGENT_AUTOMATIC_UPDATE", "1");
+    vi.stubEnv("ARGENT_UPDATE_TRIGGER", "mcp_update");
+    const prefix = path.join(tmpDir, "prefix");
+    modules = path.join(prefix, "lib", "node_modules");
+    pkgRoot = path.join(modules, "@swmansion", "argent");
+    const cli = path.join(pkgRoot, "dist", "cli.js");
+    const bin = path.join(prefix, "bin", "argent");
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "@swmansion/argent", bin: "dist/cli.js" })
+    );
+    fs.writeFileSync(cli, "");
+    fs.symlinkSync(cli, bin);
+    childProcessMock.which.mockReturnValue(bin);
+    childProcessMock.execFileSync.mockImplementation((_cmd: string, args: string[]) => {
+      if (args[0] === "root") return modules;
+      if (args[0] === "install") topologyState.globalVersion = "99.0.0";
+    });
+    vi.spyOn(utils, "resolvePackageRoot").mockReturnValue(pkgRoot);
+  });
+
+  afterEach(() => {
+    vi.mocked(utils.resolvePackageRoot).mockRestore();
+    childProcessMock.which.mockReturnValue("/usr/local/bin/argent\n");
+    childProcessMock.execFileSync.mockReset();
+    vi.unstubAllEnvs();
+    process.exitCode = previousExitCode;
+  });
+
+  it.each(["1", "1 installed"])("recognizes Bun's global package list header (%s)", (count) => {
+    const root = fs.realpathSync(pkgRoot);
+    childProcessMock.execFileSync.mockReturnValue(
+      `${path.dirname(modules)} node_modules (${count})\n└── @swmansion/argent@1.0.0`
+    );
+    expect(ownsGlobalInstall("bun", root)).toBe(true);
+    expect(ownsGlobalInstall("bun", projDir)).toBe(false);
+  });
+
+  it("treats a pnpm-linked checkout as a local build", () => {
+    const root = fs.realpathSync(pkgRoot);
+    const listing = (version: string) =>
+      JSON.stringify([{ dependencies: { "@swmansion/argent": { path: pkgRoot, version } } }]);
+    childProcessMock.execFileSync.mockReturnValue(listing("1.0.0"));
+    expect(ownsGlobalInstall("pnpm", root)).toBe(true);
+    childProcessMock.execFileSync.mockReturnValue(listing("link:../checkout"));
+    expect(ownsGlobalInstall("pnpm", root)).toBe(false);
+  });
+
+  it("updates the global copy while leaving a local pin and project MCP entry intact", async () => {
+    const manifest = JSON.stringify({ devDependencies: { "@swmansion/argent": "1.0.0" } });
+    const entry = JSON.stringify({ mcpServers: { argent: { command: "argent", args: ["mcp"] } } });
+    fs.writeFileSync(path.join(projDir, "package.json"), manifest);
+    fs.writeFileSync(path.join(projDir, ".mcp.json"), entry);
+    await update(["--yes", "--global", "--version", "99.0.0"]);
+    expect(npmInstallCalls().map(([, args]) => args)).toContainEqual([
+      "install",
+      "-g",
+      "@swmansion/argent@99.0.0",
+    ]);
+    expect(fs.readFileSync(path.join(projDir, "package.json"), "utf8")).toBe(manifest);
+    expect(fs.readFileSync(path.join(projDir, ".mcp.json"), "utf8")).toBe(entry);
+    const { killToolServerForInstallDir } = await import("@argent/tools-client");
+    expect(killToolServerForInstallDir).not.toHaveBeenCalled();
+  });
+
+  it("skips the install when ~/.argent opts out under a moved ARGENT_HOME_DIR", async () => {
+    fs.mkdirSync(path.join(tmpDir, ".argent"));
+    fs.writeFileSync(
+      path.join(tmpDir, ".argent", "config.json"),
+      JSON.stringify({ autoUpdate: { enabled: false } })
+    );
+    const movedHome = path.join(tmpDir, "moved-home");
+    fs.mkdirSync(movedHome);
+    fs.writeFileSync(
+      path.join(movedHome, "config.json"),
+      JSON.stringify({ autoUpdate: { enabled: true } })
+    );
+    vi.stubEnv("ARGENT_HOME_DIR", movedHome);
+    await update(["--yes", "--global", "--version", "99.0.0"]);
+    expect(npmInstallCalls()).toHaveLength(0);
+  });
+
+  it("refreshes the global skills and leaves the project's skills alone", async () => {
+    const runner = path.join(tmpDir, "npx");
+    fs.writeFileSync(runner, "", { mode: 0o755 });
+    vi.stubEnv("PATH", tmpDir);
+    const lock = JSON.stringify({ skills: { "argent-device-interact": {} } });
+    const globalLock = path.join(tmpDir, ".agents", ".skill-lock.json");
+    fs.mkdirSync(path.dirname(globalLock), { recursive: true });
+    fs.writeFileSync(globalLock, lock);
+    fs.writeFileSync(path.join(projDir, "skills-lock.json"), lock);
+    fs.writeFileSync(path.join(tmpDir, "skills-lock.json"), lock);
+
+    await update(["--yes", "--global", "--version", "99.0.0"]);
+
+    const skillRuns = (childProcessMock.execFileSync.mock.calls as Array<[string, string[]]>)
+      .filter(([bin, args]) => bin === runner && args.includes("skills"))
+      .map(([, args]) => args);
+    expect(skillRuns.length).toBeGreaterThan(0);
+    expect(skillRuns.every((args) => args.includes("-g"))).toBe(true);
+  });
+
+  it.each(["other running copy", "other npm prefix", "release held by policy", "linked checkout"])(
+    "falls back to asking for a %s",
+    async (reason) => {
+      if (reason === "linked checkout") {
+        const checkout = path.join(tmpDir, "checkout");
+        fs.renameSync(pkgRoot, checkout);
+        fs.symlinkSync(checkout, pkgRoot);
+      }
+      if (reason === "other running copy")
+        vi.mocked(utils.resolvePackageRoot).mockReturnValue(projDir);
+      if (reason === "other npm prefix") modules = path.join(tmpDir, "elsewhere");
+      if (reason === "release held by policy")
+        vi.mocked(resolveInstallableUpdateTarget).mockResolvedValueOnce({
+          latestVersion: "99.0.0",
+          targetVersion: null,
+          latestPublishedAt: null,
+          minReleaseAgeMs: 86400000,
+        });
+      await update(["--yes", "--global", "--version", "99.0.0"]);
+      expect(npmInstallCalls()).toHaveLength(0);
+      expect(process.exitCode).toBe(1);
+    }
+  );
 });
 
 describe("update — multi-target failure handling", () => {
@@ -395,7 +643,7 @@ describe("update — multi-target failure handling", () => {
     await expect(update(["--yes"])).rejects.toThrow(ExitSentinel);
 
     // Both package-manager runs were attempted (no mid-loop exit(1))...
-    const pmCalls = npmCalls();
+    const pmCalls = npmInstallCalls();
     expect(pmCalls).toHaveLength(2);
     expect(pmCalls.some(([, args]) => args.includes("-g"))).toBe(true);
     expect(pmCalls.some(([, args]) => !args.includes("-g"))).toBe(true);
@@ -439,7 +687,7 @@ describe("update — record-only local project stays updatable", () => {
 
     await update(["--yes"]);
 
-    expect(npmCalls().length).toBeGreaterThan(0);
+    expect(npmInstallCalls().length).toBeGreaterThan(0);
     expect(JSON.parse(fs.readFileSync(localPkgJson, "utf8")).version).toBe("99.0.0");
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "installation:cli_update_complete",

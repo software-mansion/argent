@@ -38,7 +38,12 @@ vi.mock("node:child_process", async () => {
   return { ...actual, execFile: Object.assign(execFile, { [promisify.custom]: execFileAsync }) };
 });
 
-import { nativeDevtoolsBlueprint } from "../src/blueprints/native-devtools";
+import { FAILURE_CODES, getFailureSignal, Registry } from "@argent/registry";
+import {
+  NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS,
+  nativeDevtoolsBlueprint,
+  nativeDevtoolsRef,
+} from "../src/blueprints/native-devtools";
 import { __primeDepCacheForTests, __resetDepCacheForTests } from "../src/utils/check-deps";
 import { resolveDevice } from "../src/utils/device-info";
 import {
@@ -77,6 +82,8 @@ type LentAgent = {
   hangUp: () => void;
   /** Sends the deferred `Control` frame of a `deferHandshake` agent. */
   handshake: () => void;
+  /** Calls back when the next socket closes, i.e. when we hang up. */
+  onPeerClosed: (callback: () => void) => void;
   /** Sends a CDP event, as the provider does with the app's network events. */
   sendEvent: (method: string, params: Record<string, unknown>) => void;
   /** Turns capture on or off, as the user can in the provider at any time. */
@@ -85,17 +92,25 @@ type LentAgent = {
   /** What the provider does when it turns its own network capture on or off. */
   setCapture: (on: boolean) => void;
   socketPath: string;
+  withholdGetConditions: () => void;
+  /** What the provider does when it sets its own conditions. */
+  setConditions: (conditions: Record<string, unknown>) => void;
+  failNextGetConditions: (message: string) => void;
 };
 
 type LentAgentOptions = {
   /** Holds the `Control` handshake until `handshake()`. */
   deferHandshake?: boolean;
+  /** Sends the `Control` handshake this long after accept rather than straight away. */
+  handshakeDelayMs?: number;
   /** The agent's network capture when Argent attaches. */
   captureOn?: boolean;
   /** The error that the agent answers a read of its capture with. */
   conditionsError?: string;
   /** An older agent that has no `NativeDevtoolsIos.getConditions`. */
   failsGetConditions?: boolean;
+  /** Conditions the app reports, such as a throttle that an earlier tool-server left. */
+  conditions?: Record<string, unknown>;
   refusesConditions?: boolean;
 };
 
@@ -104,6 +119,19 @@ function captureAfter(method: unknown, captureOn: boolean): boolean {
   if (method === "Network.enable" || method === "Network.emulateNetworkConditions") return true;
   if (method === "Network.disable") return false;
   return captureOn;
+}
+
+/** What the agent reports back: offline zeroes the rest, unlimited throughput reads as 0. */
+function storedConditions(params: Record<string, number | boolean>) {
+  if (params.offline)
+    return { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 };
+  const bytes = (value: unknown) => Math.max(0, Math.trunc(Number(value)));
+  return {
+    offline: false,
+    latency: params.latency,
+    downloadThroughput: bytes(params.downloadThroughput),
+    uploadThroughput: bytes(params.uploadThroughput),
+  };
 }
 
 function cdpReply(
@@ -115,33 +143,55 @@ function cdpReply(
     return { id, error: { message: "rejected" } };
   }
   if (method !== "NativeDevtoolsIos.getConditions") return { id, result: {} };
-  if (state.failsGetConditions) return { id, error: { message: "Unknown method" } };
+  if (state.failsGetConditions) {
+    return { id, error: { message: "Unsupported method: NativeDevtoolsIos.getConditions" } };
+  }
   if (state.conditionsError !== undefined) return { id, error: { message: state.conditionsError } };
-  return { id, result: { enabled: state.captureOn, offline: false, latency: 2000 } };
+  return { id, result: { enabled: state.captureOn, ...state.conditions } };
 }
 
 async function startLentAgent({
   deferHandshake = false,
+  handshakeDelayMs,
   captureOn = true,
   conditionsError,
   failsGetConditions = false,
+  conditions = { offline: false, latency: 2000 },
   refusesConditions = false,
 }: LentAgentOptions = {}): Promise<LentAgent> {
   const socketPath = path.join(temporaryDirectory, "agent.sock");
   const received: LentAgent["received"] = [];
   const sockets: net.Socket[] = [];
+  const closeWaiters: Array<() => void> = [];
   let connections = 0;
-  const state = { captureOn, conditionsError, failsGetConditions, refusesConditions };
+  const state = {
+    captureOn,
+    conditionsError,
+    failsGetConditions,
+    conditions,
+    refusesConditions,
+    withholdsGetConditions: false,
+    getConditionsError: null as string | null,
+  };
 
   const sendHandshake = (socket: net.Socket) =>
     socket.write(JSON.stringify({ payload: { bundleId: BUNDLE_ID }, type: "Control" }) + "\n");
 
   const server = net.createServer((socket) => {
     sockets.push(socket);
+    socket.on("close", () => closeWaiters.splice(0).forEach((callback) => callback()));
     connections++;
-    if (!deferHandshake) sendHandshake(socket);
+    if (handshakeDelayMs !== undefined) setTimeout(() => sendHandshake(socket), handshakeDelayMs);
+    else if (!deferHandshake) sendHandshake(socket);
 
-    readline.createInterface({ input: socket }).on("line", (raw) => {
+    const lines = readline.createInterface({ input: socket });
+    /**
+     * Argent can hang up with frames still unread, which Linux reports to this
+     * end as ECONNRESET. `readline` re-emits it on the interface. A provider
+     * outlives its clients, so the agent ignores it.
+     */
+    lines.on("error", () => {});
+    lines.on("line", (raw) => {
       const message = JSON.parse(raw);
       received.push(message);
 
@@ -157,10 +207,16 @@ async function startLentAgent({
 
       if (message.type === "CDP") {
         const { id, method } = message.payload;
-        if (id !== undefined) {
-          const payload = cdpReply(id, method, state);
+        const withheld =
+          state.withholdsGetConditions && method === "NativeDevtoolsIos.getConditions";
+        const failed = method === "NativeDevtoolsIos.getConditions" && state.getConditionsError;
+        if (id !== undefined && !withheld) {
+          const payload = failed ? { id, error: { message: failed } } : cdpReply(id, method, state);
           socket.write(JSON.stringify({ payload, type: "CDP" }) + "\n");
         }
+        if (failed) state.getConditionsError = null;
+        if (method === "Network.emulateNetworkConditions")
+          state.conditions = storedConditions(message.payload.params);
         state.captureOn = captureAfter(method, state.captureOn);
       }
     });
@@ -178,6 +234,7 @@ async function startLentAgent({
     handshake: () => {
       for (const socket of sockets) sendHandshake(socket);
     },
+    onPeerClosed: (callback) => closeWaiters.push(callback),
     sendEvent: (method, params) => {
       for (const socket of sockets) {
         socket.write(JSON.stringify({ payload: { method, params }, type: "CDP" }) + "\n");
@@ -191,6 +248,15 @@ async function startLentAgent({
       state.captureOn = on;
     },
     socketPath,
+    withholdGetConditions: () => {
+      state.withholdsGetConditions = true;
+    },
+    setConditions: (conditions) => {
+      state.conditions = conditions;
+    },
+    failNextGetConditions: (message) => {
+      state.getConditionsError = message;
+    },
   };
 }
 
@@ -220,12 +286,15 @@ function publishDescriptor(options: { socketPath?: string } = {}): void {
   process.env.ARGENT_DEVICE_PROVIDERS = descriptorPath;
 }
 
-function instantiate(deviceId = DEVICE_ID) {
+function instantiate(deviceId = DEVICE_ID, signal?: AbortSignal) {
   const device = resolveDevice(deviceId);
-  return nativeDevtoolsBlueprint.factory({}, device, { device });
+  return nativeDevtoolsBlueprint.factory({}, device, { device }, signal);
 }
 
-/** The handshake lands a tick after connect. Wait for the app to show up. */
+/**
+ * Wait for a handshake that lands after `instantiate()` resolved. One that
+ * comes in time is already in `connections` when it resolves.
+ */
 async function waitForConnectedBundle(api: {
   listConnectedBundleIds: () => string[];
 }): Promise<void> {
@@ -235,14 +304,15 @@ async function waitForConnectedBundle(api: {
   }
 
   /**
-   * Without this the tests that assert an absence (no injection armed, no
-   * termination) would pass on an attach that never happened.
+   * Fail here rather than on the next RPC, which would only say "not
+   * connected".
    */
   throw new Error("the lent agent never reported a connected bundle");
 }
 
 beforeEach(() => {
   temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "argent-native-devtools-"));
+  vi.stubEnv("TMPDIR", temporaryDirectory);
   delete process.env.ARGENT_DISABLE_DEVICE_PROVIDERS;
   __resetExternalDeviceCacheForTesting();
   __resetProviderWarningsForTesting();
@@ -253,6 +323,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   hostProbe.probes = [];
   hostProbe.runningApp = undefined;
   delete process.env.ARGENT_DEVICE_PROVIDERS;
@@ -266,7 +338,6 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
 
     expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
     expect(instance.api.isConnected(BUNDLE_ID)).toBe(true);
@@ -281,7 +352,7 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
+    expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
 
     await expect(
       instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
@@ -307,7 +378,7 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
+    expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
 
     expect(instance.api.isEnvSetup()).toBe(true);
     expect(instance.api.getInitFailure()).toBeNull();
@@ -348,7 +419,7 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
+    expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
     await instance.dispose();
 
     expect(fs.existsSync(agent.socketPath)).toBe(true);
@@ -371,7 +442,7 @@ describe("a provider that lends its native-devtools agent", () => {
 
     const { createNativeNetworkLogsTool } =
       await import("../src/tools/native-devtools/native-network-logs");
-    const { Registry } = await import("@argent/registry");
+
     const nativeNetworkLogsTool = createNativeNetworkLogsTool(new Registry());
 
     const err = await nativeNetworkLogsTool
@@ -395,85 +466,101 @@ describe("a provider that lends its native-devtools agent", () => {
    * note must say so on the first ok answer, even when an earlier call failed
    * because the handshake had not landed, and must not send the agent to
    * restart an app whose relaunch ends capture here.
+   *
+   * The attach sits out its handshake wait before that earlier call can run.
+   * The clock that dates the handshake stands still, so the handshake still
+   * counts as prompt.
    */
-  it("notes the missed launch on the first ok answer without advising a restart", async () => {
-    const agent = await startLentAgent({ deferHandshake: true });
-    publishDescriptor({ socketPath: agent.socketPath });
+  it(
+    "notes the missed launch on the first ok answer without advising a restart",
+    async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const agent = await startLentAgent({ deferHandshake: true });
+        publishDescriptor({ socketPath: agent.socketPath });
 
-    const instance = await instantiate();
-    await instance.api.startNetworkCapture(BUNDLE_ID, METRO_PORT);
-    const { createNativeNetworkLogsTool } =
-      await import("../src/tools/native-devtools/native-network-logs");
-    const { Registry } = await import("@argent/registry");
-    const nativeNetworkLogsTool = createNativeNetworkLogsTool(new Registry());
-    const call = () =>
-      nativeNetworkLogsTool.execute(
-        { nativeDevtools: instance.api },
-        { bundleId: BUNDLE_ID, clear: false, limit: 50, udid: DEVICE_ID }
-      );
+        const instance = await instantiate();
+        await instance.api.startNetworkCapture(BUNDLE_ID, METRO_PORT);
+        const { createNativeNetworkLogsTool } =
+          await import("../src/tools/native-devtools/native-network-logs");
+        const nativeNetworkLogsTool = createNativeNetworkLogsTool(new Registry());
+        const call = () =>
+          nativeNetworkLogsTool.execute(
+            { nativeDevtools: instance.api },
+            { bundleId: BUNDLE_ID, clear: false, limit: 50, udid: DEVICE_ID }
+          );
 
-    await expect(call()).rejects.toThrow(/not connected/);
+        await expect(call()).rejects.toThrow(/not connected/);
 
-    agent.handshake();
-    await waitForConnectedBundle(instance.api);
+        agent.handshake();
+        await waitForConnectedBundle(instance.api);
 
-    const first = (await call()) as { status: string; header: string };
-    expect(first.status).toBe("ok");
-    expect(first.header).toMatch(/were not recorded/);
-    expect(first.header).not.toMatch(/restart-app/);
+        const first = (await call()) as { status: string; header: string };
+        expect(first.status).toBe("ok");
+        expect(first.header).toMatch(/were not recorded/);
+        expect(first.header).not.toMatch(/restart-app/);
 
-    const second = (await call()) as { header: string };
-    expect(second.header).not.toMatch(/were not recorded/);
+        const second = (await call()) as { header: string };
+        expect(second.header).not.toMatch(/were not recorded/);
 
-    await instance.dispose();
-    await agent.close();
-  });
+        await instance.dispose();
+        await agent.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS + 3_000
+  );
 
   /**
    * A provider that has no app yet accepts us and hands the app over when its
    * agent arrives with the app's launch. We hear that app from its launch on,
    * so nothing was missed and the note must not say the launch was.
    */
-  it("does not note a missed launch when the app's agent arrived after argent connected", async () => {
-    vi.useFakeTimers({ toFake: ["performance"] });
-    try {
-      const agent = await startLentAgent({ deferHandshake: true });
-      publishDescriptor({ socketPath: agent.socketPath });
+  it(
+    "does not note a missed launch when the app's agent arrived after argent connected",
+    async () => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      try {
+        const agent = await startLentAgent({ deferHandshake: true });
+        publishDescriptor({ socketPath: agent.socketPath });
 
-      const instance = await instantiate();
-      const { createNativeNetworkLogsTool } =
-        await import("../src/tools/native-devtools/native-network-logs");
-      const { Registry } = await import("@argent/registry");
-      const nativeNetworkLogsTool = createNativeNetworkLogsTool(new Registry());
+        const instance = await instantiate();
+        const { createNativeNetworkLogsTool } =
+          await import("../src/tools/native-devtools/native-network-logs");
+        const { Registry } = await import("@argent/registry");
+        const nativeNetworkLogsTool = createNativeNetworkLogsTool(new Registry());
 
-      // The app launches a while after argent connected.
-      vi.advanceTimersByTime(5_000);
-      agent.handshake();
-      await waitForConnectedBundle(instance.api);
-      agent.sendEvent("Network.requestWillBeSent", {
-        requestId: "r1",
-        request: { url: "https://example.com/at-launch", method: "GET", headers: {} },
-      });
-      agent.sendEvent("Network.loadingFinished", { requestId: "r1" });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await instance.api.startNetworkCapture(BUNDLE_ID, METRO_PORT);
+        // The app launches a while after argent connected.
+        vi.advanceTimersByTime(5_000);
+        agent.handshake();
+        await waitForConnectedBundle(instance.api);
+        agent.sendEvent("Network.requestWillBeSent", {
+          requestId: "r1",
+          request: { url: "https://example.com/at-launch", method: "GET", headers: {} },
+        });
+        agent.sendEvent("Network.loadingFinished", { requestId: "r1" });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await instance.api.startNetworkCapture(BUNDLE_ID, METRO_PORT);
 
-      const listing = (await nativeNetworkLogsTool.execute(
-        { nativeDevtools: instance.api },
-        { bundleId: BUNDLE_ID, clear: false, limit: 50, udid: DEVICE_ID }
-      )) as { header: string; requests: Array<{ url: string }> };
+        const listing = (await nativeNetworkLogsTool.execute(
+          { nativeDevtools: instance.api },
+          { bundleId: BUNDLE_ID, clear: false, limit: 50, udid: DEVICE_ID }
+        )) as { header: string; requests: Array<{ url: string }> };
 
-      expect(listing.requests.map((request) => request.url)).toEqual([
-        "https://example.com/at-launch",
-      ]);
-      expect(listing.header).not.toMatch(/were not recorded/);
+        expect(listing.requests.map((request) => request.url)).toEqual([
+          "https://example.com/at-launch",
+        ]);
+        expect(listing.header).not.toMatch(/were not recorded/);
 
-      await instance.dispose();
-      await agent.close();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        await instance.dispose();
+        await agent.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS + 3_000
+  );
 
   /**
    * A lent agent's events reach argent from the handshake on, before
@@ -785,7 +872,7 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
+    expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
 
     const terminated = new Promise<void>((resolve) =>
       instance.events.on("terminated", () => resolve())
@@ -796,7 +883,6 @@ describe("a provider that lends its native-devtools agent", () => {
 
     /** A fresh resolve attaches again and re-adopts the app on offer. */
     const reattached = await instantiate();
-    await waitForConnectedBundle(reattached.api);
     expect(reattached.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
 
     await reattached.dispose();
@@ -810,7 +896,7 @@ describe("a provider that lends its native-devtools agent", () => {
     publishDescriptor({ socketPath: agent.socketPath });
 
     const instance = await instantiate();
-    await waitForConnectedBundle(instance.api);
+    expect(instance.api.listConnectedBundleIds()).toEqual([BUNDLE_ID]);
 
     let terminated = false;
     instance.events.on("terminated", () => {
@@ -823,6 +909,153 @@ describe("a provider that lends its native-devtools agent", () => {
     expect(terminated).toBe(false);
 
     await agent.close();
+  });
+
+  /**
+   * Accept proves only that the provider is listening; the app is not in the
+   * connection map until its `Control` frame lands. The readiness gate lets
+   * attach mode straight through, so the factory waits for that frame and the
+   * first call of a session finds the app.
+   */
+  describe("before the provider has named its app", () => {
+    it("serves the very first RPC once a prompt handshake lands", async () => {
+      const agent = await startLentAgent({ handshakeDelayMs: 100 });
+      publishDescriptor({ socketPath: agent.socketPath });
+
+      const startedAt = Date.now();
+      const instance = await instantiate();
+
+      /** The frame ends the wait; the attach does not sit out the timeout. */
+      expect(Date.now() - startedAt).toBeLessThan(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS / 2);
+
+      /** No `waitForConnectedBundle`: the very first call must find the app. */
+      expect(instance.api.isConnected(BUNDLE_ID)).toBe(true);
+      await expect(
+        instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
+      ).resolves.toEqual({ role: "AXWindow" });
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    /**
+     * A provider with no app on offer yet must still attach and adopt the app
+     * once it names one.
+     */
+    it(
+      "attaches anyway when no handshake arrives in time, and adopts a late one",
+      async () => {
+        const agent = await startLentAgent({ deferHandshake: true });
+        publishDescriptor({ socketPath: agent.socketPath });
+
+        const startedAt = Date.now();
+        const instance = await instantiate();
+        const elapsed = Date.now() - startedAt;
+
+        /**
+         * The docs, `contract.ts` and the schema promise providers 2 seconds.
+         */
+        expect(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS).toBe(2_000);
+        expect(elapsed).toBeGreaterThanOrEqual(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS - 50);
+        expect(elapsed).toBeLessThan(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS + 1_000);
+        expect(instance.api.listConnectedBundleIds()).toEqual([]);
+        await expect(
+          instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
+        ).rejects.toThrow(/not connected/);
+
+        agent.handshake();
+        await waitForConnectedBundle(instance.api);
+        await expect(
+          instance.api.queryViewHierarchy(BUNDLE_ID, "ViewHierarchy.describeScreen")
+        ).resolves.toEqual({ role: "AXWindow" });
+
+        await instance.dispose();
+        await agent.close();
+      },
+      NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS + 3_000
+    );
+
+    /** A service with a dead socket and no app would only fail every call. */
+    it("fails the attach when the provider hangs up before naming an app", async () => {
+      const agent = await startLentAgent({ deferHandshake: true });
+      publishDescriptor({ socketPath: agent.socketPath });
+
+      const attaching = instantiate();
+
+      /** Let the dial land before hanging up on it. */
+      while (agent.connections() === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      agent.hangUp();
+
+      const error = await attaching.then(
+        () => undefined,
+        (reason: unknown) => reason
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/before the provider named the app/);
+      expect(getFailureSignal(error)).toEqual({
+        error_code: FAILURE_CODES.NATIVE_DEVTOOLS_ATTACH_LOST,
+        error_kind: "network",
+        failure_area: "tool_server",
+        failure_stage: "native_devtools_attach",
+      });
+
+      await agent.close();
+    });
+
+    /**
+     * Shutdown tears the service down while the factory waits and the registry
+     * has no instance to dispose yet. Its abort is the only thing that reaches
+     * the wait.
+     */
+    it("stops waiting and hangs up when the service is torn down", async () => {
+      const agent = await startLentAgent({ deferHandshake: true });
+      publishDescriptor({ socketPath: agent.socketPath });
+
+      const teardown = new AbortController();
+      const startedAt = Date.now();
+      const attaching = instantiate(DEVICE_ID, teardown.signal);
+
+      while (agent.connections() === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      const hungUp = new Promise<void>((resolve) => agent.onPeerClosed(resolve));
+      teardown.abort();
+
+      await expect(attaching).rejects.toThrow();
+      expect(Date.now() - startedAt).toBeLessThan(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS / 2);
+      await hungUp;
+
+      await agent.close();
+    });
+
+    /**
+     * The registry calls the factory with a live signal, but the factory awaits
+     * the capability check before it subscribes. A teardown that lands during
+     * that await must still end the attach.
+     */
+    it("gives up at once when the service is torn down before the factory subscribes", async () => {
+      const agent = await startLentAgent({ deferHandshake: true });
+      publishDescriptor({ socketPath: agent.socketPath });
+
+      const registry = new Registry();
+      registry.registerBlueprint(nativeDevtoolsBlueprint);
+      const ref = nativeDevtoolsRef(resolveDevice(DEVICE_ID));
+
+      const startedAt = Date.now();
+      const attaching = registry.resolveService(ref.urn, ref.options);
+      const disposing = registry.disposeService(ref.urn);
+
+      await expect(attaching).rejects.toThrow();
+      expect(Date.now() - startedAt).toBeLessThan(NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS / 2);
+
+      await disposing;
+      await agent.close();
+    });
   });
 
   describe("network conditions", () => {
@@ -855,8 +1088,22 @@ describe("a provider that lends its native-devtools agent", () => {
       await agent.close();
     });
 
-    it("sends nothing to the provider on a reset with nothing set", async () => {
-      const agent = await startLentAgent({ captureOn: false });
+    /** Argent's throttle outlives a tool-server that stops without clearing it. */
+    async function leaveThrottle(agent: LentAgent, left = THROTTLE.conditions): Promise<void> {
+      const earlier = await instantiate();
+      await waitForConnectedBundle(earlier.api);
+      await earlier.api.setNetworkConditions(BUNDLE_ID, { ...THROTTLE, conditions: left });
+      const terminated = new Promise<void>((resolve) =>
+        earlier.events.on("terminated", () => resolve())
+      );
+      agent.hangUp();
+      await terminated;
+      await earlier.dispose();
+      agent.received.length = 0;
+    }
+
+    it("leaves a throttle the provider set on a reset with nothing set", async () => {
+      const agent = await startLentAgent({ conditions: { latency: 400 } });
       publishDescriptor({ socketPath: agent.socketPath });
       const instance = await instantiate();
       await waitForConnectedBundle(instance.api);
@@ -864,6 +1111,40 @@ describe("a provider that lends its native-devtools agent", () => {
       await instance.api.setNetworkConditions(BUNDLE_ID, null);
 
       expect(cdpMethods(agent)).toEqual([]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    const UNTHROTTLED = {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    };
+
+    it.each([
+      { offline: true },
+      { latency: 400 },
+      { downloadThroughput: 50_000 },
+      { uploadThroughput: 50_000 },
+    ])("clears %o that an earlier tool-server left on a reset with nothing set", async (left) => {
+      const agent = await startLentAgent({ captureOn: true });
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent, { ...UNTHROTTLED, ...left });
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(agent.received.filter((m) => m.type === "CDP").map((m) => m.payload)).toEqual([
+        expect.objectContaining({ method: "NativeDevtoolsIos.getConditions" }),
+        expect.objectContaining({
+          method: "NativeDevtoolsIos.configure",
+          params: { bypassPorts: [] },
+        }),
+        expect.objectContaining({ method: "Network.enable" }),
+      ]);
 
       await instance.dispose();
       await agent.close();
@@ -883,6 +1164,138 @@ describe("a provider that lends its native-devtools agent", () => {
       expect(cdpMethods(agent).at(-1)).toBe("Network.disable");
 
       await instance.dispose();
+      await agent.close();
+    });
+
+    it("clears a leftover throttle when the next tool-server addresses the device by its udid", async () => {
+      const agent = await startLentAgent();
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent);
+      const instance = await instantiate(IOS_UDID);
+      await waitForConnectedBundle(instance.api);
+
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(cdpMethods(agent)).toEqual([
+        "NativeDevtoolsIos.getConditions",
+        "NativeDevtoolsIos.configure",
+        "Network.enable",
+      ]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    it("keeps the provider's conditions when they replaced the throttle an earlier tool-server left", async () => {
+      const agent = await startLentAgent();
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent);
+      agent.setConditions({ ...UNTHROTTLED, latency: 700 });
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(cdpMethods(agent)).toEqual(["NativeDevtoolsIos.getConditions"]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    it("clears the throttle an earlier tool-server applied when the provider left during its next change", async () => {
+      const agent = await startLentAgent();
+      publishDescriptor({ socketPath: agent.socketPath });
+      const earlier = await instantiate();
+      await waitForConnectedBundle(earlier.api);
+      await earlier.api.setNetworkConditions(BUNDLE_ID, THROTTLE);
+      const terminated = new Promise<void>((resolve) =>
+        earlier.events.on("terminated", () => resolve())
+      );
+      const change = earlier.api.setNetworkConditions(BUNDLE_ID, {
+        ...THROTTLE,
+        conditions: { ...UNTHROTTLED, latency: 400 },
+      });
+      agent.hangUp();
+      await expect(change).rejects.toThrow();
+      await terminated;
+      await earlier.dispose();
+      agent.received.length = 0;
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(cdpMethods(agent)).toEqual([
+        "NativeDevtoolsIos.getConditions",
+        "NativeDevtoolsIos.configure",
+        "Network.enable",
+      ]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    it("clears a leftover throttle on a retry after the provider fails to report it", async () => {
+      const agent = await startLentAgent();
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent);
+      agent.failNextGetConditions("Temporarily unavailable");
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+
+      await expect(instance.api.setNetworkConditions(BUNDLE_ID, null)).rejects.toThrow(
+        "Temporarily unavailable"
+      );
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(cdpMethods(agent)).toEqual([
+        "NativeDevtoolsIos.getConditions",
+        "NativeDevtoolsIos.getConditions",
+        "NativeDevtoolsIos.configure",
+        "Network.enable",
+      ]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    it("resets without clearing on an older provider that cannot report a leftover throttle", async () => {
+      const agent = await startLentAgent();
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent);
+      agent.failNextGetConditions("Unsupported method: NativeDevtoolsIos.getConditions");
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+
+      await instance.api.setNetworkConditions(BUNDLE_ID, null);
+
+      expect(cdpMethods(agent)).toEqual(["NativeDevtoolsIos.getConditions"]);
+
+      await instance.dispose();
+      await agent.close();
+    });
+
+    it("fails a reset when the provider does not report a throttle it may still hold", async () => {
+      const agent = await startLentAgent({ conditions: { offline: true } });
+      publishDescriptor({ socketPath: agent.socketPath });
+      await leaveThrottle(agent);
+      agent.withholdGetConditions();
+      const instance = await instantiate();
+      await waitForConnectedBundle(instance.api);
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+
+      const reset = expect(instance.api.setNetworkConditions(BUNDLE_ID, null)).rejects.toThrow(
+        /got no reply within 5000 ms/
+      );
+      await vi.waitFor(() =>
+        expect(cdpMethods(agent)).toEqual(["NativeDevtoolsIos.getConditions"])
+      );
+      vi.advanceTimersByTime(5_000);
+      await reset;
+
+      await instance.dispose();
+
       await agent.close();
     });
 
@@ -1029,7 +1442,6 @@ describe("a provider that lends its native-devtools agent", () => {
       publishDescriptor({ socketPath: agent.socketPath });
 
       const instance = await instantiate(IOS_UDID);
-      await waitForConnectedBundle(instance.api);
 
       expect(instance.api.socketPath).toBe(agent.socketPath);
       expect(instance.api.isEnvSetup()).toBe(true);
@@ -1090,10 +1502,10 @@ describe("a provider that lends its native-devtools agent", () => {
               bundleId: BUNDLE_ID,
             })
           ).header,
-        stopAll: (devices: string[]) =>
+        stopAll: (devices?: string[]) =>
           registry.invokeTool<{ stopped: string[]; unmatched?: string[] }>(
             "stop-all-simulator-servers",
-            { devices }
+            devices ? { devices } : {}
           ),
         liveNativeUrns: () =>
           [...registry.getSnapshot().services]
@@ -1150,5 +1562,91 @@ describe("a provider that lends its native-devtools agent", () => {
         await agent.close();
       }
     );
+
+    /**
+     * Whether the service attaches to the provider's agent or runs Argent's
+     * own is chosen when it is built and the claim can change after that. A
+     * stop follows the service, not the claim it reads at stop time.
+     */
+    describe("when the claim changes after the service was built", () => {
+      const OTHER = "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0";
+      const URN = `NativeDevtools:${IOS_UDID}`;
+
+      async function startByUdid(registry: Awaited<ReturnType<typeof toolRegistry>>["registry"]) {
+        const { urn, options } = nativeDevtoolsRef(resolveDevice(IOS_UDID));
+        return registry.resolveService<{ armsEnv: boolean; socketPath: string }>(urn, options);
+      }
+
+      function withdrawDescriptor(): void {
+        delete process.env.ARGENT_DEVICE_PROVIDERS;
+        __resetExternalDeviceCacheForTesting();
+      }
+
+      it.each([
+        { scope: "nothing", devices: undefined },
+        { scope: "the udid", devices: [IOS_UDID] },
+      ])(
+        "does not list the lent connection while the provider claims the device, scoped to $scope",
+        async ({ devices }) => {
+          const agent = await startLentAgent();
+          publishDescriptor({ socketPath: agent.socketPath });
+          const tools = await toolRegistry();
+
+          expect((await startByUdid(tools.registry)).armsEnv).toBe(false);
+
+          expect(await tools.stopAll(devices)).toEqual({ stopped: [] });
+          expect(tools.liveNativeUrns()).toEqual([]);
+
+          await tools.registry.dispose();
+          await agent.close();
+        }
+      );
+
+      it.each([
+        { scope: "nothing", devices: undefined, result: { stopped: [] } },
+        {
+          scope: "another id and the udid",
+          devices: [OTHER, IOS_UDID],
+          result: { stopped: [], unmatched: [OTHER] },
+        },
+      ])(
+        "does not list the lent connection after the provider withdraws the device, scoped to $scope",
+        async ({ devices, result }) => {
+          const agent = await startLentAgent();
+          publishDescriptor({ socketPath: agent.socketPath });
+          const tools = await toolRegistry();
+
+          await startByUdid(tools.registry);
+          withdrawDescriptor();
+
+          expect(await tools.stopAll(devices)).toEqual(result);
+          expect(tools.liveNativeUrns()).toEqual([]);
+          /**
+           * Only Argent's connection closed: the provider's agent still
+           * listens.
+           */
+          expect(fs.existsSync(agent.socketPath)).toBe(true);
+
+          await tools.registry.dispose();
+          await agent.close();
+        }
+      );
+
+      it("lists Argent's own server when a provider claims the device later", async () => {
+        const tools = await toolRegistry();
+        const own = await startByUdid(tools.registry);
+        expect(own.armsEnv).toBe(true);
+
+        const agent = await startLentAgent();
+        publishDescriptor({ socketPath: agent.socketPath });
+        __resetExternalDeviceCacheForTesting();
+
+        expect(await tools.stopAll()).toEqual({ stopped: [URN] });
+        expect(fs.existsSync(own.socketPath)).toBe(false);
+
+        await tools.registry.dispose();
+        await agent.close();
+      });
+    });
   });
 });

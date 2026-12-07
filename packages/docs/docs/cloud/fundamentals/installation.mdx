@@ -1,61 +1,91 @@
 ---
 sidebar_position: 2
 sidebar_label: Installation
-title: Installation
+title: Install the Argent Cloud CLI (argent-cloud)
+description: Install the argent-cloud CLI for Argent Cloud on macOS with Apple silicon or on Linux, and log in with your Argent Cloud API key.
 sidebar_custom_props:
   icon: download
 ---
 
+# Installation
+
+To let your AI agent do the installation, use the prompt in [Getting started](/docs/cloud/fundamentals/getting-started).
+
 ## Prerequisites
 
-- **macOS** on Apple Silicon, or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or newer).
-- An **API key** for Argent Cloud.
-- No Xcode. `sim-remote` does not use a local Xcode installation.
+- **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
+- An **API key**. Generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 
-## Download `sim-remote`
+## Install `argent-cloud`
 
-We publish `sim-remote` as one binary per platform at [github.com/software-mansion/sim-remote-releases](https://github.com/software-mansion/sim-remote-releases/releases). Always use the latest release.
+Run the command for your platform. It downloads the latest CLI binary to `~/.local/bin/argent-cloud`.
 
-| Asset                                  | Platform             |
-| -------------------------------------- | -------------------- |
-| `sim-remote-aarch64-apple-darwin`      | macOS, Apple Silicon |
-| `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
-| `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
+<InstallCommand />
 
-Download the asset for your platform, make it executable, and move it to a directory on your `PATH`. The commands below use `~/.local/bin`.
+Check the installation. The command prints the usage of `argent-cloud`.
 
 ```bash
-# macOS (Apple Silicon)
-curl -fL -o sim-remote https://github.com/software-mansion/sim-remote-releases/releases/latest/download/sim-remote-aarch64-apple-darwin
-chmod +x sim-remote
-mkdir -p ~/.local/bin && mv sim-remote ~/.local/bin/
+argent-cloud --help
 ```
 
-```bash
-# Linux (x86_64 or arm64)
-curl -fL -o sim-remote "https://github.com/software-mansion/sim-remote-releases/releases/latest/download/sim-remote-$(uname -m)-unknown-linux-gnu"
-chmod +x sim-remote
-mkdir -p ~/.local/bin && mv sim-remote ~/.local/bin/
-```
-
-If `~/.local/bin` is not on your `PATH`, add this line to your shell profile:
+If your shell does not find `argent-cloud`, add this line to your shell profile and open a new terminal:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Confirm the installation:
+To download the binary yourself, get the asset for your platform from the [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest), save it as `~/.local/bin/argent-cloud`, and make it executable:
 
-```bash
-sim-remote --help
-```
+| Asset                                  | Platform             |
+| -------------------------------------- | -------------------- |
+| `sim-remote-aarch64-apple-darwin`      | macOS, Apple silicon |
+| `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
+| `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
 
 ## Authentication
 
-`sim-remote login` reads the API key from the `SIM_REMOTE_API_KEY` environment variable or from the `--api-key` option. Export the variable in your shell profile, in a `.envrc` file or in a secret manager. Do not put the key in a committed script.
+`argent-cloud login` reads the API key from the `ARGENT_CLOUD_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
-export SIM_REMOTE_API_KEY=<your key>
-
-sim-remote login
+export ARGENT_CLOUD_API_KEY="paste-your-key-here"
 ```
+
+Open a new terminal so the key loads, log in, and reserve an iOS session:
+
+```bash
+argent-cloud login
+argent-cloud acquire --platform ios
+```
+
+`argent-cloud login` authenticates your computer without reserving a session. `argent-cloud acquire --platform ios` reserves a session and prints its ID. Run `argent-cloud status --json` to see your active sessions and the platforms that your account can use.
+
+To keep the key out of your shell profile, skip the `export` line. `argent-cloud login` in a terminal then asks for the key and hides the input.
+
+Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+
+## Use with Argent
+
+Argent uses your `argent-cloud` login automatically. Use Argent Cloud CLI 1.3.2 or newer. Argent 0.36.0 and newer find `argent-cloud`. Older Argent releases look only for `sim-remote`.
+
+Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent. See [Argent](/docs/cloud/integrations/argent).
+
+## Legacy `sim-remote` name
+
+The same binary serves the older `sim-remote` command name for backward compatibility. The name that you invoke decides the command set:
+
+| Name           | `login` reserves a session | Commands                                                      |
+| -------------- | -------------------------- | ------------------------------------------------------------- |
+| `argent-cloud` | No                         | `acquire --platform ios`, `list`, `status`, and `stream-info` |
+| `sim-remote`   | Yes                        | `acquire` (no `--platform`), `list-machines`, and `moq-info`  |
+
+If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`:
+
+```bash
+ln -sf "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
+```
+
+If a command prints `the running daemon is incompatible with this client`, run `argent-cloud daemon stop`, then `argent-cloud login` and `argent-cloud acquire --platform ios`.
+
+## Next step
+
+Boot a simulator and run your app. See [Getting started](/docs/cloud/fundamentals/getting-started#step-3-boot-a-simulator).

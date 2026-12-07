@@ -77,8 +77,7 @@ describe("a dump the system killed", () => {
     dumpOutput = undefined;
   });
 
-  const remedy =
-    /Killed\. Another UiAutomation client .*adb -s emulator-5554 shell am force-stop com\.argent\.androiddevtools/;
+  const remedy = /Killed\. Another UiAutomation client .*Call the tool again/;
 
   it("names the UiAutomation holder on a phone describe", async () => {
     const err = await describeAndroid(undefined, "emulator-5554", undefined, false).catch(
@@ -105,14 +104,5 @@ describe("a dump the system killed", () => {
     const api = await tvApi("emulator-5554");
 
     await expect(api.describe()).rejects.toThrow(remedy);
-  });
-
-  it("gives adb a provider device's own serial", async () => {
-    const id = "ext:acme:emulator-5554";
-    const phone = await describeAndroid(undefined, id, undefined, false).catch((e: unknown) => e);
-    const tv = await (await tvApi(id)).describe().catch((e: unknown) => e);
-
-    expect((phone as Error).message).toMatch(remedy);
-    expect((tv as Error).message).toMatch(remedy);
   });
 });

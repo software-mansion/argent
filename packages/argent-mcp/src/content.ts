@@ -1,6 +1,7 @@
 /** Convert raw tool results into MCP content blocks (text / image). */
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
 import {
   materializeArtifacts,
   isArtifactHandle,
@@ -66,14 +67,21 @@ export async function toMcpContent(
 
     if (outputHint === "image") {
       if (images.length > 0) {
-        const saved: ContentBlock = { type: "text", text: `Saved: ${images[0]!.localPath}` };
+        const saved: ContentBlock = {
+          type: "text",
+          text: await savedText(images[0]!.localPath, images[0]!.data, args),
+        };
         if (suppressImage) return [saved];
         const blocks: ContentBlock[] = images.map((img) => imageBlock(img.data, img.mimeType));
         blocks.push(saved);
         return blocks;
       }
       // No image artifact — fall back to older tool-servers' `{ url, path }`.
-      return legacyImageContent(rewritten, suppressImage, ctx.signal);
+      const legacy = await legacyImageContent(rewritten, suppressImage, ctx.signal);
+      const out = requestedOut(args);
+      if (!out) return legacy;
+      const notSaved = `Could not save to ${out}: no image file came back, so any file already there is not this capture.`;
+      return [...legacy, { type: "text", text: notSaved }];
     }
 
     const blocks: ContentBlock[] = [{ type: "text", text: stringifyForText(rewritten) }];
@@ -89,12 +97,250 @@ export async function toMcpContent(
   return [{ type: "text" as const, text: stringifyForText(result) }];
 }
 
+function requestedOut(args: unknown): string {
+  return isRecord(args) && typeof args.out === "string" ? args.out.trim() : "";
+}
+
+async function savedText(scratchPath: string, data: Buffer, args: unknown): Promise<string> {
+  const out = requestedOut(args);
+  if (!out) return `Saved: ${scratchPath}`;
+  // The tool-server accepts Windows-absolute paths, which are cwd-relative on POSIX.
+  if (!isAbsolute(out)) {
+    return `Saved: ${scratchPath}\nCould not save to ${out}: not an absolute path on this computer`;
+  }
+  try {
+    // Not normalized: path.resolve treats `..` and a trailing separator unlike the kernel.
+    await mkdir(dirname(out), { recursive: true });
+    // A FIFO would block the write and a device would take the bytes.
+    if ((await stat(out).catch(() => null))?.isFile() === false) {
+      throw new Error("not a regular file");
+    }
+    await writeFile(out, data);
+    return `Saved: ${out}`;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return `Saved: ${scratchPath}\nCould not save to ${out}: ${reason}`;
+  }
+}
+
+type TextBlock = Extract<ContentBlock, { type: "text" }>;
+
 /**
- * JSON.stringify(undefined) returns undefined, which would make an invalid MCP
- * text block; coerce to "null".
+ * Joins the blocks of a result that has no image into one text block, each
+ * starting on a new line. Claude Code shows such a result as one string with
+ * nothing between its blocks, which ran the tool result, the
+ * unchanged-screenshot note, the element tree and its `Tree id` together. A
+ * result with an image keeps its blocks, which reach the agent apart.
+ */
+export function joinTextOnlyContent(blocks: ContentBlock[]): ContentBlock[] {
+  if (blocks.length < 2 || !blocks.every((b): b is TextBlock => b.type === "text")) return blocks;
+  return [{ type: "text", text: blocks.map((b) => b.text).join("\n") }];
+}
+
+/**
+ * Inline length past which containers break their entries onto separate lines
+ * (without indentation), keeping lists and nested trees scannable without the
+ * whitespace tax of pretty-printed JSON.
+ */
+const LINE_BREAK_THRESHOLD = 160;
+
+function isJsonOmitted(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function isObjectWithoutToJson(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { toJSON?: unknown }).toJSON !== "function"
+  );
+}
+
+function isMultilineText(value: unknown): value is string {
+  return typeof value === "string" && value.includes("\n") && value.trim().length > 0;
+}
+
+interface FormattedNode {
+  text: string;
+  multiline: boolean;
+}
+
+interface ArrayFormatFrame {
+  kind: "array";
+  source: unknown[];
+  nextIndex: number;
+  items: FormattedNode[];
+  hasStructured: boolean;
+}
+
+interface ObjectFormatFrame {
+  kind: "object";
+  source: Record<string, unknown>;
+  entries: [string, unknown][];
+  nextIndex: number;
+  parts: Array<{ key: string; val: FormattedNode; structured: boolean }>;
+  topLevel: boolean;
+  pendingKey: string;
+  pendingStructured: boolean;
+}
+
+type FormatFrame = ArrayFormatFrame | ObjectFormatFrame;
+
+/**
+ * Iterative single-pass compact JSON formatter that breaks long containers
+ * across lines without indentation:
+ * - Short values (<= LINE_BREAK_THRESHOLD) stay on one line.
+ * - Arrays of objects/arrays put one item per line; scalar arrays stay inline.
+ * - Leaf record objects (e.g. a network request row) stay on one line; top-level
+ *   objects and containers holding large nested values break one entry per line.
+ * Uses an explicit stack so deeply nested results (such as React fiber trees)
+ * never overflow the JS call stack. Output is always valid JSON equivalent to
+ * JSON.stringify(value ?? null).
+ */
+function formatJsonNode(rootValue: unknown, rootTopLevel: boolean): FormattedNode {
+  const stack: FormatFrame[] = [];
+  const ancestors = new Set<object>();
+
+  const enter = (value: unknown, topLevel: boolean): FormattedNode | undefined => {
+    if (isJsonOmitted(value)) return { text: "null", multiline: false };
+    if (Array.isArray(value)) {
+      if (value.length === 0) return { text: "[]", multiline: false };
+      if (ancestors.has(value)) throw new TypeError("Converting circular structure to JSON");
+      ancestors.add(value);
+      stack.push({
+        kind: "array",
+        source: value,
+        nextIndex: 0,
+        items: [],
+        hasStructured: false,
+      });
+      return undefined;
+    }
+    if (isObjectWithoutToJson(value)) {
+      const entries = Object.entries(value).filter(([, v]) => !isJsonOmitted(v));
+      if (entries.length === 0) return { text: "{}", multiline: false };
+      if (ancestors.has(value)) throw new TypeError("Converting circular structure to JSON");
+      ancestors.add(value);
+      stack.push({
+        kind: "object",
+        source: value,
+        entries,
+        nextIndex: 0,
+        parts: [],
+        topLevel,
+        pendingKey: "",
+        pendingStructured: false,
+      });
+      return undefined;
+    }
+    return { text: JSON.stringify(value) ?? "null", multiline: false };
+  };
+
+  const rootLeaf = enter(rootValue, rootTopLevel);
+  if (rootLeaf !== undefined) return rootLeaf;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    let completed: FormattedNode;
+
+    if (frame.kind === "array") {
+      if (frame.nextIndex < frame.source.length) {
+        const el = frame.source[frame.nextIndex++]!;
+        if (el !== null && typeof el === "object") frame.hasStructured = true;
+        const leaf = enter(el, false);
+        if (leaf !== undefined) frame.items.push(leaf);
+        continue;
+      }
+      stack.pop();
+      ancestors.delete(frame.source);
+      const anyMultiline = frame.items.some((item) => item.multiline);
+      let flatLen = 2 + frame.items.length - 1;
+      for (const item of frame.items) flatLen += item.text.length;
+      completed =
+        !anyMultiline && (flatLen <= LINE_BREAK_THRESHOLD || !frame.hasStructured)
+          ? { text: `[${frame.items.map((i) => i.text).join(",")}]`, multiline: false }
+          : { text: `[\n${frame.items.map((i) => i.text).join(",\n")}\n]`, multiline: true };
+    } else {
+      if (frame.nextIndex < frame.entries.length) {
+        const [k, v] = frame.entries[frame.nextIndex++]!;
+        const key = JSON.stringify(k);
+        const structured = v !== null && typeof v === "object";
+        const leaf = enter(v, false);
+        if (leaf !== undefined) {
+          frame.parts.push({ key, val: leaf, structured });
+        } else {
+          frame.pendingKey = key;
+          frame.pendingStructured = structured;
+        }
+        continue;
+      }
+      stack.pop();
+      ancestors.delete(frame.source);
+      const anyMultiline = frame.parts.some((p) => p.val.multiline);
+      const hasBigNested = frame.parts.some(
+        (p) => p.val.multiline || (p.structured && p.val.text.length > LINE_BREAK_THRESHOLD)
+      );
+      let flatLen = 2 + frame.parts.length - 1;
+      for (const p of frame.parts) flatLen += p.key.length + 1 + p.val.text.length;
+      completed =
+        !anyMultiline && (flatLen <= LINE_BREAK_THRESHOLD || (!frame.topLevel && !hasBigNested))
+          ? {
+              text: `{${frame.parts.map((p) => `${p.key}:${p.val.text}`).join(",")}}`,
+              multiline: false,
+            }
+          : {
+              text: `{\n${frame.parts.map((p) => `${p.key}:${p.val.text}`).join(",\n")}\n}`,
+              multiline: true,
+            };
+    }
+
+    const parent = stack[stack.length - 1];
+    if (!parent) return completed;
+    if (parent.kind === "array") {
+      parent.items.push(completed);
+    } else {
+      parent.parts.push({
+        key: parent.pendingKey,
+        val: completed,
+        structured: parent.pendingStructured,
+      });
+    }
+  }
+
+  return { text: "null", multiline: false };
+}
+
+/**
+ * Format a tool result for an MCP text block without wasting tokens on JSON
+ * escaping or indentation while keeping structured data easy for models to read:
+ * - Non-empty strings pass through raw (no quotes or `\n`/`\"` escaping).
+ * - Objects with top-level multi-line text fields (e.g. `describe`'s
+ *   `description`, profiler `report`) emit compact JSON metadata first — so
+ *   warnings/paths stay at the top — followed by each multi-line field raw.
+ * - Everything else uses compact line-broken JSON (`formatJsonNode`).
  */
 function stringifyForText(value: unknown): string {
-  return JSON.stringify(value ?? null, null, 2);
+  if (typeof value === "string") {
+    // Avoid emitting an empty MCP text block, which some model APIs reject.
+    return value.length > 0 ? value : '""';
+  }
+  if (isObjectWithoutToJson(value)) {
+    const entries = Object.entries(value).filter(([, v]) => !isJsonOmitted(v));
+    const multiline = entries.filter(([, v]) => isMultilineText(v)) as [string, string][];
+    if (multiline.length > 0) {
+      const rest = Object.fromEntries(entries.filter(([, v]) => !isMultilineText(v)));
+      const sections: string[] = [];
+      if (Object.keys(rest).length > 0) {
+        sections.push(formatJsonNode(rest, true).text);
+      }
+      for (const [k, v] of multiline) {
+        sections.push(`${k}:\n${v}`);
+      }
+      return sections.join("\n\n");
+    }
+  }
+  return formatJsonNode(value, true).text;
 }
 
 /**
@@ -123,7 +369,7 @@ async function legacyImageContent(
       },
     ];
   }
-  return [{ type: "text", text: JSON.stringify(result, null, 2) }];
+  return [{ type: "text", text: stringifyForText(result) }];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -230,6 +476,8 @@ type FlowStepResult = {
   scriptLog?: string;
   scriptLogTruncated?: boolean;
   durationMs?: number;
+  /** The step is from a `shutdown:` block, which runs after the test's steps. */
+  shutdown?: boolean;
   /** Legacy field from pre-report flow-execute results. */
   error?: string;
 };
@@ -241,6 +489,8 @@ export type FlowExecuteResult = {
   device?: string;
   executionPrerequisite?: string;
   ok?: boolean;
+  /** A `shutdown:` step failed, so the run cleaned up only partly. */
+  shutdownFailed?: boolean;
   passed?: number;
   failed?: number;
   skipped?: number;
@@ -321,14 +571,22 @@ export async function flowRunToMcpContent(
   if (typeof result.warning === "string")
     blocks.push({ type: "text", text: `⚠ ${result.warning}` });
 
+  let inShutdown = false;
   for (let i = 0; i < result.steps.length; i++) {
     const step = result.steps[i]!;
+    if (step.shutdown === true && !inShutdown) {
+      inShutdown = true;
+      blocks.push({ type: "text", text: "shutdown:" });
+    }
     const num = step.index !== undefined ? step.index + 1 : i + 1;
     // Status-less results (older tool-servers) render without a glyph.
     const glyph = step.status ? `${STATUS_GLYPH[step.status] ?? "•"} ` : "";
     // `error` is the legacy spelling of `reason`.
     const reason = step.reason ?? step.error;
-    const suffix = reason ? ` — ${reason}` : "";
+    // A reason can quote a multi-line error: its later lines stay indented
+    // under the step, as its artifact lines are.
+    const continued = `\n  ${stepIndent(step.depth)}`;
+    const suffix = reason ? ` — ${String(reason).replaceAll("\n", continued)}` : "";
     const warning = step.warning ? ` ⚠ ${step.warning}` : "";
     const timing = step.kind === "echo" ? "" : durationSuffix(step.durationMs);
     blocks.push({
@@ -346,7 +604,11 @@ export async function flowRunToMcpContent(
     }
 
     if (step.result !== undefined) {
-      blocks.push(...(await toMcpContent(step.result, step.outputHint, ctx, step.args)));
+      // Step args come from the flow file, whose `out` must not write on this machine.
+      const renderArgs = isRecord(step.args)
+        ? { includeImageInContext: step.args.includeImageInContext }
+        : undefined;
+      blocks.push(...(await toMcpContent(step.result, step.outputHint, ctx, renderArgs)));
     }
 
     // Snapshot steps carry artifacts instead of a result.
@@ -362,6 +624,13 @@ export async function flowRunToMcpContent(
     if (typeof path === "string" && typeof error === "string") {
       blocks.push({ type: "text", text: `✗ baseline not written: ${path}: ${error}` });
     }
+  }
+
+  if (result.shutdownFailed === true) {
+    blocks.push({
+      type: "text",
+      text: "⚠ shutdown did not finish: a shutdown step failed, so the run may have left state behind.",
+    });
   }
 
   if (result.ok !== undefined) {

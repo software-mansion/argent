@@ -13,7 +13,7 @@ import { metroPort } from "../../utils/debugger/metro-port";
  * serves — the network inspector included, since it patches `XMLHttpRequest`
  * (React Native's `fetch` runs over it) in the JS runtime rather than using the
  * CDP `Network` domain. Requires a Debug `.vpkg` + Metro reachable from the
- * device; see the argent-tv-interact skill.
+ * device; see the argent-targets skill.
  */
 export const DEBUGGER_TOOL_CAPABILITY: ToolCapability = {
   apple: { simulator: true },
@@ -62,6 +62,13 @@ export const RN_ONLY_TOOL_CAPABILITY: ToolCapability = {
 /** Whether a debugger tool's device id names a Chromium app rather than a Metro runtime. */
 export function isChromiumDebuggerTarget(deviceId: string | undefined): boolean {
   return !!canonicalDeviceId(deviceId)?.startsWith(CHROMIUM_ID_PREFIX);
+}
+
+/** The kind a debugger blueprint files its reaped-session breadcrumb under, one per Metro port. */
+export function reapedDebuggerKind(params: { port?: number; device_id?: string }) {
+  return isChromiumDebuggerTarget(params.device_id)
+    ? "js-runtime-debugger"
+    : (`js-runtime-debugger:${metroPort(params)}` as const);
 }
 
 /**

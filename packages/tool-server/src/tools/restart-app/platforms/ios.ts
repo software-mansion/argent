@@ -7,15 +7,18 @@ import {
   type Registry,
 } from "@argent/registry";
 import {
+  nativeDevtoolsLaunchEnv,
   nativeDevtoolsRef,
   precheckNativeDevtools,
   type NativeDevtoolsApi,
 } from "../../../blueprints/native-devtools";
 import { externalClaimForAnyId } from "../../../utils/external-devices";
+import { enableAppAccessibilityBeforeLaunch } from "../../../utils/ios-host";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { simctlArgsForUdid } from "../../../utils/ios-device-sets";
 import { SIMCTL_KILL_SIGNAL } from "../../../utils/simctl-config";
 import { XcodeFirstLaunchPendingError } from "../../../utils/dependency-errors";
+import { awaitIosAppInFront, startIosFrontAppReader } from "../../../utils/ios-front-app";
 import { settleWithin } from "../../../utils/timing";
 import type { RestartAppParams, RestartAppResult } from "../types";
 
@@ -30,6 +33,7 @@ export function makeIosImpl(
   return {
     requires: ["xcrun"],
     handler: async (_services, params, device, options) => {
+      startIosFrontAppReader(registry, device);
       const { udid, bundleId } = params;
       /**
        * Same reasoning as launch-app. native-devtools is a granted mechanism,
@@ -42,11 +46,14 @@ export function makeIosImpl(
        * not depending only on which of its names was used.
        */
       let nativeDevtools: NativeDevtoolsApi | undefined;
+      let accessibility: Promise<void> | undefined;
       if (!externalClaimForAnyId(device.id)) {
         const ndRef = nativeDevtoolsRef(device);
         nativeDevtools = await registry.resolveService<NativeDevtoolsApi>(ndRef.urn, ndRef.options);
         const blocked = await precheckNativeDevtools(nativeDevtools, udid);
         if (blocked) return blocked;
+        // Alongside the terminate below: the launch needs both done, neither needs the other.
+        accessibility = enableAppAccessibilityBeforeLaunch(device);
       }
       try {
         await execFileAsync("xcrun", await simctlArgsForUdid(udid, ["terminate", udid, bundleId]), {
@@ -69,11 +76,16 @@ export function makeIosImpl(
           );
         }
       }
+      await accessibility;
       try {
         await execFileAsync(
           "xcrun",
           await simctlArgsForUdid(udid, ["launch", udid, bundleId, ...(params.launchArgs ?? [])]),
-          { timeout: 30_000, killSignal: SIMCTL_KILL_SIGNAL }
+          {
+            timeout: 30_000,
+            killSignal: SIMCTL_KILL_SIGNAL,
+            env: nativeDevtoolsLaunchEnv(nativeDevtools),
+          }
         );
       } catch (err) {
         // Its message says what to do, and a flow step reports only the thrown message.
@@ -93,6 +105,7 @@ export function makeIosImpl(
           { cause: err instanceof Error ? err : new Error(String(err)) }
         );
       }
+      await awaitIosAppInFront(registry, device, bundleId, options?.signal);
       // A cancelled call stops waiting for the new process to be armed.
       const capture = nativeDevtools
         ? await settleWithin(

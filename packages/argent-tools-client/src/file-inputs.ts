@@ -93,6 +93,7 @@ export interface FileInputWire {
   contentHash?: string;
   canonical?: string;
   spelling?: OnDiskSpelling;
+  baselineDir?: string;
   members?: FileInputMember[];
 }
 
@@ -146,7 +147,7 @@ export interface PrepareFileInputsOptions {
     rootBytes: Buffer,
     args: Record<string, unknown>,
     opts: PrepareFileInputsOptions
-  ) => Promise<Pick<FileInputWire, "canonical" | "spelling" | "members">>;
+  ) => Promise<Pick<FileInputWire, "canonical" | "spelling" | "baselineDir" | "members">>;
   /**
    * Builds the `members` of a `collect: "step"` probe over a link from the
    * call's args (the tools client passes flow-files.ts's collector). Without
@@ -162,6 +163,13 @@ export interface PrepareFileInputsOptions {
    * Without it, no `tool:` step sends a file.
    */
   toolFileInputs?: (tool: string) => readonly FileInputSpec[] | undefined;
+  /**
+   * Read the e2e tests a `collect` call runs, and nothing else, to find the
+   * secrets they name; the result is never sent. A tool-server on this machine
+   * reads every file in place, wherever it is, so no file is refused for lying
+   * outside the project, and no `tool:` step file or baseline is read.
+   */
+  scanOnly?: boolean;
   /** Stops the upload. */
   signal?: AbortSignal;
 }
@@ -254,6 +262,10 @@ function removeArchivesOnSignal(signal: NodeJS.Signals): void {
   // A listener replaces the signal's default action. When no other code
   // handles the signal, raise it again so the process ends as it would have.
   if (process.listenerCount(signal) > 0) return;
+  raiseSignal(signal);
+}
+
+export function raiseSignal(signal: NodeJS.Signals): void {
   try {
     process.kill(process.pid, signal);
   } catch {
@@ -338,7 +350,10 @@ async function uploadTar(
   signal?: AbortSignal
 ): Promise<string> {
   const { size } = await stat(tarPath);
-  const stream = createReadStream(tarPath);
+  // fetch can settle without reading the body (a refused connection, an early
+  // error reply): the stream then keeps its fd, or its deferred open fails
+  // after the caller removes the archive, with nothing listening.
+  const body = createReadStream(tarPath).on("error", () => {});
   // `duplex: "half"` is required to stream a Node Readable request body via
   // undici's fetch, but it isn't in the DOM RequestInit type.
   const init: RequestInit & { duplex: "half" } = {
@@ -347,30 +362,26 @@ async function uploadTar(
       "content-type": ARCHIVE_CONTENT_TYPES[format],
       ...(endpoint.token ? { Authorization: `Bearer ${endpoint.token}` } : {}),
     },
-    body: stream as unknown as BodyInit,
+    body: body as unknown as BodyInit,
     duplex: "half",
     signal,
   };
-  let res: Response;
   try {
-    res = await fetch(`${endpoint.url}/upload`, init);
-  } catch (err) {
-    // A refused connection never reads the body; release its fd before the
-    // caller deletes the archive.
-    stream.destroy();
-    throw err;
-  }
-  if (!res.ok) {
-    let text = "";
-    try {
-      text = await res.text();
-    } catch {
-      // The status alone still says what failed.
+    const res = await fetch(`${endpoint.url}/upload`, init);
+    if (!res.ok) {
+      let text = "";
+      try {
+        text = await res.text();
+      } catch {
+        // The status alone still says what failed.
+      }
+      throw uploadFailure(endpoint.url, res, text, size);
     }
-    throw uploadFailure(endpoint.url, res, text, size);
+    const json = (await res.json()) as { uploadId: string };
+    return json.uploadId;
+  } finally {
+    body.destroy();
   }
-  const json = (await res.json()) as { uploadId: string };
-  return json.uploadId;
 }
 
 /** Tar `sourcePath`, stream it to `POST /upload`, and return what the wire names it by. */

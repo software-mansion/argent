@@ -3,12 +3,21 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
+import { similarPackages } from "./similar-packages";
 
 // `am start -W` always prints a `Status:` banner, so a positive match on
 // `Status: ok` beats scanning for keywords like "Error": those false-fail on
 // benign class names (`com.example.ErrorReportingActivity` in the `Activity:`
 // line) and false-succeed on `Status: null` when the activity dies in onCreate.
-export function assertAmStartOk(out: string): void {
+// `Status: timeout` is a start too: Android prints a status only for an
+// activity it started, and `timeout` when that activity did not draw its first
+// frame before the system stopped waiting (its idle timeout: 10 s times
+// `ro.hw_timeout_multiplier`), which a slow cold start on a phone can take.
+// That case returns a note: the app may not be on screen yet.
+export function assertAmStartOk(out: string): string | undefined {
+  if (/Status:\s*timeout/i.test(out)) {
+    return "Android started the app, but its launch wait ended first (Status: timeout). Wait for the app's screen before the next action.";
+  }
   if (!/Status:\s*ok/i.test(out)) {
     throw new FailureError(`am start failed: ${out.trim()}`, {
       error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
@@ -19,6 +28,7 @@ export function assertAmStartOk(out: string): void {
   }
   // "Warning: Activity not started, its current task has been brought to the
   // front" also comes with Status: ok, and foregrounding is what callers want.
+  return undefined;
 }
 
 // Normalize a user-supplied `activity` into a `pkg/Activity` component for
@@ -91,7 +101,7 @@ export async function resolveLauncherActivity(
     `Could not resolve a ${isTv ? "LEANBACK_LAUNCHER or LAUNCHER" : "LAUNCHER"} activity for ${bundleId}. ` +
       (pmPath.includes("package:")
         ? `It is installed but declares no such activity: pass an explicit \`activity\`. `
-        : `It is not installed on ${udid}: install it with \`reinstall-app\`. `) +
+        : await notInstalledHint(udid, bundleId, isTv)) +
       `(resolve-activity output: ${lastRaw.trim() || "empty"})`,
     {
       error_code: FAILURE_CODES.ANDROID_LAUNCH_ACTIVITY_RESOLVE_FAILED,
@@ -100,6 +110,33 @@ export async function resolveLauncherActivity(
       error_kind: "subprocess",
     }
   );
+}
+
+async function notInstalledHint(udid: string, bundleId: string, isTv: boolean): Promise<string> {
+  const install = "install it with `reinstall-app`";
+  const similar = similarPackages(bundleId, await launchablePackages(udid, isTv));
+  if (similar.length === 0) return `It is not installed on ${udid}: ${install}. `;
+  return (
+    `It is not installed on ${udid}. Similar installed apps: ${similar.join(", ")}. ` +
+    `Retry with one of these, or ${install}. `
+  );
+}
+
+async function launchablePackages(udid: string, isTv: boolean): Promise<string[]> {
+  const categories = isTv ? [LEANBACK_LAUNCHER, LAUNCHER] : [LAUNCHER];
+  const packages: string[] = [];
+  for (const category of categories) {
+    const raw = await adbShell(
+      udid,
+      `cmd package query-activities --brief -a android.intent.action.MAIN -c ${shellQuote(category)}; true`,
+      { timeoutMs: 10_000 }
+    ).catch(() => "");
+    for (const line of raw.split("\n")) {
+      const pkg = /^([\w.]+)\/[\w.$]+$/.exec(line.trim())?.[1];
+      if (pkg) packages.push(pkg);
+    }
+  }
+  return packages;
 }
 
 /**
@@ -159,8 +196,8 @@ export const androidImpl: PlatformImpl<
     const out = await adbShell(params.udid, start, {
       timeoutMs: 30_000,
     });
-    assertAmStartOk(out);
+    const note = assertAmStartOk(out);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-    return { launched: true, bundleId: params.bundleId, ...capture };
+    return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
   },
 };
