@@ -136,3 +136,9 @@ export {
   type CloudAndroidCredential,
   type CloudAndroidMarker,
 } from "./cloud-android.js";
+
+export {
+  MIN_ARGENT_CLOUD_VERSION,
+  parseArgentCloudVersion,
+  isArgentCloudOutdated,
+} from "./argent-cloud.js";

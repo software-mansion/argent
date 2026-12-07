@@ -27,3 +27,14 @@ export {
   isPinnedGlobalEntry,
   type McpServerEntry,
 } from "./mcp-configs.js";
+export {
+  ArgentCloudInstallError,
+  argentCloudInstallPath,
+  argentCloudPathNotes,
+  findArgentCloudInstalls,
+  installArgentCloud,
+  isUsableArgentCloud,
+  resolveArgentCloudRelease,
+  type ArgentCloudInstall,
+  type ArgentCloudRelease,
+} from "./argent-cloud.js";

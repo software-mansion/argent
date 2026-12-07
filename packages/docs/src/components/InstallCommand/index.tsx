@@ -3,70 +3,34 @@ import Link from "@docusaurus/Link";
 import useIsBrowser from "@docusaurus/useIsBrowser";
 import Admonition from "@theme/Admonition";
 import CodeBlock from "@theme/CodeBlock";
-import TabItem from "@theme/TabItem";
-import Tabs from "@theme/Tabs";
 
-type Platform = "macos" | "linux";
+const INSTALL_SCRIPT =
+  "https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh";
 
-const RELEASES = "https://github.com/software-mansion/sim-remote-releases/releases/latest/download";
+const COMMAND = `curl -fsSL ${INSTALL_SCRIPT} | sh`;
 
-const TARGET = "~/.local/bin/argent-cloud";
-
-const DOWNLOAD = `${TARGET}.download`;
-
-function installCommand(assetUrl: string): string {
-  return `curl -fL --create-dirs -o ${DOWNLOAD} ${assetUrl} && chmod +x ${DOWNLOAD} && mv ${DOWNLOAD} ${TARGET}`;
-}
-
-const COMMANDS: Record<Platform, string> = {
-  macos: installCommand(`${RELEASES}/sim-remote-aarch64-apple-darwin`),
-  linux: installCommand(`"${RELEASES}/sim-remote-$(uname -m)-unknown-linux-gnu"`),
-};
-
-/*
- * Reads the platform from the browser. Windows, Android, iOS and the rest have no
- * argent-cloud binary, so they get a warning above the tabs instead of a guess.
- */
-function detectPlatform(): Platform | "unsupported" {
+function isSupportedPlatform(): boolean {
   const agent = navigator.userAgent;
-  if (/Macintosh|Mac OS X/i.test(agent) && !/iPhone|iPad|iPod/i.test(agent)) {
-    return "macos";
-  }
-  if (/Linux/i.test(agent) && !/Android/i.test(agent)) {
-    return "linux";
-  }
-  return "unsupported";
+  const isMac = /Macintosh|Mac OS X/i.test(agent) && !/iPhone|iPad|iPod/i.test(agent);
+  const isLinux = /Linux/i.test(agent) && !/Android/i.test(agent);
+  return isMac || isLinux;
 }
 
-/*
- * The install command for the platform of the reader. The server renders the
- * macOS tab, and the browser switches to the detected platform after
- * hydration. The reader can still pick the other tab by hand.
- */
+/* The server renders no warning, so both renders agree during hydration. */
 export default function InstallCommand(): React.ReactElement {
-  /* False on the server and during hydration, so both renders agree. */
   const isBrowser = useIsBrowser();
-  const detected = isBrowser ? detectPlatform() : "macos";
-  const value: Platform = detected === "unsupported" ? "macos" : detected;
+  const unsupported = isBrowser && !isSupportedPlatform();
 
-  /* The key remounts the tabs so the detected platform becomes the default. */
   return (
     <>
-      {detected === "unsupported" ? (
+      {unsupported ? (
         <Admonition type="warning">
-          There is no <code>argent-cloud</code> binary for this operating system. Run the commands
-          on macOS (Apple Silicon) or Linux. See{" "}
+          There is no <code>argent-cloud</code> binary for this operating system. Run the command on
+          macOS (Apple Silicon) or Linux. See{" "}
           <Link to="/docs/cloud/fundamentals/supported-platforms">Supported platforms</Link>.
         </Admonition>
       ) : null}
-      <Tabs key={value} groupId="platform" defaultValue={value}>
-        <TabItem value="macos" label="macOS (Apple Silicon)">
-          <CodeBlock language="bash">{COMMANDS.macos}</CodeBlock>
-        </TabItem>
-        <TabItem value="linux" label="Linux (x86_64 or arm64)">
-          <CodeBlock language="bash">{COMMANDS.linux}</CodeBlock>
-        </TabItem>
-      </Tabs>
+      <CodeBlock language="bash">{COMMAND}</CodeBlock>
     </>
   );
 }

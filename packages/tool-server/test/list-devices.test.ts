@@ -1608,6 +1608,7 @@ describe("list-devices — platform reach notes", () => {
       vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.2.0");
       expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
         "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
+        "iOS: argent-cloud 1.2.0 is older than 1.3.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/",
       ]);
     } finally {
       vi.mocked(argentCloudCommand).mockReset();
@@ -1620,10 +1621,10 @@ describe("list-devices — platform reach notes", () => {
 
     vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
     expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/",
+      "iOS: sim-remote 1.0.9 is older than 1.3.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/",
     ]);
 
-    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.3.0");
     expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
   });
 

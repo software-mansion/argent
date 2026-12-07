@@ -5,11 +5,16 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import semver from "semver";
+import { parseArgentCloudVersion } from "@argent/configuration-core";
 import { commandOnPath } from "./command-on-path";
 
 const execFileAsync = promisify(execFile);
 
-export const MIN_ARGENT_CLOUD_VERSION = "1.1.0";
+export {
+  MIN_ARGENT_CLOUD_VERSION,
+  parseArgentCloudVersion,
+  isArgentCloudOutdated,
+} from "@argent/configuration-core";
 /** The first client with the lease verbs Argent leases Android emulators through. */
 export const MIN_ARGENT_CLOUD_ANDROID_VERSION = "1.3.0";
 export const ARGENT_CLOUD_INSTALL_DOCS_URL =
@@ -84,17 +89,6 @@ export function argentCloudCommand(): string {
 export function forgetArgentCloudBin(): void {
   cachedBin = undefined;
   versionCache.clear();
-}
-
-export function parseArgentCloudVersion(output: string): string | null {
-  const match = /^\S+ v?(\d+\.\d+\.\d+\S*)$/.exec(output.trim().split("\n")[0]?.trim() ?? "");
-  return match && semver.valid(match[1]) ? match[1] : null;
-}
-
-/** Whether a reported version is below the minimum. Prereleases of the minimum count as recent. */
-export function isArgentCloudOutdated(version: string): boolean {
-  const coerced = semver.coerce(version);
-  return coerced !== null && semver.lt(coerced, MIN_ARGENT_CLOUD_VERSION);
 }
 
 /** Whether a reported version predates the Android lease verbs. Prereleases of the minimum count as recent. */

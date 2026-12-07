@@ -224,13 +224,14 @@ describe("Argent Cloud CLI version", () => {
     expect(parseArgentCloudVersion("argent-cloud 1.1.0\n")).toBe("1.1.0");
     expect(parseArgentCloudVersion("sim-remote 1.2.0-rc.1")).toBe("1.2.0-rc.1");
     expect(parseArgentCloudVersion("Usage: sim-remote [OPTIONS] <COMMAND>")).toBeNull();
+    expect(parseArgentCloudVersion("argent-runner 2.0.0")).toBeNull();
     expect(parseArgentCloudVersion('{"devices":{"iOS-26-1":[]}}')).toBeNull();
   });
 
   it("flags only versions below the minimum", () => {
-    expect(isArgentCloudOutdated("1.0.9")).toBe(true);
-    expect(isArgentCloudOutdated("1.1.0")).toBe(false);
-    expect(isArgentCloudOutdated("1.1.0-rc.1")).toBe(false);
+    expect(isArgentCloudOutdated("1.2.0")).toBe(true);
+    expect(isArgentCloudOutdated("1.3.0")).toBe(false);
+    expect(isArgentCloudOutdated("1.3.0-rc.1")).toBe(false);
     expect(isArgentCloudOutdated("2.0.0")).toBe(false);
   });
 
