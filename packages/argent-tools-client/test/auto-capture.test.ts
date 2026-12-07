@@ -101,6 +101,8 @@ describe("shouldAutoScreenshot", () => {
   });
 
   it("returns false for excluded tools", () => {
+    expect(shouldAutoScreenshot("describe")).toBe(false);
+    expect(shouldAutoScreenshot("mcp__argent__describe")).toBe(false);
     expect(shouldAutoScreenshot("list-devices")).toBe(false);
     expect(shouldAutoScreenshot("boot-device")).toBe(false);
     expect(shouldAutoScreenshot("simulator-server")).toBe(false);
@@ -261,7 +263,7 @@ describe("getAutoScreenshotDelayMs", () => {
 
   it("uses env override as a floor", () => {
     process.env.ARGENT_AUTO_SCREENSHOT_DELAY_MS = "2000";
-    expect(getAutoScreenshotDelayMs("describe")).toBe(2000); // 100 < 2000 → 2000
+    expect(getAutoScreenshotDelayMs("gesture-tap")).toBe(2000); // 1500 < 2000 → 2000
     expect(getAutoScreenshotDelayMs("keyboard")).toBe(2000); // 300 < 2000 → 2000
   });
 
@@ -292,7 +294,6 @@ describe("shouldAutoScreenshot — unified surface", () => {
       "launch-app",
       "restart-app",
       "open-url",
-      "describe",
       "run-sequence",
     ]) {
       expect(shouldAutoScreenshot(t)).toBe(true);
@@ -402,17 +403,5 @@ describe("awaitScreenSettled", () => {
       ["await-screen-idle", { udid: "emulator-5554", timeoutMs: 3000 }],
     ]);
     expect(result.settled).toBe(true);
-  });
-
-  it("does not wait for a launching app before describe's screenshot", async () => {
-    const calls: unknown[] = [];
-    const call = async (name: string, args: Record<string, unknown>) => {
-      calls.push([name, args]);
-      return { settled: false, launching: true };
-    };
-
-    await awaitScreenSettled(call, "emulator-5554", "describe", new AbortController().signal, 1000);
-
-    expect(calls).toEqual([["await-screen-idle", { udid: "emulator-5554", timeoutMs: 100 }]]);
   });
 });

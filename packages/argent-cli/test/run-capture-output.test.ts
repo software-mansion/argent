@@ -303,16 +303,35 @@ describe("argent run after an interaction tool", () => {
     ]);
   });
 
-  it("names the profiler when describe --out gets no screen while it records", async () => {
+  it("names the profiler when an interaction with --out gets no screen while it records", async () => {
+    const out = path.join(tmp, "after.png");
+    client.callTool.mockImplementation(async (name: string) => {
+      if (name === "gesture-tap") return { data: { tapped: true }, profiling: true };
+      return { data: { settled: true } };
+    });
+    mockExit();
+
+    await expect(run([...tapArgs, "--out", out], { paths: {} as never })).rejects.toThrow(
+      "process.exit:1"
+    );
+
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
+  });
+
+  it("refuses --out with exit 2 before calling describe", async () => {
     const out = path.join(tmp, "after.png");
     client.fetchTool.mockResolvedValue({ ...gestureTap, name: "describe" });
-    client.callTool.mockResolvedValue({ data: { description: "tree" }, profiling: true });
     mockExit();
 
     await expect(
       run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never })
-    ).rejects.toThrow("process.exit:1");
+    ).rejects.toThrow("process.exit:2");
 
-    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.join("\n")).toContain(
+      "--out only saves an image result or the screen after an action (`describe` does neither)"
+    );
   });
 });

@@ -45,7 +45,12 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { CALLER_DEADLINE_HEADER, SESSION_HEADER, canonicalToolId } from "@argent/registry";
+export {
+  CALLER_DEADLINE_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
+  SESSION_HEADER,
+  canonicalToolId,
+} from "@argent/registry";
 
 export {
   readLinkConfig,
