@@ -31,6 +31,7 @@ class MockHTMLElement extends MockElement {}
 class MockHTMLInputElement extends MockHTMLElement {}
 class MockHTMLTextAreaElement extends MockHTMLElement {}
 class MockHTMLImageElement extends MockHTMLElement {}
+class MockHTMLLabelElement extends MockHTMLElement {}
 class MockSVGSVGElement extends MockElement {}
 class MockHTMLSlotElement extends MockHTMLElement {
   // Like Chrome's, it throws on any other element.
@@ -118,6 +119,10 @@ defineNative(MockHTMLElement.prototype, "offsetHeight", "__offsetHeight");
 defineNative(MockHTMLElement.prototype, "offsetLeft", "__offsetLeft");
 defineNative(MockHTMLElement.prototype, "offsetTop", "__offsetTop");
 defineNative(MockHTMLElement.prototype, "offsetParent", "__offsetParent");
+defineNative(MockHTMLElement.prototype, "isContentEditable", "__isContentEditable");
+defineNative(MockHTMLInputElement.prototype, "readOnly", "__readOnly");
+defineNative(MockHTMLTextAreaElement.prototype, "readOnly", "__readOnly");
+defineNative(MockHTMLLabelElement.prototype, "control", "__control");
 // getAttribute / hasAttribute / getBoundingClientRect are methods on Element.prototype.
 // The script invokes them via the captured `Element.prototype.X` so a [LegacyOverrideBuiltins]
 // form can't shadow them to a control element (which would crash with "not a function").
@@ -177,6 +182,7 @@ class MockDocument {
           input: MockHTMLInputElement,
           textarea: MockHTMLTextAreaElement,
           img: MockHTMLImageElement,
+          label: MockHTMLLabelElement,
           slot: MockHTMLSlotElement,
         };
     return new (made[tag] ?? (svg ? MockElement : MockHTMLElement))();
@@ -193,6 +199,7 @@ const builtins = {
   HTMLInputElement: MockHTMLInputElement,
   HTMLTextAreaElement: MockHTMLTextAreaElement,
   HTMLImageElement: MockHTMLImageElement,
+  HTMLLabelElement: MockHTMLLabelElement,
   SVGSVGElement: MockSVGSVGElement,
   HTMLSlotElement: MockHTMLSlotElement,
   Document: MockDocument,
@@ -6860,5 +6867,73 @@ describe("DESCRIBE_DOM_SCRIPT clips across shadow trees and ignored overflow", (
     const page = findById(run([row("a", BOX)], body).tree, "page")!;
     expect(page.scrollable).toBe(true);
     expect(page.clipFrame).toBeUndefined();
+  });
+
+  it("handles disabled native/custom controls, disabled label controls, readOnly, root-only contenteditable, and clobbered HTMLLabelElement", () => {
+    const disabledCb = inputEl({
+      type: "checkbox",
+      attrs: { id: "agree", disabled: "" },
+      rect: { x: 10, y: 10, w: 20, h: 20 },
+    });
+    const lbl = Object.assign(new MockHTMLLabelElement(), {
+      __nodeType: 1,
+      __tagName: "LABEL",
+      __localName: "label",
+      __namespaceURI: "http://www.w3.org/1999/xhtml",
+      __attrs: { id: "agree-lbl" },
+      __rect: { x: 10, y: 10, w: 200, h: 30 },
+      __style: {},
+      __children: [disabledCb],
+      __childNodes: [disabledCb, { nodeType: 3, nodeValue: "I agree" }],
+      __control: disabledCb,
+    });
+    disabledCb.__parentNode = lbl;
+
+    const readOnlyInput = Object.assign(
+      inputEl({ type: "text", placeholder: "Code", attrs: { id: "ro-in" }, rect: BOX }),
+      { __readOnly: true }
+    );
+    const readOnlyArea = Object.assign(
+      el({ tag: "textarea", attrs: { "id": "ro-ta", "aria-readonly": "true" }, rect: BOX }),
+      { __readOnly: false }
+    );
+    const innerP = Object.assign(
+      el({ tag: "p", text: "Draft", attrs: { id: "ce-p" }, rect: BOX }),
+      { __isContentEditable: true }
+    );
+    const ceRoot = Object.assign(
+      el({ tag: "div", attrs: { id: "ce-root" }, rect: BOX, children: [innerP] }),
+      { __isContentEditable: true }
+    );
+
+    const divDisabled = el({
+      tag: "div",
+      attrs: { id: "div-dis", disabled: "" },
+      rect: BOX,
+      children: [el({ tag: "button", text: "Notify", attrs: { id: "notify-btn" }, rect: BOX })],
+    });
+    const customDisabled = el({
+      tag: "my-btn",
+      text: "Custom go",
+      attrs: { id: "custom-dis", disabled: "", role: "button", tabindex: "0" },
+      rect: BOX,
+    });
+
+    const { tree } = run(
+      [lbl, readOnlyInput, readOnlyArea, ceRoot, divDisabled, customDisabled],
+      undefined,
+      {},
+      "CSS1Compat",
+      { HTMLLabelElement: 5 }
+    );
+    expect(findById(tree, "agree")?.disabled).toBe(true);
+    expect(findById(tree, "agree-lbl")?.disabled).toBe(true);
+    expect(findById(tree, "ro-in")?.editable).toBe(false);
+    expect(findById(tree, "ro-ta")?.editable).toBe(false);
+    expect(findById(tree, "ce-root")?.editable).toBe(true);
+    expect(findById(tree, "ce-p")?.editable).toBeUndefined();
+    expect(findById(tree, "div-dis")?.disabled).toBeUndefined();
+    expect(findById(tree, "notify-btn")?.disabled).toBeUndefined();
+    expect(findById(tree, "custom-dis")?.disabled).toBe(true);
   });
 });

@@ -58,6 +58,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const HTMLImageElement = made("http://www.w3.org/1999/xhtml", "img");
   const SVGSVGElement = made("http://www.w3.org/2000/svg", "svg");
   const HTMLSlotElement = made("http://www.w3.org/1999/xhtml", "slot");
+  const HTMLLabelElement = made("http://www.w3.org/1999/xhtml", "label");
   const HTMLElement = Object.getPrototypeOf(HTMLInputElement);
   const Element = Object.getPrototypeOf(HTMLElement);
   const Node = Object.getPrototypeOf(Element);
@@ -103,10 +104,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const getOffsetLeft = protoGetter(HTMLElement.prototype, "offsetLeft");
   const getOffsetTop = protoGetter(HTMLElement.prototype, "offsetTop");
   const getOffsetParent = protoGetter(HTMLElement.prototype, "offsetParent");
-  const getLabelControl =
-    typeof HTMLLabelElement !== "undefined"
-      ? protoGetter(HTMLLabelElement.prototype, "control")
-      : null;
+  const getLabelControl = protoGetter(HTMLLabelElement.prototype, "control");
   const getIsContentEditable = protoGetter(HTMLElement.prototype, "isContentEditable");
   const getInputReadOnly = protoGetter(HTMLInputElement.prototype, "readOnly");
   const getTextAreaReadOnly = protoGetter(HTMLTextAreaElement.prototype, "readOnly");
@@ -1113,12 +1111,18 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     return false;
   }
 
+  const NATIVE_DISABLEABLE_TAGS = /^(button|input|select|textarea|option|optgroup|fieldset)$/;
+
   function isElementDisabled(el) {
     if (getAttr.call(el, "aria-disabled") === "true") return true;
+    const tag = getLocalName.call(el);
+    // Honor the disabled attribute on native disableable elements and custom
+    // elements (which contain a hyphen), without flagging plain containers like
+    // <div disabled>. Also check :disabled for controls inside <fieldset disabled>.
+    if (hasAttr.call(el, "disabled") && (NATIVE_DISABLEABLE_TAGS.test(tag) || tag.includes("-"))) {
+      return true;
+    }
     try {
-      // :disabled matches native form controls disabled directly or via an
-      // enclosing <fieldset disabled>, without falsely flagging <div disabled>
-      // or links inside <fieldset disabled>.
       if (matchesSel.call(el, ":disabled")) return true;
     } catch {
       // ignore
@@ -1128,7 +1132,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
 
   function isDisabled(el) {
     if (isElementDisabled(el)) return true;
-    if (getLocalName.call(el) === "label" && getLabelControl) {
+    if (getLocalName.call(el) === "label") {
       const ctrl = getLabelControl.call(el);
       if (ctrl && isElementDisabled(ctrl)) return true;
     }

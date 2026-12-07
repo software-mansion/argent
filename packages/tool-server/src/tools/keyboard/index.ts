@@ -78,7 +78,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Press enter after typing `text` (requires `text`; cannot combine with `key`; unsupported on Apple/Android TV)."
+      "Press enter after typing `text` (requires `text`; cannot combine with `key`; unsupported on Apple/Android TV). Skipped with a warning when iOS readback returns `verified: false`; on known multiline fields (`textarea`/`AXTextArea`), still sends enter (for chat composers that send on return) but omits `submitted: true` with a warning."
     ),
   repeat: z
     .number()
@@ -409,20 +409,23 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
             warning: result.warning ? `${result.warning} ${skipNote}` : skipNote,
           });
         }
-        // Skip Enter on known multiline text areas so `submit: true` does not
-        // corrupt the typed text with an unintended newline.
-        if (resolved && MULTILINE_ROLES.has(resolved.role.toLowerCase())) {
-          const multilineNote = `Skipped Enter (\`submit: true\`) on multiline field (${resolved.role}), where Enter inserts a newline rather than submitting the form.`;
-          return mergeMeta({
-            ...result,
-            warning: result.warning ? `${result.warning} ${multilineNote}` : multilineNote,
-          });
-        }
         const enterRes = await runDispatch({
           udid: params.udid,
           key: "enter",
           delayMs: params.delayMs,
         });
+        if (resolved && MULTILINE_ROLES.has(resolved.role.toLowerCase())) {
+          const multilineNote = `Pressed Enter in multiline field (${resolved.role}), which may insert a newline rather than submitting the form.`;
+          const combinedWarning = [result.warning, enterRes.warning, multilineNote]
+            .filter(Boolean)
+            .join(" ");
+          return mergeMeta({
+            ...result,
+            keys: result.keys + enterRes.keys,
+            ...(enterRes.reactivated ? { reactivated: true as const } : {}),
+            warning: combinedWarning,
+          });
+        }
         const combinedWarning = [result.warning, enterRes.warning].filter(Boolean).join(" ");
         return mergeMeta({
           ...result,

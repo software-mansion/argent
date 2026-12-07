@@ -795,6 +795,88 @@ describe("resolveTargetInTree", () => {
       role: "AXLink",
       label: "Continue as guest",
     });
+
+    // `<div role="link" aria-disabled="true"><span>Next</span></div>` refuses as disabled.
+    const disabledAriaLink: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "link",
+          disabled: true,
+          clickable: true,
+          frame: { x: 0.1, y: 0.5, width: 0.4, height: 0.05 },
+          children: [
+            leaf({
+              role: "span",
+              value: "Next",
+              frame: { x: 0.15, y: 0.51, width: 0.15, height: 0.03 },
+            }),
+          ],
+        },
+      ],
+    };
+    expect(() => resolveTargetInTree(disabledAriaLink, { text: "Next" })).toThrow(/disabled/);
+
+    // A disabled `<label>` blocks plain text inside it, but NEVER disables
+    // working interactive controls (`<a>`, `<button>`, `<input>`) nested inside it.
+    const disabledLabelWithControls: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "label",
+          label: "I have read the Terms",
+          disabled: true,
+          frame: { x: 0.05, y: 0.4, width: 0.9, height: 0.06 },
+          children: [
+            leaf({
+              role: "input",
+              disabled: true,
+              editable: false,
+              clickable: true,
+              frame: { x: 0.05, y: 0.41, width: 0.04, height: 0.04 },
+            }),
+            leaf({
+              role: "span",
+              value: "I agree",
+              frame: { x: 0.1, y: 0.41, width: 0.2, height: 0.04 },
+            }),
+            leaf({
+              role: "a",
+              label: "Terms of Service",
+              clickable: true,
+              frame: { x: 0.35, y: 0.41, width: 0.3, height: 0.04 },
+            }),
+            leaf({
+              role: "input",
+              label: "Email address",
+              clickable: true,
+              frame: { x: 0.68, y: 0.41, width: 0.25, height: 0.04 },
+            }),
+          ],
+        },
+      ],
+    };
+    expect(() => resolveTargetInTree(disabledLabelWithControls, { text: "I agree" })).toThrow(
+      /disabled/
+    );
+    expect(
+      resolveTargetInTree(disabledLabelWithControls, { text: "Terms of Service" })
+    ).toMatchObject({
+      role: "a",
+      label: "Terms of Service",
+    });
+    expect(
+      resolveTargetInTree(
+        disabledLabelWithControls,
+        { text: "Email address" },
+        { mode: "editable" }
+      )
+    ).toMatchObject({
+      role: "input",
+      label: "Email address",
+    });
   });
 
   it("excludes non-text inputs and non-text comboboxes from editable mode", () => {
@@ -895,6 +977,31 @@ describe("resolveTargetInTree", () => {
     expect(resolveTargetInTree(iosLoginScreen, { text: "Password" })).toMatchObject({
       role: "AXTextField",
     });
+
+    // Auto-focused empty iOS UITextField (`value="Email" [focused]`) must still
+    // win over `"Confirm email"` when tapping `{ text: "Email" }`.
+    const iosAutoFocusedSignup: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXTextField",
+          value: "Email",
+          focused: true,
+          frame: { x: 0.08, y: 0.2, width: 0.84, height: 0.05 },
+        }),
+        leaf({
+          role: "AXTextField",
+          value: "Confirm email",
+          focused: false,
+          frame: { x: 0.08, y: 0.28, width: 0.84, height: 0.05 },
+        }),
+      ],
+    };
+    expect(resolveTargetInTree(iosAutoFocusedSignup, { text: "Email" })).toMatchObject({
+      role: "AXTextField",
+      y: 0.225,
+    });
   });
 
   it("allows compact physical-iPhone switches and wide Android CheckedTextView rows", () => {
@@ -907,6 +1014,12 @@ describe("resolveTargetInTree", () => {
           label: "Airplane Mode",
           value: "0",
           frame: { x: 0.8, y: 0.2, width: 0.14, height: 0.04 },
+        }),
+        leaf({
+          role: "AXAdjustable",
+          label: "Zoom Switch",
+          value: "0",
+          frame: { x: 0.78, y: 0.25, width: 0.197, height: 0.04 },
         }),
         leaf({
           role: "AXAdjustable",
@@ -933,6 +1046,10 @@ describe("resolveTargetInTree", () => {
     expect(resolveTargetInTree(root, { text: "Airplane Mode" })).toMatchObject({
       role: "AXAdjustable",
       label: "Airplane Mode",
+    });
+    expect(resolveTargetInTree(root, { text: "Zoom Switch" })).toMatchObject({
+      role: "AXAdjustable",
+      label: "Zoom Switch",
     });
     expect(() => resolveTargetInTree(root, { text: "Wide Toggle" })).toThrow(/wide switch/);
     expect(() => resolveTargetInTree(root, { text: "Quantity" })).toThrow(/center is unreliable/);
@@ -1235,6 +1352,9 @@ describe("keyboard with semantic target and submit", () => {
       {},
       { udid: IOS_UDID, target: { text: "Bio" }, text: "hi", submit: true, delayMs: 0 }
     );
+    // HID keycode 40 is Return/Enter, confirming Enter was sent alongside "hi" (3 keys total).
+    expect(pressKeyMock).toHaveBeenCalledWith("Down", 40);
+    expect(res.keys).toBe(3);
     expect(res.submitted).toBeUndefined();
     expect(res.warning).toMatch(/multiline/i);
   });

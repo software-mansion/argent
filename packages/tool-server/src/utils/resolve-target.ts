@@ -115,6 +115,7 @@ const INTERACTIVE_ROLES = new Set([
   "axmenuitem",
   "button",
   "a",
+  "link",
   "select",
   "switch",
   "toggle",
@@ -126,6 +127,8 @@ const INTERACTIVE_ROLES = new Set([
   "option",
   "imagebutton",
 ]);
+
+const DISABLED_PROPAGATING_ROLES = new Set([...INTERACTIVE_ROLES, "treeitem", "row"]);
 
 const MODAL_OVERLAY_ROLES = new Set(["dialog", "alertdialog", "axsheet", "axpopover"]);
 
@@ -171,14 +174,12 @@ function exactFieldCount(
   let count = 0;
   if (selector.text !== undefined) {
     // In tap mode, an editable field's typed value (e.g., "Alpha" typed into a
-    // labeled or already-focused search box) should not outrank a button's
-    // label, and a switch's boolean state ("0"/"1") is never display text.
-    // When an unfocused editable field has no label of its own (e.g., an empty
-    // iOS UITextField whose placeholder is reported only in `value`), `value`
-    // is its primary visible text and still counts.
+    // labeled search box) should not outrank a button's label, and a switch's
+    // boolean state ("0"/"1") is never display text. When an editable field has
+    // no label of its own (e.g., an empty iOS UITextField whose placeholder is
+    // reported only in `value`, even when auto-focused), `value` still counts.
     const countValue =
-      !isSwitchStateNode(node) &&
-      !(mode === "tap" && isEditableNode(node) && (Boolean(node.label) || Boolean(node.focused)));
+      !isSwitchStateNode(node) && !(mode === "tap" && isEditableNode(node) && Boolean(node.label));
     if (
       equalsCI(node.label, selector.text) ||
       (countValue && equalsCI(node.value, selector.text))
@@ -230,12 +231,12 @@ function explicitBoundsReasonForTap(
 ): "wide-switch" | "bounds-control" | undefined {
   if (node.tapPoint) return undefined;
   // Physical-iPhone XCTest maps Switch/Toggle to `AXAdjustable` with value "0"/"1":
-  // compact switch-sized controls (~51x31pt, up to ~0.083 height in landscape)
-  // toggle on center tap; wider rows need trailing-edge coordinates, while
-  // steppers/pickers keep explicit bounds.
+  // compact switch-sized controls (~51-63pt wide, up to ~0.20 on 320pt narrow
+  // screens and ~0.083 height in landscape) toggle on center tap; wider rows
+  // need trailing-edge coordinates, while steppers/pickers keep explicit bounds.
   if (node.role === "AXAdjustable" && (node.value === "0" || node.value === "1")) {
     if (node.frame.width >= 0.35) return "wide-switch";
-    if (node.frame.width <= 0.18 && node.frame.height <= 0.1) return undefined;
+    if (node.frame.width <= 0.21 && node.frame.height <= 0.1) return undefined;
     return "bounds-control";
   }
   if (
@@ -576,26 +577,59 @@ function findCoveringNode(
   return undefined;
 }
 
+function isActivatingInsideLabel(node: DescribeNode): boolean {
+  const role = node.role.toLowerCase();
+  // An `<a>` without `href` is not clickable on Chromium and still forwards
+  // clicks to its enclosing `<label>`.
+  if (role === "a") return Boolean(node.clickable);
+  return Boolean(node.clickable) || INTERACTIVE_ROLES.has(role);
+}
+
 function isEffectivelyDisabled(
   node: DescribeNode,
   parentMap: ReadonlyMap<DescribeNode, DescribeNode>
 ): boolean {
   if (node.disabled) return true;
+  let passedInteractive = isActivatingInsideLabel(node);
   let cur = parentMap.get(node);
   while (cur) {
     // Only inherit `disabled` from enclosing interactive controls (such as
-    // `<button disabled><span>Continue</span></button>` or `<div role="button" aria-disabled="true">`),
+    // `<button disabled><span>Continue</span></button>`, `<div role="link" aria-disabled="true">`,
+    // or a disabled clickable custom element `<my-button disabled><span>Save</span></my-button>`),
     // never from structural/window/layout containers (`AXWindow` on a locked Mac,
     // Android `ViewGroup`/`RadioGroup`/`RecyclerView`, or `<fieldset disabled>` around links).
-    if (
-      cur.disabled &&
-      (INTERACTIVE_ROLES.has(cur.role.toLowerCase()) || cur.role.toLowerCase() === "label")
-    ) {
-      return true;
+    // For `<label [disabled]>`, inherit only onto non-interactive text descendants;
+    // interactive controls (`<a href>`, `<button>`, `<input>`) inside the label
+    // activate themselves directly and stay enabled.
+    if (cur.disabled) {
+      const curRole = cur.role.toLowerCase();
+      if (curRole === "label") {
+        if (!passedInteractive) return true;
+      } else if (
+        DISABLED_PROPAGATING_ROLES.has(curRole) ||
+        (curRole.includes("-") && Boolean(cur.clickable))
+      ) {
+        return true;
+      }
     }
+    if (isActivatingInsideLabel(cur)) passedInteractive = true;
     cur = parentMap.get(cur);
   }
   return false;
+}
+
+/** Shared tree-level effective-disabled check used by both live resolution and e2e recording. */
+export function isNodeEffectivelyDisabled(root: DescribeNode, node: DescribeNode): boolean {
+  const parentMap = new Map<DescribeNode, DescribeNode>();
+  const stack: DescribeNode[] = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    for (const child of cur.children) {
+      parentMap.set(child, cur);
+      stack.push(child);
+    }
+  }
+  return isEffectivelyDisabled(node, parentMap);
 }
 
 function sameControlDuplicates(a: DescribeNode, b: DescribeNode): boolean {
@@ -695,14 +729,14 @@ export function resolveTargetInTree(
     );
   }
 
-  // In tap mode, when a text selector matches both a non-editable control (e.g.
-  // a search result row "Alpha Settings") and a labeled or already-focused
-  // editable input purely via its typed `value` ("Alpha"), prefer the
-  // non-editable control(s). Keep unfocused unlabeled editable fields (e.g. an
-  // empty iOS `AXTextField` whose placeholder lives in `value`) so tapping
-  // `{ text: "Password" }` still focuses the field.
+  // In tap mode, when a text selector matches BOTH a non-editable control (e.g.
+  // a search result row "Alpha Settings") AND a labeled or already-focused
+  // editable input purely via its `value` ("Alpha"), prefer the non-editable
+  // control(s). Only apply when a non-editable match exists so an auto-focused
+  // empty iOS `AXTextField` (`value="Email" [focused]`) still beats another
+  // field (`"Confirm email"`).
   let rankBase = enabled;
-  if (mode === "tap" && selector.text !== undefined) {
+  if (mode === "tap" && selector.text !== undefined && enabled.some((n) => !isEditableNode(n))) {
     const nonValueOnlyEditable = enabled.filter(
       (n) =>
         !(

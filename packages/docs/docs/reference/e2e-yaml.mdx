@@ -264,11 +264,11 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 
 On Chromium, when a nested scroller cuts the `scroll-to` target along the scroll direction, Argent scrolls inside that scroller. When the scrolls stop moving the target, the step passes with the target still cut.
 
-The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click (for example, to open a context menu). Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`. A recorded `gesture-tap` with `button: "right"` becomes a `tap` with `button: right`.
+The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click (for example, to open a context menu). Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`. When a recorded `gesture-tap` with `button: "right"` rewrites to `tap`, it keeps `button: right` (otherwise the raw `gesture-tap` step preserves `button: "right"`).
 
 With tap options, put the selector or `{ x, y }` under `on`. On a Mac app, `modifiers` can hold any combination of `control`, `option`, `shift`, and `command`. For example, `tap: { on: "Row 2", modifiers: [command] }` Command-clicks the row. You can combine `modifiers` with `times` or `button`.
 
-An empty list leaves the tap unmodified. On other platforms, a nonempty list makes the step fail before Argent looks for the target. Recording a `gesture-tap` preserves the keys for replay. See [Mac click behavior and troubleshooting](/docs/reference/tools#clicks-with-modifier-keys).
+An empty list leaves the tap unmodified. On other platforms, a nonempty list makes the step fail before Argent looks for the target. Recording a `gesture-tap` preserves the modifier keys for replay (in `tap` when rewritten, or in the raw `gesture-tap` step). See [Mac click behavior and troubleshooting](/docs/reference/tools#clicks-with-modifier-keys).
 
 A direction in `swipe` and `scroll-to` is the direction that the user sees. Coordinates in `tap: { x, y }` and in the `from`, `to`, and `by` of `swipe` use the space of the `describe` frames, which is the UI as the user sees it. Both are also true for a landscape UI (for example, on a rotated device or an unfolded foldable). See [Rotated devices](/docs/reference/tools#rotated-devices).
 

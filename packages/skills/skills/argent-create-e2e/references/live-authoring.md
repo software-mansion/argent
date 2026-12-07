@@ -121,6 +121,7 @@ Without step 1, `hidden` also passes for a typo or an element that never existed
 1. **`tap: { id: ... }` or `tap: { text: ... }`**: the good case.
 2. **`tap: { role: ... }`, with a warning.** An icon-only button with neither id nor visible label lands here. `role` matches as a case-insensitive substring, so a replay screen holding a second control of that role can win the [ranking](e2e-yaml.md#the-runner-tree-is-not-the-discovery-tree) and the tap reports a pass on the wrong control.
 3. **A kept raw point**, with a warning naming the reason and the retarget.
+4. **A recorded `gesture-tap` with `target`**: rewrites to `tap: <selector>` only when the replay matcher hits the exact same enabled element; otherwise (or with `index` / on platforms without a flow tree) it stays a raw `gesture-tap { target }` tool step with a warning (replaying with the live resolver's 1.2s window).
 
 Treat outcomes 2 and 3 alike. Restore the source screen with direct MCP calls, record a corrected tap, then remove the weak step after finishing. Keep a point or a bare role only through the [coordinate fallback gate](reliability-and-recovery.md#coordinate-fallback-gate).
 

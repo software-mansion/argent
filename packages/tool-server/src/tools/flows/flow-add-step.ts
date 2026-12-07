@@ -19,6 +19,7 @@ import {
   type ToolContext,
   type ToolDefinition,
 } from "@argent/registry";
+import { isNodeEffectivelyDisabled } from "../../utils/resolve-target";
 import {
   requireRecordingSession,
   appendStepToFlow,
@@ -1593,7 +1594,7 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<
 > {
   return deferredShutdownFirst({
     id: "e2e-add-step",
-    description: `Execute one MCP tool live and append it to an open e2e recording (\`gesture-tap\` records as a portable \`tap\` selector; \`restart-app\` as \`launch\`; supports \`{{output:PATH}}\` references).
+    description: `Execute one MCP tool live and append it to an open e2e recording (\`gesture-tap\` records as a portable \`tap\` selector when verified against the replay tree, or keeps a raw \`gesture-tap\` target step when replay would match a different element; \`restart-app\` records as \`launch\`; supports \`{{output:PATH}}\` references).
 Use when recording steps after \`e2e-start-recording\` (pass \`shutdown: true\` for cleanup steps; call recording tools like \`e2e-add-script\` directly).
 Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no recording is open or the step errors (nothing recorded).`,
     zodSchema,
@@ -1731,6 +1732,15 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         typeof args.x === "number" &&
         typeof args.y === "number";
 
+      const isIndexedTargetTap =
+        !referencedArgs &&
+        command === "gesture-tap" &&
+        params.delayMs === undefined &&
+        typeof args.udid === "string" &&
+        args.target &&
+        typeof args.target === "object" &&
+        (args.target as { index?: unknown }).index !== undefined;
+
       let targetTapSelector: Selector | undefined;
       if (
         !referencedArgs &&
@@ -1763,7 +1773,9 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
       }
 
       let captured: { selector?: Selector; warning?: string } | undefined;
-      let preTapFlowTree: DescribeNode | undefined;
+      let preTapFlowData: Awaited<ReturnType<typeof fetchFlowTree>> | undefined;
+      let preTapFlowDevice: ReturnType<typeof resolveDevice> | undefined;
+      let preTapFlowReason: string | undefined;
       if (isCoordTap) {
         captured = await captureTapSelector(
           registry,
@@ -1775,17 +1787,18 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
       } else if (targetTapSelector) {
         try {
           const device = resolveDevice(args.udid as string);
+          preTapFlowDevice = device;
           const launched = recordedLaunchedApp(session, device.platform, block);
-          const data = await fetchFlowTree(
+          preTapFlowData = await fetchFlowTree(
             registry,
             device,
             launched ? { bundleId: launched, pinned: false, probeAnswered: false } : undefined
           );
-          preTapFlowTree = data.tree;
-        } catch {
+        } catch (err) {
           // Platforms without a flow tree (e.g. HarmonyOS) or transient read
           // errors fall back to keeping the raw `gesture-tap { target }` step.
-          preTapFlowTree = undefined;
+          preTapFlowData = undefined;
+          preTapFlowReason = innermostTreeReason(err instanceof Error ? err.message : String(err));
         }
       }
 
@@ -2008,34 +2021,47 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
           ? systemSettingsStepFromArgs(strippedArgs)
           : undefined;
 
-      if (targetTapSelector && preTapFlowTree) {
-        const resolved = (toolResult as { resolved?: { x?: unknown; y?: unknown } } | null)
-          ?.resolved;
-        if (resolved && typeof resolved.x === "number" && typeof resolved.y === "number") {
-          const flowFrame = selectorToFrame(preTapFlowTree, targetTapSelector);
-          if (flowFrame && frameContains(flowFrame, resolved.x, resolved.y)) {
-            const flowTapNode = nodeAtPoint(preTapFlowTree, getDescribeTapPoint(flowFrame));
-            const liveTapNode = nodeAtPoint(preTapFlowTree, { x: resolved.x, y: resolved.y });
-            const hasDisabledAncestor = (root: DescribeNode, target: DescribeNode): boolean => {
-              const stack: { node: DescribeNode; disabled: boolean }[] = [
-                { node: root, disabled: Boolean(root.disabled) },
-              ];
-              while (stack.length > 0) {
-                const { node, disabled } = stack.pop()!;
-                const nextDisabled = disabled || Boolean(node.disabled);
-                if (node === target) return nextDisabled;
-                for (const c of node.children) stack.push({ node: c, disabled: nextDisabled });
+      let targetTapWarning: string | undefined;
+      if (isIndexedTargetTap) {
+        targetTapWarning =
+          "target uses index; kept raw gesture-tap target step (replays with a 1.2s resolve window)";
+      } else if (targetTapSelector) {
+        if (preTapFlowData) {
+          const preTapFlowTree = preTapFlowData.tree;
+          const resolved = (toolResult as { resolved?: { x?: unknown; y?: unknown } } | null)
+            ?.resolved;
+          if (resolved && typeof resolved.x === "number" && typeof resolved.y === "number") {
+            const flowFrame = selectorToFrame(preTapFlowTree, targetTapSelector);
+            if (flowFrame && frameContains(flowFrame, resolved.x, resolved.y)) {
+              const flowTapNode = nodeAtPoint(preTapFlowTree, getDescribeTapPoint(flowFrame));
+              const liveTapNode = nodeAtPoint(preTapFlowTree, { x: resolved.x, y: resolved.y });
+              if (
+                flowTapNode &&
+                flowTapNode === liveTapNode &&
+                !isNodeEffectivelyDisabled(preTapFlowTree, flowTapNode)
+              ) {
+                const warnings = [
+                  roleOnlySelectorWarning(targetTapSelector),
+                  preTapFlowDevice &&
+                  !(preTapFlowDevice.platform === "ios" && preTapFlowDevice.kind === "device")
+                    ? fallbackSourceWarning(preTapFlowData, preTapFlowDevice.platform)
+                    : undefined,
+                ].filter((w) => w !== undefined);
+                captured = {
+                  selector: targetTapSelector,
+                  ...(warnings.length > 0 ? { warning: warnings.join("; ") } : {}),
+                };
+              } else {
+                targetTapWarning = `replay selector ${describeSelector(targetTapSelector)} matched a different or disabled element; kept raw gesture-tap target step (replays with a 1.2s resolve window)`;
               }
-              return false;
-            };
-            if (
-              flowTapNode &&
-              flowTapNode === liveTapNode &&
-              !hasDisabledAncestor(preTapFlowTree, flowTapNode)
-            ) {
-              captured = { selector: targetTapSelector };
+            } else {
+              targetTapWarning = `replay selector ${describeSelector(targetTapSelector)} did not cover the tapped element; kept raw gesture-tap target step (replays with a 1.2s resolve window)`;
             }
           }
+        } else {
+          targetTapWarning = preTapFlowReason
+            ? `replay tree unavailable (${preTapFlowReason}); kept raw gesture-tap target step (replays with a 1.2s resolve window)`
+            : "replay tree unavailable; kept raw gesture-tap target step (replays with a 1.2s resolve window)";
         }
       }
       const isTap = isCoordTap || Boolean(captured?.selector);
@@ -2109,7 +2135,7 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
       } else if (runTarget?.flow) {
         step = { kind: "run", flow: runTarget.flow };
       } else {
-        warning = waitWarning?.warning ?? runTarget?.warning;
+        warning = waitWarning?.warning ?? runTarget?.warning ?? targetTapWarning;
         // The step ran live with the full args (incl. the device id), but the
         // recorded form drops it so the flow stays portable — the runner injects
         // whatever device it resolves at replay.

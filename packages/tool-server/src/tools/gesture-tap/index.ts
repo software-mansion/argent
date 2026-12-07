@@ -199,7 +199,7 @@ export function createGestureTapTool(registry?: Registry): ToolDefinition<Params
   return {
     id: "gesture-tap",
     description: `Press (tap, or click on Chromium<flag:macos-apps>/Mac</flag:macos-apps>) either at normalized [0,1] coordinates (\`x\`, \`y\`) or by semantic \`target\` (\`{ text?, identifier?, role?, index? }\`) resolved live server-side.
-Use when tapping a button, link, or control; prefer \`target\` when the element has a clear label/id or when batching multi-screen steps in \`run-sequence\`. Returns { tapped: true, timestampMs, resolved?, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails fast with candidates when \`target\` is ambiguous, or if the device backend is unreachable.`,
+Use when tapping a button, link, or control; prefer \`target\` when the element has a clear label/id or when batching known steps in \`run-sequence\` (gate delayed screen transitions with \`await-ui-element\`). Returns { tapped: true, timestampMs, resolved?, reactivated?, warning? } (on physical iOS, \`reactivated: true\` means re-fronted; re-describe). Fails fast with candidates when \`target\` is ambiguous, or if the device backend is unreachable.`,
     zodSchema,
     alwaysLoad: true,
     // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
