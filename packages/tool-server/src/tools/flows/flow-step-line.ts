@@ -33,6 +33,7 @@ import { walkSteps } from "./flow-preflight";
 import {
   newRecordingRunState,
   runRecordingStep,
+  SCREEN_READING_STEPS,
   type RecordingRunState,
   type StepReport,
 } from "./flow-run";
@@ -60,7 +61,10 @@ export interface StepLineResult {
   toolResult?: unknown;
   resolved: ResolvedSelector[];
   warning?: string;
-  /** With `tree: true`: the `e2e-tree` text of the screen after the step. */
+  /**
+   * The `e2e-tree` text of the screen after the step: with `tree: true`, and
+   * after a failed step that changed the screen.
+   */
   tree?: string;
 }
 
@@ -237,7 +241,10 @@ export async function addStepLine(
       onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
     });
 
-    const failed = result.reports.find((r) => r.status === "fail" || r.status === "error");
+    // A cancelled step may also report a failure: the cancel is the reason.
+    const failed = result.aborted
+      ? undefined
+      : result.reports.find((r) => r.status === "fail" || r.status === "error");
     const notes: string[] = [];
     let saved: { savedTo: FlowSavedTo; stepCount: number } | undefined;
     if (!failed && !result.aborted) {
@@ -247,13 +254,33 @@ export async function addStepLine(
       const deferred = result.deferredShutdown;
       if (deferred) (session.deferredShutdown ??= []).push(deferred);
       try {
-        saved = await appendStepToFlow(session, step, block);
+        saved = await appendStepToFlow(
+          session,
+          step.kind === "tool"
+            ? {
+                ...step,
+                args: withRecordedPanelKind(
+                  step.name,
+                  step.args,
+                  result.reports[0]?.result,
+                  // A `{{...}}` action is saved as written; the stub is what ran.
+                  (result.reports[0]?.args as { action?: unknown } | undefined)?.action ??
+                    step.args.action
+                ),
+              }
+            : step,
+          block
+        );
       } catch (err) {
         const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
         if (at >= 0) {
           session.deferredShutdown!.splice(at, 1);
           notes.push(await runFragmentShutdown(deferred!, ctx, result.output));
           if (err instanceof Error) err.message += ` ${notes.join(" ")}`;
+        }
+        // The device changed, so the agent must know that the step ran.
+        if (err instanceof Error) {
+          err.message = `The step ran and passed, but it was not recorded. ${err.message}`;
         }
         throw err;
       }
@@ -267,15 +294,25 @@ export async function addStepLine(
     // next one may name another device.
     if (binding && !saved) delete session.runner;
 
-    const tree = params.tree ? await treeAfterStep(registry, ctx, run, result.typedSecret) : {};
-    if (tree.note) notes.push(tree.note);
+    // A failed step that changed the screen returns the tree: the next step
+    // is written from that screen, and a replay does not reach it.
+    const acted = failed ? actedBeforeFailure(registry, step, result.reports, failed) : undefined;
+    const tree =
+      params.tree || acted !== undefined
+        ? await treeAfterStep(registry, ctx, run, result.typedSecret)
+        : {};
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
     const what = block === "shutdown" ? "shutdown step" : "step";
     const message = saved
-      ? `Recorded ${what} ${saved.stepCount}.`
-      : `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`;
+      ? [`Recorded ${what} ${saved.stepCount}.`]
+      : [
+          `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`,
+          "The e2e test file did not change.",
+          ...(acted !== undefined ? [actedNote(acted, tree.text !== undefined)] : []),
+        ];
+    if (tree.note) message.push(tree.note);
     return {
-      message: [message, ...notes].join(" "),
+      message: [...message, ...notes].join(" "),
       ...(saved
         ? {
             recorded: (block === "shutdown" ? summarizeShutdownStep : summarizeStep)(
@@ -295,10 +332,69 @@ export async function addStepLine(
   });
 }
 
-/** The reason of a failed report, as one clause. */
+/**
+ * The reason of a failed report, as one clause. A remedy that says to run the
+ * e2e test again says to send the step again: the recording runs one step. A
+ * server stop ends the recording, and a selector's text stays as it is.
+ */
 function failureReason(report: StepReport): string {
   const reason = report.reason ?? `the ${report.kind} step failed`;
-  return reason.replace(/[.\s]+$/, "");
+  return (
+    reason
+      // A quoted text, or a `=/regex/` of a selector.
+      .split(/("(?:[^"\\]|\\.)*"|=\/(?:[^/\\]|\\.)*\/)/)
+      .map((part, i) =>
+        i % 2 === 1
+          ? part
+          : part
+              .replace(
+                /(`argent server stop`, then) run the e2e test again\b/g,
+                "$1 record the e2e test again"
+              )
+              .replace(/\b([Rr])un the e2e test again\b/g, (_, r: string) =>
+                r === "R" ? "Send the step again" : "send the step again"
+              )
+      )
+      .join("")
+      .replace(/[.\s]+$/, "")
+  );
+}
+
+/**
+ * What a failed step changed before it failed, or undefined when it changed
+ * nothing. A `when:` or `run:` step whose steps acted before the failed one
+ * ran a part of them.
+ */
+function actedBeforeFailure(
+  registry: Registry,
+  step: FlowStep,
+  reports: StepReport[],
+  failed: StepReport
+): string | undefined {
+  if (step.kind === "when" || step.kind === "run") {
+    const before = reports.slice(0, reports.indexOf(failed));
+    const acted = before.some(
+      (r) =>
+        r.status === "pass" &&
+        // The markers of `when:` and `run:` steps run no step of their own.
+        r.kind !== "when" &&
+        r.kind !== "run" &&
+        r.kind !== "output-check" &&
+        !SCREEN_READING_STEPS.has(r.kind) &&
+        !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly)
+    );
+    if (acted) return "ran a part of its steps";
+  }
+  return failed.acted;
+}
+
+function actedNote(acted: string, withTree: boolean): string {
+  return (
+    `The step ${acted} before it failed, and the e2e test file does not have this change.` +
+    (withTree ? " The tree shows the screen now." : "") +
+    " Before the next step, send a step that brings back the screen that the e2e test file " +
+    "expects (for example a scroll-to in the other direction, or a launch)."
+  );
 }
 
 function resolvedEntry(r: SelectorResolution, deviceId: string): ResolvedSelector {
@@ -353,4 +449,24 @@ async function treeAfterStep(
     return { note: `No tree: ${err instanceof Error ? err.message : String(err)}` };
   }
   return data ? { text: renderFlowTree(data, run.device.id) } : {};
+}
+
+/**
+ * The args of a recorded `file-panel` stub, with the panel kind the call used.
+ * Without `panelKind` the tool infers the kind from the file system: one path
+ * that does not exist yet is a save panel's file. The answer writes that file,
+ * so a replay would infer an open panel, and the save panel would stay open.
+ */
+export function withRecordedPanelKind(
+  command: string,
+  args: Record<string, unknown>,
+  toolResult: unknown,
+  // The action that ran: a recorded `action: "{{output:...}}"` is still a stub.
+  ranAction: unknown = args.action
+): Record<string, unknown> {
+  if (command !== "file-panel" || ranAction !== "stub" || args.panelKind !== undefined) {
+    return args;
+  }
+  const panelKind = (toolResult as { panelKind?: unknown } | null)?.panelKind;
+  return panelKind === "open" || panelKind === "save" ? { ...args, panelKind } : args;
 }

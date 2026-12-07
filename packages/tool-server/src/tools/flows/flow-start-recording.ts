@@ -84,7 +84,7 @@ export const flowStartRecordingTool: ToolDefinition<
   id: "e2e-start-recording",
   description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
 Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
-Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-app\`; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
+Record live steps with \`e2e-add-step\` (start standalone tests with a \`launch:\` step; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
   zodSchema,
   aliases: ["flow-start-recording"],
@@ -114,9 +114,8 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
   longRunning: true,
   services: () => ({}),
   async execute(_services, params, ctx) {
-    // The type emerges from the steps: a first `restart-app` becomes a leading
-    // `launch` (flow-add-step) and makes it e2e; an executionPrerequisite
-    // documents a fragment.
+    // The type emerges from the steps: a leading `launch` makes it e2e; an
+    // executionPrerequisite documents a fragment.
     if (params.vars) {
       const problem = flowVarsProblem(params.vars);
       if (problem) throw new InvalidToolInputError(`vars ${problem}`);

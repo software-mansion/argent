@@ -28,6 +28,7 @@ import {
   parseFlow,
 } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
+import { ArtifactStore } from "../../src/artifacts";
 
 useAutoAdvancingClock();
 
@@ -242,9 +243,10 @@ describe("a step line", () => {
   });
 
   it.each([
-    [{ command: "gesture-tap" }, "not the two"],
+    [{ command: "gesture-tap" }, "The `command` form is removed. Nothing ran."],
+    [{ step: undefined }, "Send `step`"],
     [{ udid: undefined }, "A step needs `udid`"],
-    [{ args: "{}" }, "`args` and `delayMs` are only for `command`"],
+    [{ args: "{}" }, "`args` and `delayMs` are removed."],
   ])("checks the input rules first: %j", async (extra, text) => {
     serve([LOCK]);
     await start("input");
@@ -520,18 +522,10 @@ describe("e2e-tree during a recording", () => {
     });
   });
 
-  it("reads with the app a recorded launch-app tool call pinned, before any step line ran", async () => {
+  it("reads with the app a launch-app tool step line pinned", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "tool-pin", project_root: tmpDir });
-    await createFlowAddStepTool(registry()).execute(
-      {},
-      {
-        name: "tool-pin",
-        project_root: tmpDir,
-        command: "launch-app",
-        args: JSON.stringify({ udid: DEVICE, bundleId: "com.android.settings" }),
-      }
-    );
+    await addStep("tool-pin", "{ tool: launch-app, args: { bundleId: com.android.settings } }");
     await addStep("tool-pin", "tap: { text: Lock screen }");
     vi.mocked(fetchFlowTree).mockClear();
 
@@ -543,31 +537,6 @@ describe("e2e-tree during a recording", () => {
     });
   });
 
-  it("reads unpinned after a recorded launch-app whose app is a reference", async () => {
-    serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "var-pin", project_root: tmpDir });
-    await flowSetVarsTool.execute({}, {
-      name: "var-pin",
-      project_root: tmpDir,
-      vars: { APP: "com.android.settings" },
-    } as never);
-    await createFlowAddStepTool(registry()).execute(
-      {},
-      {
-        name: "var-pin",
-        project_root: tmpDir,
-        command: "launch-app",
-        args: JSON.stringify({ udid: DEVICE, bundleId: "{{var:APP}}" }),
-      }
-    );
-    await addStep("var-pin", "tap: { text: Lock screen }");
-    vi.mocked(fetchFlowTree).mockClear();
-
-    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
-
-    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toBeUndefined();
-  });
-
   it("reads unpinned on a device with no recording", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
@@ -577,5 +546,513 @@ describe("e2e-tree during a recording", () => {
     await createFlowTreeTool(registry()).execute({}, { udid: OTHER });
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toBeUndefined();
+  });
+});
+
+describe("a step line that fails", () => {
+  // A list whose rows move up by one row at each swipe; the target is never in it.
+  function scrollingList(rows: number): () => DescribeNode {
+    let swipes = 0;
+    currentTree = () =>
+      n({
+        role: "Screen",
+        frame: FULL,
+        children: [
+          n({
+            role: "ScrollView",
+            identifier: "list",
+            frame: { x: 0, y: 0.1, width: 1, height: 0.8 },
+            children: Array.from({ length: rows }, (_, i) =>
+              n({
+                role: "StaticText",
+                label: `Row ${i + swipes}`,
+                frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.1 },
+              })
+            ),
+          }),
+        ],
+      });
+    return () => {
+      swipes++;
+      return currentTree();
+    };
+  }
+
+  function swipingRegistry(
+    okSwipes: number,
+    error = "No scrollable view at the point (0.5, 0.5)"
+  ): Registry {
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    let sent = 0;
+    const swiped = scrollingList(8);
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id !== "gesture-swipe") return invoke(id, args);
+      calls.push({ tool: id, args });
+      if (sent >= okSwipes) throw new Error(error);
+      sent++;
+      swiped();
+      return { swiped: true };
+    }) as Registry["invokeTool"];
+    return reg;
+  }
+
+  it("changes neither the file nor the session, and returns no tree", async () => {
+    serve([LOCK]);
+    await start("same");
+    await addStep("same", "tap: { text: Lock screen }");
+    const session = (await getRecordingSession(tmpDir, "same"))!;
+    const before = await fs.readFile(filePath("same"), "utf8");
+
+    const result = await addStep("same", "await: { visible: { text: Welcome }, timeout: 2000 }");
+
+    expect(result.message).toMatch(
+      /^Not recorded: .*Welcome.*\. The e2e test file did not change\.$/
+    );
+    expect(result).not.toHaveProperty("tree");
+    expect(result).not.toHaveProperty("stepCount");
+    expect(await fs.readFile(filePath("same"), "utf8")).toBe(before);
+    expect(session.flow.steps).toHaveLength(1);
+    expect(session.stepWarnings?.size ?? 0).toBe(0);
+  });
+
+  it("returns no savedTo in client mode", async () => {
+    serve([LOCK]);
+    const root = path.join(os.tmpdir(), "not-on-this-host", "project");
+    const ctx = {
+      artifacts: new ArtifactStore(),
+      fileInputs: { project_root: { clientPath: root, presentOnHost: false, viaUpload: false } },
+    };
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "remote", project_root: root, executionPrerequisite: "on the home screen" },
+      ctx
+    );
+    const tool = createFlowAddStepTool(registry());
+    const params = { name: "remote", project_root: root, udid: DEVICE };
+
+    const failed = await tool.execute({}, { ...params, step: "tap: { text: Wi-Fi }" }, ctx);
+    const passed = await tool.execute({}, { ...params, step: "tap: { text: Lock screen }" }, ctx);
+
+    expect(failed.message).toMatch(/^Not recorded:/);
+    expect(failed).not.toHaveProperty("savedTo");
+    expect(passed).toMatchObject({ stepCount: 1, savedTo: expect.anything() });
+  });
+
+  it("says how many times a scroll-to scrolled before it failed, and returns the tree", async () => {
+    await start("scroll");
+    const before = await fs.readFile(filePath("scroll"), "utf8");
+
+    const result = await addStep(
+      "scroll",
+      "scroll-to: { target: { text: Nowhere }, within: { id: list } }",
+      {},
+      swipingRegistry(3)
+    );
+
+    expect(result.message).toContain("The e2e test file did not change.");
+    expect(result.message).toContain(
+      "The step scrolled 3 times before it failed, and the e2e test file does not have this change. The tree shows the screen now."
+    );
+    expect(result.tree).toContain("ScrollView id=list");
+    expect(await fs.readFile(filePath("scroll"), "utf8")).toBe(before);
+  });
+
+  it("says how many times a scroll-to scrolled before a swipe threw", async () => {
+    await start("reset");
+
+    const result = await addStep(
+      "reset",
+      "scroll-to: { target: { text: Nowhere }, within: { id: list } }",
+      {},
+      swipingRegistry(3, "simulator-server connection reset")
+    );
+
+    expect(result.message).toMatch(/^Not recorded: simulator-server connection reset\. /);
+    expect(result.message).toContain("The step scrolled 3 times before it failed");
+    expect(result.tree).toContain("ScrollView id=list");
+  });
+
+  it("says that a type: step may have typed when the keyboard failed", async () => {
+    serve([
+      n({
+        role: "TextField",
+        identifier: "pin",
+        frame: { x: 0.1, y: 0.4, width: 0.5, height: 0.05 },
+      }),
+    ]);
+    await start("typing");
+
+    // The fake registry has no keyboard tool, so the call throws after the focus tap.
+    const result = await addStep("typing", "type: { into: { id: pin }, text: '1234' }");
+
+    expect(calls.map((c) => c.tool)).toContain("gesture-tap");
+    expect(result.message).toContain("The step may have typed a part of its text before it failed");
+    expect(result.tree).toContain("id=pin");
+  });
+
+  it("gives no note and no tree for a scroll-to that failed before its first scroll", async () => {
+    await start("still");
+
+    const result = await addStep(
+      "still",
+      "scroll-to: { target: { text: Nowhere }, within: { id: list } }",
+      {},
+      swipingRegistry(0)
+    );
+
+    expect(result.message).toMatch(/^Not recorded: nothing scrolls/);
+    expect(result.message).not.toContain("before it failed");
+    expect(result).not.toHaveProperty("tree");
+  });
+
+  it("says that a launch may have stopped the app when restart-app failed", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "relaunch", project_root: tmpDir });
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "restart-app") throw new Error("the app did not start");
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+
+    const result = await addStep("relaunch", "launch: com.android.settings", {}, reg);
+
+    expect(result.message).toContain(
+      "The step may have stopped com.android.settings before it failed"
+    );
+    expect(result.tree).toContain('"Lock screen"');
+  });
+
+  it("says that a script ran when it failed", async () => {
+    serve([LOCK]);
+    await start("script");
+    await fs.writeFile(path.join(tmpDir, "fail.mjs"), 'throw new Error("boom");\n');
+
+    const result = await addStep("script", "script: { path: ../../fail.mjs }");
+
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(result.message).toContain("The step ran its script before it failed");
+    expect(result.tree).toContain('"Lock screen"');
+  });
+
+  it("saves a file-panel stub with the panel kind that it armed", async () => {
+    await start("panel");
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "file-panel") return { armed: true, mode: "answer", panelKind: "save" };
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+
+    await addStep(
+      "panel",
+      "{ tool: file-panel, args: { action: stub, path: /tmp/out.txt } }",
+      {},
+      reg
+    );
+    await flowSetVarsTool.execute(
+      {},
+      { name: "panel", project_root: tmpDir, vars: { ACT: "stub" } }
+    );
+    await addStep(
+      "panel",
+      "{ tool: file-panel, args: { action: '{{var:ACT}}', path: /tmp/b.txt } }",
+      {},
+      reg
+    );
+
+    // The replay finds the file that the answer wrote and would arm an open panel.
+    expect(await savedSteps("panel")).toEqual([
+      {
+        kind: "tool",
+        name: "file-panel",
+        args: { action: "stub", path: "/tmp/out.txt", panelKind: "save" },
+      },
+      {
+        kind: "tool",
+        name: "file-panel",
+        args: { action: "{{var:ACT}}", path: "/tmp/b.txt", panelKind: "save" },
+      },
+    ]);
+  });
+
+  it("says that a tool: step ran its tool when the tool failed", async () => {
+    serve([LOCK]);
+    await start("tool-fail");
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id === "gesture-swipe") throw new Error("the swipe was cut short");
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+
+    const result = await addStep(
+      "tool-fail",
+      "{ tool: gesture-swipe, args: { fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 } }",
+      {},
+      reg
+    );
+
+    expect(result.message).toContain("The step ran the tool gesture-swipe before it failed");
+    expect(result.tree).toBeDefined();
+  });
+
+  it("says that a when: ran a part of its steps", async () => {
+    serve([LOCK]);
+    await start("part");
+
+    const result = await addStep(
+      "part",
+      [
+        "when: { visible: { text: Lock screen } }",
+        "steps:",
+        "  - tap: { text: Lock screen }",
+        "  - await: { visible: { text: Welcome }, timeout: 1000 }",
+      ].join("\n")
+    );
+
+    expect(result.message).toContain("The step ran a part of its steps before it failed");
+    expect(result.tree).toContain('"Lock screen"');
+    expect(await savedSteps("part")).toEqual([]);
+  });
+
+  it("gives no note for a when: whose steps before the failed one only read the screen", async () => {
+    serve([LOCK]);
+    await start("reads");
+
+    const result = await addStep(
+      "reads",
+      [
+        "when: { visible: { text: Lock screen } }",
+        "steps:",
+        "  - assert: { visible: { text: Lock screen } }",
+        "  - echo: hi",
+        "  - tap: { text: Wi-Fi }",
+      ].join("\n")
+    );
+
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(result.message).not.toContain("before it failed");
+    expect(result).not.toHaveProperty("tree");
+  });
+
+  it("gives the note and no tree for a step that typed a secret", async () => {
+    serve([LOCK]);
+    await start("pin");
+
+    const result = await addStep(
+      "pin",
+      [
+        "when: { visible: { text: Lock screen } }",
+        "steps:",
+        "  - tap: { text: Lock screen }",
+        "  - echo: '{{secret:PIN}}'",
+        "  - await: { visible: { text: Welcome }, timeout: 1000 }",
+      ].join("\n")
+    );
+
+    expect(result.message).toContain("The step ran a part of its steps before it failed");
+    expect(result.message).not.toContain("The tree shows the screen now.");
+    expect(result.message).toContain("No tree: the step types a secret.");
+    expect(result).not.toHaveProperty("tree");
+  });
+
+  it("says that a cancelled call was not recorded", async () => {
+    serve([LOCK]);
+    await start("cancel");
+    const controller = new AbortController();
+
+    const result = await createFlowAddStepTool(registry(async () => controller.abort())).execute(
+      {},
+      { name: "cancel", project_root: tmpDir, udid: DEVICE, step: "tap: { text: Lock screen }" },
+      { artifacts: new ArtifactStore(), signal: controller.signal }
+    );
+
+    expect(result.message).toBe(
+      "Not recorded: the call was cancelled. The e2e test file did not change."
+    );
+    expect(await savedSteps("cancel")).toEqual([]);
+  });
+
+  it("says to send the step again where a replay says to run the e2e test again", async () => {
+    await start("boot");
+    vi.mocked(fetchFlowTree).mockRejectedValue(
+      new Error(
+        "the accessibility tree of emulator-5554 could not be read: down. Boot the simulator " +
+          "with `boot-device` (`force: true` when it is already booted), then run the e2e test again."
+      )
+    );
+    try {
+      const result = await addStep("boot", "tap: { text: Lock screen }");
+
+      expect(result.message).toContain("then send the step again");
+      expect(result.message).not.toContain("run the e2e test again");
+    } finally {
+      vi.mocked(fetchFlowTree).mockImplementation(async () => ({
+        tree: currentTree(),
+        source: "android-devtools",
+      }));
+    }
+  });
+
+  it("leaves quoted text in a reason as it is", async () => {
+    serve([LOCK]);
+    await start("quoted");
+
+    const quoted = await addStep("quoted", 'tap: { text: "Run the e2e test again" }');
+    const regex = await addStep("quoted", 'tap: { text: { matches: "Run the e2e test again" } }');
+
+    expect(quoted.message).toContain('text="Run the e2e test again"');
+    expect(regex.message).toContain("text=/Run the e2e test again/");
+  });
+
+  it("says that a step which passed but could not be saved ran", async () => {
+    serve([LOCK]);
+    await start("ended");
+    const reg = registry(async () => {
+      await flowFinishRecordingTool.execute({}, { name: "ended", project_root: tmpDir });
+    });
+
+    const refused = await failure(addStep("ended", "tap: { text: Lock screen }", {}, reg));
+
+    expect(refused.message).toMatch(/^The step ran and passed, but it was not recorded\. /);
+  });
+});
+
+describe("the removed command form", () => {
+  const MAC = "macos-app-com.example.notes";
+
+  async function refusal(
+    command: string,
+    args: Record<string, unknown> | undefined,
+    extra: { delayMs?: number } = {}
+  ) {
+    const reg = registry();
+    const refused = await failure(
+      createFlowAddStepTool(reg).execute(
+        {},
+        {
+          name: "old",
+          project_root: tmpDir,
+          command,
+          ...(args ? { args: JSON.stringify(args) } : {}),
+          ...extra,
+        }
+      )
+    );
+    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
+    expect(vi.mocked(reg.invokeTool)).not.toHaveBeenCalled();
+    return refused.message;
+  }
+
+  beforeEach(async () => {
+    serve([LOCK]);
+    await start("old");
+  });
+
+  it("refuses a tap at a point as the first call, and asks for a selector first", async () => {
+    const message = await refusal("gesture-tap", { udid: DEVICE, x: 0.5, y: 0.82 });
+
+    expect(message).toBe(
+      "The `command` form is removed. Nothing ran. Send the step as YAML in `step`. Read " +
+        "e2e-tree and send `tap: { id: ... }` or `tap: { text: ... }`. A point tap " +
+        "(`tap: { x: 0.5, y: 0.82 }`) is the last choice."
+    );
+    expect(await savedSteps("old")).toEqual([]);
+  });
+
+  it("refuses it after step lines too", async () => {
+    await addStep("old", "tap: { text: Lock screen }");
+
+    expect(await refusal("gesture-tap", { udid: DEVICE, x: 0.5, y: 0.82 })).toContain(
+      "The `command` form is removed. Nothing ran."
+    );
+    expect(await savedSteps("old")).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "restart-app",
+      { udid: DEVICE, bundleId: "com.android.settings" },
+      "launch: com.android.settings",
+    ],
+    [
+      "restart-app",
+      { udid: MAC, bundleId: "com.example.notes" },
+      "launch: { macos: com.example.notes }",
+    ],
+    ["e2e-execute", { name: "login" }, "run: login.yaml"],
+    [
+      "restart-app",
+      { udid: "11111111-2222-3333-4444-555555555555", bundleId: "com.x", launchArgs: ["-a"] },
+      "launch: { ios: { app: com.x, args: [ -a ] } }",
+    ],
+    [
+      "restart-app",
+      { udid: "11111111-2222-3333-4444-555555555555", bundleId: "com.x", launchArgs: "-a" },
+      "{ tool: restart-app, args: { bundleId: com.x, launchArgs: -a } }",
+    ],
+    [
+      "e2e-execute",
+      { name: "login", vars: { USER: "bob" } },
+      "{ tool: e2e-execute, args: { name: login, vars: { USER: bob } } }",
+    ],
+    [
+      "restart-app",
+      { udid: DEVICE, bundleId: "com.x", activity: ".Main" },
+      "{ tool: restart-app, args: { bundleId: com.x, activity: .Main } }",
+    ],
+    ["snapshot", { name: "home" }, "snapshot: home"],
+    [
+      "gesture-swipe",
+      { udid: DEVICE, fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 },
+      "{ tool: gesture-swipe, args: { fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 } }",
+    ],
+  ])("gives the step line of %s", async (command, args, line) => {
+    expect(await refusal(command, args)).toContain(`for example: step: ${JSON.stringify(line)}.`);
+  });
+
+  it("gives a run: line for the recording's own project in another spelling", async () => {
+    expect(await refusal("e2e-execute", { name: "login", project_root: `${tmpDir}/` })).toContain(
+      'for example: step: "run: login.yaml".'
+    );
+  });
+
+  it("gives a tool: line without args when they are not JSON", async () => {
+    const reg = registry();
+    const refused = await failure(
+      createFlowAddStepTool(reg).execute(
+        {},
+        { name: "old", project_root: tmpDir, command: "gesture-swipe", args: "{nope" }
+      )
+    );
+
+    expect(refused.message).toContain('step: "{ tool: gesture-swipe }"');
+  });
+
+  it("keeps a right click and a double click on a Mac app", async () => {
+    const message = await refusal("gesture-tap", {
+      udid: MAC,
+      x: 0.5,
+      y: 0.82,
+      button: "right",
+      clickCount: 2,
+    });
+
+    expect(message).toContain("`tap: { on: { id: ... }, button: right, times: 2 }`");
+    expect(message).toContain("`tap: { on: { x: 0.5, y: 0.82 }, button: right, times: 2 }`");
+  });
+
+  it("asks for a wait step for the delay", async () => {
+    expect(
+      await refusal("gesture-swipe", { udid: DEVICE, fromX: 0.5 }, { delayMs: 500 })
+    ).toContain('Send a "wait: 500" step before it for the pause.');
+  });
+
+  it("sends a recording tool to be called directly", async () => {
+    expect(await refusal("e2e-add-echo", { message: "hi" })).toBe(
+      "The `command` form is removed. Nothing ran. `e2e-add-echo` is a recording tool: call it directly."
+    );
   });
 });

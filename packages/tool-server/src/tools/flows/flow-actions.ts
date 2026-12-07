@@ -217,6 +217,12 @@ export interface DirectiveOutcome {
    * the step report.
    */
   warning?: string;
+  /**
+   * A step that did not pass changed the device before it failed: what it
+   * did, as "scrolled 3 times". A recording says so, since its file does not
+   * have the change.
+   */
+  acted?: string;
 }
 
 /**
@@ -1493,7 +1499,9 @@ async function scrollToVisible(
   target: FlowSelector,
   direction: ScrollDirection,
   within: FlowSelector | undefined,
-  from?: () => Promise<{ x: number; y: number } | ScrollResolve>
+  from: (() => Promise<{ x: number; y: number } | ScrollResolve>) | undefined,
+  // Counts the scrolls sent, also when the step fails.
+  counter: { scrolls: number }
 ): Promise<ScrollResolve> {
   // The last round's tree.
   let prevTree: DescribeNode | undefined;
@@ -2008,6 +2016,7 @@ async function scrollToVisible(
         : await scrollIncrement(env, direction, region, limit, at);
       warning ??= sent;
       i++;
+      counter.scrolls++;
     } catch (err) {
       if (!(err instanceof Error && NO_SCROLLABLE_VIEW.test(err.message))) throw err;
       // Nothing scrolled there: the second start point first. No increment
@@ -2566,13 +2575,22 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
           }
           return p;
         });
-      const r = await scrollToVisible(env, step.target, step.direction, step.within, from);
+      const counter = { scrolls: 0 };
+      const scrolled = () =>
+        `scrolled ${counter.scrolls} ${counter.scrolls === 1 ? "time" : "times"}`;
+      let r: Awaited<ReturnType<typeof scrollToVisible>>;
+      try {
+        r = await scrollToVisible(env, step.target, step.direction, step.within, from, counter);
+      } catch (err) {
+        throw counter.scrolls > 0 ? markActed(err, scrolled()) : err;
+      }
       if (r.aborted) return ABORTED_OUTCOME;
       return {
         ok: Boolean(r.frame),
         reason: r.reason,
         ...(r.error ? { error: true } : {}),
         ...warnedBy(fromWarning, r.warning),
+        ...(!r.frame && counter.scrolls > 0 ? { acted: scrolled() } : {}),
       };
     }
     case "pinch":
@@ -3209,6 +3227,21 @@ async function runSwipe(
   return { ok: true, ...warnedBy(settle.warning, toolWarning(sent)) };
 }
 
+/** What a step changed on the device before it threw, by the error it threw. */
+const actedBeforeThrow = new WeakMap<object, string>();
+
+/** What the step that threw `err` changed on the device before it threw. */
+export function actedOnThrow(err: unknown): string | undefined {
+  return typeof err === "object" && err !== null ? actedBeforeThrow.get(err) : undefined;
+}
+
+function markActed(err: unknown, acted: string): unknown {
+  if (typeof err === "object" && err !== null && !actedBeforeThrow.has(err)) {
+    actedBeforeThrow.set(err, acted);
+  }
+  return err;
+}
+
 /**
  * Resolve `into` → tap to focus → wait for focus to land → type text via the
  * keyboard tool. Unless `submit` is explicitly `false`, a trailing Enter commits
@@ -3228,13 +3261,19 @@ async function runType(
   if (!(await sleepOrAbort(TYPE_FOCUS_SETTLE_MS, env.signal))) {
     return ABORTED_OUTCOME;
   }
-  await waitForFocus(env, step.into, frame);
-  // waitForFocus returns void on abort as well as on focus/timeout — re-check
-  // before every keyboard dispatch (the keyboard tool has no abort handling of
-  // its own), so a cancelled run can never type into whatever the app has
-  // focused after the caller gave up.
-  if (env.signal?.aborted) return ABORTED_OUTCOME;
-  await invokeOnDevice(env, "keyboard", { text: step.text });
+  let acted = "tapped its field";
+  try {
+    await waitForFocus(env, step.into, frame);
+    // waitForFocus returns void on abort as well as on focus/timeout — re-check
+    // before every keyboard dispatch (the keyboard tool has no abort handling of
+    // its own), so a cancelled run can never type into whatever the app has
+    // focused after the caller gave up.
+    if (env.signal?.aborted) return ABORTED_OUTCOME;
+    acted = "may have typed a part of its text";
+    await invokeOnDevice(env, "keyboard", { text: step.text });
+  } catch (err) {
+    throw markActed(err, acted);
+  }
   if (step.submit !== false) {
     if (env.signal?.aborted) return ABORTED_OUTCOME;
     // Enter goes in its own keyboard call because the tool rejects a combined
@@ -3244,7 +3283,17 @@ async function runType(
     // the TV kind that reaches here at all — an Apple TV stops at the focus tap
     // above, whose `gesture-tap` resolves simulator-server, which rejects a tvOS
     // UDID.)
-    await invokeOnDevice(env, "keyboard", { key: "enter" });
+    try {
+      await invokeOnDevice(env, "keyboard", { key: "enter" });
+    } catch (err) {
+      // An error, as a throw from the step is: the text is in the field.
+      return {
+        ok: false,
+        error: true,
+        reason: err instanceof Error ? err.message : String(err),
+        acted: "typed its text",
+      };
+    }
   }
   return { ok: true, ...warnedBy(resolved.warning, toolWarning(focusTap)) };
 }

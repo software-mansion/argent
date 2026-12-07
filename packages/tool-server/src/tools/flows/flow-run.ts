@@ -126,6 +126,7 @@ import {
   invokeOnDevice,
   ABORTED_OUTCOME,
   probeWhenCondition,
+  actedOnThrow,
   type ActionEnv,
   type DirectiveOutcome,
 } from "./flow-actions";
@@ -223,6 +224,11 @@ export interface StepReport {
    * ({@link networkCaptureWarning}).
    */
   warning?: string;
+  /**
+   * A step line of a recording that failed after it changed the device: what
+   * it did, as "scrolled 3 times". Absent in a replay.
+   */
+  acted?: string;
   /** Underlying tool id for `tool` steps. */
   tool?: string;
   /** Tool result for `tool` steps. */
@@ -638,7 +644,12 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
     // A cancellation makes the sub-tool reject; that rejection is the abort,
     // not an app failure, so it must not be attributed to restart-app.
     if (signal?.aborted) return ABORTED_OUTCOME;
-    return { ok: false, reason: `restart-app failed: ${errMsg(err)}` };
+    // It may have stopped the app before it failed.
+    return {
+      ok: false,
+      reason: `restart-app failed: ${errMsg(err)}`,
+      acted: `may have stopped ${bundleId}`,
+    };
   }
   // A blocked precheck is RESOLVED rather than thrown, and returns before the
   // terminate and the launch — so the app was never started, and the gate
@@ -652,7 +663,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // The gate returns null (ready) on abort — check the signal before trusting
   // it, or a cancelled gate would read as a launch that verified readiness.
   if (signal?.aborted) return ABORTED_OUTCOME;
-  if (gate) return { ok: false, reason: gate };
+  if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
   state.treeTarget = { bundleId, pinned: true };
   // A Mac app's note: argent force-quit its own copy, or the new process
   // showed no window in time. An Android app's note: Android stopped waiting
@@ -1092,9 +1103,14 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   /**
    * The run is one step line of a recording ({@link runRecordingStep}). It
    * stays on the recording's device, so a launch that would boot another
-   * Chromium instance fails.
+   * Chromium instance fails, and a failed step says what it changed (`acted`).
    */
   recordingLine: boolean;
+}
+
+/** The `acted` of a failed report: only a recording line says what a failed step did. */
+function actedOf(state: ExecState, what: string | undefined): { acted?: string } {
+  return state.recordingLine && what !== undefined ? { acted: what } : {};
 }
 
 /**
@@ -1272,8 +1288,9 @@ export async function runRecordingStep(
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
     snapshotApps: run.snapshotApps,
-    // Per step: a step line that types a secret returns no tree.
-    secret: {},
+    // Per step: a step line that types a secret returns no tree. A step line
+    // that a replay runs shares that replay's taint, both ways.
+    secret: ctx?.flowSecret ?? {},
     ...(run.device.platform === "chromium" ? { attachedDeviceId: run.device.id } : {}),
     ...(run.attachedAppPath !== undefined ? { attachedAppPath: run.attachedAppPath } : {}),
     projectRoot: input.projectRoot,
@@ -2512,7 +2529,7 @@ function mayRunSnapshotStep(flow: FlowFile): boolean {
 }
 
 /** Steps that only read the screen or wait, so the screen cannot change because of them. */
-const SCREEN_READING_STEPS: ReadonlySet<FlowStep["kind"]> = new Set([
+export const SCREEN_READING_STEPS: ReadonlySet<FlowStep["kind"]> = new Set([
   "echo",
   "await",
   "assert",
@@ -3021,7 +3038,10 @@ async function execRunStep(
   await execSteps(state, fragment.steps, fragmentScope);
 }
 
-type ScriptStepOutcome = Pick<StepReport, "status" | "reason" | "scriptLog" | "scriptLogTruncated">;
+type ScriptStepOutcome = Pick<
+  StepReport,
+  "status" | "reason" | "scriptLog" | "scriptLogTruncated" | "acted"
+>;
 
 /**
  * A `script` step's `reason` is written by the child: its own `throw` message
@@ -3062,7 +3082,7 @@ async function runScriptStep(
   step: Extract<FlowStep, { kind: "script" }>,
   scope: StepScope
 ): Promise<ScriptStepOutcome> {
-  const { outcome, result, unknownSecret } = await runFlowScriptStep({
+  const { outcome, result, unknownSecret, ran } = await runFlowScriptStep({
     flowDir: scopeFlowDir(scope),
     step,
     projectRoot: state.projectRoot,
@@ -3074,9 +3094,13 @@ async function runScriptStep(
     ...(state.signal ? { signal: state.signal } : {}),
   });
   if (outcome.status === "pass" && result?.output) state.output.doc = result.output;
-  return outcome.reason === undefined || unknownSecret
-    ? outcome
-    : { ...outcome, reason: oneLineReason(outcome.reason) };
+  const acted = outcome.status === "fail" || outcome.status === "error" ? ran !== "no" : false;
+  return {
+    ...(outcome.reason === undefined || unknownSecret
+      ? outcome
+      : { ...outcome, reason: oneLineReason(outcome.reason) }),
+    ...actedOf(state, acted ? "ran its script" : undefined),
+  };
 }
 
 type LeafStep = Exclude<FlowStep, BlockStep | { kind: "run" }>;
@@ -3216,6 +3240,7 @@ async function execLeafStep(
         status: r.ok ? "pass" : "error",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        ...(r.ok ? {} : actedOf(state, r.acted)),
       };
     }
 
@@ -3262,13 +3287,20 @@ async function execLeafStep(
             (r.indeterminate &&
               (step.kind === "idle" || (device !== null && !supportsFlowTree(device.platform)))))
         ) {
-          return { ...base, status: "error", reason: r.reason, ...warned };
+          return {
+            ...base,
+            status: "error",
+            reason: r.reason,
+            ...warned,
+            ...actedOf(state, r.acted),
+          };
         }
         return {
           ...base,
           status: r.ok ? "pass" : "fail",
           reason: r.reason,
           ...warned,
+          ...(r.ok ? {} : actedOf(state, r.acted)),
         };
       } catch (err) {
         return {
@@ -3276,6 +3308,7 @@ async function execLeafStep(
           status: "error",
           reason: errMsg(err),
           ...(legacyWarning !== undefined ? { warning: legacyWarning } : {}),
+          ...actedOf(state, actedOnThrow(err)),
         };
       }
     }
@@ -3380,6 +3413,11 @@ async function execLeafStep(
       // the flow a nested `flow-execute` names, which gets the files the client
       // sent with the call for its own steps.
       let prepared: PreparedToolStep | undefined;
+      // The tool got the call, so it may have changed the device, unless it only reads.
+      let invoked = false;
+      const ranTool = registry.getTool(step.name)?.readOnly
+        ? undefined
+        : `ran the tool ${step.name}`;
       try {
         // `Registry.invokeTool` does not assert capabilities (only the HTTP edge
         // does), and most tools pick their backend by elimination: on a Mac app
@@ -3400,6 +3438,7 @@ async function execLeafStep(
           step.name,
           nestedRunArgs(state, step.name, args)
         );
+        invoked = true;
         const result = await invokeSubTool(registry, ctx, step.name, prepared.args, {
           ...(prepared.fileInputs ? { fileInputs: prepared.fileInputs } : {}),
           // The two tools that can start a nested run continue this run's
@@ -3420,6 +3459,7 @@ async function execLeafStep(
             result,
             outputHint,
             args,
+            ...actedOf(state, ranTool),
           };
         }
         // The two tools whose args name the app they just started re-pin to
@@ -3467,6 +3507,8 @@ async function execLeafStep(
           status: "error",
           tool: step.name,
           reason: prepared ? withClientPaths(prepared, reason) : reason,
+          // An argument the tool refused ran nothing.
+          ...actedOf(state, invoked && !reframed ? ranTool : undefined),
         };
       } finally {
         await prepared?.cleanup();
