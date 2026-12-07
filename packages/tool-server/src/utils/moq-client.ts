@@ -1,7 +1,7 @@
 /**
  * MoQ client for the remote simulator-server blueprint. The protocol itself
  * lives in `@swmansion/argent-cloud-sdk`; this module only adds the
- * argent-specific pieces — endpoint resolution via `sim-remote moq-info`, the
+ * argent-specific pieces — endpoint resolution via the Argent Cloud CLI, the
  * Node WebTransport polyfill, and `Buffer` screenshots.
  */
 

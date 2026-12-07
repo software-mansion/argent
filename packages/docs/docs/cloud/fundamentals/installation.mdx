@@ -50,6 +50,8 @@ Use Argent Cloud CLI 1.3.1 or newer. If you installed the binary as `sim-remote`
 ln -s "$HOME/.local/bin/sim-remote" "$HOME/.local/bin/argent-cloud"
 ```
 
+Argent 0.37.1 and older cannot show or control a remote simulator through Argent Cloud CLI 1.3.1 under the `argent-cloud` name: they call `moq-info`, which that release has only as `sim-remote`. Update Argent, or use an Argent Cloud CLI newer than 1.3.1, which accepts `moq-info` under both names.
+
 Log in and check which platforms your account can use:
 
 ```bash
