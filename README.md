@@ -8,7 +8,7 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com) gives your coding agent hands, eyes, and a debugger for your app.** It uses the app on an iOS simulator, Android emulator, or real device, sees what’s on screen, and looks inside: logs, network requests, component trees, and CPU profiles. That lets it find why something breaks, fix the code, and confirm the fix on the device.
+**[Argent](https://argent.swmansion.com)** is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile and web apps. It gives your coding agent fingers to tap through the app and efficient tools to inspect and profile it. Use it to check if a change works or to track down a bug, with faster actions and less context spent along the way.
 
 Argent works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV. It also supports Electron, Chromium, and native Mac apps.
 

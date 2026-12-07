@@ -8,7 +8,7 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com) は、コーディングエージェントにアプリを扱うための手と目、そしてデバッガーを与えます。** iOS シミュレーター、Android エミュレーター、実機でアプリを操作し、画面に表示されている内容を確認したうえで、ログ、ネットワークリクエスト、コンポーネントツリー、CPU プロファイルといったアプリの内部まで調べます。そのため、不具合の原因を突き止め、コードを修正し、修正できたことを端末上で確かめられます。
+**[Argent](https://argent.swmansion.com)** は、モバイルアプリや Web アプリの検証、調査、診断のための、エージェント向けに最適化されたツールセットです。コーディングエージェントに、アプリをタップして操作するための指と、アプリを調べてプロファイリングするための効率的なツールを与えます。変更が正しく動くかを確かめたり、バグの原因を突き止めたりするのに使えます。操作はより速く、消費するコンテキストもより少なく済みます。
 
 Argent は React Native、Expo、Flutter で作られたアプリやネイティブアプリを、iOS、Android、HarmonyOS、Apple TV、Android TV、Fire TV で扱えます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。
 
