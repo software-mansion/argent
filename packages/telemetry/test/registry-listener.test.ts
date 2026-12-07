@@ -270,6 +270,23 @@ describe("attachRegistryTelemetry", () => {
     handle.detach();
   });
 
+  it("neither tracks nor counts a call made inside runWithoutTelemetry", () => {
+    const trackSpy = vi.spyOn(telemetry, "track");
+    const registry = new Registry();
+    const handle = attachRegistryTelemetry(registry);
+
+    telemetry.runWithoutTelemetry(() => {
+      registry.events.emit("toolInvoked", "x", INVOCATION_ID_1, "Starting tool.");
+    });
+    expect(handle.getTotalToolCalls()).toBe(0);
+    expect(trackSpy).not.toHaveBeenCalled();
+
+    registry.events.emit("toolInvoked", "y", INVOCATION_ID_2, "Starting tool.");
+    expect(handle.getTotalToolCalls()).toBe(1);
+    expect(trackSpy).toHaveBeenCalledOnce();
+    handle.detach();
+  });
+
   it("detach unsubscribes — no further events emitted", () => {
     const trackSpy = vi.spyOn(telemetry, "track");
     const registry = new Registry();
