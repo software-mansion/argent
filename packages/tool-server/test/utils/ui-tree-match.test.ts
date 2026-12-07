@@ -17,6 +17,7 @@ import {
   coverName,
   stampKeyboardCovers,
   KEYBOARD_COVER,
+  readingRows,
   type Selector,
 } from "../../src/utils/ui-tree-match";
 import { parseDescribeResult } from "../../src/tools/describe/contract";
@@ -2329,5 +2330,45 @@ describe("stampKeyboardCovers", () => {
     const screen = node({ frame: f(0, 0, 1, 1), children: [leaf] });
     stampKeyboardCovers(screen);
     expect(leaf.coveredBy).toBeUndefined();
+  });
+});
+
+describe("readingRows", () => {
+  const at = (name: string, x: number, y: number, width: number, height: number) =>
+    node({ role: "AXOther", label: name, frame: { x, y, width, height } });
+  const rows = (nodes: DescribeNode[]) => readingRows(nodes).map((row) => row.map((n) => n.label));
+
+  it("puts a row's title before its switch, whose top is higher (Android Airplane mode)", () => {
+    expect(
+      rows([
+        at("switch", 0.834, 0.427, 0.127, 0.052),
+        at("widget", 0.795, 0.421, 0.166, 0.065),
+        at("title", 0.175, 0.438, 0.317, 0.03),
+        at("summary", 0.175, 0.296, 0.178, 0.021),
+      ])
+    ).toEqual([["summary"], ["title", "widget", "switch"]]);
+  });
+
+  it("keeps a full-screen container out of the rows of its content", () => {
+    expect(
+      rows([
+        at("text", 0.1, 0.2, 0.3, 0.1),
+        at("container", 0, 0, 1, 1),
+        at("button", 0.6, 0.21, 0.3, 0.08),
+      ])
+    ).toEqual([["container"], ["text", "button"]]);
+  });
+
+  it("puts the larger of two frames with one top-left corner first", () => {
+    expect(rows([at("label", 0.1, 0.1, 0.2, 0.05), at("row", 0.1, 0.1, 0.8, 0.1)])).toEqual([
+      ["row", "label"],
+    ]);
+  });
+
+  it("keeps equal frames in tree order", () => {
+    const frame = [0.2, 0.3, 0.4, 0.05] as const;
+    expect(rows([at("b", ...frame), at("a", ...frame), at("c", ...frame)])).toEqual([
+      ["b", "a", "c"],
+    ]);
   });
 });

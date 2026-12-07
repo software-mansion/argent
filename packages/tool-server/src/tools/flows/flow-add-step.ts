@@ -205,8 +205,8 @@ function retargetRemedy(idKind: string, condition: WaitCondition): string {
 }
 
 /**
- * How to read the tree the runner resolves against — or, on Android, Chromium
- * and macOS, that no read-only tool reports it. On iOS `describe` shows it:
+ * How to read the tree the runner resolves against: `e2e-tree` prints it on
+ * every platform with a runner tree. On iOS `describe` shows it too:
  * the runner reads the same accessibility tree, minus what is scrolled or
  * clipped out of view, plus what an alert, a sheet or a popover covers.
  */
@@ -222,17 +222,16 @@ function runnerSideReadClause(udid: unknown, condition: WaitCondition): string {
   }
   if (platform === "android") {
     return (
-      "No read-only tool exposes the runner's full hierarchy on Android — `describe` returns the " +
-      "trimmed tree the recorder read, not the runner's — " +
+      "`e2e-tree` prints the runner's full hierarchy on Android (`describe` returns the trimmed " +
+      "tree the recorder read, not the runner's), " +
       retargetRemedy("a `resource-id`", condition)
     );
   }
   if (platform === "chromium") {
     const settle =
-      "No read-only tool exposes the runner's trimmed tree on Chromium — `describe` re-reads the " +
-      "same DOM on a shorter walk, so it both lists nodes the runner drops and omits nodes the " +
-      "runner keeps — so settle it by running the conversion: put the directive in an e2e test and " +
-      "`e2e-execute` it. ";
+      "Read the element in `e2e-tree`, the runner's trimmed tree on Chromium: `describe` " +
+      "re-reads the same DOM on a shorter walk, so it lists nodes the runner drops and omits " +
+      "nodes the runner keeps. ";
     if (condition === "hidden") {
       return (
         settle +
@@ -258,11 +257,10 @@ function runnerSideReadClause(udid: unknown, condition: WaitCondition): string {
   }
   if (platform === "macos") {
     const settle =
-      "No read-only tool reports the runner's flat list on macOS: `describe` prints the nested " +
-      "tree, with the windows, scroll bars and unlabelled containers the runner drops, and it " +
-      `stops at ${MACOS_DESCRIBE_LIMITS.maxNodes} elements where the runner reads ` +
-      `${MACOS_JUDGING_LIMITS.maxNodes}. Settle it by running the conversion: put the ` +
-      "directive in an e2e test and `e2e-execute` it. ";
+      "Read the element in `e2e-tree`, the runner's flat list on macOS: `describe` prints the " +
+      "nested tree, with the windows, scroll bars, and unlabeled containers the runner drops, " +
+      `and stops at ${MACOS_DESCRIBE_LIMITS.maxNodes} elements where the runner reads ` +
+      `${MACOS_JUDGING_LIMITS.maxNodes}. `;
     if (condition === "hidden") {
       return (
         settle +

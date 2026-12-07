@@ -832,9 +832,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
 
     expect(warning).toContain("does NOT hold against the tree the runner resolves");
     // Its own sentence after the period, so it must start capitalized.
-    expect(warning).toContain(
-      "first. No read-only tool exposes the runner's full hierarchy on Android"
-    );
+    expect(warning).toContain("first. `e2e-tree` prints the runner's full hierarchy on Android");
     // No tree story rules out a screen that moved on, so every platform says so.
     expect(warning).toContain("changed between the live wait and this re-probe");
     expect(warning).not.toContain("native-find-views");
@@ -885,7 +883,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
 
     expect(warning).toContain("does NOT hold against the tree the runner resolves");
     expect(warning).toContain(
-      "first. No read-only tool exposes the runner's trimmed tree on Chromium"
+      "first. Read the element in `e2e-tree`, the runner's trimmed tree on Chromium"
     );
     expect(warning).not.toContain("native-find-views");
     expect(await recordedSteps("chromium")).toHaveLength(1);
@@ -913,7 +911,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     });
     const warning = warningOf(result, "chromiumhidden") ?? "";
 
-    expect(warning).toContain("settle it by running the conversion");
+    expect(warning).toContain("Read the element in `e2e-tree`");
     expect(warning).toContain("This verdict says that tree still HAS the element");
     expect(warning).toContain("matches only what you expect to leave");
     expect(warning).not.toContain("the fix there is a `scroll-to` before the check");
@@ -1164,7 +1162,7 @@ describe("a recorded wait is re-probed against the runner's tree", () => {
     expect(warning).toContain("could not be re-verified against the tree the RUNNER reads");
     expect(warning).toContain("is UNKNOWN, not known-bad");
     expect(warning).not.toContain("neither contains the other");
-    expect(warning).not.toContain("No read-only tool");
+    expect(warning).not.toContain("`e2e-tree`");
     expect(warning).not.toContain("re-record");
     expect(await recordedSteps("blind")).toHaveLength(1);
   });

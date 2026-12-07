@@ -90,7 +90,7 @@ Reach each screen through the app's UI. Do not replace tested navigation with `o
 
 For every action:
 
-1. **Discover without mutation.** Use `describe` or `screenshot`. On iOS, take selectors from `describe`. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
+1. **Discover without mutation.** Use `describe` or `screenshot`. On iOS, take selectors from `describe`; on other platforms, from `e2e-tree`. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
 2. **Choose a durable target.** Prefer a stable id, then stable text or an accessibility label. On Android React Native, use `debugger-component-tree` for ids that trimmed accessibility output omits.
 3. **Add an echo.** Name the current state, action, and expected outcome before the action can fail.
 4. **Execute through `e2e-add-step`.** Inspect the result and the `recorded` line immediately.

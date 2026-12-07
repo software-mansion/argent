@@ -541,7 +541,8 @@ interface SelectorPick {
   matchFieldValues: boolean;
 }
 
-const TREE_CUT = "The UI tree was cut at a size limit";
+/** How a result says that a read was cut (`DescribeTreeData.truncated`). */
+export const TREE_CUT = "The UI tree was cut at a size limit";
 
 /**
  * A condition that found no shown element before a cut: a `hidden` that passes, a

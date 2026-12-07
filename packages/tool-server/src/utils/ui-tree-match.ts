@@ -684,6 +684,47 @@ function frontmost(nodes: DescribeNode[]): DescribeNode[] {
   return top === 0 ? nodes : nodes.filter((n) => n.layer === top);
 }
 
+// Whether the vertical center of `a` lies within the vertical extent of `b`.
+function centerWithin(a: DescribeFrame, b: DescribeFrame): boolean {
+  const center = a.y + a.height / 2;
+  return center >= b.y && center <= b.y + b.height;
+}
+
+// Top edge, then left edge, then the larger frame first; `major` picks the axis that leads.
+function compareReading(major: "x" | "y"): (a: DescribeNode, b: DescribeNode) => number {
+  const minor = major === "y" ? "x" : "y";
+  return (a, b) =>
+    a.frame[major] - b.frame[major] ||
+    a.frame[minor] - b.frame[minor] ||
+    frameArea(b.frame) - frameArea(a.frame);
+}
+
+/**
+ * `nodes` in reading order, grouped into rows. Sorted by top edge, then left
+ * edge, then the larger frame first; a node joins the row of the node that
+ * starts the row when the vertical center of each lies within the vertical
+ * extent of the other, so a row's switch whose top is above its title's still
+ * follows the title, and a full-screen container rarely shares a row. Each row
+ * is then sorted by left edge, then top edge, then the larger frame first. The
+ * sorts are stable: equal frames keep their order in `nodes`.
+ *
+ * The `e2e-tree` text lists a flow tree in this order.
+ */
+export function readingRows(nodes: readonly DescribeNode[]): DescribeNode[][] {
+  const rows: DescribeNode[][] = [];
+  let start: DescribeFrame | undefined;
+  for (const node of [...nodes].sort(compareReading("y"))) {
+    if (start !== undefined && centerWithin(node.frame, start) && centerWithin(start, node.frame)) {
+      rows[rows.length - 1]!.push(node);
+    } else {
+      rows.push([node]);
+      start = node.frame;
+    }
+  }
+  for (const row of rows) row.sort(compareReading("x"));
+  return rows;
+}
+
 // The element a reader "sees first": in the frontmost layer, smallest (y, then
 // x), matching the order format-tree renders flat iOS leaves in.
 export function firstInReadingOrder(matches: DescribeNode[]): DescribeNode | undefined {

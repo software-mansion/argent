@@ -1,0 +1,48 @@
+import { z } from "zod";
+import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
+import { resolveDevice } from "../../utils/device-info";
+import { fetchFlowTree } from "./flow-tree";
+import { renderFlowTree } from "./flow-tree-text";
+
+const zodSchema = z.object({
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
+});
+
+// Every target with a runner tree (`FLOW_TREE_SOURCES`); harmony has none.
+const capability: ToolCapability = {
+  apple: { simulator: true, device: true },
+  appleRemote: { simulator: true },
+  android: { emulator: true, device: true, unknown: true },
+  chromium: { app: true },
+  vega: { vvd: true },
+  macos: { app: true, catalyst: true },
+};
+
+/**
+ * `e2e-tree`: the tree the e2e runner resolves selectors against, as text. One
+ * read with no settle, as `describe` does, and with no launch pin.
+ */
+export function createFlowTreeTool(
+  registry: Registry
+): ToolDefinition<z.infer<typeof zodSchema>, { tree: string }> {
+  return {
+    id: "e2e-tree",
+    description: `Read the tree the e2e runner matches selectors against, as text. Each line is one element in reading order: role, "label", value, id, marks, and frame (x,y,w,h) in the space of a \`tap: { x, y }\` step.
+Use when recording an e2e test, to copy an id or a text from a line into a selector.
+Returns { tree }. Fails if the device has no runner tree or the read fails.`,
+    zodSchema,
+    capability,
+    readOnly: true,
+    interaction: {
+      startedMsg: () => "Reading e2e runner tree",
+      completedMsg: () => "Read e2e runner tree",
+      failedMsg: ({ failureSignal }) =>
+        `Failed to read e2e runner tree: ${failureSignal.error_code}`,
+    },
+    services: () => ({}),
+    async execute(_services, params) {
+      const device = resolveDevice(params.udid);
+      return { tree: renderFlowTree(await fetchFlowTree(registry, device), device.id) };
+    },
+  };
+}

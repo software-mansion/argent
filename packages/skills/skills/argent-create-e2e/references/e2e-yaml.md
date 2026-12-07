@@ -93,7 +93,7 @@ YAML selectors resolve against the runner tree. On some platforms, live discover
 
 On iOS, find selectors with `describe`. An `id`, `text`, or `role` that `describe` shows resolves at replay. On a simulator, the text in a text field is the exception: check it with a `text` condition on the field. An unlabeled container that carries an id also resolves, but `describe` does not print it. So does a control the accessibility tree leaves out (in a view with no size, or a button in a list row): record a tap on it while the app's Argent library is connected. The recorder writes its id or text. Never use `native-full-hierarchy` or `native-find-views` to find or verify a YAML selector.
 
-On Android and Chromium, an id absent from `describe` can still resolve in an e2e test. Verify it in a scratch fragment. Chromium exposes password fields to the runner as `[password]`; select them by id or role.
+On Android and Chromium, an id absent from `describe` can still resolve in an e2e test. Find it with `e2e-tree`, which prints the runner tree with frames in reading order. Chromium exposes password fields to the runner as `[password]`; select them by id or role.
 
 For the recorder's cross-tree warning on a recorded wait, see [Live waits and checks](live-authoring.md#live-waits-and-checks). On iOS and Vega both read the same source, so a mismatch usually means the screen changed or a `text` check selected a different element. On iOS and Android it also means the wait matched only a key of the on-screen keyboard, which conditions do not see.
 
