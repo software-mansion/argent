@@ -516,6 +516,18 @@ describe("startMcpServer tool calls", () => {
     });
   });
 
+  it("sends this caller's preferences with the release", async () => {
+    vi.stubEnv("DO_NOT_TRACK", "1");
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-client-telemetry"]).toBe("off");
+      expect(release?.headers["x-argent-client-flags"]).toMatch(/^video-watermark=[01]$/);
+    });
+  });
+
   it("leaves the host process's ARGENT_SESSION in place", async () => {
     vi.stubEnv("ARGENT_SESSION", "host-job");
     const second = await connect({

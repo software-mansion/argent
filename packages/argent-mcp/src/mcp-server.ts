@@ -28,6 +28,7 @@ import {
   type CaptureToolCall,
   type ScreenSettledResult,
   type ToolsServerPaths,
+  callerPreferenceHeaders,
 } from "@argent/tools-client";
 import {
   canonicalizeAiClient,
@@ -526,7 +527,12 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
     if (!sessionCalledTools) return Promise.resolve();
     release ??= fetch(`${TOOLS_URL}/tools/release-device`, {
       method: "POST",
-      headers: { ...authHeader(), ...callerHeaders(), "Content-Type": "application/json" },
+      headers: {
+        ...authHeader(),
+        ...callerHeaders(),
+        ...callerPreferenceHeaders(),
+        "Content-Type": "application/json",
+      },
       body: "{}",
       signal: AbortSignal.timeout(2_000),
     }).catch(() => {});
