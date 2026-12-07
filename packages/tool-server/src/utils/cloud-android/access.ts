@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { cloudAndroidConfig, type CloudAndroidConfig } from "./config";
+import { sessionAllowsAndroid } from "./cli";
 import { CloudRouterError, androidAccess, login } from "./router";
 
 /**
  * Whether this tool-server may show Argent Cloud Android emulators at all.
  *
- * Android on Argent Cloud is unreleased and invitation-only. Two answers from
+ * A shared CLI login uses the platforms reported by status. For legacy
+ * pilot credentials, two answers from
  * the router confirm a grant:
  *
  * - `GET /leases` listing `android` in its `platforms`, read with the token a
@@ -36,7 +38,7 @@ import { CloudRouterError, androidAccess, login } from "./router";
  */
 
 export type CloudAndroidAccess =
-  | { granted: true; config: CloudAndroidConfig; token: string }
+  | { granted: true; config: CloudAndroidConfig }
   | { granted: false; denied: boolean; keyRefused: boolean };
 
 const UNKNOWN: CloudAndroidAccess = { granted: false, denied: false, keyRefused: false };
@@ -58,10 +60,20 @@ const inFlight = new Map<string, Promise<CloudAndroidAccess>>();
 
 /** Identifies one caller configuration: the router and a digest of the key. */
 export function cloudAndroidConfigKey(config: CloudAndroidConfig): string {
+  if ("session" in config) return `session:${config.session}`;
   return `${config.baseUrl}\u0000${createHash("sha256").update(config.apiKey).digest("hex")}`;
 }
 
 async function check(config: CloudAndroidConfig, budgetMs: number): Promise<CloudAndroidAccess> {
+  if ("session" in config) {
+    try {
+      return (await sessionAllowsAndroid(config, budgetMs))
+        ? { granted: true, config }
+        : { granted: false, denied: true, keyRefused: false };
+    } catch {
+      return UNKNOWN;
+    }
+  }
   const deadline = Date.now() + budgetMs;
   let token: string;
   let androidOnly: boolean;
@@ -74,11 +86,11 @@ async function check(config: CloudAndroidConfig, budgetMs: number): Promise<Clou
         (err.status === 403 && err.code === "forbidden"));
     return refused ? { granted: false, denied: true, keyRefused: true } : UNKNOWN;
   }
-  if (androidOnly) return { granted: true, config, token };
+  if (androidOnly) return { granted: true, config };
   const left = deadline - Date.now();
   if (left <= 0) return UNKNOWN;
   const answer = await androidAccess(config, token, { timeoutMs: left });
-  if (answer === "enabled") return { granted: true, config, token };
+  if (answer === "enabled") return { granted: true, config };
   return answer === "denied" ? { granted: false, denied: true, keyRefused: false } : UNKNOWN;
 }
 
@@ -111,6 +123,8 @@ export async function cloudAndroidAccess(
   const wait = options.waitMs ?? options.budgetMs;
   if (running) return wait === undefined ? running : within(running, wait);
   const promise = check(config, options.budgetMs ?? ACCESS_BUDGET_MS).then((access) => {
+    // A user can log out or switch accounts without restarting Argent.
+    if ("session" in config) return access;
     cache.delete(key);
     cache.set(key, { at: Date.now(), access });
     while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);

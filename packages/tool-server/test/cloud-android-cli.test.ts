@@ -14,6 +14,7 @@ import {
   cloudAndroidSession,
   heldAndroidLeases,
   release,
+  sessionAllowsAndroid,
 } from "../src/utils/cloud-android/cli";
 import { argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
@@ -40,7 +41,7 @@ const lease = { lease_id: "l1", platform: "android", instance_id: "h1/emu-1", st
   created_at_ms: 1, adb_serial: "127.0.0.1:15555", held_here: true };
 const ios = { lease_id: "l0", platform: "ios", machine_id: "m1", created_at_ms: 1, held_here: true };
 if (args[0] === "acquire") { console.log(JSON.stringify(lease)); process.exit(0); }
-if (args[0] === "status") { console.log(JSON.stringify({ router_url: "x", leases: [ios, lease] })); process.exit(0); }
+if (args[0] === "status") { console.log(JSON.stringify({ router_url: "x", platforms: env.FAKE_PLATFORMS ? JSON.parse(env.FAKE_PLATFORMS) : undefined, leases: [ios, lease] })); process.exit(0); }
 if (args[0] === "release" && args[2] !== "l1") fail(1, "error: this login holds no lease named \`" + args[2] + "\`; \`argent-cloud status\` lists them");
 if (args[0] === "release") { console.log(JSON.stringify({ released: [lease] })); process.exit(0); }
 fail(1, "error: unexpected");
@@ -80,6 +81,25 @@ afterEach(() => {
 });
 
 describe("the Argent Cloud client's lease verbs", () => {
+  it("discovers Android from the selected login without logging in or acquiring", async () => {
+    const config = { session: "team" };
+    await expect(
+      acquire(config, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 1000 })
+    ).rejects.toMatchObject({ kind: "not_logged_in" });
+    fs.writeFileSync(loggedIn, "1");
+    expect(await sessionAllowsAndroid(config, 2000)).toBe(false);
+    try {
+      process.env.FAKE_PLATFORMS = '["android"]';
+      expect(await sessionAllowsAndroid(config, 2000)).toBe(true);
+      process.env.FAKE_PLATFORMS = '["ios"]';
+      expect(await sessionAllowsAndroid(config, 2000)).toBe(false);
+    } finally {
+      delete process.env.FAKE_PLATFORMS;
+    }
+    expect(calls().map((c) => c.args[0])).toEqual(["acquire", "status", "status", "status"]);
+    expect(calls().every((c) => c.session === "team")).toBe(true);
+  });
+
   it("logs the session in with the credential, then acquires without adb connect", async () => {
     const lease = await acquire(CONFIG, {
       adbKeyPath: "/k/adbkey.pub",

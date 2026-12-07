@@ -1,4 +1,4 @@
-import type { CloudAndroidConfig } from "./config";
+import type { CloudAndroidCredential } from "@argent/configuration-core";
 
 /**
  * The two Argent Cloud router routes Argent reads itself, to decide whether to
@@ -49,7 +49,7 @@ export interface CloudLogin {
 
 /** Exchanges the API key for a bearer token, accepting a key valid for Android alone. */
 export async function login(
-  config: CloudAndroidConfig,
+  config: CloudAndroidCredential,
   options: { timeoutMs?: number } = {}
 ): Promise<CloudLogin> {
   const res = await fetch(`${config.baseUrl}/auth/login`, {
@@ -79,7 +79,7 @@ export type AccessAnswer = "enabled" | "denied" | "unknown";
  * way.
  */
 export async function androidAccess(
-  config: CloudAndroidConfig,
+  config: CloudAndroidCredential,
   token: string,
   options: { timeoutMs?: number } = {}
 ): Promise<AccessAnswer> {

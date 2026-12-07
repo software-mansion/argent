@@ -42,15 +42,15 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
-| Note                                                                       | When                                                                              |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| iOS simulators cannot run on this machine, with Argent Cloud as the option | The host is not a Mac, or the Mac has no Xcode, and `sim-remote` is not installed |
-| `sim-remote` is installed but not logged in                                | `sim-remote` reports no session                                                   |
-| No Android SDK found                                                       | Argent finds neither `adb` nor `emulator`                                         |
-| The iOS list can be incomplete                                             | `simctl list` does not answer within 10 seconds                                   |
-| Xcode must install its components                                          | Xcode waits for its first launch                                                  |
-| The rules for a device of another application                              | The list has an `external` device                                                 |
-| The prefix for `adb` commands                                              | Argent uses an adb server that is not the default one                             |
+| Note                                                                       | When                                                                                |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| iOS simulators cannot run on this machine, with Argent Cloud as the option | The host is not a Mac, or the Mac has no Xcode, and `argent-cloud` is not installed |
+| `argent-cloud` is installed but not logged in                              | `argent-cloud` reports no session                                                   |
+| No Android SDK found                                                       | Argent finds neither `adb` nor `emulator`                                           |
+| The iOS list can be incomplete                                             | `simctl list` does not answer within 10 seconds                                     |
+| Xcode must install its components                                          | Xcode waits for its first launch                                                    |
+| The rules for a device of another application                              | The list has an `external` device                                                   |
+| The prefix for `adb` commands                                              | Argent uses an adb server that is not the default one                               |
 
 Through the MCP server, `list-devices` returns a shorter text than the SDK and `argent run`:
 
@@ -78,7 +78,7 @@ If Argent cannot check the device after the uninstall, the tool also fails and d
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for a `sim-remote` step that does not finish within 30 seconds.
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an `argent-cloud` step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
@@ -173,7 +173,7 @@ On a remote iOS simulator:
 
 - The machine that hosts the simulator folds it and moves the input, the stream, and a recording to the active panel.
 - The `fold` result does not give the size of the panel.
-- A fold made outside Argent must go through `sim-remote fold`.
+- A fold made outside Argent must go through `argent-cloud fold`.
 
 On an Android emulator:
 
@@ -419,7 +419,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` without `--json`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
+Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
 
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
@@ -735,6 +735,8 @@ Argent records when it attaches to the active tab. Read `view-network-logs` befo
 Start and stop mark the window for `await-network-request`. Start connects if needed and replaces the previous window. Stop closes the window, and its `total` counts the full retained log. The log keeps recording while Argent is attached. Use the same `chromium-cdp-<port>` device ID and a valid placeholder `bundleId`, such as `argent.capture`, for both calls and the wait.
 
 If start cannot connect, check that the app exposes the CDP port from the device ID. If stop reports there was no start, start capture before repeating the action. Ending the debugging session clears the log and window.
+
+On Chromium, `view-network-request-details` returns `initiator` with its type. A document that sent the request adds its `url` and `lineNumber` (from 1). A script adds `stack`: up to 10 call frames that have a URL, innermost first, as `function url:line:column`. A preflight adds the `url` and `requestId` of the request it was sent for.
 
 ## Mac apps
 
@@ -1202,7 +1204,7 @@ The report of `react-profiler-analyze` contains these items:
 
 When a session has no hot commits, the other modes of `profiler-commit-query` return a message that tells the agent to use `render_counts`.
 
-While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree. The tool-server sets `profiling: true` on the tool-call response, and the MCP server and `argent run` return a note in place of the capture. An explicit `describe` call returns its tree and no note. Call `screenshot` or `describe` to see the screen. Through the MCP server and `argent run` without `--json`, an interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends. On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. On an emulator, a `screenshot` then takes one frame in about 100 ms. On a physical device, a `screenshot` takes about 150 ms to 200 ms. It starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
+While a profiler that `react-profiler-start` or `native-profiler-start` started records on a device, interaction tools on that device return no automatic screenshot or element tree. The tool-server sets `profiling: true` on the tool-call response, and the MCP server and `argent run` with `--capture` or `--out` return a note in place of the capture. An explicit `describe` call returns its tree and no note. Call `screenshot` or `describe` to see the screen. Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool still waits until the screen stops changing before it returns, so a `screenshot` or `describe` called next shows the screen after the interaction. The skip ends when the profiler stops, when the 10-minute recording cap ends the capture, when the app reloads its JavaScript during a React profile, or when the profiler session ends. On an Android emulator or device, Argent also sets the simulator-server of the device to on-demand screenshots while a profiler records. On an emulator, a `screenshot` then takes one frame in about 100 ms. On a physical device, a `screenshot` takes about 150 ms to 200 ms. It starts the screen capture for a short time. Interaction tools do not start the screen capture. When the last profiler on the device stops, Argent sets the simulator-server back to the default mode. An older simulator-server ignores the setting and keeps the default mode.
 
 On a shared Metro, `react-profiler-start` may ask for Metro’s `logicalDeviceId` to select an iOS or Android target. Interaction tools still take the device ID. Argent matches a recording that uses a `logicalDeviceId` to a device in three steps.
 

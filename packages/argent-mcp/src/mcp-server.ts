@@ -5,6 +5,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprot
 import { Server } from "@modelcontextprotocol/sdk/server";
 import {
   SESSION_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
   canonicalToolId,
   assertPrivateArgentHome,
   ensureToolsServer,
@@ -253,7 +254,11 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
   ): Promise<ContentBlock[]> {
     const t1 = Date.now();
     try {
-      const d = await callTool("describe", { udid }, { signal });
+      const d = await callTool(
+        "describe",
+        { udid },
+        { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
+      );
       const tree = describedTree(d.result);
       const shown = tree === undefined ? undefined : trees.afterAction(udid, tree, toolName);
       await spyLog({
@@ -427,17 +432,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         content = [...content, { type: "text" as const, text: SECRET_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree) && profiling) {
         // The screenshot and describe load the app a profiler is recording on
-        // this device, distorting the profile. The idle wait stays: without it,
-        // a `describe` sent right after the action reads the screen from before
-        // it. `describe` has already answered with the tree, so it needs no
-        // pointer to itself.
-        if (params.name !== "describe") {
-          await logReadiness(
-            params.name,
-            await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
-          );
-          content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
-        }
+        // this device, distorting the profile. Keep the idle wait so any
+        // follow-up screen read the agent issues sees the post-action state.
+        await logReadiness(
+          params.name,
+          await awaitScreenSettled(callForCapture, udid, params.name, signal, captureTimeoutMs)
+        );
+        content = [...content, { type: "text" as const, text: PROFILING_CAPTURE_SKIPPED_NOTE }];
       } else if (udid && (wantScreenshot || wantTree)) {
         if (wantScreenshot) screenshotUdid = udid;
         if (wantTree) treeUdid = udid;

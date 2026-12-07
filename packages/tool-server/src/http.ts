@@ -19,6 +19,7 @@ import {
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
   LINKED_CALL_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
   SESSION_HEADER,
   ToolParamAliasError,
   callerDeadlineReason,
@@ -97,6 +98,11 @@ import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
 import { noteReceivedSecrets } from "./utils/received-secrets";
+import {
+  deviceIdForInvalidation,
+  invalidateSettledTree,
+  shouldInvalidateSettledTree,
+} from "./utils/settled-tree-cache";
 
 const AUTO_SUPPRESS_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -1354,6 +1360,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
 
       toolCallsInFlight++;
       const endCloudCall = startCloudCall(toolId, cloudTargets, parsedData);
+      const invalidatesTree = shouldInvalidateSettledTree(toolId);
+      const invalidationTarget = invalidatesTree ? deviceIdForInvalidation(parsedData) : undefined;
+      if (invalidatesTree) invalidateSettledTree(invalidationTarget);
       let succeeded = false;
       let result: unknown;
       try {
@@ -1369,6 +1378,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"
             ? {}
             : { legacyE2eDir: true }),
+          ...(firstHeader(req.headers[REUSE_SETTLED_TREE_HEADER]) === "1"
+            ? { reuseSettledTree: true }
+            : {}),
           ...(clientSecrets ? { clientSecrets } : {}),
           ...(session ? { session } : {}),
           toolInvocationId,
@@ -1534,6 +1546,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           .status(500)
           .json({ error: attribute(formatErrorForAgent(err)), ...errorSignalFields(err) });
       } finally {
+        if (invalidatesTree) invalidateSettledTree(invalidationTarget);
         toolCallsInFlight--;
         endCloudCall();
         lastToolCallAt = Date.now();

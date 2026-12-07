@@ -201,7 +201,7 @@ async function attachFoldableDisplay(api: SimulatorServerApi, device: DeviceInfo
 
 /**
  * The MoQ client reaches the remote simulator-server over WebTransport (endpoint
- * from `sim-remote moq-info`), and the attached transport routes
+ * from the Argent Cloud CLI), and the attached transport routes
  * touch/screenshot/etc through MoQ instead of the local WS+HTTP path.
  */
 async function buildRemoteInstance(
@@ -727,7 +727,7 @@ export const simulatorServerBlueprint: ServiceBlueprint<SimulatorServerApi, Devi
           device,
           "this is an Apple TV (tvOS) simulator — touch, paste and rotate " +
             "input are not available. Use `describe` to read focus, `tv-remote` for remote " +
-            "presses, and `keyboard` to type (see the argent-tv-interact skill)"
+            "presses, and `keyboard` to type (see the argent-targets skill)"
         );
       }
       arming = armSimulator(device.id);
