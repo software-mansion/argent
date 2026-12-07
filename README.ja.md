@@ -2,10 +2,7 @@
 
 <p align="center"><a href="README.md">English</a> | <b>日本語</b> | <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://glama.ai/mcp/servers/software-mansion/argent"><img alt="software-mansion/argent MCP server" src="https://glama.ai/mcp/servers/software-mansion/argent/badges/score.svg" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-1&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-1?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-2?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-3?n=1" /></a></p>
+<p align="center"><a href="https://glama.ai/mcp/servers/software-mansion/argent"><img alt="software-mansion/argent MCP server" src="https://glama.ai/mcp/servers/software-mansion/argent/badges/score.svg" /></a></p>
 
 **[Argent](https://argent.swmansion.com)** は、モバイルアプリ、Web アプリ、デスクトップアプリの検証、調査、診断のための、エージェント向けに最適化されたツールセットです。コーディングエージェントに、アプリをタップして操作するための指と、アプリを調べてプロファイリングするための効率的なツールを与えます。変更が正しく動くかを確かめたり、バグの原因を突き止めたりするのに使えます。操作はより速く、消費するコンテキストもより少なく済みます。
 
@@ -47,3 +44,7 @@ Argent は混合ライセンスモデルを採用しています。**ソース�
 [Software Mansion](https://swmansion.com) は 2012 年に設立された、Web アプリとモバイルアプリの開発経験が豊富なソフトウェア開発会社です。私たちは React Native のコアコントリビューターであり、React Native に関するさまざまな問題の解決に精通しています。理想のプロダクトを形にするお手伝いをします。[開発をご相談ください。](https://swmansion.com/contact/projects?utm_source=argent&utm_medium=readme)
 
 [![Software Mansion](https://logo.swmansion.com/logo?color=white&variant=desktop&width=150&tag=argent-github "Software Mansion")](https://swmansion.com)
+
+<p align="center"><a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-1&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-1?n=1" /></a>
+<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-2?n=1" /></a>
+<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-3?n=1" /></a></p>
