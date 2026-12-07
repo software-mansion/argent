@@ -10,7 +10,7 @@ type Platform = "macos" | "linux";
 
 const RELEASES = "https://github.com/software-mansion/sim-remote-releases/releases/latest/download";
 
-const TARGET = "~/.local/bin/sim-remote";
+const TARGET = "~/.local/bin/argent-cloud";
 
 const DOWNLOAD = `${TARGET}.download`;
 
@@ -25,7 +25,7 @@ const COMMANDS: Record<Platform, string> = {
 
 /*
  * Reads the platform from the browser. Windows, Android, iOS and the rest have no
- * sim-remote binary, so they get a warning above the tabs instead of a guess.
+ * argent-cloud binary, so they get a warning above the tabs instead of a guess.
  */
 function detectPlatform(): Platform | "unsupported" {
   const agent = navigator.userAgent;
@@ -54,8 +54,8 @@ export default function InstallCommand(): React.ReactElement {
     <>
       {detected === "unsupported" ? (
         <Admonition type="warning">
-          There is no <code>sim-remote</code> binary for this operating system. Run the commands on
-          macOS (Apple Silicon) or Linux. See{" "}
+          There is no <code>argent-cloud</code> binary for this operating system. Run the commands
+          on macOS (Apple Silicon) or Linux. See{" "}
           <Link to="/docs/cloud/fundamentals/supported-platforms">Supported platforms</Link>.
         </Admonition>
       ) : null}
