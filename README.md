@@ -42,7 +42,3 @@ Argent uses a mixed licensing model. **Source code** is released under the [Apac
 Founded in 2012, [Software Mansion](https://swmansion.com) is a software agency with experience in building web and mobile apps. We are core React Native contributors and experts in dealing with all kinds of React Native issues. We can help you build your next dream product. [Hire us.](https://swmansion.com/contact/projects?utm_source=argent&utm_medium=readme)
 
 [![Software Mansion](https://logo.swmansion.com/logo?color=white&variant=desktop&width=150&tag=argent-github "Software Mansion")](https://swmansion.com)
-
-<p align="center"><a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-1&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-1?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-2?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-3?n=1" /></a></p>

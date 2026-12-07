@@ -42,7 +42,3 @@ Argent 采用混合许可模式。**源代码**基于 [Apache License 2.0](LICEN
 [Software Mansion](https://swmansion.com) 成立于 2012 年，是一家在 Web 和移动应用开发方面经验丰富的软件公司。我们是 React Native 核心贡献者，擅长解决各类 React Native 问题。我们可以帮你打造下一款理想产品。[联系我们。](https://swmansion.com/contact/projects?utm_source=argent&utm_medium=readme)
 
 [![Software Mansion](https://logo.swmansion.com/logo?color=white&variant=desktop&width=150&tag=argent-github "Software Mansion")](https://swmansion.com)
-
-<p align="center"><a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-1&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-1?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-2?n=1" /></a>
-<a href="https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&amp;n=1"><img alt="Ad" src="https://swm-delivery.com/www/images/zone-gh-argent-3?n=1" /></a></p>
