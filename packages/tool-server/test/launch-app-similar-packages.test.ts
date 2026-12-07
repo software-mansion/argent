@@ -37,6 +37,19 @@ describe("similarPackages", () => {
     expect(similarPackages(requested, INSTALLED)[0]).toBe(expected);
   });
 
+  it.each([
+    ["com.acme.wallet.debug", "com.acme.wallet"],
+    ["com.acme.app", "com.acme.myapp"],
+  ])("ranks a build variant or sibling id first for %s", (requested, installed) => {
+    expect(similarPackages(requested, [...INSTALLED, installed])[0]).toBe(installed);
+  });
+
+  it("keeps an id from the requested vendor when the name matches nothing", () => {
+    expect(similarPackages("com.acme.app", [...INSTALLED, "com.acme.wallet"])).toContain(
+      "com.acme.wallet"
+    );
+  });
+
   it("returns at most five ids", () => {
     expect(similarPackages("com.example.app", INSTALLED)).toHaveLength(5);
   });
