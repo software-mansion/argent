@@ -103,10 +103,13 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const getOffsetLeft = protoGetter(HTMLElement.prototype, "offsetLeft");
   const getOffsetTop = protoGetter(HTMLElement.prototype, "offsetTop");
   const getOffsetParent = protoGetter(HTMLElement.prototype, "offsetParent");
-  const getInputLabels = protoGetter(HTMLInputElement.prototype, "labels");
-  const getTextAreaLabels = protoGetter(HTMLTextAreaElement.prototype, "labels");
-  const getSelectLabels = protoGetter(HTMLSelectElement.prototype, "labels");
+  const getLabelControl =
+    typeof HTMLLabelElement !== "undefined"
+      ? protoGetter(HTMLLabelElement.prototype, "control")
+      : null;
   const getIsContentEditable = protoGetter(HTMLElement.prototype, "isContentEditable");
+  const getInputReadOnly = protoGetter(HTMLInputElement.prototype, "readOnly");
+  const getTextAreaReadOnly = protoGetter(HTMLTextAreaElement.prototype, "readOnly");
   const getAttr = Element.prototype.getAttribute;
   const hasAttr = Element.prototype.hasAttribute;
   const getBCR = Element.prototype.getBoundingClientRect;
@@ -175,23 +178,6 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     }
     const aria = (getAttr.call(el, "aria-label") || "").trim();
     if (aria) return aria.slice(0, NAME_MAX);
-    const associatedLabels =
-      el instanceof HTMLInputElement
-        ? getInputLabels.call(el)
-        : el instanceof HTMLTextAreaElement
-          ? getTextAreaLabels.call(el)
-          : el instanceof HTMLSelectElement
-            ? getSelectLabels.call(el)
-            : null;
-    if (associatedLabels && associatedLabels.length) {
-      const parts = [];
-      for (const lbl of associatedLabels) {
-        const text = labelText(lbl, null, el).trim();
-        if (text) parts.push(text);
-      }
-      const combined = parts.join(" ");
-      if (combined) return combined.slice(0, NAME_MAX);
-    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.placeholder) return el.placeholder.slice(0, NAME_MAX);
       // Chrome never names a text field by its value; describe does, so a filled one reads.
@@ -1127,9 +1113,25 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     return false;
   }
 
-  function isDisabled(el) {
-    if (hasAttr.call(el, "disabled")) return true;
+  function isElementDisabled(el) {
     if (getAttr.call(el, "aria-disabled") === "true") return true;
+    try {
+      // :disabled matches native form controls disabled directly or via an
+      // enclosing <fieldset disabled>, without falsely flagging <div disabled>
+      // or links inside <fieldset disabled>.
+      if (matchesSel.call(el, ":disabled")) return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+
+  function isDisabled(el) {
+    if (isElementDisabled(el)) return true;
+    if (getLocalName.call(el) === "label" && getLabelControl) {
+      const ctrl = getLabelControl.call(el);
+      if (ctrl && isElementDisabled(ctrl)) return true;
+    }
     return false;
   }
 
@@ -2399,8 +2401,16 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
 
     const scrollable = isScrollable(el, style);
     const disabled = isDisabled(el);
+    let isContentEditableRoot = false;
+    if (el instanceof HTMLElement && getIsContentEditable.call(el) === true) {
+      const parentElForEditable = getParentNode.call(el);
+      isContentEditableRoot = !(
+        parentElForEditable instanceof HTMLElement &&
+        getIsContentEditable.call(parentElForEditable) === true
+      );
+    }
     // Prune structural wrappers with no info that just add a layer. Keep them
-    // if they're roots/clickable/disabled/named/identified/have text — or scroll their
+    // if they're roots/clickable/disabled/editable/named/identified/have text — or scroll their
     // content: an RN-web ScrollView renders as exactly this shape (a scroller
     // div wrapping a single content-container div), and pruning it would drop
     // the node scroll gestures and flow 'within' selectors anchor to.
@@ -2409,6 +2419,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
       childResults.length === 1 &&
       !clickable &&
       !disabled &&
+      !isContentEditableRoot &&
       !name &&
       !text &&
       !id &&
@@ -2451,16 +2462,22 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
         inputType === "range" ||
         inputType === "file" ||
         inputType === "color" ||
-        inputType === "hidden"
+        inputType === "hidden" ||
+        (el instanceof HTMLInputElement && getInputReadOnly.call(el) === true) ||
+        getAttr.call(el, "aria-readonly") === "true"
       ) {
         node.editable = false;
       }
-    } else if (el instanceof HTMLElement && getIsContentEditable.call(el) === true) {
+    } else if (localTag === "textarea") {
+      if (
+        (el instanceof HTMLTextAreaElement && getTextAreaReadOnly.call(el) === true) ||
+        getAttr.call(el, "aria-readonly") === "true"
+      ) {
+        node.editable = false;
+      }
+    } else if (isContentEditableRoot) {
       node.editable = true;
-    } else if (
-      role.toLowerCase() === "combobox" &&
-      !(el instanceof HTMLTextAreaElement)
-    ) {
+    } else if (role.toLowerCase() === "combobox") {
       node.editable = false;
     }
     if (scrollable) {

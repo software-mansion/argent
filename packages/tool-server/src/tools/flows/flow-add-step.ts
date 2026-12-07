@@ -1718,8 +1718,11 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
       // Selector capture must read the tree BEFORE the tap runs: a navigating
       // tap (e.g. a list row that opens a detail screen) replaces the screen, so
       // the tapped element is gone by the time the tap returns. A non-indexed
-      // semantic `target` already carries a portable selector and rewrites
-      // directly to `tap: <selector>` (getting `waitForFrame` on replay).
+      // semantic `target` is verified against the pre-tap replay flow tree
+      // after the tap returns its resolved point, and only rewrites to
+      // `tap: <selector>` when the replay matcher lands on the exact same
+      // enabled control (otherwise the raw `gesture-tap { target }` step is
+      // preserved so replay uses the live resolver).
       const isCoordTap =
         !referencedArgs &&
         command === "gesture-tap" &&
@@ -1758,9 +1761,9 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
           targetTapSelector = candidate;
         }
       }
-      const isTap = isCoordTap || targetTapSelector !== undefined;
 
       let captured: { selector?: Selector; warning?: string } | undefined;
+      let preTapFlowTree: DescribeNode | undefined;
       if (isCoordTap) {
         captured = await captureTapSelector(
           registry,
@@ -1770,7 +1773,20 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
           block
         );
       } else if (targetTapSelector) {
-        captured = { selector: targetTapSelector };
+        try {
+          const device = resolveDevice(args.udid as string);
+          const launched = recordedLaunchedApp(session, device.platform, block);
+          const data = await fetchFlowTree(
+            registry,
+            device,
+            launched ? { bundleId: launched, pinned: false, probeAnswered: false } : undefined
+          );
+          preTapFlowTree = data.tree;
+        } catch {
+          // Platforms without a flow tree (e.g. HarmonyOS) or transient read
+          // errors fall back to keeping the raw `gesture-tap { target }` step.
+          preTapFlowTree = undefined;
+        }
       }
 
       // Over a link the call reads its files from those the client sent, as a
@@ -1991,6 +2007,38 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         command === SYSTEM_SETTINGS_TOOL_ID && params.delayMs === undefined
           ? systemSettingsStepFromArgs(strippedArgs)
           : undefined;
+
+      if (targetTapSelector && preTapFlowTree) {
+        const resolved = (toolResult as { resolved?: { x?: unknown; y?: unknown } } | null)
+          ?.resolved;
+        if (resolved && typeof resolved.x === "number" && typeof resolved.y === "number") {
+          const flowFrame = selectorToFrame(preTapFlowTree, targetTapSelector);
+          if (flowFrame && frameContains(flowFrame, resolved.x, resolved.y)) {
+            const flowTapNode = nodeAtPoint(preTapFlowTree, getDescribeTapPoint(flowFrame));
+            const liveTapNode = nodeAtPoint(preTapFlowTree, { x: resolved.x, y: resolved.y });
+            const hasDisabledAncestor = (root: DescribeNode, target: DescribeNode): boolean => {
+              const stack: { node: DescribeNode; disabled: boolean }[] = [
+                { node: root, disabled: Boolean(root.disabled) },
+              ];
+              while (stack.length > 0) {
+                const { node, disabled } = stack.pop()!;
+                const nextDisabled = disabled || Boolean(node.disabled);
+                if (node === target) return nextDisabled;
+                for (const c of node.children) stack.push({ node: c, disabled: nextDisabled });
+              }
+              return false;
+            };
+            if (
+              flowTapNode &&
+              flowTapNode === liveTapNode &&
+              !hasDisabledAncestor(preTapFlowTree, flowTapNode)
+            ) {
+              captured = { selector: targetTapSelector };
+            }
+          }
+        }
+      }
+      const isTap = isCoordTap || Boolean(captured?.selector);
 
       // A multi-tap (`clickCount: 2` = double-tap) must survive the rewrite as
       // `times`, or replay would fire a single tap for a recorded double.

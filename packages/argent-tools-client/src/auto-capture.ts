@@ -571,19 +571,38 @@ export const SECRET_CAPTURE_SKIPPED_NOTE =
   "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. The secret is already typed — do not send the typing step again, or the field will hold two copies of it. Submit or navigate away, then verify the resulting screen as usual. Only this call is covered: the next call is captured normally, and shows the secret if the field is still on screen. To cover the submit as well, put the typing and the submit in ONE `run-sequence` the next time you type a secret.";
 
 const SECRET_SUBMITTED_CAPTURE_SKIPPED_NOTE =
-  "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. This call already included a submit step — check the tool result above (`submitted` / `warning`) before sending another typing or submit step, then verify the resulting screen with `describe` or `screenshot` once it navigates away.";
+  "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. The secret is already typed — do not send the typing step again, or the field will hold two copies of it. This call also sent Enter — verify the resulting screen with `describe` or `screenshot` once it navigates away.";
 
-function isSubmittedSecretCall(toolName: string, args?: unknown): boolean {
+function isSubmittedSecretCall(toolName: string, args?: unknown, result?: unknown): boolean {
   if (!args || typeof args !== "object") return false;
   const canonical = normalizeToolName(toolName);
   if (canonical === "keyboard") {
-    return (args as { submit?: unknown }).submit === true;
+    if ((args as { submit?: unknown }).submit !== true) return false;
+    // When the tool result is available, confirm Enter actually ran (not skipped
+    // on verified: false or multiline fields).
+    if (result && typeof result === "object") {
+      return (result as { submitted?: unknown }).submitted === true;
+    }
+    return true;
   }
   if (canonical === "run-sequence") {
     const steps = (args as { steps?: unknown }).steps;
     if (!Array.isArray(steps)) return false;
+    const completed =
+      result &&
+      typeof result === "object" &&
+      typeof (result as { completed?: unknown }).completed === "number"
+        ? (result as { completed: number }).completed
+        : undefined;
+    const stepResults =
+      result && typeof result === "object" && Array.isArray((result as { steps?: unknown }).steps)
+        ? (result as { steps: unknown[] }).steps
+        : undefined;
     let sawSecret = false;
-    for (const step of steps) {
+    for (let i = 0; i < steps.length; i++) {
+      // Stop inspecting steps past what actually executed if the sequence stopped early.
+      if (completed !== undefined && i >= completed) break;
+      const step = steps[i];
       if (!step || typeof step !== "object") continue;
       const rawTool = (step as { tool?: unknown }).tool;
       const tool = typeof rawTool === "string" ? normalizeToolName(rawTool) : "";
@@ -594,7 +613,12 @@ function isSubmittedSecretCall(toolName: string, args?: unknown): boolean {
           tool === "keyboard" &&
           (stepArgs as { submit?: unknown } | undefined)?.submit === true
         ) {
-          return true;
+          const stepData = (stepResults?.[i] as { result?: unknown } | undefined)?.result;
+          if (stepData && typeof stepData === "object") {
+            if ((stepData as { submitted?: unknown }).submitted === true) return true;
+          } else {
+            return true;
+          }
         }
         continue;
       }
@@ -609,9 +633,13 @@ function isSubmittedSecretCall(toolName: string, args?: unknown): boolean {
   return false;
 }
 
-/** Returns the capture-skipped note tailored to whether the secret call already submitted. */
-export function secretCaptureSkippedNote(toolName: string, args?: unknown): string {
-  return isSubmittedSecretCall(toolName, args)
+/** Returns the capture-skipped note tailored to whether the secret call actually submitted. */
+export function secretCaptureSkippedNote(
+  toolName: string,
+  args?: unknown,
+  result?: unknown
+): string {
+  return isSubmittedSecretCall(toolName, args, result)
     ? SECRET_SUBMITTED_CAPTURE_SKIPPED_NOTE
     : SECRET_CAPTURE_SKIPPED_NOTE;
 }

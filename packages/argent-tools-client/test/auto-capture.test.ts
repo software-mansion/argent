@@ -1007,21 +1007,58 @@ describe("evaluateAdaptiveScreenshot", () => {
     ).toEqual({ capture: true, reason: "opaque-visual-surface" });
   });
 
-  it("tailors the secret capture-skipped note when keyboard already submitted", () => {
+  it("tailors the secret capture-skipped note based on actual submission outcome", () => {
     const plain = secretCaptureSkippedNote("keyboard", { text: "{{secret:PW}}" });
     expect(plain).toContain("Submit or navigate away");
-    const submitted = secretCaptureSkippedNote("keyboard", {
-      text: "{{secret:PW}}",
-      submit: true,
-    });
-    expect(submitted).toContain("already included a submit step");
+    expect(plain).toContain("do not send the typing step again");
+
+    const submitted = secretCaptureSkippedNote(
+      "keyboard",
+      { text: "{{secret:PW}}", submit: true },
+      { typed: "{{secret:PW}}", keys: 5, submitted: true }
+    );
+    expect(submitted).toContain("also sent Enter");
+    expect(submitted).toContain("do not send the typing step again");
     expect(submitted).not.toContain("Submit or navigate away");
-    const seqSubmitted = secretCaptureSkippedNote("run-sequence", {
-      steps: [
-        { tool: "keyboard", args: { text: "{{secret:PW}}" } },
-        { tool: "keyboard", args: { key: "enter" } },
-      ],
-    });
-    expect(seqSubmitted).toContain("already included a submit step");
+
+    // When Enter was skipped (e.g. verified: false or multiline), fall back to the general note.
+    const skippedSubmit = secretCaptureSkippedNote(
+      "keyboard",
+      { text: "{{secret:PW}}", submit: true },
+      { typed: "{{secret:PW}}", keys: 4, verified: false }
+    );
+    expect(skippedSubmit).toContain("Submit or navigate away");
+
+    const seqSubmitted = secretCaptureSkippedNote(
+      "run-sequence",
+      {
+        steps: [
+          { tool: "keyboard", args: { text: "{{secret:PW}}" } },
+          { tool: "keyboard", args: { key: "enter" } },
+        ],
+      },
+      {
+        completed: 2,
+        total: 2,
+        steps: [
+          { step: 0, result: {} },
+          { step: 1, result: {} },
+        ],
+      }
+    );
+    expect(seqSubmitted).toContain("also sent Enter");
+
+    // If the sequence stopped before the Enter step, do not claim it submitted.
+    const seqStopped = secretCaptureSkippedNote(
+      "run-sequence",
+      {
+        steps: [
+          { tool: "keyboard", args: { text: "{{secret:PW}}" } },
+          { tool: "keyboard", args: { key: "enter" } },
+        ],
+      },
+      { completed: 1, total: 2, steps: [{ step: 0, result: {} }] }
+    );
+    expect(seqStopped).toContain("Submit or navigate away");
   });
 });

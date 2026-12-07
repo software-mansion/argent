@@ -767,6 +767,34 @@ describe("resolveTargetInTree", () => {
     };
 
     expect(() => resolveTargetInTree(root, { text: "Continue" })).toThrow(/disabled/);
+
+    // Structural/window containers (e.g., locked Mac `AXWindow [disabled]`, Android
+    // disabled `ViewGroup`, or `<fieldset disabled>` around a link) must NOT disable
+    // enabled descendant controls.
+    const lockedMacWindow: DescribeNode = {
+      role: "AXApplication",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "AXWindow",
+          label: "MacWeb",
+          disabled: true,
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXLink",
+              label: "Continue as guest",
+              clickable: true,
+              frame: { x: 0.2, y: 0.5, width: 0.4, height: 0.05 },
+            }),
+          ],
+        },
+      ],
+    };
+    expect(resolveTargetInTree(lockedMacWindow, { text: "Continue as guest" })).toMatchObject({
+      role: "AXLink",
+      label: "Continue as guest",
+    });
   });
 
   it("excludes non-text inputs and non-text comboboxes from editable mode", () => {
@@ -845,6 +873,28 @@ describe("resolveTargetInTree", () => {
       role: "AXButton",
       label: "Alpha Settings",
     });
+
+    // Empty unfocused iOS UITextField reports its placeholder in `value` (no `label`);
+    // tapping `{ text: "Password" }` must focus the field rather than hitting "Forgot password?".
+    const iosLoginScreen: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXTextField",
+          value: "Password",
+          frame: { x: 0.08, y: 0.4, width: 0.84, height: 0.05 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Forgot password?",
+          frame: { x: 0.2, y: 0.5, width: 0.6, height: 0.05 },
+        }),
+      ],
+    };
+    expect(resolveTargetInTree(iosLoginScreen, { text: "Password" })).toMatchObject({
+      role: "AXTextField",
+    });
   });
 
   it("allows compact physical-iPhone switches and wide Android CheckedTextView rows", () => {
@@ -865,6 +915,12 @@ describe("resolveTargetInTree", () => {
           frame: { x: 0.05, y: 0.3, width: 0.9, height: 0.05 },
         }),
         leaf({
+          role: "AXAdjustable",
+          label: "Quantity",
+          value: "1",
+          frame: { x: 0.6, y: 0.38, width: 0.24, height: 0.04 },
+        }),
+        leaf({
           role: "CheckedTextView",
           label: "Option A",
           clickable: true,
@@ -879,6 +935,7 @@ describe("resolveTargetInTree", () => {
       label: "Airplane Mode",
     });
     expect(() => resolveTargetInTree(root, { text: "Wide Toggle" })).toThrow(/wide switch/);
+    expect(() => resolveTargetInTree(root, { text: "Quantity" })).toThrow(/center is unreliable/);
     expect(resolveTargetInTree(root, { text: "Option A" })).toMatchObject({
       role: "CheckedTextView",
       label: "Option A",

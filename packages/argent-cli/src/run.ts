@@ -588,7 +588,7 @@ settled=false or debugger-status's not_connected.
     shouldAutoScreenshot(toolName, payload) || shouldAutoDescribe(toolName, payload);
 
   if ((capture && canCaptureAfterAction) || wantsScreenOut) {
-    const observation = await captureAfterAction({ client, toolName, payload, profiling });
+    const observation = await captureAfterAction({ client, toolName, payload, profiling, result });
     if (readerClosed) return;
     const { screenshot } = observation;
     if (screenOut && screenshot) {

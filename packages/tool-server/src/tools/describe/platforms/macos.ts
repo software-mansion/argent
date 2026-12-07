@@ -149,6 +149,7 @@ type MacosFields = Pick<
   | "checkable"
   | "checked"
   | "disabled"
+  | "editable"
   | "focused"
   | "selected"
   | "password"
@@ -283,7 +284,9 @@ function cap(text: string | undefined): string | undefined {
 
 function newNode(d: MacosFields, rect: NormRect | undefined): MacosNode {
   for (const k of Object.keys(d) as Array<keyof MacosFields>) {
-    if (!d[k]) delete (d as Partial<MacosFields>)[k];
+    if (d[k] === undefined || (d[k] === false && k !== "editable") || d[k] === "") {
+      delete (d as Partial<MacosFields>)[k];
+    }
   }
   return {
     d,
@@ -441,6 +444,10 @@ function webNode(item: WireWebItem): MacosNode {
       checkable: CHECKABLE_ROLES.has(role),
       checked: item.checked,
       disabled: item.disabled,
+      editable:
+        item.role === "combobox" && item.tag !== "input" && item.tag !== "textarea"
+          ? false
+          : undefined,
       // Set only while the web view has keyboard focus.
       focused: item.focused,
     },

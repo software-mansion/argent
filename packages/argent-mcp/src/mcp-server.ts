@@ -465,7 +465,10 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // pixels, and the element tree would hand it back as text.
         content = [
           ...content,
-          { type: "text" as const, text: secretCaptureSkippedNote(params.name, params.arguments) },
+          {
+            type: "text" as const,
+            text: secretCaptureSkippedNote(params.name, params.arguments, result),
+          },
         ];
       } else if (udid && (wantScreenshot || wantTree) && profiling) {
         // The screenshot and describe load the app a profiler is recording on

@@ -66,7 +66,7 @@ const zodSchema = z.object({
   target: targetSchema
     .optional()
     .describe(
-      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label; prefer `identifier` when available, especially on web/Android Chrome or when re-targeting a filled mobile field whose placeholder disappears once typed into)."
+      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped at center to focus before clearing or typing (must match the field itself, not a static label; use `clear: true` to replace existing text rather than inserting at the center caret; prefer `identifier` when available, especially on web/Android Chrome or when re-targeting a filled mobile field whose placeholder disappears once typed into)."
     ),
   clear: z
     .boolean()
@@ -409,23 +409,27 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
             warning: result.warning ? `${result.warning} ${skipNote}` : skipNote,
           });
         }
+        // Skip Enter on known multiline text areas so `submit: true` does not
+        // corrupt the typed text with an unintended newline.
+        if (resolved && MULTILINE_ROLES.has(resolved.role.toLowerCase())) {
+          const multilineNote = `Skipped Enter (\`submit: true\`) on multiline field (${resolved.role}), where Enter inserts a newline rather than submitting the form.`;
+          return mergeMeta({
+            ...result,
+            warning: result.warning ? `${result.warning} ${multilineNote}` : multilineNote,
+          });
+        }
         const enterRes = await runDispatch({
           udid: params.udid,
           key: "enter",
           delayMs: params.delayMs,
         });
-        if (resolved && MULTILINE_ROLES.has(resolved.role.toLowerCase())) {
-          const multilineNote = `Pressed Enter in multiline field (${resolved.role}), which typically inserts a newline rather than submitting the form.`;
-          return mergeMeta({
-            ...result,
-            keys: result.keys + enterRes.keys,
-            warning: result.warning ? `${result.warning} ${multilineNote}` : multilineNote,
-          });
-        }
+        const combinedWarning = [result.warning, enterRes.warning].filter(Boolean).join(" ");
         return mergeMeta({
           ...result,
           keys: result.keys + enterRes.keys,
           submitted: true as const,
+          ...(enterRes.reactivated ? { reactivated: true as const } : {}),
+          ...(combinedWarning ? { warning: combinedWarning } : {}),
         });
       };
 

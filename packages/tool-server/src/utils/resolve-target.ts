@@ -171,9 +171,14 @@ function exactFieldCount(
   let count = 0;
   if (selector.text !== undefined) {
     // In tap mode, an editable field's typed value (e.g., "Alpha" typed into a
-    // search box) should not outrank a button's label, and a switch's boolean
-    // state ("0"/"1") is never display text.
-    const countValue = !isSwitchStateNode(node) && !(mode === "tap" && isEditableNode(node));
+    // labeled or already-focused search box) should not outrank a button's
+    // label, and a switch's boolean state ("0"/"1") is never display text.
+    // When an unfocused editable field has no label of its own (e.g., an empty
+    // iOS UITextField whose placeholder is reported only in `value`), `value`
+    // is its primary visible text and still counts.
+    const countValue =
+      !isSwitchStateNode(node) &&
+      !(mode === "tap" && isEditableNode(node) && (Boolean(node.label) || Boolean(node.focused)));
     if (
       equalsCI(node.label, selector.text) ||
       (countValue && equalsCI(node.value, selector.text))
@@ -225,9 +230,13 @@ function explicitBoundsReasonForTap(
 ): "wide-switch" | "bounds-control" | undefined {
   if (node.tapPoint) return undefined;
   // Physical-iPhone XCTest maps Switch/Toggle to `AXAdjustable` with value "0"/"1":
-  // compact switches toggle on center tap; wide switch rows need trailing-edge coordinates.
+  // compact switch-sized controls (~51x31pt, up to ~0.083 height in landscape)
+  // toggle on center tap; wider rows need trailing-edge coordinates, while
+  // steppers/pickers keep explicit bounds.
   if (node.role === "AXAdjustable" && (node.value === "0" || node.value === "1")) {
-    return node.frame.width >= 0.35 ? "wide-switch" : undefined;
+    if (node.frame.width >= 0.35) return "wide-switch";
+    if (node.frame.width <= 0.18 && node.frame.height <= 0.1) return undefined;
+    return "bounds-control";
   }
   if (
     node.scrollable ||
@@ -571,9 +580,19 @@ function isEffectivelyDisabled(
   node: DescribeNode,
   parentMap: ReadonlyMap<DescribeNode, DescribeNode>
 ): boolean {
-  let cur: DescribeNode | undefined = node;
+  if (node.disabled) return true;
+  let cur = parentMap.get(node);
   while (cur) {
-    if (cur.disabled) return true;
+    // Only inherit `disabled` from enclosing interactive controls (such as
+    // `<button disabled><span>Continue</span></button>` or `<div role="button" aria-disabled="true">`),
+    // never from structural/window/layout containers (`AXWindow` on a locked Mac,
+    // Android `ViewGroup`/`RadioGroup`/`RecyclerView`, or `<fieldset disabled>` around links).
+    if (
+      cur.disabled &&
+      (INTERACTIVE_ROLES.has(cur.role.toLowerCase()) || cur.role.toLowerCase() === "label")
+    ) {
+      return true;
+    }
     cur = parentMap.get(cur);
   }
   return false;
@@ -677,12 +696,20 @@ export function resolveTargetInTree(
   }
 
   // In tap mode, when a text selector matches both a non-editable control (e.g.
-  // a search result row "Alpha Settings") and an editable input purely via its
-  // typed `value` ("Alpha"), prefer the non-editable control(s) over the input.
+  // a search result row "Alpha Settings") and a labeled or already-focused
+  // editable input purely via its typed `value` ("Alpha"), prefer the
+  // non-editable control(s). Keep unfocused unlabeled editable fields (e.g. an
+  // empty iOS `AXTextField` whose placeholder lives in `value`) so tapping
+  // `{ text: "Password" }` still focuses the field.
   let rankBase = enabled;
   if (mode === "tap" && selector.text !== undefined) {
     const nonValueOnlyEditable = enabled.filter(
-      (n) => !(isEditableNode(n) && !includesCI(n.label, selector.text!))
+      (n) =>
+        !(
+          isEditableNode(n) &&
+          (Boolean(n.label) || Boolean(n.focused)) &&
+          !includesCI(n.label, selector.text!)
+        )
     );
     if (nonValueOnlyEditable.length > 0) {
       rankBase = nonValueOnlyEditable;
@@ -1024,11 +1051,22 @@ export async function resolveTargetOnDevice(
     if (options.signal?.aborted) throw abortError();
     attempt++;
     let data: DescribeTreeData;
+    const readStartedAt = Date.now();
     try {
       data = await readTree();
     } catch (err) {
+      const readDurationMs = Date.now() - readStartedAt;
       deadline ??= Date.now() + timeoutMs;
-      if (isTransientTreeError(err) && Date.now() < deadline && !options.signal?.aborted) {
+      // Avoid retrying a slow web-view timeout (e.g., 12 s hung Mac WKWebView)
+      // a second time when the single read already exceeded the retry budget.
+      const retryable =
+        isTransientTreeError(err) &&
+        !(
+          err instanceof Error &&
+          err.message.includes("could not read the web content of ") &&
+          readDurationMs >= timeoutMs
+        );
+      if (retryable && Date.now() < deadline && !options.signal?.aborted) {
         if (
           !(await sleepOrAbort(Math.min(RESOLVE_POLL_MS, deadline - Date.now()), options.signal))
         ) {
