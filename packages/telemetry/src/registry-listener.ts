@@ -1,5 +1,6 @@
 import { FAILURE_CODES, getFailureSignalOrFallback, type Registry } from "@argent/registry";
 import { track } from "./index.js";
+import { isTelemetrySuppressed } from "./call-scope.js";
 import type { Platform, TelemetryDeviceKind } from "./events.js";
 import { aiTelemetryFromMeta, type AiTelemetryProps } from "./ai-identity.js";
 
@@ -36,6 +37,8 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     _msg: string,
     calledAs?: string
   ): void => {
+    // A call whose caller opted out is left out of the count too.
+    if (isTelemetrySuppressed()) return;
     totalToolCalls += 1;
     const meta = activeMetaByInvocationId.get(toolInvocationId) ?? {};
     track("tool:invoke", {

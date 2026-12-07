@@ -8,13 +8,16 @@ import {
   decodeClientSecrets,
   decodeSecretSourceSummaries,
   isFlagEnabled,
+  decodeClientFlags,
 } from "@argent/configuration-core";
 import { randomUUID, createHash } from "node:crypto";
 import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CALLER_DEADLINE_HEADER,
+  CLIENT_FLAGS_HEADER,
   CLIENT_SECRETS_HEADER,
+  CLIENT_TELEMETRY_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
@@ -36,6 +39,7 @@ import {
   type AiTelemetryProps,
   type Platform as TelemetryPlatform,
   type TelemetryDeviceKind,
+  runWithoutTelemetry,
 } from "@argent/telemetry";
 import { ToolNotFoundError } from "@argent/registry";
 import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
@@ -51,7 +55,6 @@ import {
 import { consumePendingSigningDetectionNote } from "./utils/ios-device/team-detect";
 import { createPreviewRouter } from "./preview";
 import { makeArtifactListRoute, makeArtifactRoute } from "./artifacts";
-import { makeRemotePreferencesSyncRoute } from "./remote-preferences";
 import { FileInputError, resolveFileInputs, type UploadEntry } from "./file-inputs";
 import {
   assertSupported,
@@ -755,14 +758,6 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     createPreviewRouter(registry)
   );
 
-  // Administrative client→server preference sync. This route sits behind the
-  // Host and Bearer-token gates above and is intentionally absent from /tools,
-  // so agents cannot discover or invoke it as an MCP capability.
-  app.put(
-    "/preferences/sync",
-    makeRemotePreferencesSyncRoute({ onActivity: () => idleTimer.touch() })
-  );
-
   // Streams tool-produced files (screenshots, profiler exports) so a remote client
   // can fetch them over TOOLS_URL instead of an unreachable host path.
   if (isFlagEnabled(ARTIFACTS_LIST_ENDPOINT_FLAG)) {
@@ -954,6 +949,13 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       lastToolCallAt = Date.now();
       next();
     },
+    // A caller that opted out of telemetry has nothing recorded for its call,
+    // the sub-tool calls and failures included. Other callers keep this
+    // tool-server's own consent.
+    (req, _res, next) => {
+      if (firstHeader(req.headers[CLIENT_TELEMETRY_HEADER]) === "off") runWithoutTelemetry(next);
+      else next();
+    },
     async (req: Request, res: Response) => {
       const name = req.params.name as string;
       const requestStartedAt = performance.now();
@@ -1042,6 +1044,19 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         noteReceivedSecrets(clientSecrets);
+      }
+
+      let clientFlags: Record<string, boolean> | undefined;
+      const clientFlagsHeader = firstHeader(req.headers[CLIENT_FLAGS_HEADER]);
+      if (clientFlagsHeader !== undefined) {
+        try {
+          clientFlags = decodeClientFlags(clientFlagsHeader);
+        } catch (err) {
+          res.status(400).json({
+            error: `The ${CLIENT_FLAGS_HEADER} header ${err instanceof Error ? err.message : String(err)}.`,
+          });
+          return;
+        }
       }
 
       // File boundary: turn client file-input wrappers back into plain
@@ -1373,6 +1388,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ? {}
             : { legacyE2eDir: true }),
           ...(clientSecrets ? { clientSecrets } : {}),
+          ...(clientFlags ? { clientFlags } : {}),
           ...(session ? { session } : {}),
           toolInvocationId,
           ...(recordChildInvocation ? { recordChildInvocation } : {}),

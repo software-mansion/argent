@@ -9,20 +9,14 @@ export {
   unsetFlag,
   isFlagEnabled,
   isFeatureEnabled,
-  clearRuntimeFlagOverrides,
+  isCallerFeatureEnabled,
+  callerFlagValues,
+  encodeClientFlags,
+  decodeClientFlags,
   type FlagScope,
   type FlagDefinition,
   type FlagsPathOptions,
 } from "./flags.js";
-
-export {
-  REMOTE_PREFERENCES_VERSION,
-  RemotePreferencesValidationError,
-  buildRemotePreferencesSnapshot,
-  parseRemotePreferencesSnapshot,
-  applyRemotePreferenceFlags,
-  type RemotePreferencesSnapshot,
-} from "./remote-preferences.js";
 
 export {
   argentHomeDir,

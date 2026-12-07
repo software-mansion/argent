@@ -5,7 +5,7 @@
 //
 // FLAG_REGISTRY gates only which names `argent enable` accepts; reads load whatever
 // booleans are stored, so dropping a registry entry never errors on a flags.json
-// that still contains it. `isFlagEnabled` walks process overlay → project → global.
+// that still contains it.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -18,35 +18,19 @@ interface FlagsFile {
   flags?: Record<string, boolean>;
 }
 
-// A linked client can temporarily override the receiving process without
-// rewriting the remote operator's project/global files. The whole map is
-// replaced in one synchronous step after a snapshot has been validated.
-let runtimeFlagOverrides: ReadonlyMap<string, boolean> = new Map();
-
-export function replaceRuntimeFlagOverrides(overrides: Readonly<Record<string, boolean>>): void {
-  const next = new Map<string, boolean>();
-  for (const [name, value] of Object.entries(overrides)) {
-    if (typeof value !== "boolean") {
-      throw new TypeError(`Runtime flag override "${name}" must be boolean.`);
-    }
-    next.set(name, value);
-  }
-  runtimeFlagOverrides = next;
-}
-
-export function clearRuntimeFlagOverrides(): void {
-  runtimeFlagOverrides = new Map();
-}
-
 // `description` is shown by `argent flags` and in `enable`/`disable` --help.
 export interface FlagDefinition {
   readonly name: string;
   readonly description: string;
-  /** Whether `argent link` should copy this live flag to the remote process. */
-  readonly syncToRemote?: true;
   // Opt-OUT flag: on until explicitly disabled, so `argent disable <name>` persists
   // an explicit `false` instead of unsetting. Only `isFeatureEnabled` applies it.
   readonly defaultEnabled?: boolean;
+  // The flag follows the caller: an argent client sends its own value with every
+  // call, and the tool-server applies it to that call alone, so a linked client's
+  // choice holds on a remote tool-server without changing it for other callers.
+  // A call without the value (an older client) falls back to the tool-server's
+  // own files. Only `isCallerFeatureEnabled` applies it.
+  readonly perCaller?: boolean;
 }
 
 // Adding an entry here is the only change needed for `argent enable <name>` to
@@ -64,7 +48,6 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
     name: "argent-lens",
     description:
       "Argent Lens — the propose_variant / await_user_selection tools and the Electron preview window for staging UI design variants and letting a human pick among them. Off by default while the feature is in development.",
-    syncToRemote: true,
   },
   {
     name: "artifacts-list-endpoint",
@@ -108,9 +91,10 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
   {
     name: "video-watermark",
     description:
-      "Overlay the argent corner watermark on recorded screen videos. On by default; turn it off with `argent disable video-watermark`.",
-    syncToRemote: true,
+      "Overlay the argent corner watermark on recorded screen videos. On by default; turn it off with `argent disable video-watermark`. " +
+      "Read on the machine that makes the call, so it also holds on a tool-server reached through `argent link`.",
     defaultEnabled: true,
+    perCaller: true,
   },
   {
     name: "whats-new",
@@ -248,14 +232,12 @@ export function unsetFlag(name: string, scope: FlagScope, options: FlagsPathOpti
   return true;
 }
 
-// Effective value: the process-only linked-client overlay, then project, then
-// global, then the caller's `default` (false). Registry-decoupled — for a flag's
-// declared default use `isFeatureEnabled`.
+// Effective value: project overrides global, then the caller's `default` (false).
+// Storage-only — for a flag's declared default use `isFeatureEnabled`.
 export function isFlagEnabled(
   name: string,
   options: FlagsPathOptions & { default?: boolean } = {}
 ): boolean {
-  if (runtimeFlagOverrides.has(name)) return runtimeFlagOverrides.get(name)!;
   // hasOwn, not `in`: prototype keys ("toString", …) would resolve to a truthy
   // Object.prototype member for a flag that was never set.
   const projectFlags = readFlags("project", options);
@@ -276,4 +258,68 @@ export function isFeatureEnabled(
     ...options,
     default: getFlagDefinition(name, registry)?.defaultEnabled ?? false,
   });
+}
+
+// A flag name as `argent enable` accepts it: lowercase words joined by hyphens.
+const FLAG_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** The caller's effective value of every `perCaller` flag, to send with a call. */
+export function callerFlagValues(
+  options: FlagsPathOptions = {},
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): Record<string, boolean> {
+  const values: Record<string, boolean> = {};
+  for (const def of registry) {
+    if (def.perCaller) values[def.name] = isFeatureEnabled(def.name, options, registry);
+  }
+  return values;
+}
+
+/** The wire form of the client flags header: `name=1,name=0`. */
+export function encodeClientFlags(values: Readonly<Record<string, boolean>>): string {
+  return Object.entries(values)
+    .map(([name, value]) => `${name}=${value ? 1 : 0}`)
+    .join(",");
+}
+
+/**
+ * Reads the client flags header, keeping only the flags this registry marks
+ * `perCaller`: a newer client may send a flag this tool-server does not know,
+ * and a client must never set a flag the tool-server owns. Throws with the
+ * reason, phrased to follow "The <header> header", when the header is malformed.
+ */
+export function decodeClientFlags(
+  header: string,
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): Record<string, boolean> {
+  const values: Record<string, boolean> = {};
+  if (header.trim() === "") return values;
+  for (const entry of header.split(",")) {
+    const match = /^\s*([^=\s]+)=([01])\s*$/.exec(entry);
+    if (!match || !FLAG_NAME.test(match[1]!)) {
+      throw new Error(`must be comma-separated name=1 or name=0 entries, got "${entry.trim()}"`);
+    }
+    if (getFlagDefinition(match[1]!, registry)?.perCaller) values[match[1]!] = match[2] === "1";
+  }
+  return values;
+}
+
+/**
+ * `isFeatureEnabled` for a flag that follows the caller: the value the caller
+ * sent with the call wins, and the tool-server's own files decide otherwise.
+ */
+export function isCallerFeatureEnabled(
+  name: string,
+  clientFlags: Readonly<Record<string, boolean>> | undefined,
+  options: FlagsPathOptions = {},
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): boolean {
+  if (
+    clientFlags &&
+    Object.hasOwn(clientFlags, name) &&
+    getFlagDefinition(name, registry)?.perCaller
+  ) {
+    return clientFlags[name]!;
+  }
+  return isFeatureEnabled(name, options, registry);
 }

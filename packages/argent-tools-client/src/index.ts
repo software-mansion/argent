@@ -33,6 +33,7 @@ export {
 } from "./launcher.js";
 
 export {
+  callerPreferenceHeaders,
   createToolsClient,
   errorBodyMessage,
   secretsTransportRefusal,

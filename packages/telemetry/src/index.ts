@@ -20,12 +20,8 @@ import {
   peekAnonId,
 } from "./identity.js";
 import { resolveHostFingerprint, resolveHostFingerprintAsync } from "./fingerprint.js";
-import {
-  isEnabled,
-  writeConsentFlag,
-  getConsentState,
-  setSessionConsentOverride,
-} from "./consent.js";
+import { isEnabled, writeConsentFlag, getConsentState } from "./consent.js";
+import { isTelemetrySuppressed } from "./call-scope.js";
 import { emitDebugError, emitDebugPayload, isDebugEnabled } from "./debug.js";
 import type { EventName, EventPropertyMap } from "./events.js";
 
@@ -55,6 +51,7 @@ export { writeConsentFlag } from "./consent.js";
 // In-process only, so an interactive consent prompt governs this run's events
 // before the decision is committed to disk at install completion.
 export { setSessionConsentOverride } from "./consent.js";
+export { runWithoutTelemetry, isTelemetrySuppressed } from "./call-scope.js";
 export {
   FIRST_RUN_NOTICE,
   FIRST_RUN_NOTICE_BODY_LINES,
@@ -181,7 +178,7 @@ function buildPayload(
  */
 export function track<E extends EventName>(event: E, props: EventPropertyMap[E]): void {
   try {
-    if (!isEnabled()) return;
+    if (isTelemetrySuppressed() || !isEnabled()) return;
     // Resolve the client first: buildPayload persists the anon-id file, and an
     // event that can never be transmitted shouldn't provision a durable
     // per-machine identifier on disk.
@@ -289,22 +286,6 @@ export async function markDisabled(scope: FlagScope = "global"): Promise<void> {
     state = null;
   } catch (err) {
     emitDebugError("markDisabled failed", err);
-  }
-}
-
-/**
- * Disable telemetry for this process without changing the host's config file.
- * Returns the observed consent state so administrative callers never report a
- * privacy change that failed to take effect.
- */
-export async function disableForSession(): Promise<boolean> {
-  try {
-    setSessionConsentOverride(false);
-    await shutdown();
-    return getConsentState().enabled === false;
-  } catch (err) {
-    emitDebugError("disableForSession failed", err);
-    return false;
   }
 }
 
