@@ -38,6 +38,8 @@ export interface DescribeNode {
   clickable?: boolean;
   longClickable?: boolean;
   scrollable?: boolean;
+  /** Range/adjustable control (e.g., HTML `<input type="range">`) whose track bounds matter. */
+  adjustable?: boolean;
   // A scroll container's content window: `frame` less borders and scrollbars,
   // where the source measures it (Chromium). Its content is clipped to this.
   clipFrame?: DescribeFrame;
@@ -79,6 +81,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       clickable: z.boolean().optional(),
       longClickable: z.boolean().optional(),
       scrollable: z.boolean().optional(),
+      adjustable: z.boolean().optional(),
       clipFrame: describeFrameSchema.optional(),
       clipBounds: describeFrameSchema.optional(),
       clipAnchors: z
@@ -127,6 +130,8 @@ export type DescribeSource =
 export interface DescribeTreeData {
   tree: DescribeNode;
   source: DescribeSource;
+  /** Frontmost app bundle id when known (used to identify web-backed iOS apps like Safari). */
+  bundleId?: string;
   should_restart?: boolean;
   // "degraded" means boot-state on the simulator path and a truncated snapshot on the device path.
   // Each path writes this hint once.
@@ -170,8 +175,11 @@ export function asUiOrientation(v: unknown): UiOrientation | undefined {
 export interface DescribeResult {
   description: string;
   source: DescribeSource;
+  bundleId?: string;
   should_restart?: boolean;
   hint?: string;
+  partial?: boolean;
+  stale?: boolean;
 }
 
 export function parseDescribeResult(input: unknown): DescribeNode {

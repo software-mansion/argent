@@ -84,7 +84,7 @@ const zodSchema = z.object({
         .optional()
         .describe(
           "Normalized [0..1] bounds (fractions of screen width/height) of the target element AS IT " +
-            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe` AFTER applying " +
+            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe({ raw: true })` AFTER applying " +
             "this variant. The preview window crops the screenshot to these bounds, so each variant " +
             "shows its own re-laid-out element instead of every variant sharing one stale frame. The " +
             "element moves/resizes between variants, so capture it per variant. Omit if unknown."

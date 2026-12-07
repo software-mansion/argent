@@ -8,9 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** は、モバイルアプリや Web アプリの検証、調査、診断のための、エージェント向けに最適化されたツールセットです。コーディングエージェントに、アプリをタップして操作するための指と、アプリを調べてプロファイリングするための効率的なツールを与えます。変更が正しく動くかを確かめたり、バグの原因を突き止めたりするのに使えます。操作はより速く、消費するコンテキストもより少なく済みます。
+**[Argent](https://argent.swmansion.com)** は、モバイルアプリ、Web アプリ、デスクトップアプリの検証、調査、診断のための、エージェント向けに最適化されたツールセットです。コーディングエージェントに、アプリをタップして操作するための指と、アプリを調べてプロファイリングするための効率的なツールを与えます。変更が正しく動くかを確かめたり、バグの原因を突き止めたりするのに使えます。操作はより速く、消費するコンテキストもより少なく済みます。
 
-Argent は React Native、Expo、Flutter で作られたアプリやネイティブアプリを、iOS、Android、HarmonyOS、Apple TV、Android TV、Fire TV で扱えます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。
+Argent はモバイル、Web、デスクトップ、テレビで動作します（[対応プラットフォームを見る](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)）。ネイティブアプリに加え、React Native、Expo、Flutter などのフレームワークにも対応しています。MCP または CLI で、Claude Code、Codex、Cursor などのエージェントに接続できます：
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -28,10 +28,6 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 - **React Native：** 追加設定なしでアプリをビルド、起動し、変更を繰り返し試せます。
 
 ツールの一覧を確認するには、エージェントに「Argent で何ができる？」と聞いてください。
-
-## どのエージェントからでも使える
-
-エージェントは MCP サーバー、CLI、スキルのいずれからでも Argent を使えます。`init` コマンドを実行すると、Claude Code、Codex、Cursor、[その他のエディター](https://docs.swmansion.com/argent/docs/reference/editors/)向けに設定されます。
 
 ## ドキュメント（英語）
 

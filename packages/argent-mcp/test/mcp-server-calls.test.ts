@@ -516,6 +516,18 @@ describe("startMcpServer tool calls", () => {
     });
   });
 
+  it("sends this caller's preferences with the release", async () => {
+    vi.stubEnv("DO_NOT_TRACK", "1");
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-client-telemetry"]).toBe("off");
+      expect(release?.headers["x-argent-client-flags"]).toMatch(/^video-watermark=[01]$/);
+    });
+  });
+
   it("leaves the host process's ARGENT_SESSION in place", async () => {
     vi.stubEnv("ARGENT_SESSION", "host-job");
     const second = await connect({
@@ -769,6 +781,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   const CAPTURE_LISTING = {
     tools: [
       "gesture-tap",
+      "gesture-pinch",
       "tv-remote",
       "await-ui-element",
       "await-screen-idle",
@@ -832,6 +845,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     stub = await startStub({
       routes: {
         "/tools/gesture-tap": (res) => send(res, 200, { data: { tapped: true } }),
+        "/tools/gesture-pinch": (res) => send(res, 200, { data: { pinched: true } }),
         "/tools/tv-remote": (res) => send(res, 200, { data: { pressed: ["down"], count: 1 } }),
         "/tools/await-ui-element": (res) => send(res, 200, { data: waitResult }),
         "/tools/await-screen-idle": (res) => {
@@ -1275,10 +1289,102 @@ describe("startMcpServer screen capture after an interaction", () => {
     }
   });
 
-  it("captures the screenshot and the tree at the same time once the screen settled", async () => {
+  it("reads the tree first in adaptive mode once settled, then takes a screenshot only when needed", async () => {
+    // Default stub tree has 1 line (sparse), so adaptive mode reads describe first, then captures screenshot.
     await tap();
+    expect(events).toEqual([
+      "describe start",
+      "describe end",
+      "screenshot start",
+      "screenshot end",
+    ]);
+  });
 
+  it("skips the screenshot on a rich settled tree and triggers one when a follow-up tap leaves the tree unchanged", async () => {
+    const logPath = join(TEST_HOME, "mcp-calls.log");
+    const logStart = readFileSync(logPath, "utf8").length;
+    const richTree = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      ...Array.from(
+        { length: 12 },
+        (_, i) => `  AXButton "Row ${i}" @(0.5,${(0.1 + i * 0.05).toFixed(2)})`
+      ),
+    ].join("\n");
+    describeText = richTree;
+
+    // First tap onto a rich settled tree: no screenshot needed.
+    const first = await tap();
+    expect(textOf(first)).not.toContain("--- Screen after action ---");
+    expect(textOf(first)).toContain(AUTO_DESCRIBE_HEADER);
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(0);
+
+    // Second tap changes one row (diff): still rich & changed, so no screenshot needed.
+    describeText = richTree.replace('"Row 2"', '"Row 2" value="1"');
+    const second = await tap();
+    expect(textOf(second)).not.toContain("--- Screen after action ---");
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(0);
+
+    // Third tap leaves the post-diff tree identical (e.g. visual-only / occluded / missed tap):
+    // adaptive mode must immediately capture a screenshot.
+    const third = await tap();
+    expect(textOf(third)).toContain("--- Screen after action ---");
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(1);
+
+    const logEntries = readFileSync(logPath, "utf8")
+      .slice(logStart)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(logEntries.filter((e) => e.event === "auto_screenshot_skipped")).toHaveLength(2);
+    expect(logEntries.find((e) => e.event === "auto_screenshot")?.reason).toBe("tree-unchanged");
+  });
+
+  it("still captures a screenshot for visual-spatial gestures even on a rich settled tree", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Photos" @(0.5,0.08)',
+      '  AXButton "Back" @(0.1,0.08)',
+      '  AXButton "Share" @(0.9,0.08)',
+      '  AXButton "Delete" @(0.9,0.92)',
+    ].join("\n");
+
+    const result = await client.callTool({
+      name: "gesture-pinch",
+      arguments: { udid: "u", x: 0.5, y: 0.5, scale: 2 },
+    });
+
+    expect(textOf(result)).toContain("--- Screen after action ---");
     expect(events.slice(0, 2).sort()).toEqual(["describe start", "screenshot start"]);
+  });
+
+  it("captures the screenshot and the tree in parallel when always-auto-screenshot is enabled", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Settings" @(0.2,0.12)',
+      '  AXButton "General" @(0.5,0.36)',
+      '  AXButton "Accessibility" @(0.5,0.42)',
+      '  AXButton "Camera" @(0.5,0.5)',
+    ].join("\n");
+    setFlag("always-auto-screenshot", true, "global");
+    const alwaysClient = await connect(
+      {
+        bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+        simulatorServerDir: "",
+        nativeDevtoolsDir: "",
+      },
+      { captureTimeoutMs: CAPTURE_MS }
+    );
+    try {
+      const result = await alwaysClient.callTool({
+        name: "gesture-tap",
+        arguments: { udid: "u", x: 0.5, y: 0.5 },
+      });
+      expect(textOf(result)).toContain("--- Screen after action ---");
+      expect(events.slice(0, 2).sort()).toEqual(["describe start", "screenshot start"]);
+    } finally {
+      await alwaysClient.close();
+      unsetFlag("always-auto-screenshot", "global");
+    }
   });
 
   it("captures the tree after the screenshot when the screen did not settle", async () => {

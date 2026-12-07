@@ -22,7 +22,7 @@ Core interaction rules in the MCP instructions (and [Advanced driving](advanced.
 - Find the row or region that reveals a hover-only control in the latest element tree. Run `gesture-hover` there and check the returned tree or screenshot. Use `await-ui-element` for a delayed control. Use `gesture-tap` directly for visible controls.
 - Verify hover effects before moving the pointer again. To clear a hover, call `gesture-hover {leave: true}`. If the tree reports that the user took back the pointer, wait until they finish, then hover again.
 - `open-url`: the URL goes to the running app. A custom scheme must be one the app declares; `http` and `https` go to the app, not the browser; a `file:` URL opens that document in the app.
-- A SwiftUI `DisclosureGroup` opens only at its chevron, near the left end of its frame: a tap at the centre passes and does nothing. Tap along the left end in steps of about 0.008 until its `value` changes.
+- A SwiftUI `DisclosureGroup` opens only at its chevron, near the left end of its frame (call `describe({ raw: true })` to read the full frame): a tap at the centre passes and does nothing. Tap along the left end in steps of about 0.008 until its `value` changes.
 - `menu-bar` for any menu command. An item listed `[disabled]` cannot be chosen right now: an edit command (Copy, Select All) needs the text field clicked first; while an alert is open only its own commands work, so answer the alert first. When a menu of the app is open, `choose` fails: send `keyboard {key: "escape"}`, then choose again.
 - Open and save panels: never click in the file list, which `describe` cannot read. Use `file-panel`, also for the Delete or Don't Save prompt of an edited new document.
 

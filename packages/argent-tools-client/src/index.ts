@@ -33,6 +33,7 @@ export {
 } from "./launcher.js";
 
 export {
+  callerPreferenceHeaders,
   createToolsClient,
   errorBodyMessage,
   secretsTransportRefusal,
@@ -101,10 +102,15 @@ export {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
+  VISUAL_ACTION_TOOLS,
   autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
   autoDescribeEnabled,
   shouldAutoScreenshot,
   shouldAutoDescribe,
+  isVisualActionTool,
+  isEffectivelyUnchangedTree,
+  evaluateAdaptiveScreenshot,
   containsSecretPlaceholder,
   getUdidFromArgs,
   normalizeToolName,
@@ -114,6 +120,9 @@ export {
   captureSettledScreen,
   withDeadline,
   signalDeadline,
+  type AdaptiveScreenshotDecision,
+  type AdaptiveScreenshotInput,
+  type AdaptiveScreenshotReason,
   type CaptureToolCall,
   type ScreenSettledResult,
 } from "./auto-capture.js";
