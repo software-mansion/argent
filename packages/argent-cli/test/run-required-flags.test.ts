@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToolInvocationError } from "@argent/tools-client";
 import { run } from "../src/run.js";
 
 const toolsClientMock = vi.hoisted(() => ({
@@ -23,6 +24,10 @@ vi.mock("@argent/tools-client", async (importOriginal) => {
 });
 
 vi.mock("@argent/telemetry", () => telemetryMock);
+
+vi.mock("../src/run-capture.js", () => ({
+  captureAfterAction: vi.fn(async () => ({ lines: [] })),
+}));
 
 const gestureTap = {
   name: "gesture-tap",
@@ -155,13 +160,26 @@ describe("argent run input validation", () => {
     expect(stderr()).not.toContain("missing required");
   });
 
-  describe("a value the tool rejects", () => {
-    beforeEach(() => {
-      toolsClientMock.callTool.mockRejectedValue(
+  describe.each([
+    [
+      "a modern server (prose message + issues)",
+      () =>
+        new ToolInvocationError("`x`: Too big: expected <=1. You sent: `udid`, `x`, `y`.", {
+          errorCode: "HTTP_ZOD_VALIDATION_FAILED",
+          errorKind: "validation",
+          issues: [{ code: "too_big", path: ["x"], message: "Too big: expected <=1" }],
+        }),
+    ],
+    [
+      "a pre-prose server (the issue list WAS the message)",
+      () =>
         new Error(
           JSON.stringify([{ code: "too_big", path: ["x"], message: "Too big: expected <=1" }])
-        )
-      );
+        ),
+    ],
+  ])("a value the tool rejects, reported by %s", (_label, buildError) => {
+    beforeEach(() => {
+      toolsClientMock.callTool.mockRejectedValue(buildError());
     });
 
     it("is reported against its flag instead of as a raw issue list", async () => {
@@ -206,7 +224,7 @@ describe("argent run input validation", () => {
       expect(stdout()).toBe("");
       const envelope = JSON.parse(stderr());
       expect(envelope).toEqual({
-        error: "missing required flags --udid, --x, --y",
+        error: "missing required flags --udid, --x, --y (--udid can come from ARGENT_UDID)",
         missing: ["--udid", "--x", "--y"],
         issues: [],
       });
@@ -214,7 +232,12 @@ describe("argent run input validation", () => {
 
     it("carries the tool's own issue list when the tool rejected a value", async () => {
       const issues = [{ code: "too_big", path: ["x"], message: "Too big: expected <=1" }];
-      toolsClientMock.callTool.mockRejectedValue(new Error(JSON.stringify(issues)));
+      toolsClientMock.callTool.mockRejectedValue(
+        new ToolInvocationError("`x`: Too big: expected <=1. You sent: `udid`, `x`, `y`.", {
+          errorKind: "validation",
+          issues,
+        })
+      );
 
       await expect(
         invoke(["gesture-tap", "--json", "--udid", "X", "--x", "99", "--y", "0.5"])

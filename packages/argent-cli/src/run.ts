@@ -4,12 +4,20 @@ import {
   createToolsClient,
   materializeArtifacts,
   getDeviceIdFromArgs,
+  ToolInvocationError,
+  shouldAutoScreenshot,
+  autoScreenshotEnabled,
   type ToolMeta,
   type ToolsServerPaths,
   type MaterializedImage,
 } from "@argent/tools-client";
 import { init as telemetryInit, shutdown as telemetryShutdown, track } from "@argent/telemetry";
-import { FAILURE_CODES, type FailureCode, type FailureKind } from "@argent/registry";
+import {
+  FAILURE_CODES,
+  canonicalToolId,
+  type FailureCode,
+  type FailureKind,
+} from "@argent/registry";
 import {
   parseFlags,
   formatSchemaUsage,
@@ -23,6 +31,9 @@ import {
   missingFlagNames,
   type ValidationReport,
 } from "./run-validation.js";
+import { exitAfterFlush } from "./e2e.js";
+import { captureAfterAction } from "./run-capture.js";
+import { applyDeviceFromEnv, requiredDeviceField } from "./run-device-env.js";
 
 export interface RunCommandOptions {
   paths: ToolsServerPaths;
@@ -34,10 +45,15 @@ interface RunOptions {
   argvForFlags: string[];
 }
 
+function outFlagPath(value: string | undefined): string {
+  const out = value?.trim();
+  if (!out) throw new FlagParseException("--out requires a path");
+  return out;
+}
+
 function splitOptions(argv: string[]): RunOptions {
-  // Pull out CLI-only options (--json, --out) before passing the rest to the
-  // schema-driven flag parser. We do this here so they don't get mistaken for
-  // tool fields when a tool happens to have a "json" or "out" property.
+  // Consumed here rather than by the schema-driven flag parser, so a tool with its
+  // own "json" or "out" property can't capture them.
   let json = false;
   let outPath: string | null = null;
   const rest: string[] = [];
@@ -49,14 +65,12 @@ function splitOptions(argv: string[]): RunOptions {
       continue;
     }
     if (tok === "--out") {
-      const v = argv[i + 1];
-      if (!v) throw new FlagParseException("--out requires a path");
-      outPath = v;
+      outPath = outFlagPath(argv[i + 1]);
       i += 1;
       continue;
     }
     if (tok.startsWith("--out=")) {
-      outPath = tok.slice("--out=".length);
+      outPath = outFlagPath(tok.slice("--out=".length));
       continue;
     }
     rest.push(tok);
@@ -80,39 +94,71 @@ async function readStdin(): Promise<string> {
 function printToolHelp(meta: ToolMeta): void {
   const description = meta.description?.trim() ?? "";
   const schema = meta.inputSchema as JsonSchema | undefined;
-  // A tool may declare its own `args` field (e.g. flow-add-step). In that case
-  // `--args` is a per-field flag shown in the schema block above, so don't also
-  // advertise the whole-payload `--args` escape hatch — it no longer applies and
-  // would contradict the per-field flag.
+  // A tool with its own `args` field (e.g. flow-add-step) shows `--args` as a per-field
+  // flag in the schema block, so the whole-payload escape hatch no longer applies.
   const hasOwnArgsField = schema?.properties?.args !== undefined;
   console.log(`argent run ${meta.name} [flags]`);
   if (description) console.log(`\n${description}\n`);
   console.log("Flags:");
-  console.log(formatSchemaUsage(schema));
+  console.log(formatSchemaUsage(withoutGlobalFlags(schema)));
   console.log("\nGlobal flags:");
   if (!hasOwnArgsField) {
     console.log("  --args <json>          Pass the entire payload as JSON (overrides flags)");
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");
-  console.log("  --json                 Print the raw JSON result");
-  console.log("  --out <path>           For image results, save to <path> instead of fetching URL");
+  console.log("  --json                 Print only the raw JSON result");
+  console.log(
+    "  --out <path>           Save the image result, or the screen after an action, to <path>; outranks a payload `out`"
+  );
   console.log("  --help, -h             Show this help");
+  const deviceField = requiredDeviceField(schema);
+  if (deviceField) console.log(`\nARGENT_UDID sets --${deviceField} when the call leaves it out.`);
+}
+
+function withoutGlobalFlags(schema: JsonSchema | undefined): JsonSchema | undefined {
+  if (!schema?.properties) return schema;
+  const { out: _out, ...properties } = schema.properties;
+  return { ...schema, properties };
 }
 
 async function fetchImageToFile(
-  result: { url?: string; path?: string },
+  result: { url?: string; path?: string } | null,
   outPath: string
 ): Promise<void> {
-  const url = result.url;
+  const url = result?.url;
   if (!url) {
     throw new Error("Tool result did not include a `url`; cannot save image");
   }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to download image: ${res.status} ${res.statusText}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-  fs.writeFileSync(outPath, buf);
+  writeImageFile(outPath, Buffer.from(await res.arrayBuffer()));
+}
+
+function drainStdout(): Promise<void> {
+  return new Promise((resolve) => process.stdout.write("", () => resolve()));
+}
+
+function onReaderClosed(exit: () => Promise<void>): void {
+  for (const stream of [process.stdout, process.stderr]) {
+    // The fatal handler exits 1 and logs the error, so it must not see EPIPE.
+    const otherHandlers = stream.listeners("error") as ((err: Error) => void)[];
+    stream.removeAllListeners("error");
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EPIPE") void exit();
+      else for (const handler of otherHandlers) handler.call(stream, err);
+    });
+  }
+}
+
+function writeImageFile(file: string, data: Buffer): void {
+  // Not normalized: path.resolve treats `..` and a trailing separator unlike the kernel.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // A FIFO would block the write and a device would take the bytes.
+  if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() === false) {
+    throw new Error(`${file} is not a regular file`);
+  }
+  fs.writeFileSync(file, data);
 }
 
 function renderResult(
@@ -124,8 +170,7 @@ function renderResult(
   if (json) return JSON.stringify(result, null, 2);
 
   if (outputHint === "image") {
-    // New tool-servers return an artifact handle that the materializer has
-    // already resolved to a local file.
+    // Artifact handle, already resolved to a local file by the materializer.
     if (images.length > 0) return `Saved screenshot: ${images[0]!.localPath}`;
     // Legacy `{ url, path }` shape from older tool-servers.
     if (
@@ -148,6 +193,13 @@ function safeToolName(toolName: string | undefined): string {
   return toolName && SAFE_TOOL_RE.test(toolName) ? toolName : "unknown";
 }
 
+function callFailureSignal(err: unknown): { error_code: FailureCode; error_kind: FailureKind } {
+  if (err instanceof ToolInvocationError && err.errorCode === FAILURE_CODES.DEVICE_IN_USE) {
+    return { error_code: FAILURE_CODES.DEVICE_IN_USE, error_kind: "validation" };
+  }
+  return { error_code: FAILURE_CODES.CLI_RUN_TOOL_CALL_FAILED, error_kind: "unknown" };
+}
+
 async function trackRunFailure(
   toolName: string | undefined,
   startedAt: number,
@@ -158,8 +210,12 @@ async function trackRunFailure(
     error_kind: FailureKind;
   }
 ): Promise<void> {
+  // Record the canonical id, as tool:fail does, so a call by a former id
+  // (flow-execute) counts under the tool it reached.
+  const tool = toolName ? canonicalToolId(toolName) : toolName;
   track("cli:run_fail", {
-    tool: safeToolName(toolName),
+    tool: safeToolName(tool),
+    ...(tool !== toolName ? { alias_used: true } : {}),
     duration_ms: performance.now() - startedAt,
     ...signal,
   });
@@ -169,7 +225,8 @@ async function trackRunFailure(
 export async function run(argv: string[], options: RunCommandOptions): Promise<void> {
   telemetryInit("cli");
   const startedAt = performance.now();
-  const { fetchTool, callTool, baseUrl } = createToolsClient({ paths: options.paths });
+  const client = createToolsClient({ paths: options.paths, cacheToolList: true });
+  const { fetchTool, callTool, baseUrl } = client;
   const [toolName, ...rest] = argv;
 
   if (!toolName || toolName === "--help" || toolName === "-h") {
@@ -184,12 +241,35 @@ Examples:
   argent run screenshot --udid <UDID> --out ./screen.png
   argent run run-sequence --udid <UDID> --steps-json '[{"tool":"button","args":{"button":"home"}}]'
   argent run gesture-tap --args '{"udid":"<UDID>","x":0.5,"y":0.5}'
+
+After an interaction tool (gestures, key presses, app launches), argent run
+waits for the screen to settle, then prints a screenshot path and the element
+tree on stderr, so stdout holds only the result; after describe it adds only
+the screenshot. --out also saves that screenshot.
+\`argent enable disable-auto-screenshot\` and
+\`argent enable disable-auto-describe\` turn these off. --json prints only the
+result, without waiting.
+
+Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
+and the call does not pass one.
+
+Exits 1 when the tool fails, when an image result is not saved to --out or
+a payload \`out\`, or when --out without --json gets no screen after an
+action. Also exits 1 when the result reports that the call did not
+do its job: an e2e test that does not pass, an await-ui-element or
+await-network-request wait with success=false, a run-sequence that a step
+stopped, a debugger tool with no connection or an error, a native-devtools
+precheck that stopped the tool, a native-profiler-analyze with status
+analysis_failed, an e2e recording call that recorded nothing, or a baseline
+that was not written on this client.
+Other results exit 0, also a negative answer such as await-screen-idle's
+settled=false or debugger-status's not_connected.
 `);
     return;
   }
 
   // Parsed before the tool is known, so a bad option here can only point at the tool's own help
-  // rather than print it. Guarded all the same: an unhandled throw would surface as a raw stack.
+  // rather than print it. Guarded so an unhandled throw doesn't surface as a raw stack.
   let cliOptions: RunOptions;
   try {
     cliOptions = splitOptions(rest);
@@ -222,20 +302,27 @@ Examples:
   }
 
   const schema = meta.inputSchema as JsonSchema | undefined;
+  const deviceField = requiredDeviceField(schema);
 
-  // The one place a rejected invocation is reported, so the locally detected and the
-  // server-reported case cannot drift apart in wording, output channel or exit code.
-  const failValidation = async (report: ValidationReport, stage: string): Promise<never> => {
-    const summary = formatValidationError(report, schema);
+  // The one place a rejected invocation is reported, so the three ways one can be refused
+  // (unparseable flags, locally detected, server-reported) cannot drift apart in wording, output
+  // channel or exit code.
+  const failInvocation = async (
+    summary: string,
+    report: ValidationReport | null,
+    failure: { error_code: FailureCode; failure_stage: string }
+  ): Promise<never> => {
     if (json) {
       // One object on stderr and nothing on stdout, so `--json | jq` on a failed run reads an
-      // empty stream and a non-zero status rather than prose mixed into the result channel.
+      // empty stream and a non-zero status.
+      // The keys stay present when flags never parsed and carry no report, so one reader
+      // handles every rejected invocation.
       console.error(
         JSON.stringify(
           {
             error: summary,
-            missing: missingFlagNames(report, schema),
-            issues: report.rawIssues ?? [],
+            missing: report ? missingFlagNames(report, schema) : [],
+            issues: report?.rawIssues ?? [],
           },
           null,
           2
@@ -246,28 +333,28 @@ Examples:
       printToolHelp(meta);
     }
     await trackRunFailure(toolName, startedAt, {
-      error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
-      failure_stage: stage,
+      ...failure,
       failure_area: "cli",
       error_kind: "validation",
     });
     process.exit(2);
   };
 
+  const failValidation = (report: ValidationReport, stage: string, hint = ""): Promise<never> =>
+    failInvocation(formatValidationError(report, schema) + hint, report, {
+      error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
+      failure_stage: stage,
+    });
+
   let parsed;
   try {
     parsed = parseFlags(argvForFlags, schema);
   } catch (err) {
     if (err instanceof FlagParseException) {
-      console.error(`Error: ${err.message}\n`);
-      printToolHelp(meta);
-      await trackRunFailure(toolName, startedAt, {
+      await failInvocation(err.message, null, {
         error_code: FAILURE_CODES.CLI_RUN_FLAG_PARSE_FAILED,
         failure_stage: "cli_run_parse_flags",
-        failure_area: "cli",
-        error_kind: "validation",
       });
-      process.exit(2);
     }
     throw err;
   }
@@ -277,21 +364,8 @@ Examples:
     return;
   }
 
-  // `argent run` takes no positional arguments beyond the tool name, so anything
-  // left here was typed and then ignored. Saying so is the point: a boolean flag
-  // now consumes a following `true`/`false`/`1`/`0`, but not `--flag yes`, and
-  // silently dropping those is the exact failure this warning exists to stop
-  // (#586). Written to stderr so `--json` output stays parseable.
-  if (parsed.positional.length > 0) {
-    console.error(
-      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
-        `Pass values as --flag <value> or --flag=<value>.`
-    );
-  }
-
-  // Build the final args payload. Precedence: --args JSON, then per-flag values
-  // merged on top so users can mix `--args '{...}' --x 0.5` to override one
-  // field. (Last write wins; flags override --args.)
+  // Precedence: --args JSON first, per-flag values merged on top, so
+  // `--args '{...}' --x 0.5` overrides a single field.
   let payload: Record<string, unknown> = {};
   if (parsed.rawArgs !== null) {
     let rawJson = parsed.rawArgs;
@@ -325,23 +399,76 @@ Examples:
   for (const [k, v] of Object.entries(parsed.args)) {
     payload[k] = v;
   }
+  const mistypedDeviceFlag = applyDeviceFromEnv(payload, schema, parsed.positional);
+  if (mistypedDeviceFlag) {
+    await failInvocation(
+      `unknown flag ${mistypedDeviceFlag} (did you mean --${deviceField}?)`,
+      null,
+      {
+        error_code: FAILURE_CODES.CLI_RUN_FLAG_PARSE_FAILED,
+        failure_stage: "cli_run_device_env",
+      }
+    );
+  }
+
+  // `argent run` takes no positionals, so anything left here was typed and dropped —
+  // e.g. `--flag yes`, since a boolean consumes only `true`/`false`/`1`/`0`. Dropping it
+  // silently is the failure this warning exists to stop (#586). stderr keeps `--json`
+  // output parseable.
+  if (parsed.positional.length > 0) {
+    console.error(
+      `Note: ignoring unused argument(s): ${parsed.positional.join(", ")}. ` +
+        `Pass values as --flag <value> or --flag=<value>.`
+    );
+  }
+
+  // `--out` wins, so the server must not refuse the payload's `out`.
+  if (outPath && meta.outputHint === "image") delete payload.out;
 
   // Checked against the merged payload, so a required field supplied through `--args` or
-  // `--<field>-json` counts. Answering here spares the user a round trip — and, for a tool that
-  // takes file inputs, spares them uploading those files only to be told a flag was missing.
+  // `--<field>-json` counts. Answering here spares a round trip — and, for a tool that takes
+  // file inputs, spares uploading those files only to be told a flag was missing.
   const missing = findMissingRequired(payload, schema);
   if (missing.length > 0) {
-    await failValidation({ missing, invalid: [], rawIssues: null }, "cli_run_required_flags");
+    const envHint =
+      deviceField && missing.includes(deviceField)
+        ? ` (--${deviceField} can come from ARGENT_UDID)`
+        : "";
+    await failValidation(
+      { missing, invalid: [], rawIssues: null },
+      "cli_run_required_flags",
+      envHint
+    );
+  }
+
+  // Not left to the tool-server: its message would name the global `--out`, and it accepts
+  // Windows-absolute paths, which are cwd-relative on POSIX.
+  const payloadOut = typeof payload.out === "string" ? payload.out.trim() : null;
+  if (
+    meta.outputHint === "image" &&
+    payload.out !== undefined &&
+    !path.isAbsolute(payloadOut ?? "")
+  ) {
+    await failInvocation(
+      "`out` must be an absolute path on this computer; `--out <path>` also takes a relative one",
+      null,
+      {
+        error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
+        failure_stage: "cli_run_payload_out",
+      }
+    );
   }
 
   let result: unknown;
   let note: string | undefined;
+  let failure: string | undefined;
+  let profiling = false;
   let images: MaterializedImage[] = [];
   try {
     const resp = await callTool(toolName, payload);
-    // Resolve any artifact handles to local files (using the file already on
-    // disk when the tool-server is co-located, downloading otherwise). After
-    // this the result holds real local paths, so rendering is location-agnostic.
+    // Resolve artifact handles to local files (the file already on disk when the
+    // tool-server is co-located, downloaded otherwise), so rendering is
+    // location-agnostic.
     const { url, token } = await baseUrl();
     const materialized = await materializeArtifacts(resp.data, {
       toolsUrl: url,
@@ -351,51 +478,128 @@ Examples:
     result = materialized.result;
     images = materialized.images;
     note = resp.note;
+    failure = resp.failure;
+    profiling = resp.profiling === true;
   } catch (err) {
     // The tool rejected the input rather than failing to run it — report it like any other bad
-    // invocation. Anything else keeps its existing handling untouched.
+    // invocation.
     const report = describeServerValidationFailure(err, payload, schema);
     if (report) {
       await failValidation(report, "cli_run_server_validation");
     }
     console.error(err instanceof Error ? err.message : String(err));
     await trackRunFailure(toolName, startedAt, {
-      error_code: FAILURE_CODES.CLI_RUN_TOOL_CALL_FAILED,
+      ...callFailureSignal(err),
       failure_stage: "cli_run_call_tool",
       failure_area: "cli",
-      error_kind: "unknown",
     });
     process.exit(1);
   }
 
-  // Image side-effect: save before rendering so --out works in non-JSON mode
-  // and --json mode still prints the structured result. Prefer the bytes the
-  // materializer already resolved; fall back to the legacy `{ url }` fetch for
-  // older tool-servers that don't emit artifact handles.
-  if (outPath && meta.outputHint === "image") {
+  const screenOut = json || meta.outputHint === "image" ? undefined : outPath;
+  const wantsScreenOut = !!screenOut && shouldAutoScreenshot(toolName, payload);
+  let screenOutWritten = false;
+  let failureTracked: Promise<void> | undefined;
+  const trackFailureOnce = (signal: Parameters<typeof trackRunFailure>[2]): Promise<void> =>
+    (failureTracked ??= trackRunFailure(toolName, startedAt, signal));
+  const resultFailed = () =>
+    trackFailureOnce({
+      error_code: FAILURE_CODES.CLI_RUN_TOOL_RESULT_FAILED,
+      failure_stage: "cli_run_tool_result",
+      failure_area: "cli",
+      error_kind: "unknown",
+    });
+  const screenOutFailed = () =>
+    trackFailureOnce({
+      error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
+      failure_stage: "cli_run_save_image",
+      failure_area: "cli",
+      error_kind: "unknown",
+    });
+
+  let readerClosed = false;
+  onReaderClosed(async () => {
+    if (readerClosed) return;
+    readerClosed = true;
+    const outMissing = wantsScreenOut && !screenOutWritten;
+    if (failure) console.error(failure);
+    if (outMissing) console.error(`The output closed before ${screenOut} was written.`);
+    process.exitCode = failure || outMissing ? 1 : 0;
+    if (failure) await resultFailed();
+    else if (outMissing) await screenOutFailed();
+    process.exit();
+  });
+
+  const saveImage = async (write: () => Promise<void>): Promise<void> => {
     try {
-      if (images.length > 0) {
-        fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-        fs.writeFileSync(outPath, images[0]!.data);
-      } else if (result && typeof result === "object") {
-        await fetchImageToFile(result as { url?: string; path?: string }, outPath);
-      }
+      await write();
     } catch (err) {
       console.error(`Failed to save image: ${err instanceof Error ? err.message : err}`);
-      await trackRunFailure(toolName, startedAt, {
-        error_code: FAILURE_CODES.CLI_RUN_SAVE_IMAGE_FAILED,
-        failure_stage: "cli_run_save_image",
-        failure_area: "cli",
-        error_kind: "unknown",
-      });
+      await screenOutFailed();
       process.exit(1);
     }
+  };
+
+  // Prefer the bytes the materializer already resolved; fall back to fetching the
+  // legacy `{ url }` for older tool-servers that don't emit artifact handles.
+  const imageOut = outPath ?? payloadOut;
+  if (imageOut && meta.outputHint === "image") {
+    await saveImage(async () => {
+      if (images.length > 0) {
+        writeImageFile(imageOut, images[0]!.data);
+      } else {
+        await fetchImageToFile(result as { url?: string; path?: string } | null, imageOut);
+      }
+    });
   }
 
   if (note) console.error(note);
   console.log(renderResult(result, meta.outputHint, images, json));
 
-  if (outPath && meta.outputHint === "image" && !json) {
-    console.log(`Wrote: ${outPath}`);
+  if (imageOut && meta.outputHint === "image" && !json) {
+    console.log(`Wrote: ${imageOut}`);
+  }
+
+  if (!json) {
+    const capture = await captureAfterAction({ client, toolName, payload, profiling });
+    if (readerClosed) return;
+    const { screenshot } = capture;
+    if (screenOut && screenshot) {
+      await saveImage(async () => writeImageFile(screenOut, screenshot.data));
+      screenOutWritten = true;
+    }
+    if (capture.note || capture.lines.length > 0 || wantsScreenOut) {
+      await drainStdout();
+      if (readerClosed) return;
+    }
+    if (capture.note) console.error(capture.note);
+    for (const line of capture.lines) console.error(line);
+    if (screenOutWritten) {
+      console.error(`Wrote: ${screenOut}`);
+    } else if (wantsScreenOut) {
+      const reason = !autoScreenshotEnabled()
+        ? "The disable-auto-screenshot flag is on"
+        : profiling
+          ? "A profiler is recording on this device"
+          : "No screen was captured";
+      console.error(`${reason}, so ${screenOut} was not written.`);
+    }
+  }
+
+  if (failure) {
+    // Drain stdout first, or a merged log splices the reason into a large report.
+    await drainStdout();
+    if (readerClosed) return;
+    console.error(failure);
+    await resultFailed();
+    // Not stdout: a write after EPIPE throws.
+    await exitAfterFlush(1, [process.stderr]);
+  }
+
+  if (wantsScreenOut && !screenOutWritten) {
+    await drainStdout();
+    if (readerClosed) return;
+    await screenOutFailed();
+    await exitAfterFlush(1, [process.stderr]);
   }
 }

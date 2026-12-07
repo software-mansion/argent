@@ -174,7 +174,7 @@ describe("flow tool project_root classifications", () => {
 
 describe("keyboard classifications", () => {
   // The chromium typing path lives in makeChromiumImpl's handler, which resolves
-  // the CDP service then validates the key/char before touching it. A stub
+  // the CDP service then validates the key before touching it. A stub
   // registry (service resolves to a bare object) reaches the classified throw
   // without a live browser.
   const registry = { resolveService: async () => ({}) } as unknown as Registry;
@@ -189,13 +189,6 @@ describe("keyboard classifications", () => {
     expectCode(
       await captureError(handler({}, { udid: device.id, key: "not-a-key" }, device)),
       FAILURE_CODES.KEYBOARD_KEY_UNSUPPORTED
-    );
-  });
-
-  it("classifies an unmappable character as KEYBOARD_CHARACTER_UNSUPPORTED", async () => {
-    expectCode(
-      await captureError(handler({}, { udid: device.id, text: "\u{1F600}" }, device)),
-      FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED
     );
   });
 });
@@ -256,6 +249,16 @@ describe("chromium CDP discovery classifications", () => {
     expectCode(err, FAILURE_CODES.CHROMIUM_CDP_UNREACHABLE);
     expect(getFailureSignal(err)?.network_failure).toBe("connection_refused");
   });
+
+  it("classifies a port that accepts and never answers as CHROMIUM_CDP_UNREACHABLE", async () => {
+    // A handler that never responds: the TCP handshake completes and the
+    // headers never arrive. The only other bound on an unsignalled request is
+    // undici's 300s headers timeout, well past any caller's own deadline.
+    const port = await startServer(() => {});
+    const err = await captureError(ensureCdpReachable(port));
+    expectCode(err, FAILURE_CODES.CHROMIUM_CDP_UNREACHABLE);
+    expect(getFailureSignal(err)?.network_failure).toBe("timeout");
+  }, 20_000);
 
   it("classifies an endpoint with no page targets as CHROMIUM_CDP_NO_PAGE_TARGET", async () => {
     const port = await startServer((path, res) => {

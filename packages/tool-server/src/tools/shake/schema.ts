@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Upper bound on `count`, so a typo can't hold the device in a shake loop for minutes. */
+/** Cap on `count`, so a typo can't hold the device shaking for minutes. */
 const MAX_SHAKE_COUNT = 10;
 
 export const shakeZodSchema = z.object({
@@ -17,6 +17,6 @@ export const shakeZodSchema = z.object({
     .max(MAX_SHAKE_COUNT)
     .optional()
     .describe(
-      `How many shake gestures to deliver back-to-back (default 1, max ${MAX_SHAKE_COUNT}). Raise it for apps whose shake detector needs sustained motion before it fires.`
+      "How many shake gestures to deliver back-to-back (default 1). Raise it for apps whose shake detector needs sustained motion before it fires."
     ),
 });

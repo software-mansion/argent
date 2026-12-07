@@ -3,44 +3,9 @@ import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registr
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { assertChromiumWindowVisible } from "../../utils/chromium-visibility";
 import { resolveDevice } from "../../utils/device-info";
+import { macosAppServices, macosScroll, requireMacosApp } from "../../utils/macos-input";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const zodSchema = z
-  .object({
-    udid: z
-      .string()
-      .describe("Target Chromium device id from `list-devices` (chromium-cdp-<port>)."),
-    x: z
-      .number()
-      .describe(
-        "Anchor x: normalized 0.0–1.0 (fraction of window width, not pixels). The wheel events land here — put it over the element you want to scroll."
-      ),
-    y: z.number().describe("Anchor y: normalized 0.0–1.0 (fraction of window height, not pixels)."),
-    deltaX: z
-      .number()
-      .optional()
-      .describe(
-        "Horizontal scroll distance as a fraction of the window width (e.g. 0.5 = half a window). Positive scrolls content right (reveals content to the right)."
-      ),
-    deltaY: z
-      .number()
-      .optional()
-      .describe(
-        "Vertical scroll distance as a fraction of the window height (e.g. 0.5 = half a window). Positive scrolls content down (reveals content below), like rolling a mouse wheel toward you."
-      ),
-    durationMs: z
-      .number()
-      .optional()
-      .describe(
-        "Spread the scroll over this many milliseconds in wheel-event steps (default 300) so scroll handlers fire progressively."
-      ),
-  })
-  .refine((p) => (p.deltaX ?? 0) !== 0 || (p.deltaY ?? 0) !== 0, {
-    message: "Pass a non-zero deltaX and/or deltaY — a scroll with no delta is a no-op.",
-  });
-
-type Params = z.infer<typeof zodSchema>;
 
 interface Result {
   scrolled: boolean;
@@ -55,43 +20,78 @@ function scrollDirection(params: Params): string {
   return `${vertical} and ${horizontal}`;
 }
 
-// Chromium only. Touch platforms scroll with `gesture-swipe`; a desktop
-// renderer scrolls with wheel events, which is exactly what this dispatches.
-// Keeping the two as separate tools (instead of overloading swipe) means each
-// platform has one obvious scroll verb and the capability gate explains the
-// other one.
+// Desktop only: a Chromium renderer scrolls with wheel events and a Mac app
+// through its in-app library, so touch platforms use `gesture-swipe` instead.
 const capability: ToolCapability = {
   chromium: { app: true },
+  macos: { app: true, catalyst: true },
 };
+
+const zodSchema = z
+  .object({
+    udid: z
+      .string()
+      .describe(
+        "Chromium device id (`chromium-cdp-<port>`)<flag:macos-apps> or Mac app id</flag:macos-apps> from `list-devices`."
+      ),
+    x: z.number().min(0).max(1).describe("Normalized anchor x over the scrollable element."),
+    y: z.number().min(0).max(1).describe("Normalized anchor y."),
+    deltaX: z.number().optional().describe("Horizontal scroll fraction (+ right, - left)."),
+    deltaY: z.number().optional().describe("Vertical scroll fraction (+ down, - up; e.g. 0.5)."),
+    durationMs: z
+      .number()
+      .optional()
+      .describe(
+        "Scroll duration in ms (default 300)<flag:macos-apps>; ignored on Mac apps</flag:macos-apps>."
+      ),
+  })
+  .refine((p) => (p.deltaX ?? 0) !== 0 || (p.deltaY ?? 0) !== 0, {
+    message: "Pass a non-zero deltaX and/or deltaY — a scroll with no delta is a no-op.",
+  });
+
+type Params = z.infer<typeof zodSchema>;
 
 export const gestureScrollTool: ToolDefinition<Params, Result> = {
   id: "gesture-scroll",
+  description: `Send mouse-wheel scroll events at normalized [0,1] anchor (x, y) in Chromium<flag:macos-apps> or a Mac app</flag:macos-apps>.
+Use when scrolling desktop lists or off-screen content (use \`gesture-swipe\` on iOS/Android<flag:harmonyos>/HarmonyOS</flag:harmonyos>).
+Returns \`{ scrolled: true, timestampMs }\`. Fails if CDP is unreachable<flag:macos-apps> or nothing under the point scrolls on a Mac app</flag:macos-apps>.`,
+  zodSchema,
+  searchHint:
+    "scroll wheel list page chromium<flag:macos-apps> mac</flag:macos-apps> mouse down up content fold",
   interaction: {
     startedMsg: ({ params }) => `Scrolling ${scrollDirection(params)}`,
     completedMsg: ({ params }) => `Scrolled ${scrollDirection(params)}`,
     failedMsg: ({ failureSignal }) => `Failed to scroll: ${failureSignal.error_code}`,
   },
-  description: `Scroll content in a Chromium app by dispatching mouse-wheel events at a point. Anchor x/y are normalized 0.0–1.0 (fractions of the window, not pixels), same coordinate space as gesture-tap and describe. Deltas are fractions of the window too: deltaY 0.5 scrolls down half a window; negative scrolls back up.
-Use when content is below/above the fold (describe shows off-screen elements with zero height) or a list needs scrolling. Chromium only — on iOS/Android use gesture-swipe.
-Returns { scrolled: true, timestampMs }. Fails if the Chromium CDP session is not reachable for the given device.`,
-  alwaysLoad: true,
-  searchHint: "scroll wheel list page chromium mouse down up content fold",
-  zodSchema,
   capability,
-  services: (params): Record<string, ServiceRef> => ({
-    chromium: chromiumCdpRef(resolveDevice(params.udid)),
-  }),
+  services: (params): Record<string, ServiceRef> => {
+    const device = resolveDevice(params.udid);
+    if (device.platform === "macos") return macosAppServices(device);
+    return { chromium: chromiumCdpRef(device) };
+  },
   async execute(services, params) {
     const timestampMs = Date.now();
+    const device = resolveDevice(params.udid);
+    if (device.platform === "macos") {
+      const app = requireMacosApp(services, "gesture-scroll", device);
+      // Window fractions on both sides, so the deltas pass through as given.
+      await macosScroll(app, {
+        x: params.x,
+        y: params.y,
+        deltaX: params.deltaX,
+        deltaY: params.deltaY,
+      });
+      return { scrolled: true, timestampMs };
+    }
     const chromium = services.chromium as ChromiumCdpApi;
-    await assertChromiumWindowVisible(chromium, "scroll", "chromium_scroll_window_hidden");
+    await assertChromiumWindowVisible(chromium, "scroll");
     const vp = chromium.getViewport();
     const totalDx = (params.deltaX ?? 0) * vp.width;
     const totalDy = (params.deltaY ?? 0) * vp.height;
     const durationMs = params.durationMs ?? 300;
-    // Chunk into ~60fps wheel events so the renderer's scroll handlers fire
-    // progressively, like a human rolling the wheel — one giant delta can
-    // skip virtualized-list rendering and scroll-linked animations.
+    // ~60fps chunks: one giant delta can skip virtualized-list rendering and
+    // scroll-linked animations.
     const steps = Math.max(1, Math.round(durationMs / 16));
     const point = { x: params.x, y: params.y };
     for (let i = 0; i < steps; i++) {

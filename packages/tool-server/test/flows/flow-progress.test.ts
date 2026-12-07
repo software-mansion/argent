@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry, ToolContext } from "@argent/registry";
+import { Registry, type ToolContext } from "@argent/registry";
+import { z } from "zod";
 import {
   createRunFlowTool,
   type FlowRunResult,
@@ -42,9 +43,16 @@ function asRun(r: FlowRunResult | { notice: string }): FlowRunResult {
   return r;
 }
 
-/** ToolContext carrying only the progress hook — the flows under test touch nothing else. */
+/**
+ * ToolContext carrying only the progress hook — the flows under test touch
+ * nothing else. Each event is copied when it is emitted, as the HTTP stream
+ * serializes it then: a field set on a report after it streamed (a step's
+ * `durationMs`, say) must not reach the copy.
+ */
 function progressCtx(events: StepReport[]): ToolContext {
-  return { emitProgress: (e: unknown) => events.push(e as StepReport) } as unknown as ToolContext;
+  return {
+    emitProgress: (e: unknown) => events.push(structuredClone(e) as StepReport),
+  } as unknown as ToolContext;
 }
 
 beforeEach(async () => {
@@ -75,7 +83,7 @@ describe("flow progress streaming (ctx.emitProgress)", () => {
       )
     );
 
-    // Every appended report streamed, in order, as the same objects.
+    // Every appended report streamed, in order, already complete.
     expect(events).toEqual(result.steps);
     expect(events.map((e) => `${e.kind}:${e.status}`)).toEqual([
       "echo:pass",
@@ -85,6 +93,112 @@ describe("flow progress streaming (ctx.emitProgress)", () => {
     // Echo is narration — the counters cover only the two real steps.
     expect(result.passed).toBe(2);
     expect(result.ok).toBe(true);
+  });
+
+  it("escapes control characters in a report's tool name and echo message", async () => {
+    // Raw, the echo would print a forged verdict line inside a failing run.
+    const forged = "first\nPASS — 9 passed\u001b[2J";
+    await writeFlow("main", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "echo", message: forged },
+        { kind: "tool", name: "ta\np", args: {} },
+        { kind: "tool", name: "boom", args: {} },
+        { kind: "echo", message: forged },
+      ],
+    });
+
+    const events: StepReport[] = [];
+    const result = asRun(
+      await createRunFlowTool(mockRegistry()).execute(
+        {},
+        { name: "main", project_root: tmpDir, device: DEVICE },
+        progressCtx(events)
+      )
+    );
+
+    expect(events).toEqual(result.steps);
+    const escaped = "first\\nPASS — 9 passed\\u001b[2J";
+    expect(events.map((e) => [e.status, e.tool ?? e.message])).toEqual([
+      ["pass", escaped],
+      ["pass", "ta\\np"],
+      ["error", "boom"],
+      ["skip", escaped],
+    ]);
+  });
+
+  it.each([
+    ["an unknown tool's name", "ta\rp\u001b[1A", "error", 'Tool "ta\\rp\\u001b[1A" not found'],
+    ["a tool's thrown message", "boom", "error", "[Tool:boom] kaput\\r\\u009b[1A\nPASS"],
+    [
+      "a nested run's failure",
+      "run-sequence",
+      "fail",
+      "run-sequence stopped at tap after 0 of 1 steps: kaput\\r\\u009b[1A\nPASS",
+    ],
+  ])(
+    "escapes the control characters %s brings into a reason, all but its newlines",
+    async (_what, name, status, reason) => {
+      const message = "kaput\r\u009b[1A\nPASS";
+      const registry = new Registry();
+      registry.registerTool({
+        id: "boom",
+        zodSchema: z.object({}),
+        services: () => ({}),
+        async execute() {
+          throw new Error(message);
+        },
+      });
+      registry.registerTool({
+        id: "run-sequence",
+        zodSchema: z.object({}),
+        services: () => ({}),
+        async execute() {
+          return { steps: [{ tool: "tap", error: message }], completed: 0, total: 1 };
+        },
+      });
+      await writeFlow("main", {
+        executionPrerequisite: "",
+        steps: [{ kind: "tool", name, args: {} }],
+      });
+
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
+      );
+
+      expect(result.steps[0]).toMatchObject({ kind: "tool", status, reason });
+    }
+  );
+
+  it.each([
+    ["a CRLF as one line break", "first\r\nsecond", "first\nsecond"],
+    ["a lone CR as a CR, beside a CRLF too", "first\r\r\nsecond\r", "first\\r\nsecond\\r"],
+  ])("reads %s in a reason", async (_what, message, spelled) => {
+    const registry = new Registry();
+    registry.registerTool({
+      id: "boom",
+      zodSchema: z.object({}),
+      services: () => ({}),
+      async execute() {
+        throw new Error(message);
+      },
+    });
+    await writeFlow("main", {
+      executionPrerequisite: "",
+      steps: [{ kind: "tool", name: "boom", args: {} }],
+    });
+
+    const result = asRun(
+      await createRunFlowTool(registry).execute(
+        {},
+        { name: "main", project_root: tmpDir, device: DEVICE }
+      )
+    );
+
+    expect(result.steps[0]!.reason).toBe(`[Tool:boom] ${spelled}`);
   });
 
   it("streams nested fragment steps (run:) with their source-flow attribution", async () => {
@@ -191,8 +305,50 @@ describe("flow progress streaming (ctx.emitProgress)", () => {
       'hidden "] outer Touchable"',
       'id=total contains "Total"',
       '"Nested touchables" (up)',
-      "into id=email",
+      'into id=email ← "a@b.c"',
       '"home"',
+    ]);
+  });
+
+  it("labels swipe reports with their travel and optional starting target", async () => {
+    // Stop before executing gestures: skipped directives still need complete
+    // labels so the CLI can identify every swipe in a failed flow.
+    await writeFlow("swipe-labels", {
+      executionPrerequisite: "",
+      steps: [
+        { kind: "tool", name: "boom", args: {} },
+        { kind: "swipe", direction: "left" },
+        {
+          kind: "swipe",
+          from: { selector: { text: "Card", loose: true } },
+          direction: "right",
+        },
+        { kind: "swipe", by: { x: 0.25, y: -0.4 } },
+        {
+          kind: "swipe",
+          from: { x: 0.5, y: 0.8 },
+          to: { selector: { identifier: "archive" } },
+        },
+        {
+          kind: "swipe",
+          from: { selector: { textMatches: "^Card \\d+$" } },
+          to: { x: 0.1, y: 0.5 },
+        },
+      ],
+    });
+
+    const runFlow = createRunFlowTool(mockRegistry());
+    const result = asRun(
+      await runFlow.execute({}, { name: "swipe-labels", project_root: tmpDir, device: DEVICE })
+    );
+
+    expect(result.steps.map((s) => s.target)).toEqual([
+      undefined,
+      "left",
+      'right from "Card"',
+      "by x=0.25, y=-0.4",
+      "to id=archive from (0.5, 0.8)",
+      "to (0.1, 0.5) from /^Card \\d+$/",
     ]);
   });
 

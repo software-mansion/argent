@@ -27,27 +27,45 @@ export {
 export {
   argentHomeDir,
   resolveHomeDir,
+  isHomeDir,
+  canonicalPath,
   configDir,
   configFilePath,
   type ConfigPathOptions,
 } from "./paths.js";
 
+export { writeFileAtomicSync } from "./write-file.js";
+
 export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 
-// Secret sources: the ordered environment + dotenv-file chain that `{{secret:…}}`
-// placeholders (and `argent secrets`) resolve names through.
+export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
+
+// Ordered environment + dotenv-file chain that `{{secret:…}}` placeholders and
+// `argent secrets` resolve names through.
 export {
   secretSources,
+  secretsFileSource,
+  clientSecretSource,
+  decodeClientSecrets,
+  encodeClientSecrets,
   lookupSecret,
+  lookupPlaceholderSecret,
+  placeholderNames,
+  SECRET_PLACEHOLDER_RE,
   secretNames,
   describeSecretSources,
   secretPlacementAdvice,
+  clientSecretPlacementAdvice,
+  callerSecretPlacementAdvice,
+  summarizeSecretSources,
+  encodeSecretSourceSummaries,
+  decodeSecretSourceSummaries,
   SECRET_ENV_PREFIX,
   type SecretSource,
+  type SecretSourceSummary,
   type SecretSourceOptions,
 } from "./secrets.js";
 
-// Merge policies for scoped values.
 export {
   applyMergePolicy,
   MERGE_PRESETS,
@@ -57,7 +75,6 @@ export {
   type MergeInputs,
 } from "./merge.js";
 
-// The configuration schema: the registry of recognized values + parse helpers.
 export {
   CONFIG_SCHEMA,
   describeExpectedValue,
@@ -65,11 +82,13 @@ export {
   asBoolean,
   asString,
   asNumber,
+  asPositiveInteger,
   asStringArray,
+  MIN_SCRIPT_HEAP_LIMIT_MB,
+  MIN_SCRIPT_TIMEOUT_MS,
   type ConfigDefinition,
 } from "./config-schema.js";
 
-// Schema-driven read/write, plus the migrated lens getters.
 export {
   getConfigValue,
   getConfigValueByKey,
@@ -82,9 +101,31 @@ export {
   setRememberedAgent,
   clearRememberedAgent,
   getAdditionalIosDeviceSets,
+  getAndroidSdkRoot,
+  getAndroidAdbServerPort,
+  isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
   ConfigManagedElsewhereError,
   type ConfigEntryView,
 } from "./config-access.js";
+
+// Argent Cloud Android: the credential's canonical spelling and lease markers,
+// shared by the launcher and the tool-server.
+export {
+  parseCloudAndroidCredential,
+  cloudAndroidMarkersDir,
+  prepareCloudAndroidMarkersDir,
+  trustedCloudAndroidMarkersDir,
+  __setCloudAndroidMarkersDirForTesting,
+  UnsafeCloudAndroidMarkersError,
+  cloudAndroidMarkerFile,
+  readCloudAndroidMarker,
+  readCloudAndroidMarkers,
+  isLiveCloudAndroidMarker,
+  cloudAndroidLeaseHolders,
+  CLOUD_ANDROID_MARKER_TTL_MS,
+  type CloudAndroidCredential,
+  type CloudAndroidMarker,
+} from "./cloud-android.js";

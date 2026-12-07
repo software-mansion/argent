@@ -84,6 +84,16 @@ vi.mock("@argent/registry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@argent/registry")>();
   return { ...actual, attachRegistryLogger: vi.fn() };
 });
+// start() gates its event log on the `tool-server-event-log` flag, which the
+// real reader resolves from a project-scoped .argent/flags.json first and the
+// developer's ~/.argent/flags.json second. Left live, a developer who enables
+// that documented flag fails these tests — and createToolServerEventLog opens
+// the log with a truncating write, so their real event log is emptied before
+// start() throws. Pin it off.
+vi.mock("@argent/configuration-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@argent/configuration-core")>();
+  return { ...actual, isFlagEnabled: vi.fn(() => false) };
+});
 vi.mock("../src/utils/setup-registry", () => ({
   createRegistry: vi.fn(() => registryMock),
 }));
@@ -94,8 +104,7 @@ vi.mock("../src/http", () => ({
 vi.mock("../src/utils/update-checker", () => ({
   startUpdateChecker: vi.fn(() => updateCheckerMock),
 }));
-// Unlike the startup-failure test, the readiness gate RESOLVES here so control
-// reaches app.listen() and the bind-error handler is what fires.
+// Keeps the real watcher from spawning `simctl`.
 vi.mock("../src/utils/simulator-watcher", () => ({
   startSimulatorWatcher: vi.fn(() => ({
     stop: watcherMock.stop,
@@ -164,6 +173,24 @@ describe("tool-server bind-failure telemetry", () => {
       crash_phase: "startup",
     });
     expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it("prints no listening banner when the bind fails", async () => {
+    const bindError = Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" });
+    // Express 5 hands the bind error to the listen callback as well as to `error`.
+    httpHandleMock.app.listen.mockImplementationOnce(((...args: unknown[]) => {
+      const done = args.at(-1) as (err?: Error) => void;
+      queueMicrotask(() => done(bindError));
+      return serverMock;
+    }) as never);
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      await startAndEmitBindError(bindError);
+      await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+      expect(stdout.mock.calls.some(([chunk]) => String(chunk).includes("listening"))).toBe(false);
+    } finally {
+      stdout.mockRestore();
+    }
   });
 
   it("defers cleanly (exit 0, reason 'deferred', no crash fields) when a healthy argent peer owns the port", async () => {

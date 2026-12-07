@@ -194,6 +194,17 @@ describe("setFlag / unsetFlag / readFlags", () => {
     expect(fs.existsSync(path.join(tmpHome, ".argent"))).toBe(true);
   });
 
+  it("never writes through a link planted at the temp file path", () => {
+    const victim = path.join(tmpHome, "victim");
+    fs.writeFileSync(victim, "untouched");
+    const flagsPath = getFlagsPath("global");
+    fs.mkdirSync(path.dirname(flagsPath), { recursive: true });
+    fs.symlinkSync(victim, `${flagsPath}.${process.pid}.tmp`);
+    setFlag("alpha", true, "global");
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+    expect(readFlags("global")).toEqual({ alpha: true });
+  });
+
   it("project + global live in separate files", () => {
     setFlag("alpha", true, "global");
     setFlag("alpha", false, "project");
@@ -304,8 +315,9 @@ describe("FLAG_REGISTRY / getFlagDefinition", () => {
   });
 
   it("getFlagDefinition defaults to the shipped registry", () => {
-    expect(getFlagDefinition("disable-auto-screenshot")?.description).toMatch(/auto/i);
-    expect(getFlagDefinition("tool-server-event-log")?.description).toMatch(/event/i);
+    for (const flag of FLAG_REGISTRY) {
+      expect(getFlagDefinition(flag.name)).toEqual(flag);
+    }
   });
 
   it("every shipped registry entry has a non-empty name and description", () => {
@@ -345,7 +357,19 @@ describe("opt-out (default-on) flags", () => {
   });
 
   it("the shipped video-watermark flag is declared opt-out (on by default)", () => {
-    expect(getFlagDefinition("video-watermark")?.defaultEnabled).toBe(true);
     expect(isFeatureEnabled("video-watermark")).toBe(true); // unset ⇒ on
+  });
+
+  it("the shipped ios-audio-always-inserted flag is on by default and off once disabled", () => {
+    expect(getFlagDefinition("ios-audio-always-inserted")?.defaultEnabled).toBe(true);
+    expect(isFeatureEnabled("ios-audio-always-inserted")).toBe(true); // unset ⇒ on
+    setFlag("ios-audio-always-inserted", false, "global"); // what `argent disable` stores
+    expect(isFeatureEnabled("ios-audio-always-inserted")).toBe(false);
+  });
+
+  it("the shipped macos-apps flag is declared opt-out (on by default)", () => {
+    expect(isFeatureEnabled("macos-apps")).toBe(true); // unset ⇒ on
+    setFlag("macos-apps", false, "global");
+    expect(isFeatureEnabled("macos-apps")).toBe(false);
   });
 });

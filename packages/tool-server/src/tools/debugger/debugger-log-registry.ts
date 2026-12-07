@@ -1,9 +1,17 @@
 import { z } from "zod";
+import { join } from "node:path";
+import { argentHomeDir } from "@argent/configuration-core";
 import type { Registry, ToolDefinition } from "@argent/registry";
-import type { LogStats, MessageCluster } from "../../utils/debugger/log-file-writer";
-import { DEBUGGER_TOOL_CAPABILITY } from "./debugger-service-ref";
+import {
+  RECENT_PER_LEVEL,
+  type LogStats,
+  type MessageCluster,
+  type RecentLogEntry,
+} from "../../utils/debugger/log-file-writer";
+import { DEBUGGER_TOOL_CAPABILITY, reapedDebuggerKind } from "./debugger-service-ref";
+import { metroPortField } from "../../utils/debugger/metro-port";
 import { canonicalDeviceId } from "../../utils/debugger/device-alias";
-import { describeReapedSession, takeReapedSession } from "../../utils/reaped-sessions";
+import { describeReapedSession, takeReapedSessionAnyId } from "../../utils/reaped-sessions";
 import {
   buildNotConnected,
   classifyNotConnected,
@@ -15,26 +23,61 @@ import {
 interface LogRegistryResponse extends LogStats {
   status: "connected";
   clusters: MessageCluster[];
+  entries: RecentLogEntry[];
   deviceName: string;
   appName: string;
   logicalDeviceId: string | undefined;
   /**
-   * Why this registry is empty when it should not be — present only when the
-   * previous debugger session for this device was torn down by a
-   * `stop-all-simulator-servers` with console history captured. Without it an
-   * empty registry reads as "the app logged nothing", which is the wrong
-   * conclusion to hand an agent debugging a silent app.
+   * Set when a teardown reaped the previous debugger session while it held
+   * captured console output (without it an empty registry reads as "the app
+   * logged nothing"), or when `file` does not exist or holds fewer entries than were captured.
    */
   note?: string;
 }
 
+const DEFAULT_TAIL = 20;
+
+/** `Runtime.consoleAPICalled.type`, the level names the writer records. */
+const CONSOLE_LEVELS = [
+  "log",
+  "debug",
+  "info",
+  "error",
+  "warning",
+  "dir",
+  "dirxml",
+  "table",
+  "trace",
+  "clear",
+  "startGroup",
+  "startGroupCollapsed",
+  "endGroup",
+  "assert",
+  "profile",
+  "profileEnd",
+  "count",
+  "timeEnd",
+] as const;
+
 const zodSchema = z.object({
-  port: z.coerce.number().default(8081).describe("Metro server port (ignored for Chromium)"),
+  port: metroPortField,
   device_id: z
     .string()
     .describe(
-      "Device id from list-devices — the SAME id you passed to debugger-connect (iOS simulator UDID, Android serial, Vega serial, or Chromium device id). The logicalDeviceId debugger-connect returns also resolves here, but prefer the stable list-devices id."
+      "Device id from `debugger-connect`<flag:macos-apps> (macOS: Mac app id)</flag:macos-apps>."
     ),
+  tail: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(RECENT_PER_LEVEL)
+    .optional()
+    .describe("Newest entries to inline (default 20)."),
+  levels: z
+    .array(z.enum(CONSOLE_LEVELS))
+    .min(1)
+    .optional()
+    .describe('Filter inline `entries` by level (e.g. ["warning", "error"]).'),
 });
 
 export function createDebuggerLogRegistryTool(
@@ -42,6 +85,11 @@ export function createDebuggerLogRegistryTool(
 ): ToolDefinition<z.infer<typeof zodSchema>, LogRegistryResponse | DebuggerNotConnectedResult> {
   return {
     id: "debugger-log-registry",
+    description: `Get a summary of JS console logs captured from React Native<flag:macos-apps> (including Mac apps)</flag:macos-apps> or Chromium, with newest \`entries\` inline (truncated to 300 chars).
+Use when investigating warnings, errors, or console output. Check \`entries\` first; Grep \`file\` for older/full lines (never Read it whole; up to 50k lines). Use \`debugger-status\` to check connection health.
+Returns \`{ status: "connected", file, entries, clusters, note? }\` (\`note\` flags missing/crashed prior sessions), or \`{ status: "not_connected", reason, guidance }\` (follow guidance; don't retry in a loop). Never fails when the runtime is simply unreachable.`,
+    zodSchema,
+    readOnly: true,
     interaction: {
       startedMsg: () => "Reading app logs",
       completedMsg: ({ result }) =>
@@ -50,11 +98,6 @@ export function createDebuggerLogRegistryTool(
           : "JavaScript debugger is not connected — no logs captured",
       failedMsg: ({ failureSignal }) => `Failed to read app logs: ${failureSignal.error_code}`,
     },
-    description: `Get a summary of all console logs captured from the app's JS runtime.
-Returns the log file path, entry counts by level, and message clusters (grouped by similarity). Works against Hermes (iOS / Android / Vega) and V8 (Chromium).
-Use when investigating warnings, errors, or unexpected output — call this first for an overview, then read the returned file for details. Returns empty stats if no log data has been captured yet — but check { note }, which is present only when the stats are empty BECAUSE a stop-all-simulator-servers tore the previous debugger session down and deleted its log file. Absent that note, empty really does mean the app has logged nothing.
-When the debugger cannot be reached, this tool does not fail: it returns { status: "not_connected", reason, detail, guidance } with NO log file — follow the guidance (do not retry in a loop, and do not try to read a log file from this state). A "connected" result's stats may come from a session whose socket has since died — use debugger-status, not this tool, to judge debugger health.`,
-    zodSchema,
     capability: DEBUGGER_TOOL_CAPABILITY,
     // Resolved manually in execute so a not-connected precondition becomes a
     // structured result instead of a service-resolution tool failure.
@@ -62,61 +105,59 @@ When the debugger cannot be reached, this tool does not fail: it returns { statu
     async execute(_services, params, ctx) {
       try {
         const api = await resolveDebuggerService(registry, params);
-        // Unlike debugger-status, no socket-state gate here: captured logs are
-        // readable over a dead socket, and disposing the stale service would
-        // close the LogFileWriter — destroying exactly the post-crash logs the
-        // caller came for.
+        // No socket-state gate (unlike debugger-status): captured logs are
+        // readable over a dead socket.
         const stats = api.logWriter.getStats();
         const clusters = api.logWriter.getClusters(20);
+        const entries = api.logWriter.getRecent(params.tail ?? DEFAULT_TAIL, params.levels);
 
         trackDebuggerOutcome("debugger-log-registry", "connected", params, ctx);
         const response: LogRegistryResponse = {
           status: "connected" as const,
           ...stats,
           clusters,
+          entries,
           deviceName: api.deviceName,
           appName: api.appName,
           logicalDeviceId: api.logicalDeviceId,
         };
 
-        // Resolving the service above silently RECONNECTED if a teardown had
-        // reaped the previous session, so an empty registry here is ambiguous:
-        // either the app has logged nothing, or a `stop-all-simulator-servers`
-        // deleted the log file. Only the empty case is ambiguous — a registry
-        // with entries in it is reporting this session's own capture, and
-        // consuming a breadcrumb there would attach a stale explanation to a
-        // healthy result.
-        if (stats.totalEntries === 0) {
-          // Every id this device answers to, and all of them unconditionally — NOT
-          // `a ?? b`. The disposer writes ONE event under two keys (the id the
-          // caller connected with and the `logicalDeviceId` Metro echoed) so either
-          // spelling can read it back. Short-circuiting consumed only the key that
-          // matched and left the other behind, where it would attach a stale
-          // explanation to a later, unrelated empty read — against the report-once
-          // invariant the breadcrumb store states. `forgetDeviceAlias` runs in that
-          // same dispose, so by the time this read happens the alias no longer
-          // joins the two: the logical id has to come from the freshly resolved
-          // api, which is the only thing that still knows it.
-          const aliases = [
-            canonicalDeviceId(params.device_id),
-            params.device_id,
-            api.logicalDeviceId,
-          ].filter((id): id is string => id !== undefined);
-          let reaped: ReturnType<typeof takeReapedSession>;
-          for (const id of new Set(aliases)) {
-            // Take FIRST, keep second: `reaped ??= take(...)` would short-circuit
-            // once one matched and leave the rest behind — the very bug above.
-            const entry = takeReapedSession("js-runtime-debugger", id);
-            reaped ??= entry;
-          }
-          if (reaped) response.note = describeReapedSession(reaped, "JS-runtime debugger session");
-        }
+        // Every id this device answers to: the disposer files the breadcrumb
+        // under the connect id and the `logicalDeviceId` Metro echoed, and
+        // `forgetDeviceAlias` ran in that same dispose, so only the freshly
+        // resolved api still knows the logical id.
+        const reaped = takeReapedSessionAnyId(reapedDebuggerKind(params), [
+          canonicalDeviceId(params.device_id),
+          params.device_id,
+          api.logicalDeviceId,
+        ]);
+        if (reaped) response.note = describeReapedSession(reaped, "JS-runtime debugger session");
+        const inFile = api.logWriter.getFileEntryCount();
+        const home = argentHomeDir();
+        const fileNote = !api.logWriter.hasFile()
+          ? `No log file exists at ${stats.file}, so there is nothing to grep: the counts, clusters and { entries } are all that was captured. Usually the disk was full or ${join(home, "tmp")} was not writable when this session started (if root owns ${home}: sudo chown -R "$USER" "${home}"). Only a new debugger session gets a file: once that is fixed, call stop-all-simulator-servers with devices: ["${canonicalDeviceId(params.device_id)}"], then debugger-connect again.`
+          : inFile === 0 && stats.totalEntries > 0
+            ? `The log file at ${stats.file} holds none of the ${stats.totalEntries} captured entries: every write to it failed (e.g. a full disk), so there is nothing to grep and the counts, clusters and { entries } are all that was captured. Entries logged once the disk has room are written to it.`
+            : inFile < stats.totalEntries
+              ? `The log file at ${stats.file} holds only ${inFile} of the ${stats.totalEntries} captured entries: the other writes to it failed (e.g. a full disk or a file-size limit), so byLevel and clusters count entries that grepping it will not find. Entries logged once the disk has room are written to it.`
+              : undefined;
+        if (fileNote) response.note = response.note ? `${response.note} ${fileNote}` : fileNote;
         return response;
       } catch (err) {
         const reason = classifyNotConnected(err);
         if (!reason) throw err;
         trackDebuggerOutcome("debugger-log-registry", reason, params, ctx);
-        return buildNotConnected(reason, err, params);
+        const result: DebuggerNotConnectedResult & { note?: string } = buildNotConnected(
+          reason,
+          err,
+          params
+        );
+        const reaped = takeReapedSessionAnyId(reapedDebuggerKind(params), [
+          canonicalDeviceId(params.device_id),
+          params.device_id,
+        ]);
+        if (reaped) result.note = describeReapedSession(reaped, "JS-runtime debugger session");
+        return result;
       }
     },
   };

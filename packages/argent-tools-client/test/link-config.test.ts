@@ -1,18 +1,28 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { redirectHomeTo } from "./helpers/home-redirect.js";
 
 // link-config.ts captures LINK_DIR/LINK_FILE from `homedir()` at module load.
 // Same HOME-redirection pattern as launcher-state.test.ts so all writes land in
 // an isolated temp dir and the developer's real ~/.argent/link.json is safe.
 let linkConfig: typeof import("../src/link-config.js");
 let TEST_HOME: string;
+let restoreHome: () => void;
 let LINK_FILE: string;
 
 beforeAll(async () => {
   TEST_HOME = mkdtempSync(join(tmpdir(), "argent-link-config-test-"));
-  process.env.HOME = TEST_HOME;
+  restoreHome = redirectHomeTo(TEST_HOME);
   vi.resetModules();
   linkConfig = await import("../src/link-config.js");
   LINK_FILE = linkConfig.LINK_PATHS.LINK_FILE;
@@ -20,6 +30,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHome();
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
@@ -65,6 +76,16 @@ describe("writeLinkConfig ↔ readLinkConfig round-trip", () => {
     const read = await linkConfig.readLinkConfig();
     expect(read?.port).toBe(9999);
     expect(read?.url).toBe("http://10.0.0.42:9999");
+  });
+
+  it("never writes the token into a file another process placed at the link path", async () => {
+    const planted = join(TEST_HOME, "planted");
+    writeFileSync(planted, "");
+    symlinkSync(planted, LINK_FILE);
+    await linkConfig.writeLinkConfig({ ...sampleConfig, token: "secret" });
+    expect(readFileSync(planted, "utf8")).toBe("");
+    expect(lstatSync(LINK_FILE).isSymbolicLink()).toBe(false);
+    expect((await linkConfig.readLinkConfig())?.token).toBe("secret");
   });
 
   it("writes pretty-printed JSON with a trailing newline (human-editable on disk)", async () => {
@@ -149,6 +170,12 @@ describe("getResolvedToolsUrl — precedence chain", () => {
     expect(resolved.shadowedLink).toBeUndefined();
   });
 
+  it("strips trailing slashes from ARGENT_TOOLS_URL, so `${url}/tools` has one slash", async () => {
+    process.env.ARGENT_TOOLS_URL = "http://override.example:9000/proxy//";
+    const resolved = await linkConfig.getResolvedToolsUrl();
+    expect(resolved.url).toBe("http://override.example:9000/proxy");
+  });
+
   it("env wins over link, AND reports the shadowed link so callers can warn", async () => {
     await linkConfig.writeLinkConfig(sampleConfig);
     process.env.ARGENT_TOOLS_URL = "http://override.example:9000";
@@ -182,27 +209,6 @@ describe("getResolvedToolsUrl — precedence chain", () => {
     writeFileSync(LINK_FILE, "{ not json", "utf8");
     const resolved = await linkConfig.getResolvedToolsUrl();
     expect(resolved).toEqual({ url: null, source: "none" });
-  });
-});
-
-describe("isRemoteRouted", () => {
-  it("returns false when neither env nor link is configured", async () => {
-    expect(await linkConfig.isRemoteRouted()).toBe(false);
-  });
-
-  it("returns true when a link file is configured", async () => {
-    await linkConfig.writeLinkConfig(sampleConfig);
-    expect(await linkConfig.isRemoteRouted()).toBe(true);
-  });
-
-  it("returns true when ARGENT_TOOLS_URL is set (regardless of link presence)", async () => {
-    process.env.ARGENT_TOOLS_URL = "http://override.example:9000";
-    expect(await linkConfig.isRemoteRouted()).toBe(true);
-  });
-
-  it("is gated on a *valid* link file — corrupt JSON does not count as routed", async () => {
-    writeFileSync(LINK_FILE, "{ not json", "utf8");
-    expect(await linkConfig.isRemoteRouted()).toBe(false);
   });
 });
 

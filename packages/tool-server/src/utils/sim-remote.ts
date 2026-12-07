@@ -1,56 +1,67 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Thin wrapper around the `sim-remote` CLI.
+ * Thin wrapper around the Argent Cloud CLI (`argent-cloud`, formerly `sim-remote`).
  *
- * All commands shell out to `sim-remote` and propagate exit-code failures as
- * thrown errors with the CLI's stderr appended to the message — so auth and
- * orchestrator-side errors reach the agent verbatim instead of being smoothed
- * over here.
- *
- * Each function strips the `remote:` prefix off device ids if present, so
- * callers don't have to remember whether the id they're holding has been
- * normalised yet.
+ * Failures throw with the CLI's stderr appended, so auth and orchestrator-side
+ * errors reach the agent verbatim. Commands taking a device id strip a
+ * `remote:` prefix, so callers need not normalise first.
  */
 
 import { stripRemotePrefix } from "./device-info";
+import { argentCloudBin, forgetArgentCloudBin, isArgentCloudBinaryName } from "./argent-cloud-bin";
+import { simulatorRuntimeKind } from "./ios-devices";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+export const SIM_REMOTE_TIMEOUT_MS = 30_000;
+
+/** The `execFile` rejection behind a `run()` failure, which holds `killed`, `code` and `signal`. */
+export function simRemoteExecError(err: unknown): { killed?: boolean } {
+  return ((err as { cause?: unknown }).cause ?? err) as { killed?: boolean };
+}
 
 interface SimRemoteOptions {
   timeoutMs?: number;
   stdin?: string;
+  /** Kills the CLI when it aborts. */
+  signal?: AbortSignal;
 }
 
 async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout: string }> {
+  const bin = await argentCloudBin();
   try {
-    const { stdout } = await execFileAsync("sim-remote", args, {
-      timeout: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    const pending = execFileAsync(bin, args, {
+      timeout: options?.timeoutMs ?? SIM_REMOTE_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
-      // sim-remote pipes stdin through to pbcopy etc.
-      input: options?.stdin,
-    } as Parameters<typeof execFileAsync>[2]);
-    return { stdout: typeof stdout === "string" ? stdout : stdout.toString("utf8") };
+      signal: options?.signal,
+    });
+    if (options?.stdin !== undefined) {
+      // The async execFile takes no `input`. A CLI that exited early breaks
+      // the pipe; its exit status already reports that.
+      pending.child.stdin?.on("error", () => {});
+      pending.child.stdin?.end(options.stdin);
+    }
+    const { stdout } = await pending;
+    return { stdout };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+    if (e.code === "ENOENT") forgetArgentCloudBin();
     const stderr = (e.stderr ?? "").trim();
     const stdout = (e.stdout ?? "").trim();
     const suffix = stderr || stdout || e.message;
-    throw new Error(`sim-remote ${args.join(" ")} failed: ${suffix}`, { cause: err });
+    throw new Error(`${bin} ${args.join(" ")} failed: ${suffix}`, { cause: err });
   }
 }
 
-// ── simctl ──
-
 /**
- * Shape of `sim-remote simctl list devices --json`. Mirrors Apple's
- * `xcrun simctl list devices --json` output: `{ devices: { <runtime>: [ ... ] } }`.
+ * Shape of `sim-remote simctl list devices --json`, mirroring Apple's
+ * `xcrun simctl list devices --json`.
  */
-export interface SimRemoteDevice {
+interface SimRemoteDevice {
   udid: string;
   name: string;
   state: string; // "Booted" | "Shutdown" | ...
@@ -58,12 +69,15 @@ export interface SimRemoteDevice {
   deviceTypeIdentifier?: string;
 }
 
-export interface SimRemoteListDevicesResult {
+interface SimRemoteListDevicesResult {
   devices: Record<string, SimRemoteDevice[]>;
 }
 
-export async function simctlListDevices(): Promise<SimRemoteListDevicesResult> {
-  const { stdout } = await run(["simctl", "list", "devices", "--json"]);
+export async function simctlListDevices(options?: {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<SimRemoteListDevicesResult> {
+  const { stdout } = await run(["simctl", "list", "devices", "--json"], options);
   try {
     return JSON.parse(stdout) as SimRemoteListDevicesResult;
   } catch (err) {
@@ -75,38 +89,51 @@ export async function simctlListDevices(): Promise<SimRemoteListDevicesResult> {
 }
 
 // A simulator's runtime kind is fixed at creation, so memoize it per-UDID and
-// keep the `sim-remote simctl list` round-trip off repeated calls. Mirrors
-// `runtimeKindCache` in ios-devices.ts; only successful lookups are cached.
+// keep the `sim-remote simctl list` round-trip off repeated calls. Only
+// successful lookups are cached.
 const remoteRuntimeKindCache = new Map<string, "mobile" | "tv">();
+
+/**
+ * Runtime kind of a remote simulator, or undefined when the listing does not
+ * know the UDID or cannot be read. `timeoutMs` bounds the list call on a cache miss.
+ *
+ * `resolveDevice` classifies remote ids by shape alone, and iOS and tvOS sims
+ * are both `platform: "ios-remote"` UUIDs, so the runtime is only knowable
+ * from the orchestrator's device list, whose keys name the runtime.
+ */
+export async function getRemoteSimulatorRuntimeKind(
+  udid: string,
+  options?: { timeoutMs?: number }
+): Promise<"mobile" | "tv" | undefined> {
+  const id = stripRemotePrefix(udid);
+  const cached = remoteRuntimeKindCache.get(id);
+  if (cached) return cached;
+  try {
+    const { devices } = await simctlListDevices(options);
+    for (const [runtime, entries] of Object.entries(devices)) {
+      if (!entries.some((d) => d.udid === id)) continue;
+      const kind = simulatorRuntimeKind(runtime);
+      if (kind) remoteRuntimeKindCache.set(id, kind);
+      return kind;
+    }
+  } catch {
+    // unknown runtime
+  }
+  return undefined;
+}
 
 /**
  * True when a remote UDID is a tvOS (Apple TV) simulator.
  *
- * The remote analogue of `isTvOsSimulator`: `resolveDevice` classifies remote
- * ids by shape alone, and iOS and tvOS simulators are both 8-4-4-4-12 UUIDs
- * tagged `platform: "ios-remote"`. The runtime is only knowable from the
- * orchestrator's device list, whose keys carry the runtime identifier.
- *
- * Unreachable orchestrator / logged-out CLI resolves to `false` rather than
- * throwing: callers use this to *narrow* an already-supported device, so a
- * lookup failure must not turn a working phone simulator into an error.
+ * A failed lookup resolves to `false` rather than throwing: callers use this
+ * to narrow an already-supported device, so it must not turn a working phone
+ * simulator into an error.
  */
-export async function isRemoteTvOsSimulator(udid: string): Promise<boolean> {
-  const id = stripRemotePrefix(udid);
-  const cached = remoteRuntimeKindCache.get(id);
-  if (cached) return cached === "tv";
-  try {
-    const { devices } = await simctlListDevices();
-    for (const [runtime, entries] of Object.entries(devices)) {
-      if (!entries.some((d) => d.udid === id)) continue;
-      const kind = runtime.includes("tvOS") ? "tv" : "mobile";
-      remoteRuntimeKindCache.set(id, kind);
-      return kind === "tv";
-    }
-  } catch {
-    // fall through — treat an unknown runtime as non-TV
-  }
-  return false;
+export async function isRemoteTvOsSimulator(
+  udid: string,
+  options?: { timeoutMs?: number }
+): Promise<boolean> {
+  return (await getRemoteSimulatorRuntimeKind(udid, options)) === "tv";
 }
 
 export async function simctlBoot(udid: string): Promise<void> {
@@ -118,10 +145,9 @@ export async function simctlShutdown(udid: string): Promise<void> {
 }
 
 export async function simctlBootstatus(udid: string, opts?: { boot?: boolean }): Promise<void> {
-  const args = ["simctl", "bootstatus"];
+  const args = ["simctl", "bootstatus", stripRemotePrefix(udid)];
   if (opts?.boot) args.push("-b");
-  args.push(stripRemotePrefix(udid));
-  // Bootstatus may take a long while on cold boot; give it 5 min.
+  // Cold boot can take minutes.
   await run(args, { timeoutMs: 5 * 60_000 });
 }
 
@@ -138,8 +164,7 @@ export async function simctlTerminate(udid: string, bundleId: string): Promise<v
 }
 
 export async function simctlInstall(udid: string, localAppPath: string): Promise<void> {
-  // sim-remote uploads the local .app to the orchestrator over QUIC.
-  // Large bundles can take a while; give 5 min.
+  // Uploading a large .app to the orchestrator can take minutes.
   await run(["simctl", "install", stripRemotePrefix(udid), localAppPath], {
     timeoutMs: 5 * 60_000,
   });
@@ -155,9 +180,7 @@ export async function simctlOpenUrl(udid: string, url: string): Promise<void> {
 
 /**
  * Remote analogue of `xcrun simctl privacy <udid> <action> <service> <bundleId>`
- * — edits the remote simulator's TCC store. Throws (via `run`) on a non-zero
- * exit; the settings-permissions iOS handler wraps that into its classified
- * FailureError with the same boot / list-services hints as the local path.
+ * — edits the remote simulator's TCC store.
  */
 export async function simctlPrivacy(
   udid: string,
@@ -168,19 +191,25 @@ export async function simctlPrivacy(
   await run(["simctl", "privacy", stripRemotePrefix(udid), action, service, bundleId]);
 }
 
-/** Copy the given text into the simulator's pasteboard (sim-remote streams stdin). */
+/**
+ * Remote analogue of `xcrun simctl status_bar <udid> <action> ...` — overrides
+ * or clears the remote simulator's status bar. `sim-remote simctl` forwards its
+ * arguments verbatim, so the argv is the local one minus the udid.
+ */
+export async function simctlStatusBar(
+  udid: string,
+  args: string[],
+  options?: { timeoutMs?: number }
+): Promise<void> {
+  await run(["simctl", "status_bar", stripRemotePrefix(udid), ...args], options);
+}
+
+/** Copy text into the simulator's pasteboard (streamed over stdin). */
 export async function simctlPbcopy(udid: string, text: string): Promise<void> {
   await run(["simctl", "pbcopy", stripRemotePrefix(udid)], { stdin: text });
 }
 
-export async function simctlPbpaste(udid: string): Promise<string> {
-  const { stdout } = await run(["simctl", "pbpaste", stripRemotePrefix(udid)]);
-  return stdout;
-}
-
-// ── generic in-simulator primitives ──
-
-export interface SpawnResult {
+interface SpawnResult {
   /** Set when spawned detached. */
   pid?: number;
   /** Set when run to completion (non-detached). */
@@ -193,25 +222,22 @@ export interface SpawnResult {
  * Run `simctl spawn` on the remote simulator. With `binPath`, the binary is
  * uploaded and run as argv[0] with `args` appended; otherwise `args` is the
  * full in-simulator argv (e.g. `["launchctl", "list"]`). `detach` leaves the
- * process running and returns its pid instead of waiting.
+ * process running and returns its pid.
  */
 export async function simctlSpawn(
   udid: string,
-  opts: { binPath?: string; args?: string[]; detach?: boolean }
+  opts: { binPath?: string; args?: string[]; detach?: boolean; timeoutMs?: number }
 ): Promise<SpawnResult> {
   const cmd = ["spawn", stripRemotePrefix(udid)];
   if (opts.binPath) cmd.push("--bin", opts.binPath);
   if (opts.detach) cmd.push("--detach");
-  // Force the one-shot `{exit_code,stdout,stderr}` (or `{pid}` when detached)
-  // JSON object. Without `--json`, a non-detached `sim-remote spawn` streams the
-  // child's raw output live, which we then fail to `JSON.parse` below. `--detach`
-  // happens to emit JSON regardless, but the non-detached callers (bootstrapAx's
-  // `defaults write`, listRunningBundleIds' `launchctl list`) need this flag.
+  // Without `--json` a non-detached spawn streams the child's raw output live
+  // instead of the one-shot `{exit_code,stdout,stderr}` object parsed below.
   cmd.push("--json");
   const args = opts.args ?? [];
   if (args.length > 0) cmd.push("--", ...args);
-  // Uploading a binary can take a moment; allow more than the default.
-  const { stdout } = await run(cmd, { timeoutMs: 60_000 });
+  // Allow for a binary upload, unless the caller has a tighter budget.
+  const { stdout } = await run(cmd, { timeoutMs: opts.timeoutMs ?? 60_000 });
   try {
     const parsed = JSON.parse(stdout) as {
       pid?: number | null;
@@ -234,8 +260,8 @@ export async function simctlSpawn(
 
 /**
  * Upload a dylib to the remote simulator. With `insert`, it is added to
- * `DYLD_INSERT_LIBRARIES`; otherwise it is only staged (co-located so a primary
- * dylib can `@loader_path`-resolve it).
+ * `DYLD_INSERT_LIBRARIES`; otherwise it is only staged, co-located so a
+ * primary dylib can `@loader_path`-resolve it.
  */
 export async function injectDylib(
   udid: string,
@@ -246,20 +272,13 @@ export async function injectDylib(
   await run(args, { timeoutMs: 60_000 });
 }
 
-export async function removeDylib(udid: string, filename: string): Promise<void> {
-  await run(["dylib", "remove", stripRemotePrefix(udid), filename]);
-}
-
 /** Set a launchd environment variable inside the remote simulator. */
 export async function setSimulatorEnv(udid: string, key: string, value: string): Promise<void> {
   await run(["setenv", stripRemotePrefix(udid), key, value]);
 }
 
-// ── proxy ──
-
 /**
- * Start a TCP tunnel: incoming connections on the host's `localhost:<port>`
- * are forwarded by the daemon to the same port inside the remote simulator.
+ * Start a TCP tunnel on `<port>` between the host and the remote simulator.
  *
  * Idempotent: re-running with the same (udid, port) tolerates "already
  * started" errors so blueprints don't have to track tunnel ownership across
@@ -267,7 +286,7 @@ export async function setSimulatorEnv(udid: string, key: string, value: string):
  */
 export async function proxyStart(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "start", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "start", stripRemotePrefix(udid), String(port)]);
   } catch (err) {
     const message = (err as Error).message ?? "";
     if (/already/i.test(message)) return;
@@ -277,26 +296,174 @@ export async function proxyStart(udid: string, port: number): Promise<void> {
 
 export async function proxyStop(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "stop", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "stop", stripRemotePrefix(udid), String(port)]);
   } catch {
     // best-effort cleanup
   }
 }
 
-// ── moq ──
+// The runner may first have to spawn simulator-server (up to 30 s) before it
+// starts the recording; past the default, the CLI is killed while the runner
+// goes on recording.
+const RECORDING_START_TIMEOUT_MS = 90_000;
 
-export interface MoqInfo {
-  url: string;
-  fingerprint: string;
-  token: string;
+/**
+ * Start recording the remote simulator's screen, and return the recording's
+ * id. Returns as soon as the runner has begun recording — the recording then
+ * runs unattended until `screenRecordStop`, which is what lets it span other
+ * tool calls.
+ *
+ * `showTouches` draws the touch visualizer into the capture; it stays on in
+ * the live stream until the stop turns it off. How much the runner buffers is
+ * its own business, so nothing here sizes it.
+ */
+export async function screenRecordStart(
+  udid: string,
+  opts: { showTouches: boolean }
+): Promise<string> {
+  const args = ["screen-record", "start", stripRemotePrefix(udid)];
+  if (opts.showTouches) args.push("--show-touches");
+  const { stdout } = await run(args, { timeoutMs: RECORDING_START_TIMEOUT_MS });
+  const id = stdout.trim();
+  if (!id) throw new Error(`sim-remote ${args.join(" ")} printed no recording id`);
+  return id;
 }
 
-export async function moqInfo(udid: string): Promise<MoqInfo> {
-  const { stdout } = await run(["moq-info", stripRemotePrefix(udid)]);
+/** Whether `err` is the runner refusing a start because one is already recording. */
+export function isAlreadyRecordingError(err: unknown): boolean {
+  return /already recording/i.test(err instanceof Error ? err.message : String(err));
+}
+
+// Nothing is downloaded, but the runner still muxes the whole recording before
+// it answers, which it allows up to two minutes.
+const RECORDING_STOP_TIMEOUT_MS = 150_000;
+// The whole video crosses the control connection, so a download gets its own
+// budget rather than the default: a long capture of a high-resolution device
+// is hundreds of megabytes.
+const RECORDING_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Stop the recording. The runner keeps the mp4 under the id the start printed,
+ * for `screenRecordFetch`: ending and downloading are separate because only
+ * the download can be retried.
+ */
+export async function screenRecordStop(udid: string): Promise<void> {
+  await run(["screen-record", "stop", stripRemotePrefix(udid)], {
+    timeoutMs: RECORDING_STOP_TIMEOUT_MS,
+  });
+}
+
+/**
+ * Download a recording the runner kept from a stop, overwriting `outputFile`.
+ * It keeps the latest recordings of a simulator until the machine is
+ * released, so a download that broke off is repeated here instead of costing
+ * the recording.
+ */
+export async function screenRecordFetch(
+  udid: string,
+  recording: string,
+  outputFile: string
+): Promise<void> {
+  await run(
+    [
+      "screen-record",
+      "fetch",
+      stripRemotePrefix(udid),
+      outputFile,
+      "--recording",
+      recording,
+      "--force",
+    ],
+    { timeoutMs: RECORDING_DOWNLOAD_TIMEOUT_MS }
+  );
+}
+
+/** What `sim-remote fold --json` prints. */
+const remoteFoldSchema = z.object({
+  /** The angle the hinge was moved to, in degrees. */
+  hinge_angle: z.number(),
+  /** Screen id of the panel the device renders to; null when the runner could not tell. */
+  live_screen: z.number().nullable(),
+  warning: z.string().optional(),
+});
+export type RemoteFold = z.infer<typeof remoteFoldSchema>;
+
+// The first sweep after a simulator-server starts can take it 30 s to begin,
+// and the runner then waits for the device to hand over to the other panel.
+const FOLD_TIMEOUT_MS = 60_000;
+
+/**
+ * Fold a remote foldable to `target`: a posture, or an angle in degrees.
+ * `signal` stops the wait for the CLI; a fold the runner has begun is still
+ * carried through there.
+ */
+export async function fold(
+  udid: string,
+  target: string,
+  signal?: AbortSignal
+): Promise<RemoteFold> {
+  const args = ["fold", stripRemotePrefix(udid), target, "--json"];
+  const { stdout } = await run(args, { timeoutMs: FOLD_TIMEOUT_MS, signal });
   try {
-    return JSON.parse(stdout) as MoqInfo;
+    return remoteFoldSchema.parse(JSON.parse(stdout));
   } catch (err) {
-    throw new Error(`sim-remote moq-info returned non-JSON output: ${(err as Error).message}`, {
+    throw new Error(
+      `sim-remote fold printed something other than a fold: ${(err as Error).message}`,
+      {
+        cause: err,
+      }
+    );
+  }
+}
+
+const moqInfoSchema = z.object({
+  url: z.string(),
+  fingerprint: z.string(),
+  token: z.string(),
+  websocket_url: z.string().optional(),
+});
+export type MoqInfo = z.infer<typeof moqInfoSchema>;
+
+/**
+ * Whether the CLI refused `args` because this binary or router lacks that
+ * subcommand (unknown subcommand on older CLIs, or no lease API on older
+ * routers for `stream-info`).
+ */
+function isUnsupportedStreamCommand(err: unknown): boolean {
+  const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };
+  const text = stderr ?? "";
+  return /unrecognized subcommand/i.test(text) || (code === 1 && /has no lease API/i.test(text));
+}
+
+/**
+ * Where a simulator's MoQ stream answers. The CLI names the command by the name
+ * it runs as: `stream-info` as `argent-cloud` (1.3.0 and later), `moq-info` as
+ * `sim-remote` and in older releases under either name. The likelier one runs
+ * first, and the other when the CLI or router does not support it.
+ */
+export async function moqInfo(udid: string): Promise<MoqInfo> {
+  const id = stripRemotePrefix(udid);
+  const commands = [
+    ["stream-info", id, "--json"],
+    ["moq-info", id],
+  ];
+  if (!isArgentCloudBinaryName(await argentCloudBin())) commands.reverse();
+  let stdout: string;
+  try {
+    ({ stdout } = await run(commands[0]));
+  } catch (err) {
+    if (!isUnsupportedStreamCommand(err)) throw err;
+    try {
+      ({ stdout } = await run(commands[1]));
+    } catch (fallbackErr) {
+      if (isUnsupportedStreamCommand(fallbackErr)) throw err;
+      throw fallbackErr;
+    }
+  }
+  try {
+    return moqInfoSchema.parse(JSON.parse(stdout));
+  } catch (err) {
+    throw new Error(`the Argent Cloud CLI printed invalid stream JSON: ${(err as Error).message}`, {
       cause: err,
     });
   }

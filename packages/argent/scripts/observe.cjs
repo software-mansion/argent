@@ -5,15 +5,18 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-const LOG_FILE = process.env.ARGENT_MCP_LOG ?? path.join(os.homedir(), ".argent", "mcp-calls.log");
-
-// Ensure log file exists
-fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-if (!fs.existsSync(LOG_FILE)) {
-  fs.writeFileSync(LOG_FILE, "");
+function argentHomeDir() {
+  const override = process.env.ARGENT_HOME_DIR?.trim();
+  return override ? path.resolve(override) : path.join(os.homedir(), ".argent");
 }
 
-// ANSI colours
+const LOG_FILE = process.env.ARGENT_MCP_LOG ?? path.join(argentHomeDir(), "mcp-calls.log");
+
+fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true, mode: 0o700 });
+if (!fs.existsSync(LOG_FILE)) {
+  fs.writeFileSync(LOG_FILE, "", { mode: 0o600 });
+}
+
 const DIM = "\x1b[2m";
 const CYAN = "\x1b[36m";
 const GREEN = "\x1b[32m";
@@ -56,28 +59,28 @@ function formatEntry(entry) {
   return `${DIM}${time}${RESET} ${JSON.stringify(entry)}`;
 }
 
-// Seek to end of file — only tail new lines
-let filePos = fs.statSync(LOG_FILE).size;
+// Skip everything already written; tail only new lines
+let fd = fs.openSync(LOG_FILE, "r");
+let { ino, size: filePos } = fs.fstatSync(fd);
 
 console.log(`Waiting for calls at ${LOG_FILE} ...\n`);
 
 let buffer = "";
 
-function readNewLines() {
-  const stat = fs.statSync(LOG_FILE);
-  if (stat.size < filePos) {
-    // File was truncated/rotated — reset
+// Prints what was appended to the open file since the last read.
+function drain() {
+  const size = fs.fstatSync(fd).size;
+  if (size < filePos) {
+    // Truncated
     filePos = 0;
     buffer = "";
   }
-  if (stat.size === filePos) return;
+  if (size === filePos) return;
 
-  const fd = fs.openSync(LOG_FILE, "r");
-  const len = stat.size - filePos;
+  const len = size - filePos;
   const buf = Buffer.alloc(len);
   fs.readSync(fd, buf, 0, len, filePos);
-  fs.closeSync(fd);
-  filePos = stat.size;
+  filePos = size;
 
   buffer += buf.toString("utf8");
   const lines = buffer.split("\n");
@@ -95,6 +98,27 @@ function readNewLines() {
   }
 }
 
-fs.watch(LOG_FILE, () => {
-  readNewLines();
+function readNewLines() {
+  drain();
+  // The MCP server rotates the log to `<log>.1` at 10 MiB. After that the path
+  // names a new file: having finished the old one, follow the new one from 0.
+  let stat;
+  try {
+    stat = fs.statSync(LOG_FILE);
+  } catch {
+    return;
+  }
+  if (stat.ino === ino) return;
+  fs.closeSync(fd);
+  fd = fs.openSync(LOG_FILE, "r");
+  ino = fs.fstatSync(fd).ino;
+  filePos = 0;
+  buffer = "";
+  drain();
+}
+
+// Watch the directory, not the file: a file watch stays on the rotated file.
+const LOG_NAME = path.basename(LOG_FILE);
+fs.watch(path.dirname(LOG_FILE), (_event, name) => {
+  if (!name || name === LOG_NAME) readNewLines();
 });

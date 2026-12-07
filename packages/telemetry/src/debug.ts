@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import { argentHomeDir, debugLogPath } from "./paths.js";
 
-// ARGENT_TELEMETRY_DEBUG=1 mirrors sanitized payloads and SDK errors locally.
 export function isDebugEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = env.ARGENT_TELEMETRY_DEBUG;
   if (!v) return false;
@@ -9,7 +8,7 @@ export function isDebugEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return norm === "1" || norm === "true" || norm === "yes" || norm === "on";
 }
 
-export interface DebugPayload {
+interface DebugPayload {
   event: string;
   distinctId: string;
   properties: Record<string, unknown>;
@@ -37,7 +36,7 @@ export function emitDebugPayload(payload: DebugPayload): void {
     /* stderr can EPIPE in piped contexts */
   }
   try {
-    fs.mkdirSync(argentHomeDir(), { recursive: true });
+    fs.mkdirSync(argentHomeDir(), { recursive: true, mode: 0o700 });
     fs.appendFileSync(debugLogPath(), line + "\n");
   } catch {
     /* best-effort */

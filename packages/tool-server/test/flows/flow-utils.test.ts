@@ -7,7 +7,9 @@ import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import {
   countStepsOnDisk,
   serializeFlow,
+  flowFormatVersion,
   parseFlow,
+  parseFlowCollecting,
   describeSelector,
   assertValidProjectRoot,
   startRecordingSession,
@@ -19,24 +21,31 @@ import {
   MAX_RECORDINGS,
   getFlowPath,
   appIdForPlatform,
+  authoringPlatform,
   chromiumLaunchSpec,
+  appLaunchArgs,
   writeNewFlowFile,
   blockSteps,
   BLOCK_DIRECTIVE_KEYS,
   type FlowFile,
 } from "../../src/tools/flows/flow-utils";
+import { scopeTempFlags } from "../helpers/macos-apps-flag";
 
 // ── serializeFlow ────────────────────────────────────────────────────
 
 describe("serializeFlow", () => {
+  it("writes the format version as the first key", async () => {
+    expect(serializeFlow({ executionPrerequisite: "", steps: [] })).toBe("version: 2\nsteps: []\n");
+  });
+
   it("serializes an empty flow with prerequisite", async () => {
     const flow: FlowFile = {
       executionPrerequisite: "App on home screen",
       steps: [],
     };
-    const result = serializeFlow(flow);
-    expect(result).toContain("executionPrerequisite: App on home screen");
-    expect(result).toContain("steps: []");
+    expect(serializeFlow(flow)).toBe(
+      "version: 2\nsteps: []\nexecutionPrerequisite: App on home screen\n"
+    );
   });
 
   it("serializes echo steps", async () => {
@@ -159,6 +168,10 @@ describe("parseFlow", () => {
     expect(flow.steps).toEqual([]);
   });
 
+  it("returns empty steps for content of only whitespace", async () => {
+    expect(parseFlow(" \n\t\n")).toEqual({ executionPrerequisite: "", steps: [] });
+  });
+
   it("defaults executionPrerequisite to empty string when missing", async () => {
     const content = "steps:\n  - echo: Hello\n";
     const flow = parseFlow(content);
@@ -168,7 +181,7 @@ describe("parseFlow", () => {
 
   it("throws on unrecognized entries", async () => {
     const content = 'executionPrerequisite: ""\nsteps:\n  - bogus: line\n';
-    expect(() => parseFlow(content)).toThrow("Unrecognized flow entry");
+    expect(() => parseFlow(content)).toThrow("Unrecognized e2e test entry");
   });
 
   it("renders a small unrecognized entry in full", async () => {
@@ -189,15 +202,18 @@ describe("parseFlow", () => {
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
     }
-    expect(message).toContain("Unrecognized flow entry");
+    expect(message).toContain("Unrecognized e2e test entry");
     expect(message).toContain("…(+");
     expect(message).not.toContain("SECRET-TAIL");
     expect(message.length).toBeLessThan(400);
   });
 
-  it("throws when content is not an object with steps", async () => {
-    expect(() => parseFlow("- echo: Hello\n")).toThrow("expected an object with a steps array");
-  });
+  it.each([["- echo: Hello\n"], ["~\n"], ["hello\n"], ["42\n"]])(
+    "throws when content is not an object with steps: %j",
+    async (content) => {
+      expect(() => parseFlow(content)).toThrow("expected an object with a steps array");
+    }
+  );
 
   it("classifies a YAML syntax error as a validation failure with the parser's detail", async () => {
     let thrown: unknown;
@@ -212,8 +228,21 @@ describe("parseFlow", () => {
     expect(signal?.error_code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
     // The yaml library's line/column detail must survive so the user can
     // locate the syntax error.
-    expect((thrown as Error).message).toContain("Invalid flow file:");
+    expect((thrown as Error).message).toContain("Invalid e2e test file:");
     expect((thrown as Error).message).toContain("line 1");
+  });
+
+  it("reports a syntax error at its line in the file when the file starts with blank lines", () => {
+    expect(() => parseFlow("\n\n\nsteps:\n  - echo: start\n  - echo: [unclosed\n")).toThrow(
+      "at line 6, column 20"
+    );
+  });
+
+  it.each([
+    ["spaces", "  executionPrerequisite: x\nsteps:\n  - echo: hi\n"],
+    ["a tab after blank lines", "\n\n\tsteps:\n  - echo: hi\n"],
+  ])("parses a file whose first content line is indented with %s", (_, content) => {
+    expect(parseFlow(content).steps).toEqual([{ kind: "echo", message: "hi" }]);
   });
 
   // `step must be an object` is spelled twice — here for a top-level entry, and
@@ -237,7 +266,7 @@ describe("parseFlow", () => {
     ["a null", 'executionPrerequisite: ""\nsteps:\n  - ~\n'],
   ])("names the step shape when %s sits in the top-level steps list", (_shape, content) => {
     expect(entryRejectionMessage(content)).toContain(
-      "Unrecognized flow entry (step must be an object)"
+      "Unrecognized e2e test entry (step must be an object)"
     );
   });
 
@@ -248,8 +277,38 @@ describe("parseFlow", () => {
     // `when:` is only the vehicle — it is today's sole block directive, and the
     // guard it reaches is parseBlockSteps', shared by every block directive.
     expect(entryRejectionMessage(content)).toContain(
-      "Unrecognized flow entry (step must be an object)"
+      "Unrecognized e2e test entry (step must be an object)"
     );
+  });
+
+  it("spells DEL and C1 in the echoed entry, which JSON quoting leaves raw", () => {
+    expect(entryRejectionMessage('steps:\n  - "a\\x9b[2Jb\\x7f"\n')).toBe(
+      'Unrecognized e2e test entry (step must be an object): "a\\u009b[2Jb\\u007f"'
+    );
+  });
+
+  it.each([
+    ["an escapeInline escape", "\\x7f", "\\u007f"],
+    ["a JSON escape", "\\n", "\\n"],
+    ["a surrogate pair", "\\U0001F600", "\u{1F600}"],
+  ])("cuts the echoed entry beside %s at the cap, not through it", (_what, yaml, shown) => {
+    // The opening quote and 198 x's fill 199 of the 200 places, so the cap
+    // falls on the 200th: the character that renders as `shown`.
+    const x = "x".repeat(198);
+    expect(entryRejectionMessage(`steps:\n  - "${x}${yaml}${"y".repeat(10)}"\n`)).toBe(
+      `Unrecognized e2e test entry (step must be an object): "${x}${shown}…(+11 chars)`
+    );
+  });
+
+  it.each([
+    ["await.text.in", "steps:\n  - await: { text: { contains: Welcome } }\n"],
+    ["assert.text.in", "steps:\n  - assert: { text: { contains: Welcome } }\n"],
+    ["when.text.in", "steps:\n  - when: { text: { contains: Welcome } }\n    steps: [echo: hi]\n"],
+    ["type.into", "steps:\n  - type: { text: hello }\n"],
+  ])("classifies an omitted %s instead of crashing on the render", (where, content) => {
+    // An absent key reaches badEntry as `undefined`, which JSON.stringify
+    // renders as the value `undefined` rather than a string.
+    expect(entryRejectionMessage(content)).toContain(`Unrecognized e2e test entry (${where}:`);
   });
 
   it("sugars a bare-string selector into a loose { text } for tap", async () => {
@@ -340,7 +399,7 @@ describe("parseFlow", () => {
           parseFlow(`steps:\n  - tap: { text: ${yamlText}, ${field}: ${value} }\n`);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          const detail = /^Unrecognized flow entry \((.*)\): /.exec(message)?.[1];
+          const detail = /^Unrecognized e2e test entry \((.*)\): /.exec(message)?.[1];
           expect(detail).toBeDefined();
           return detail!;
         }
@@ -635,6 +694,45 @@ describe("parseFlow", () => {
     }
   });
 
+  it("serializes an await timeout and round-trips it", () => {
+    const flow: FlowFile = {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "await",
+          condition: "visible",
+          selector: { text: "Account", loose: true },
+          timeout: 10000,
+        },
+      ],
+    };
+    const yaml = serializeFlow(flow);
+    expect(yaml).toContain("timeout: 10000");
+    expect(parseFlow(yaml).steps).toEqual(flow.steps);
+  });
+
+  it.each([
+    ["zero", 0],
+    ["infinite", Number.POSITIVE_INFINITY],
+  ])("rejects a programmatic await timeout that is %s", (_description, timeout) => {
+    // A FlowStep built in code bypasses the YAML parser, so the serializer must
+    // apply the same positive-milliseconds guard the parser enforces — letting
+    // Infinity through would round-trip to `.inf`, an unbounded await.
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [
+          {
+            kind: "await",
+            condition: "visible",
+            selector: { text: "Account", loose: true },
+            timeout,
+          },
+        ],
+      })
+    ).toThrow("Cannot serialize e2e test await.timeout: needs a positive number of milliseconds");
+  });
+
   it("rejects a timeout on an assert step (an assert is an immediate check)", async () => {
     // The internal assert step has no timeout field, so a YAML `timeout` used
     // to be silently dropped; reject it loudly instead — a check that needs
@@ -701,8 +799,26 @@ describe("parseFlow", () => {
     expect(flow.steps).toEqual([{ kind: "snapshot", name: "home", maxMismatch: 1.5 }]);
   });
 
+  it.each([
+    ['" 1.5 "', 1.5],
+    ['".5"', 0.5],
+    ['"+1"', 1],
+    ['"5."', 5],
+  ])("accepts the quoted decimal maxMismatch %s", (quoted, expected) => {
+    const flow = parseFlow(`steps:\n  - snapshot: { name: home, maxMismatch: ${quoted} }\n`);
+    expect(flow.steps).toEqual([{ kind: "snapshot", name: "home", maxMismatch: expected }]);
+  });
+
   it("rejects a non-numeric, negative, or out-of-range maxMismatch", async () => {
     for (const bad of ['"5%"', "-1", "101", ".nan"]) {
+      expect(() =>
+        parseFlow(`steps:\n  - snapshot: { name: home, maxMismatch: ${bad} }\n`)
+      ).toThrow("snapshot maxMismatch must be a number between 0 and 100");
+    }
+  });
+
+  it("rejects maxMismatch values that Number() would silently coerce", async () => {
+    for (const bad of ["", "null", "true", "false", "[]", '"  "', '"0x10"']) {
       expect(() =>
         parseFlow(`steps:\n  - snapshot: { name: home, maxMismatch: ${bad} }\n`)
       ).toThrow("snapshot maxMismatch must be a number between 0 and 100");
@@ -769,6 +885,10 @@ describe("parseFlow", () => {
       "\t\n",
       "  hi  ",
       "plain single line",
+      // Long enough to be written over several lines: a line of one space must
+      // still come back as a space, not a backslash.
+      "x".repeat(78) + "\n \nb",
+      "x".repeat(30) + " " + "y".repeat(60) + "\n \n z",
     ];
     for (const value of values) {
       const flow: FlowFile = {
@@ -806,6 +926,87 @@ describe("parseFlow", () => {
     expect(yaml).not.toContain(">");
     expect(yaml).toContain("\\n"); // newlines spelled as escapes inside quotes
     expect(parseFlow(yaml).steps).toEqual(steps);
+  });
+
+  describe("format version", () => {
+    const thrown = (content: string): unknown => {
+      try {
+        parseFlow(content);
+      } catch (e) {
+        return e;
+      }
+      throw new Error("parseFlow did not throw");
+    };
+
+    it("reads a file without version, and one with version 1, the same", async () => {
+      const body = "steps:\n  - echo: hi\n";
+      expect(parseFlow(`version: 1\n${body}`)).toEqual(parseFlow(body));
+    });
+
+    it("reads a version 1 file as version 1, and a version 2 one, or one built in memory, as 2", () => {
+      const body = "steps:\n  - tap: { x: 0.2, y: 0.3 }\n";
+      expect(flowFormatVersion(parseFlow(body))).toBe(1);
+      expect(flowFormatVersion(parseFlow(`version: 1\n${body}`))).toBe(1);
+      expect(flowFormatVersion(parseFlow(`version: 2\n${body}`))).toBe(2);
+      expect(flowFormatVersion({ executionPrerequisite: "", steps: [] })).toBe(2);
+      // Re-serialized, a version 1 flow is written as version 2: only the
+      // runner turns its points, so a recording never appends to one.
+      expect(serializeFlow(parseFlow(body))).toMatch(/^version: 2\n/);
+    });
+
+    it.each([[3], [4]])("refuses a version %i file and says to update", async (v) => {
+      const err = thrown(`version: ${v}\nsteps:\n  - echo: hi\n`);
+      expect((err as Error).message).toBe(
+        `The e2e test file is version ${v}, but this Argent reads up to version 2. Update Argent to run it.`
+      );
+      // `validation` is what lets `argent e2e run <dir>` move on to the next file.
+      expect(getFailureSignal(err)).toMatchObject({
+        error_code: FAILURE_CODES.FLOW_FILE_NEWER_VERSION,
+        error_kind: "validation",
+      });
+    });
+
+    it.each([
+      ["adds a top-level key", "version: 3\nmetadata: x\nsteps: []\n"],
+      ["reshapes steps", "version: 3\nsteps:\n  main: []\n"],
+    ])("refuses a newer file that %s as newer, not as malformed", async (_, file) => {
+      expect(() => parseFlow(file)).toThrow(
+        "The e2e test file is version 3, but this Argent reads up to version 2. Update Argent to run it."
+      );
+    });
+
+    it.each([
+      ["0", "0"],
+      ["1.5", "1.5"],
+      ['"1"', '"1"'],
+      [".inf", "Infinity"],
+      [".nan", "NaN"],
+      ["&a [*a]", "[cyclic entry]"],
+    ])("rejects version: %s, naming it as %s", async (v, shown) => {
+      const err = thrown(`version: ${v}\nsteps: []\n`);
+      expect((err as Error).message).toBe(
+        `Invalid e2e test file: version must be a positive integer, got ${shown}`
+      );
+      expect(getFailureSignal(err)).toMatchObject({
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        error_kind: "validation",
+      });
+    });
+
+    it.each([["version:"], ["version: ~"], ["version: null"]])(
+      "reads %j as version 1",
+      async (line) => {
+        expect(parseFlow(`${line}\nsteps:\n  - echo: hi\n`)).toEqual(
+          parseFlow("steps:\n  - echo: hi\n")
+        );
+      }
+    );
+
+    it("caps an oversized version in the message", async () => {
+      expect(() => parseFlow(`version: ${"x".repeat(300)}\nsteps: []\n`)).toThrow(
+        /got "x{199}…\(\+102 chars\)$/
+      );
+    });
   });
 
   // Flows are hand-authored YAML, so a misspelled option key must fail at
@@ -904,10 +1105,25 @@ describe("parseFlow", () => {
       );
     });
 
+    it("names a non-finite step entry instead of null", async () => {
+      expect(() => parseFlow("steps:\n  - .inf\n")).toThrow(
+        "Unrecognized e2e test entry (step must be an object): Infinity"
+      );
+    });
+
     it("rejects an unknown top-level flow file key", async () => {
       expect(() =>
         parseFlow("executionPrerequisit: Settings open\nsteps:\n  - echo: hi\n")
       ).toThrow(/unknown key `executionPrerequisit` \(did you mean `executionPrerequisite`\?\)/);
+    });
+
+    it.each([
+      ["verison: 1", "unknown key `verison` (did you mean `version`?)"],
+      ["metadata: x", "unknown key `metadata`"],
+    ])("names the allowed top-level keys for %j", async (line, unknown) => {
+      expect(() => parseFlow(`${line}\nsteps: []\n`)).toThrow(
+        `Invalid e2e test file: ${unknown} — allowed top-level keys: version, executionPrerequisite, requires, vars, steps`
+      );
     });
   });
 
@@ -971,6 +1187,310 @@ const BLOCK_DIRECTIVE_SIBLING_REJECTIONS: Record<
   },
 };
 
+describe("output references", () => {
+  const rejection = (yaml: string): string => {
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    throw new Error(`expected parseFlow to reject: ${yaml}`);
+  };
+
+  const ACCEPTED: [label: string, yaml: string][] = [
+    ["typed text", 'steps:\n  - type: { into: { id: name }, text: "{{output:user.name}}" }\n'],
+    [
+      "a selector",
+      'steps:\n  - tap: { id: "{{output:row}}", within: { text: "{{output:card}}" } }\n',
+    ],
+    [
+      "an assert expectation",
+      'steps:\n  - assert: { text: { in: { id: total }, equals: "{{output:sum}}" } }\n',
+    ],
+    [
+      "a when guard",
+      'steps:\n  - when: { visible: { id: "{{output:row ?? none}}" } }\n    steps:\n      - echo: hi\n',
+    ],
+    [
+      "a tool arg",
+      'steps:\n  - tool: run-sequence\n    args: { steps: [{ args: { x: "{{output:pt.x}}" } }] }\n',
+    ],
+    [
+      "a nested run's vars",
+      'steps:\n  - tool: e2e-execute\n    args: { name: login, vars: { USER: "{{output:user.id}}" } }\n',
+    ],
+    [
+      "a script env value",
+      'steps:\n  - script: { path: a.mjs, env: { USER: "{{output:user.id ?? anon}}" } }\n',
+    ],
+  ];
+
+  it.each(ACCEPTED)("keeps one in %s as written", (_label, yaml) => {
+    const flow = parseFlow(yaml);
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+    expect(serializeFlow(flow)).toContain("{{output:");
+  });
+
+  it.each([
+    ["an echo", 'echo: "created {{output:user.id}}"', "echo"],
+    ["a run path", 'run: "{{output:x}}/login.yaml"', "run"],
+    ["a tool arg key", 'tool: t\n    args: { "{{output:k}}": 1 }', "args.{{output:k}}"],
+    [
+      "a snapshot crop selector",
+      'snapshot: { name: home, cropOn: { id: "{{output:row}}" } }',
+      "snapshot.cropOn.id",
+    ],
+    ["a regex", 'tap: { text: { matches: "{{output:x}}" } }', "tap.text.matches"],
+    [
+      "an assert regex",
+      'assert: { text: { in: total, matches: "{{output:x}}" } }',
+      "assert.text.matches",
+    ],
+    [
+      "a launch",
+      'launch: { chromium: { path: ./app, args: ["--seed={{output:order.id}}"] } }',
+      "launch.chromium.args[0]",
+    ],
+    [
+      "the test a nested run starts",
+      'tool: e2e-execute\n    args: { name: "{{output:x}}" }',
+      "args.name",
+    ],
+    [
+      "an arg key of a nested run",
+      'tool: e2e-execute\n    args: { name: login, "{{output:k}}": v }',
+      "args.{{output:k}}",
+    ],
+  ])("refuses one in %s, naming the field", (_label, step, where) => {
+    const message = rejection(`steps:\n  - ${step}\n`);
+    expect(message).toContain(`\`${where}\``);
+    expect(message).toContain("takes no {{output:...}} or {{var:...}} reference");
+  });
+
+  it("spells DEL and C1 in the quoted value, which JSON quoting leaves raw", () => {
+    expect(() => parseFlow('steps:\n  - echo: "{{output:id}}\\x9b[2J\\x7f"\n')).toThrow(
+      /needs: "\{\{output:id\}\}\\u009b\[2J\\u007f"$/
+    );
+  });
+
+  it.each([
+    ["a malformed reference", 'steps:\n  - tap: { text: "{{output:a\\x9b\\x7f}}" }\n'],
+    ["a vars name", 'vars:\n  "a\\x9b\\x7f": x\nsteps: []\n'],
+    [
+      "a tool arg key",
+      'steps:\n  - tool: gesture-tap\n    args: { "a\\x9b\\x7f": "{{var:a b}}" }\n',
+    ],
+    [
+      "a script env reference",
+      'steps:\n  - script: { path: x.mjs, env: { A: "{{var:a\\x9b\\x7f}}" } }\n',
+    ],
+  ])("spells DEL and C1 in %s that a diagnostic quotes", (_what, yaml) => {
+    let message = "";
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("a\\u009b\\u007f");
+    expect(message).not.toMatch(/[\u007f-\u009f]/);
+  });
+
+  it.each([
+    ["a double colon", "{{output::user.id}}"],
+    ["brackets", "{{output:items[0]}}"],
+    ["an empty path", "{{output:}}"],
+    ["two fallbacks", "{{output:a ?? b ?? c}}"],
+    ["a reference as the fallback", "{{output:a ?? {{output:b}}}}"],
+    ["no closing braces", "{{output:a"],
+    ["a bad quoted fallback", '{{output:a ?? "x}}'],
+    ["an operator", "{{output:a + 1}}"],
+    ["an index with a leading zero", "{{output:items.01}}"],
+    ["a fallback number too large", "{{output:a ?? 1e999}}"],
+  ])("refuses %s", (_label, ref) => {
+    const message = rejection(`steps:\n  - tool: t\n    args: { v: '${ref}' }\n`);
+    expect(message).toMatch(
+      /Step 1 \(`tool`\): `args.v` has (an invalid reference|a reference with no closing)/
+    );
+  });
+
+  it("refuses a malformed reference in an env value", () => {
+    expect(
+      rejection("steps:\n  - script: { path: a.mjs, env: { A: '{{output:a[0]}}' } }\n")
+    ).toMatch(/script\.env A has an invalid reference/);
+  });
+
+  it("carries the parser's own entry failure code", () => {
+    let signal;
+    try {
+      parseFlow("steps:\n  - tool: t\n    args: { v: '{{output:a[0]}}' }\n");
+    } catch (err) {
+      signal = getFailureSignal(err);
+    }
+    expect(signal?.error_code).toBe(FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED);
+  });
+
+  it("names the step, so a reference inside a block says which one", () => {
+    expect(
+      rejection(
+        "steps:\n  - echo: a\n  - when: { platform: ios }\n    steps:\n      - echo: b\n      - type: { into: a, text: '{{output:x[0]}}' }\n"
+      )
+    ).toContain("Step 2.2 (`type`)");
+  });
+
+  it("survives a cyclic tool-args anchor rather than blowing the stack", () => {
+    expect(() =>
+      parseFlow("steps:\n  - tool: keyboard\n    args: &a\n      self: *a\n")
+    ).not.toThrow();
+    expect(
+      rejection(
+        'steps:\n  - tool: keyboard\n    args: &a\n      self: *a\n      text: "{{output:a[0]}}"\n'
+      )
+    ).toContain("`args.text` has an invalid reference");
+  });
+
+  it("reaches a leaf inside the two containers own properties do not show", () => {
+    expect(
+      rejection(
+        '%YAML 1.1\n---\nsteps:\n  - tool: t\n    args:\n      inner: !!set\n        ? "{{output:x}}"\n'
+      )
+    ).toContain("`args.inner` takes no {{output:...}} or {{var:...}} reference");
+    expect(
+      rejection(
+        '%YAML 1.1\n---\nsteps:\n  - tool: t\n    args: !!omap\n      - k: "{{output:x[0]}}"\n'
+      )
+    ).toContain("`args.k` has an invalid reference");
+  });
+
+  it("leaves near spellings as literal text", () => {
+    expect(parseFlow("steps:\n  - echo: '{{ output:x }} {{Output:x}}'\n").steps[0]).toEqual({
+      kind: "echo",
+      message: "{{ output:x }} {{Output:x}}",
+    });
+  });
+});
+
+describe("var references", () => {
+  const rejection = (yaml: string): string => {
+    try {
+      parseFlow(yaml);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    throw new Error(`expected parseFlow to reject: ${yaml}`);
+  };
+
+  it("round-trips the file's vars and the references to them", () => {
+    const flow = parseFlow(
+      [
+        "vars: { USER: alice, PASSWORD: '{{secret:APP_PASSWORD}}' }",
+        "steps:",
+        '  - type: { into: { id: user }, text: "{{var:USER}}" }',
+        '  - tap: { id: "{{var:ROW ?? first}}" }',
+        "  - tool: e2e-execute",
+        '    args: { name: login, vars: { USER: "{{var:USER}}" } }',
+        '  - script: { path: a.mjs, env: { P: "{{var:PASSWORD}}" } }',
+        "",
+      ].join("\n")
+    );
+    expect(flow.vars).toEqual({ USER: "alice", PASSWORD: "{{secret:APP_PASSWORD}}" });
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+  });
+
+  it.each([
+    ["an output reference", 'vars: { A: "{{output:x}}" }'],
+    ["a var reference", 'vars: { A: "{{var:B}}" }'],
+    ["a half placeholder", 'vars: { A: "{{secret:" }'],
+  ])("refuses %s in a var value", (_label, line) => {
+    expect(rejection(`${line}\nsteps: []\n`)).toContain(
+      "takes only literal text and {{secret:NAME}} placeholders"
+    );
+  });
+
+  it.each([
+    ["an echo", 'echo: "hello {{var:USER}}"', "echo"],
+    ["a regex", 'tap: { text: { matches: "{{var:X}}" } }', "tap.text.matches"],
+    [
+      "the test a nested run starts",
+      'tool: e2e-execute\n    args: { name: "{{var:X}}" }',
+      "args.name",
+    ],
+  ])("refuses one in %s, naming the field", (_label, step, where) => {
+    const message = rejection(`steps:\n  - ${step}\n`);
+    expect(message).toContain(`\`${where}\``);
+    expect(message).toContain("takes no {{output:...}} or {{var:...}} reference");
+  });
+
+  it.each([
+    ["a dotted name", "{{var:a.b}}"],
+    ["a reference as the fallback", "{{var:A ?? {{var:B}}}}"],
+    ["no closing braces", "{{var:A"],
+  ])("refuses %s", (_label, ref) => {
+    expect(rejection(`steps:\n  - tool: t\n    args: { v: '${ref}' }\n`)).toMatch(
+      /`args.v` has (an invalid reference|a reference with no closing)/
+    );
+  });
+
+  it("checks a step env's var references", () => {
+    expect(rejection("steps:\n  - script: { path: a.mjs, env: { A: '{{var:1X}}' } }\n")).toMatch(
+      /script\.env A has an invalid reference/
+    );
+  });
+});
+
+describe("output checks", () => {
+  it("parses and round-trips each test, in assert and in when", () => {
+    const flow = parseFlow(
+      [
+        "steps:",
+        "  - assert: { output: user.role, equals: admin }",
+        "  - assert: { output: items.0.id, exists: true }",
+        "  - assert: { output: count, equals: '3' }",
+        "  - when: { output: flags.beta, contains: 'on' }",
+        "    steps:",
+        "      - echo: beta",
+        "  - assert: { output: name, matches: '^A' }",
+        "",
+      ].join("\n")
+    );
+    expect(flow.steps.slice(0, 3)).toEqual([
+      { kind: "output-check", check: { path: "user.role", test: "equals", expected: "admin" } },
+      { kind: "output-check", check: { path: "items.0.id", test: "exists", expected: true } },
+      { kind: "output-check", check: { path: "count", test: "equals", expected: "3" } },
+    ]);
+    expect(flow.steps[3]).toMatchObject({
+      kind: "when",
+      condition: {
+        kind: "output",
+        check: { path: "flags.beta", test: "contains", expected: "on" },
+      },
+    });
+    expect(parseFlow(serializeFlow(flow))).toEqual(flow);
+  });
+
+  it.each([
+    ["a braced path", "assert: { output: '{{output:a}}', equals: x }", /output needs a path/],
+    ["no test", "assert: { output: a }", /exactly one of `exists`/],
+    ["two tests", "assert: { output: a, equals: x, contains: y }", /exactly one of `exists`/],
+    [
+      "a non-boolean exists",
+      "assert: { output: a, exists: yes please }",
+      /`exists` takes true or false/,
+    ],
+    ["an empty contains", "assert: { output: a, contains: '' }", /needs a non-empty string/],
+    ["a bad regex", "assert: { output: a, matches: '(' }", /not a valid regular expression/],
+    ["an unknown key", "assert: { output: a, equals: x, timeout: 5 }", /timeout/],
+    ["an await", "await: { output: a, equals: x }", /await has no output form/],
+  ])("refuses %s", (_label, step, pattern) => {
+    expect(() => parseFlow(`steps:\n  - ${step}\n`)).toThrow(pattern);
+  });
+
+  it("refuses an unquoted number, which YAML would rewrite", () => {
+    expect(() => parseFlow("steps:\n  - assert: { output: v, equals: 1.10 }\n")).toThrow(
+      /compares text: quote the value/
+    );
+  });
+});
+
 // The parser's block list and blockSteps' runtime answer are the same claim
 // asked twice; a directive only one of them knows drops its whole block from
 // every skip expansion and from the upload preflight, silently.
@@ -998,6 +1518,84 @@ describe("block directives", () => {
   it("returns undefined for a leaf step", () => {
     const step = parseFlow("steps:\n  - tap: Buy\n").steps[0]!;
     expect(blockSteps(step)).toBeUndefined();
+  });
+});
+
+describe("parseFlowCollecting", () => {
+  const TWO_BAD_STEPS =
+    "steps:\n  - bogus: 1\n  - echo: fine\n  - when: { platform: ios }\n" +
+    "    steps:\n      - echo: inside\n      - tap: { bogus: 2 }\n";
+
+  function thrownBy(fn: () => unknown): Error {
+    try {
+      fn();
+    } catch (err) {
+      return err as Error;
+    }
+    throw new Error("nothing was thrown");
+  }
+
+  it("collects each bad step at its position, and parseFlow throws the first one", () => {
+    const first = thrownBy(() => parseFlow(TWO_BAD_STEPS));
+    const parsed = parseFlowCollecting(TWO_BAD_STEPS);
+
+    expect("stepErrors" in parsed && parsed.stepErrors).toEqual([
+      { at: [{ step: 1 }], error: first },
+      { at: [{ step: 3, when: true }, { step: 2 }], error: expect.any(Error) },
+    ]);
+    expect(first.message).toContain('{"bogus":1}');
+  });
+
+  it("collects each bad shutdown step at its shutdown position, after the bad steps", () => {
+    const yaml = "steps:\n  - bogus: 1\nshutdown:\n  - false\n  - ~\n";
+
+    const first = thrownBy(() => parseFlow(yaml));
+    const parsed = parseFlowCollecting(yaml);
+
+    const notAnObject = expect.objectContaining({
+      message: expect.stringContaining("shutdown step must be an object"),
+    });
+    expect("stepErrors" in parsed && parsed.stepErrors).toEqual([
+      { at: [{ step: 1 }], error: first },
+      { at: [{ step: 1, shutdown: true }], error: notAnObject },
+      { at: [{ step: 2, shutdown: true }], error: notAnObject },
+    ]);
+  });
+
+  it("stops at a cyclic alias instead of walking every path through it", () => {
+    const yaml =
+      "steps: &s\n  - when: { visible: X }\n    steps: *s\n" +
+      "  - when: { visible: Y }\n    steps: *s\n  - when: { visible: Z }\n    steps: *s\n";
+
+    const parsed = parseFlowCollecting(yaml);
+
+    expect("stepErrors" in parsed && parsed.stepErrors).toEqual([
+      {
+        at: [{ step: 1 }],
+        error: expect.objectContaining({
+          message: expect.stringContaining("blocks nest deeper than 20 levels"),
+        }),
+      },
+    ]);
+  });
+
+  it("keeps the bad steps before a nest that is too deep", () => {
+    let nest = "[{ echo: deepest }]";
+    for (let i = 0; i < 21; i++) nest = `[{ when: { platform: ios }, steps: ${nest} }]`;
+    const yaml = `steps:\n  - bogus: 1\n  - when: { platform: ios }\n    steps: ${nest}\n`;
+
+    const first = thrownBy(() => parseFlow(yaml));
+    const parsed = parseFlowCollecting(yaml);
+
+    expect("stepErrors" in parsed && parsed.stepErrors).toEqual([
+      { at: [{ step: 1 }], error: first },
+      {
+        at: [{ step: 2 }],
+        error: expect.objectContaining({
+          message: expect.stringContaining("blocks nest deeper than 20 levels"),
+        }),
+      },
+    ]);
   });
 });
 
@@ -1041,7 +1639,7 @@ describe("chromium launch parsing", () => {
 
   it("rejects a chromium map with non-string args", async () => {
     expect(() =>
-      parseFlow("steps:\n  - launch: { chromium: { path: ./app, args: [1, 2] } }\n")
+      parseFlow("steps:\n  - launch: { chromium: { path: ./app, args: [[--flag]] } }\n")
     ).toThrow(/launch needs/);
   });
 });
@@ -1073,6 +1671,77 @@ describe("chromiumLaunchSpec", () => {
     );
     expect(appIdForPlatform({ chromium: "./app" }, "chromium")).toBe("./app");
     expect(appIdForPlatform({ ios: "com.acme.app" }, "chromium")).toBeNull();
+  });
+});
+
+describe("ios launch args", () => {
+  it("parses an ios { app, args } entry", async () => {
+    const flow = parseFlow(
+      'steps:\n  - launch: { ios: { app: com.acme.app, args: [-Flag, "YES"] }, android: com.acme.app }\n'
+    );
+    expect(flow.steps).toEqual([
+      {
+        kind: "launch",
+        app: { ios: { app: "com.acme.app", args: ["-Flag", "YES"] }, android: "com.acme.app" },
+      },
+    ]);
+  });
+
+  it("parses an ios { app } entry with no args", async () => {
+    const flow = parseFlow("steps:\n  - launch: { ios: { app: com.acme.app } }\n");
+    expect(flow.steps).toEqual([{ kind: "launch", app: { ios: { app: "com.acme.app" } } }]);
+  });
+
+  it("round-trips an ios { app, args } launch through YAML", async () => {
+    const flow: FlowFile = {
+      executionPrerequisite: "",
+      steps: [{ kind: "launch", app: { ios: { app: "com.acme.app", args: ["-Flag", "YES"] } } }],
+    };
+    expect(parseFlow(serializeFlow(flow)).steps).toEqual(flow.steps);
+  });
+
+  it("rejects an ios map with no app, an empty app, or non-string args", async () => {
+    expect(() => parseFlow("steps:\n  - launch: { ios: { args: [-Flag] } }\n")).toThrow(
+      /launch needs/
+    );
+    expect(() => parseFlow('steps:\n  - launch: { ios: { app: "" } }\n')).toThrow(/launch needs/);
+    expect(() =>
+      parseFlow("steps:\n  - launch: { ios: { app: com.acme.app, args: [[-Flag]] } }\n")
+    ).toThrow(/launch needs/);
+  });
+
+  it("names an unquoted number or boolean arg and says to quote it", async () => {
+    expect(() =>
+      parseFlow("steps:\n  - launch: { ios: { app: com.acme.app, args: [-Count, 5] } }\n")
+    ).toThrow('launch.ios.args[1] is a number (5); quote it so it stays a string: "5"');
+    expect(() =>
+      parseFlow("steps:\n  - launch: { ios: { app: com.acme.app, args: [-Flag, true] } }\n")
+    ).toThrow('launch.ios.args[1] is a boolean (true); quote it so it stays a string: "true"');
+    expect(() =>
+      parseFlow("steps:\n  - launch: { chromium: { path: ./app, args: [--port, 9222] } }\n")
+    ).toThrow("launch.chromium.args[1] is a number (9222)");
+  });
+
+  it("rejects an unknown key in an ios map", async () => {
+    expect(() =>
+      parseFlow("steps:\n  - launch: { ios: { app: com.acme.app, arg: [-Flag] } }\n")
+    ).toThrow(/launch.ios has unknown key `arg`/);
+  });
+
+  it("appIdForPlatform returns the bundle id for ios and ios-remote", async () => {
+    const app = { ios: { app: "com.acme.app", args: ["-Flag"] }, native: "com.acme.native" };
+    expect(appIdForPlatform(app, "ios")).toBe("com.acme.app");
+    expect(appIdForPlatform(app, "ios-remote")).toBe("com.acme.app");
+    expect(appIdForPlatform(app, "android")).toBe("com.acme.native");
+  });
+
+  it("appLaunchArgs reads only an { app, args } entry", async () => {
+    expect(appLaunchArgs({ ios: { app: "com.acme.app", args: ["-Flag"] } }, "ios")).toEqual([
+      "-Flag",
+    ]);
+    expect(appLaunchArgs({ ios: "com.acme.app" }, "ios")).toBeUndefined();
+    expect(appLaunchArgs("com.acme.app", "ios")).toBeUndefined();
+    expect(appLaunchArgs(undefined, "ios")).toBeUndefined();
   });
 });
 
@@ -1116,6 +1785,63 @@ describe("native launch shorthand", () => {
   });
 });
 
+// ── the authoring platform fold ──────────────────────────────────────
+
+describe("the authoring platform fold", () => {
+  // The allowed launch keys name macos only where the macos-apps flag is on and
+  // the host is macOS, so the developer's own flags must not reach the message,
+  // and a test that reads it pins the host.
+  scopeTempFlags();
+  const realPlatform = process.platform;
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
+  });
+
+  it("folds only ios-remote, and leaves every writable platform alone", async () => {
+    expect(authoringPlatform("ios-remote")).toBe("ios");
+    for (const p of ["ios", "android", "chromium", "vega"]) {
+      expect(authoringPlatform(p)).toBe(p);
+    }
+  });
+
+  it("a launch map resolves its ios entry on a remote simulator", async () => {
+    // A remote sim runs the same app from the same store as a local one, and a
+    // flow file names no host — so the author's `ios` key is its entry.
+    const app = { ios: "com.acme.app", android: "com.acme.app.android" };
+    expect(appIdForPlatform(app, "ios-remote")).toBe("com.acme.app");
+    expect(appIdForPlatform(app, "ios")).toBe("com.acme.app");
+  });
+
+  it("declares nothing on a remote simulator when the map has no ios and no native key", async () => {
+    // The fold shares iOS's entry; it does not invent one out of another
+    // platform's. A flow that only ever ran on Android still fails here.
+    expect(appIdForPlatform({ android: "com.acme.app.android" }, "ios-remote")).toBeNull();
+  });
+
+  it("still falls back to native on a remote simulator", async () => {
+    expect(appIdForPlatform({ native: "com.acme.app" }, "ios-remote")).toBe("com.acme.app");
+    // …and a specific ios key still wins over it.
+    expect(appIdForPlatform({ native: "com.acme.app", ios: "com.acme.dev" }, "ios-remote")).toBe(
+      "com.acme.dev"
+    );
+  });
+
+  it.each<[string, NodeJS.Platform, string]>([
+    ["on a Mac", "darwin", "native, ios, android, chromium, vega, macos"],
+    ["off macOS", "linux", "native, ios, android, chromium, vega"],
+  ])(
+    "keeps `ios-remote` unwritable %s: the launch map still rejects the key",
+    async (_host, platform, keys) => {
+      // The fold exists so no flow file needs a remote key. Accepting one would
+      // let a flow name the host, which is the thing a flow deliberately cannot do.
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      expect(() => parseFlow('steps:\n  - launch: { "ios-remote": com.acme.app }\n')).toThrow(
+        `launch has unknown key \`ios-remote\` — allowed keys: ${keys})`
+      );
+    }
+  );
+});
+
 // ── Recording sessions ───────────────────────────────────────────────
 
 // Recordings live in a map keyed by the resolved flow file path, so a session
@@ -1142,7 +1868,7 @@ describe("recording sessions", () => {
 
   it("throws when the key has no recording", async () => {
     await expect(requireRecordingSession("/tmp/proj-a", "my-flow")).rejects.toThrow(
-      /No active recording for flow "my-flow"/
+      /No active recording for e2e test "my-flow"/
     );
   });
 
@@ -1162,7 +1888,7 @@ describe("recording sessions", () => {
     await start("/tmp/proj-a", "checkout");
     await start("/tmp/proj-b", "login");
     await expect(requireRecordingSession("/tmp/proj-a", "chekout")).rejects.toThrow(
-      /No active recording for flow "chekout" in \/tmp\/proj-a\./
+      /No active recording for e2e test "chekout" in \/tmp\/proj-a\./
     );
     await expect(requireRecordingSession("/tmp/proj-a", "chekout")).rejects.toThrow(
       /Active recordings: "checkout" \(plus 1 in other projects\)\./
@@ -1260,7 +1986,7 @@ describe("recording sessions", () => {
     clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBeUndefined();
     await expect(requireRecordingSession("/tmp/proj-a", "my-flow")).rejects.toThrow(
-      /No active recording for flow "my-flow"/
+      /No active recording for e2e test "my-flow"/
     );
     // The unrelated recording is untouched.
     expect((await requireRecordingSession("/tmp/proj-a", "other-flow")).name).toBe("other-flow");
@@ -1275,7 +2001,7 @@ describe("recording sessions", () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "clear-moved-key-"));
     try {
       const root = path.join(dir, "proj");
-      const flows = path.join(root, ".argent", "flows");
+      const flows = path.join(root, ".argent", "e2e");
       await fs.mkdir(flows, { recursive: true });
       const first = path.join(dir, "first.yaml");
       const second = path.join(dir, "second.yaml");
@@ -1402,7 +2128,7 @@ describe("getFlowPath name validation", () => {
 
   it("accepts plain alphanumeric names", async () => {
     expect(getFlowPath(root, "my-flow_1")).toBe(
-      path.join(root, ".argent", "flows", "my-flow_1.yaml")
+      path.join(root, ".argent", "e2e", "my-flow_1.yaml")
     );
   });
 
@@ -1413,23 +2139,23 @@ describe("getFlowPath name validation", () => {
   });
 
   it("rejects path-traversal segments", async () => {
-    expect(() => getFlowPath(root, "../../etc/passwd")).toThrow(/Invalid flow name/);
-    expect(() => getFlowPath(root, "../foo")).toThrow(/Invalid flow name/);
+    expect(() => getFlowPath(root, "../../etc/passwd")).toThrow(/Invalid e2e test name/);
+    expect(() => getFlowPath(root, "../foo")).toThrow(/Invalid e2e test name/);
   });
 
   it("rejects path separators", async () => {
-    expect(() => getFlowPath(root, "foo/bar")).toThrow(/Invalid flow name/);
-    expect(() => getFlowPath(root, "/abs/path")).toThrow(/Invalid flow name/);
+    expect(() => getFlowPath(root, "foo/bar")).toThrow(/Invalid e2e test name/);
+    expect(() => getFlowPath(root, "/abs/path")).toThrow(/Invalid e2e test name/);
   });
 
   it("rejects names with spaces or shell metacharacters", async () => {
-    expect(() => getFlowPath(root, "foo bar")).toThrow(/Invalid flow name/);
-    expect(() => getFlowPath(root, "foo;bar")).toThrow(/Invalid flow name/);
-    expect(() => getFlowPath(root, "foo$(id)")).toThrow(/Invalid flow name/);
+    expect(() => getFlowPath(root, "foo bar")).toThrow(/Invalid e2e test name/);
+    expect(() => getFlowPath(root, "foo;bar")).toThrow(/Invalid e2e test name/);
+    expect(() => getFlowPath(root, "foo$(id)")).toThrow(/Invalid e2e test name/);
   });
 
   it("rejects empty names", async () => {
-    expect(() => getFlowPath(root, "")).toThrow(/Invalid flow name/);
+    expect(() => getFlowPath(root, "")).toThrow(/Invalid e2e test name/);
   });
 });
 

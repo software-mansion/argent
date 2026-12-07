@@ -1,7 +1,10 @@
 import * as p from "@clack/prompts";
 import pc from "picocolors";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import semver from "semver";
+import { isAutoUpdateEnabled } from "@argent/configuration-core";
 import { init as telemetryInit, track, warmTelemetryIdentitySync } from "@argent/telemetry";
 import { FAILURE_CODES, type FailureSignal } from "@argent/registry";
 import {
@@ -10,19 +13,24 @@ import {
   findConfiguredAdapterScopes,
   getMcpEntryForScope,
   isArgentManagedEntry,
+  isPinnedGlobalEntry,
+  resolveGlobalCommandMode,
   resolveLocalCommandMode,
   copyRulesAndAgents,
+  findRetiredRulesAndAgents,
   type McpConfigAdapter,
   type McpServerEntry,
 } from "./mcp-configs.js";
 import { cleanupStaleMcpConfigs } from "./init-stale-config.js";
+import { isGlobalInstallFirstOnPath } from "./topology.js";
 import {
   getGloballyInstalledVersion,
   getGloballyInstalledPackageRoot,
   isGloballyInstalled,
   isNewerVersion,
-  detectPackageManager,
+  detectGlobalPackageManager,
   detectProjectPackageManager,
+  globalCommandOptions,
   globalInstallCommand,
   localInstallCommand,
   probeLocalInstall,
@@ -31,6 +39,7 @@ import {
   hasProjectPackageJson,
   isDeclaredLocally,
   resolveInstallMode,
+  resolvePackageRoot,
   formatShellCommand,
   resolveProjectRoot,
   RULES_DIR,
@@ -39,9 +48,13 @@ import {
 } from "./utils.js";
 import { parseTargetFlags, decideInstallTargets, promptInstallTargets } from "./install-targets.js";
 import { execShellCommandSync, runTrustingDisk } from "./shell.js";
+import { probeGlobalInstallTarget, unwritableGlobalTargetMessage } from "./global-prefix.js";
+import { ownsGlobalInstall, yarnClassicNote } from "./package-manager.js";
 import { reportSkillRefresh } from "./skills.js";
+import { reportRetiredFiles } from "./retired-files.js";
 import { PACKAGE_NAME } from "./constants.js";
 import { resolveInstallableUpdateTarget } from "./update-target.js";
+import { writeCliRecord } from "./cli-record.js";
 import { killToolServer, killToolServerForInstallDir } from "@argent/tools-client";
 import { finalizeTelemetry } from "./telemetry-finalize.js";
 import { resolveTelemetryConsent } from "./first-run-notice.js";
@@ -59,10 +72,9 @@ function getRequestedVersion(args: string[]): string | null {
   return null;
 }
 
-// Explicit project pin from the agent-triggered update-argent tool, which has
-// already proven which project's local install it targets. Re-deriving via
-// resolveProjectRoot can resolve a different monorepo ancestor and silently
-// no-op the update the tool already reported as initiated.
+// Explicit pin from the update-argent tool, which already resolved which
+// project's local install it targets. Re-deriving via resolveProjectRoot can
+// land on a different monorepo ancestor and silently no-op the update.
 function getProjectRootOverride(args: string[]): string | null {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -116,6 +128,13 @@ const UPDATE_PACKAGE_ACTION_FAILED: InstallerFailureSignal = {
   error_kind: "subprocess",
 };
 
+const UPDATE_GLOBAL_PREFIX_UNWRITABLE: InstallerFailureSignal = {
+  error_code: FAILURE_CODES.UPDATE_GLOBAL_PREFIX_UNWRITABLE,
+  failure_stage: "installer_update_global_prefix_preflight",
+  failure_area: "installer",
+  error_kind: "validation",
+};
+
 const UPDATE_UNCLASSIFIED_FAILED: InstallerFailureSignal = {
   error_code: FAILURE_CODES.UPDATE_UNCLASSIFIED_FAILED,
   failure_stage: "installer_update_unclassified",
@@ -135,16 +154,221 @@ export function resolveUpdatePackageAction(
   return installed ? "standalone_update" : "standalone_install";
 }
 
+function isLivePinnedEntry(entry: McpServerEntry | null): boolean {
+  return (
+    entry !== null &&
+    isPinnedGlobalEntry(entry) &&
+    fs.existsSync(entry.command) &&
+    fs.existsSync(entry.args[0])
+  );
+}
+
+interface ConfigurationRefresh {
+  projectRoot: string;
+  installMode: InstallMode;
+  nonInteractive: boolean;
+  globalOnly: boolean;
+}
+
+// The refresh is keyed on the PROJECT's mode (installMode), not the install
+// just updated: a local-mode project keeps its committed node-path command
+// even when only the global install was bumped.
+async function refreshConfiguration({
+  projectRoot,
+  installMode,
+  nonInteractive,
+  globalOnly,
+}: ConfigurationRefresh): Promise<void> {
+  const spinner = p.spinner();
+  spinner.start("Refreshing workspace configuration...");
+
+  const results: string[] = [];
+
+  // Project-scope entries in local mode run the repo-local copy (the bin
+  // path may move across versions); global scopes run the global install.
+  const localCmdMode = installMode === "local" ? resolveLocalCommandMode(projectRoot) : null;
+  const globalCmdMode = resolveGlobalCommandMode();
+  const globalInstallOnPath = isGlobalInstallFirstOnPath();
+  // Never REWRITE existing entries to the degraded npx fallback: local-npx
+  // only means the repo-local bin can't be resolved right now (fresh clone,
+  // pruned pnpm store), and the committed node-path command is right again
+  // once the install materializes. (init still writes the fallback from
+  // scratch, with its own warning.)
+  const skipEntryRewrite = localCmdMode?.kind === "local-npx";
+  const entryFor = (scope: "local" | "global"): McpServerEntry =>
+    getMcpEntryForScope(installMode, scope, localCmdMode, globalCmdMode);
+
+  // Only scopes that already contain an argent entry: a present editor dir
+  // (`.gemini`, `.cursor`, ...) is not consent — issue #195.
+  const configuredScopes = findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot).filter(
+    ({ scope }) => !globalOnly || scope !== "project"
+  );
+  const adaptersByScope = new Map<"local" | "global", Set<McpConfigAdapter>>([
+    ["local", new Set()],
+    ["global", new Set()],
+  ]);
+
+  // Classify BEFORE writing: an entry argent didn't author (custom command,
+  // extra args, env vars) is a deliberate override — rewriting it would
+  // destroy the customization AND launder it into a bare shape the
+  // stale-config sweep below could judge dead and delete. Everything else is
+  // rewritten unconditionally; the write also REPAIRS state the normalized
+  // view can't see (an opencode `enabled: false`, or getArgentEntry's
+  // unreadable sentinel { command: "" }).
+  for (const { adapter, scope, configPath } of configuredScopes) {
+    const normScope = scope === "project" ? "local" : "global";
+    // Rules and the allowlist carry-over still run for this adapter
+    // either way — only the MCP entry itself is protected.
+    adaptersByScope.get(normScope)!.add(adapter);
+    if (skipEntryRewrite && normScope === "local") continue;
+    let existing: McpServerEntry | null;
+    try {
+      existing = adapter.getArgentEntry(configPath);
+    } catch {
+      continue;
+    }
+    const isUnreadableSentinel =
+      existing !== null && existing.command === "" && existing.args.length === 0;
+    if (existing !== null && !isUnreadableSentinel && !isArgentManagedEntry(existing)) {
+      results.push(
+        `${pc.yellow("!")} ${adapter.name} left a customized entry untouched ${pc.dim(configPath)}`
+      );
+      continue;
+    }
+    const entry = entryFor(normScope);
+    const replacesLivePin = isLivePinnedEntry(existing) && !isPinnedGlobalEntry(entry);
+    if (replacesLivePin && normScope === "local") continue;
+    // A run without the user's PATH (the update-argent tool in a
+    // Dock-launched editor) sees no install at all, and bare `argent` fails
+    // with ENOENT in that editor.
+    if (replacesLivePin && !globalInstallOnPath) {
+      results.push(
+        `${pc.yellow("!")} ${adapter.name} kept its absolute-path entry (no global install ` +
+          `found first on PATH) ${pc.dim(configPath)}`
+      );
+      continue;
+    }
+    try {
+      adapter.write(configPath, entry);
+      results.push(
+        replacesLivePin
+          ? `${pc.yellow("!")} ${adapter.name} now runs the bare argent command (the global ` +
+              `install on PATH has no node beside it to pin) ${pc.dim(configPath)}`
+          : `${pc.green("+")} ${adapter.name} ${pc.dim(configPath)}`
+      );
+    } catch {
+      // Skip paths that can't be written.
+    }
+  }
+  if (skipEntryRewrite && configuredScopes.some(({ scope }) => scope === "project")) {
+    p.log.info(
+      pc.dim(
+        "Left project MCP entries unchanged — the repo-local argent binary can't be " +
+          "resolved right now (fresh checkout: run your package manager's install; " +
+          "after an out-of-band version bump, just re-run argent update)."
+      )
+    );
+  }
+
+  // Allowlists are written once, by init, when the user agrees. Update
+  // never re-adds them: the user may have removed or narrowed them since.
+  // It only carries an allowlist the user still has over to tools this
+  // version added (Codex lists each tool id; the others use wildcards).
+  for (const [scope, adapters] of adaptersByScope) {
+    for (const adapter of adapters) {
+      if (!adapter.refreshAllowlist) continue;
+      try {
+        adapter.refreshAllowlist(projectRoot, scope);
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  // Rules/agents the same way: only adapters opted into in that scope.
+  const localAdapters = [...adaptersByScope.get("local")!];
+  const globalAdapters = [...adaptersByScope.get("global")!];
+  const ruleResults = [
+    ...copyRulesAndAgents(globalAdapters, projectRoot, "global", RULES_DIR, AGENTS_DIR),
+    ...copyRulesAndAgents(localAdapters, projectRoot, "local", RULES_DIR, AGENTS_DIR),
+  ];
+
+  spinner.stop("Configuration refreshed.");
+
+  if (results.length > 0) {
+    p.note(results.join("\n"), "MCP Configs Updated");
+  }
+
+  // The same stale-config sweep init runs (its step 1d): configs the
+  // refresh did not rewrite can still shadow or block the refreshed entries
+  // (a `claude mcp add` leftover, a dead global entry after a global→local
+  // migration, a recorded .mcp.json rejection).
+  if (!globalOnly) {
+    const staleCleanup = await cleanupStaleMcpConfigs({
+      writtenAdapters: [...new Set([...localAdapters, ...globalAdapters])],
+      detectedAdapters: detectAdapters(),
+      installMode,
+      scope: localAdapters.length > 0 ? "local" : "global",
+      effectiveRoot: projectRoot,
+      // Same one-shot confirmation init uses for cross-project removals.
+      // --yes passes no confirmer (the sweep goes report-only) — the
+      // agent-triggered `update --yes` must never delete cross-project state
+      // on a fallible PATH probe.
+      confirmCrossProjectRemovals: nonInteractive
+        ? undefined
+        : async (items) => {
+            p.log.warn(
+              `Dead argent entries from a previous global install were found in\n` +
+                `  global (cross-project) config files:\n` +
+                items.map((item) => `    ${pc.cyan(item)}`).join("\n")
+            );
+            const choice = await p.confirm({
+              message: "Remove these dead global entries? - recommended",
+              initialValue: true,
+            });
+            return !p.isCancel(choice) && choice === true;
+          },
+    });
+    if (staleCleanup.lines.length > 0) {
+      p.note(staleCleanup.lines.join("\n"), "Stale Config Cleanup");
+      track("installation:stale_config_cleanup", {
+        removed_count: staleCleanup.removedCount,
+        warned_count: staleCleanup.warnedCount,
+      });
+    }
+  }
+
+  if (ruleResults.length > 0) {
+    p.note(ruleResults.join("\n"), "Rules Updated");
+  }
+
+  await reportRetiredFiles(
+    findRetiredRulesAndAgents(
+      [
+        { adapters: globalAdapters, scope: "global" },
+        { adapters: localAdapters, scope: "local" },
+      ],
+      projectRoot,
+      RULES_DIR,
+      AGENTS_DIR
+    ),
+    !nonInteractive
+  );
+
+  reportSkillRefresh(projectRoot, "installer_update_skills_refresh", globalOnly ? "global" : "all");
+}
+
 export async function update(args: string[]): Promise<void> {
   const nonInteractive = args.includes("--yes") || args.includes("-y");
   const noTelemetry = args.includes("--no-telemetry");
   const requestedVersion = getRequestedVersion(args);
   const trigger = getUpdateTriggerFromEnv();
+  const automatic = process.env.ARGENT_AUTOMATIC_UPDATE === "1";
   telemetryInit("installer");
   const updateStartTime = performance.now();
   let telemetryFinalized = false;
-  // Reflects the project's install mode (resolveInstallMode); reported on every
-  // terminal update event and used to key the config refresh.
+  // The project's mode (resolveInstallMode below); reported on the terminal
+  // update events and keys the config refresh.
   let installMode: InstallMode = "global";
 
   const trackPackageAction = async (
@@ -185,18 +409,16 @@ export async function update(args: string[]): Promise<void> {
     });
   };
 
-  // Version-check + install for ONE install target (global PATH binary or the
-  // project's local devDependency). EVERY outcome returns — a hard failure on
-  // one target must not abort the run mid-loop and skip another target's
-  // update or the refresh. The caller aggregates: "failed" carries the signal
-  // for the terminal telemetry event and exit code; "updated" / "declined" /
-  // "noop" decide whether the run earned the config refresh — a run whose only
-  // prompt was declined must cancel and touch nothing.
+  // Version-check + install for ONE install target. EVERY outcome returns: a
+  // hard failure on one target must not abort the run mid-loop and skip
+  // another target's update or the refresh. The caller aggregates — "failed"
+  // carries the signal for the terminal telemetry event and exit code;
+  // "updated" / "declined" / "noop" decide whether the refresh runs.
   const applyUpdateForTarget = async (
     mode: InstallMode,
     projectRoot: string
   ): Promise<"updated" | "declined" | "noop" | { failed: InstallerFailureSignal }> => {
-    // Disclose which install we're about to act on before any mutation.
+    // Disclose the target before any mutation.
     if (mode === "local") {
       p.log.info(
         `Target: ${pc.cyan("local install")} — this project's ${PACKAGE_NAME} ` +
@@ -208,9 +430,7 @@ export async function update(args: string[]): Promise<void> {
 
     // Under `npx @swmansion/argent update` the running package is the npx
     // cache, always at the latest published version — PACKAGE_ROOT would
-    // falsely report "already on the latest". Resolve the *real* install: the
-    // project's resolved copy in local mode (PnP-aware), or the global
-    // binary's package.json in global mode.
+    // falsely report "already on the latest". Resolve the *real* install.
     const localProbe = mode === "local" ? probeLocalInstall(projectRoot) : null;
     const globallyInstalled = mode === "global" && isGloballyInstalled();
     const isInstalledForMode = mode === "local" ? localProbe!.installed : globallyInstalled;
@@ -234,9 +454,9 @@ export async function update(args: string[]): Promise<void> {
 
     // A resolvable copy the project never opted into (no committed .argent
     // record, no declaration in its own manifest) is not this project's
-    // install — install-record.ts's intent rule, same gate uninstall applies.
-    // The package-manager add would ADD a devDependency and rewrite a lockfile
-    // uninvited. Yarn PnP probes already imply a declaration.
+    // install — install-record.ts's intent rule, the gate uninstall applies
+    // too. The package-manager add would ADD a devDependency and rewrite a
+    // lockfile uninvited. Yarn PnP probes already imply a declaration.
     if (
       mode === "local" &&
       localProbe?.installed &&
@@ -259,7 +479,6 @@ export async function update(args: string[]): Promise<void> {
     // with no manifest). The package-manager add is wrong either way: it
     // rewrites the team's committed version pin to @latest, and with no
     // package.json it walks up and mutates an unrelated ancestor project.
-    // Never auto-mutate; tell the user to materialize the install themselves.
     if (mode === "local" && localProbe && !localProbe.installed) {
       p.log.warn(`${PACKAGE_NAME} is not installed in this project yet.`);
       if (isDeclaredLocally(projectRoot)) {
@@ -268,8 +487,8 @@ export async function update(args: string[]): Promise<void> {
             `(e.g. ${pc.cyan("npm install")}), then re-run ${pc.cyan("argent update")}.`
         );
       } else if (hasProjectPackageJson(projectRoot)) {
-        // A `--local` on a project that doesn't depend on argent: update won't
-        // silently add + half-configure a devDependency (that is init's job).
+        // `--local` on a project that doesn't depend on argent: adding and
+        // half-configuring a devDependency is init's job.
         p.log.info(
           `It is not a dependency of this project. Run ${pc.cyan("argent init --local")} to add it, ` +
             `or ${pc.cyan("argent update --global")} for the global install.`
@@ -285,9 +504,8 @@ export async function update(args: string[]): Promise<void> {
     }
 
     // The agent-triggered updater acts on an UPDATE consent, never an install
-    // consent: a missing global install is not updated into existence (a
-    // degraded 'both' target, or an explicit 'global' one, must not mutate
-    // the machine's global prefix with a fresh install nobody had).
+    // consent: a missing global install must not be created here, however the
+    // target was reached.
     if (trigger === "mcp_update" && mode === "global" && !globallyInstalled) {
       p.log.warn(`${PACKAGE_NAME} is not installed globally — nothing to update.`);
       await trackPackageAction("no_update", updateStartTime, true);
@@ -297,18 +515,37 @@ export async function update(args: string[]): Promise<void> {
     const spinner = p.spinner();
     spinner.start("Checking for updates...");
 
-    const pm = mode === "local" ? detectProjectPackageManager(projectRoot) : detectPackageManager();
+    const pm =
+      mode === "local" ? detectProjectPackageManager(projectRoot) : detectGlobalPackageManager();
+    if (automatic) {
+      const globalRoot = getGloballyInstalledPackageRoot();
+      if (
+        !globallyInstalled ||
+        !globalRoot ||
+        fs.realpathSync(globalRoot) !== projectRoot ||
+        !isAutoUpdateEnabled() ||
+        !ownsGlobalInstall(pm, projectRoot)
+      ) {
+        spinner.stop("Could not confirm an automatic update for this installation.");
+        return "noop";
+      }
+    }
+    // Local installs must rewrite the project's manifest/lockfile.
+    const runIn = mode === "local" ? { cwd: projectRoot } : globalCommandOptions(pm);
     let latest: string | null = null;
     let target: string | null;
     let minReleaseAgeMs = 0;
 
-    if (requestedVersion !== null) {
+    if (requestedVersion !== null && !automatic) {
       // Validated once, before the target loop.
       target = requestedVersion;
     } else {
       let resolved;
       try {
-        resolved = await resolveInstallableUpdateTarget(pm, installed);
+        resolved =
+          automatic && requestedVersion
+            ? await resolveInstallableUpdateTarget(pm, installed, runIn.cwd, requestedVersion)
+            : await resolveInstallableUpdateTarget(pm, installed, runIn.cwd);
       } catch (err) {
         spinner.stop(pc.red("Could not reach registry."));
         await trackPackageAction(
@@ -333,6 +570,13 @@ export async function update(args: string[]): Promise<void> {
         return { failed: UPDATE_REGISTRY_CHECK_FAILED };
       }
 
+      // The checker and package manager can read different release-age policies.
+      // An unattended update needs both to agree on the pinned candidate.
+      if (automatic && resolved.targetVersion !== requestedVersion) {
+        spinner.stop("The eligible version has changed.");
+        return "noop";
+      }
+
       latest = resolved.latestVersion;
       target = resolved.targetVersion;
       minReleaseAgeMs = resolved.minReleaseAgeMs;
@@ -344,7 +588,7 @@ export async function update(args: string[]): Promise<void> {
       p.log.info(`Installed: ${pc.cyan(`v${installed}`)}`);
     } else if (isInstalledForMode) {
       // Installed but the version is unreadable (Yarn PnP with a range
-      // specifier). Don't report "not installed" or reinstall every run below.
+      // specifier) — reporting "not installed" would reinstall every run.
       p.log.info(`Installed: ${pc.cyan("version unknown")} ${pc.dim("(Yarn PnP)")}`);
     } else {
       p.log.warn(
@@ -364,7 +608,7 @@ export async function update(args: string[]): Promise<void> {
 
     // Installed-with-unknown-version (PnP + range specifier) must not read as
     // "not installed" — under --yes that would rewrite the manifest/lockfile on
-    // EVERY run. Act on it only when the user explicitly requested a version.
+    // EVERY run. Act on it only for an explicit --version.
     const versionUnknown = isInstalledForMode && installed === null;
     const needsInstall =
       target !== null &&
@@ -377,6 +621,28 @@ export async function update(args: string[]): Promise<void> {
     if (needsInstall && target !== null) {
       if (installed) {
         p.log.warn(`Update available: ${pc.yellow(`v${installed}`)} -> ${pc.green(`v${target}`)}`);
+      }
+
+      // Before the confirm prompt and the tool-server teardown below.
+      if (mode === "global") {
+        const globalTarget = probeGlobalInstallTarget(pm);
+        if (globalTarget?.blocked) {
+          await trackPackageAction(
+            "update_failed",
+            updateStartTime,
+            false,
+            UPDATE_GLOBAL_PREFIX_UNWRITABLE
+          );
+          // No global copy means no `argent` on PATH, so the remedy goes through npx.
+          p.log.error(
+            isInstalledForMode
+              ? unwritableGlobalTargetMessage(globalTarget, pm, "update")
+              : unwritableGlobalTargetMessage(globalTarget, pm, "install", {
+                  localInit: `npx ${PACKAGE_NAME} init --local`,
+                })
+          );
+          return { failed: UPDATE_GLOBAL_PREFIX_UNWRITABLE };
+        }
       }
 
       const cmd =
@@ -406,34 +672,35 @@ export async function update(args: string[]): Promise<void> {
 
       p.log.info(`Running: ${pc.dim(cmdStr)}`);
 
-      // Stop only tool-server(s) spawned from the install we're replacing — a
-      // DIFFERENT install's server may be serving another editor session and
-      // must be left alone (same invariant as the launcher's reuse gate and
-      // dead-bundle sweep). An unresolvable install dir (fresh install,
-      // Yarn PnP) means nothing of ours to stop; the launcher's version-aware
-      // reuse gate retires a stale server on the next call.
-      const installDirToStop =
-        mode === "local" ? localProbe!.packageDir : getGloballyInstalledPackageRoot();
-      try {
-        if (installDirToStop) {
-          await killToolServerForInstallDir(installDirToStop);
-        } else if (mode === "global") {
-          // The global package root can be unresolvable (Windows .cmd-wrapper
-          // layouts — see getGloballyInstalledPackageRoot). Fall back to
-          // main's legacy kill: the single-slot state file is only written by
-          // pre-branch argent, whose server is necessarily the global
-          // install's, so this cannot hit another install's server.
-          await killToolServer();
+      // Keep active sessions alive during a background update. The launcher
+      // checks the version on disk before reusing a server on the next connection.
+      if (!automatic) {
+        // Stop only tool-server(s) from the install we're replacing — a
+        // DIFFERENT install's server may be serving another editor session (same
+        // invariant as the launcher's reuse gate and dead-bundle sweep). An
+        // unresolvable install dir (fresh install, Yarn PnP) means nothing of
+        // ours to stop; the reuse gate retires a stale server on the next call.
+        const installDirToStop =
+          mode === "local" ? localProbe!.packageDir : getGloballyInstalledPackageRoot();
+        try {
+          if (installDirToStop) {
+            await killToolServerForInstallDir(installDirToStop);
+          } else if (mode === "global") {
+            // The global package root can be unresolvable (Windows .cmd-wrapper
+            // layouts — see getGloballyInstalledPackageRoot). Fall back to the
+            // legacy single-slot record, which only older argent versions write.
+            await killToolServer();
+          }
+        } catch (err) {
+          await trackPackageAction(
+            "update_failed",
+            updateStartTime,
+            false,
+            UPDATE_TOOLSERVER_STOP_FAILED
+          );
+          p.log.error(`Could not stop the running tool server: ${err}`);
+          return { failed: UPDATE_TOOLSERVER_STOP_FAILED };
         }
-      } catch (err) {
-        await trackPackageAction(
-          "update_failed",
-          updateStartTime,
-          false,
-          UPDATE_TOOLSERVER_STOP_FAILED
-        );
-        p.log.error(`Could not stop the running tool server: ${err}`);
-        return { failed: UPDATE_TOOLSERVER_STOP_FAILED };
       }
 
       const packageAction = resolveUpdatePackageAction(
@@ -441,26 +708,24 @@ export async function update(args: string[]): Promise<void> {
         isInstalledForMode ? (installed ?? "unknown") : null
       );
       const packageActionStartedAt = performance.now();
-      // Success is decided from the DISK, not the exit code (see runTrustingDisk
-      // — pnpm 10+ exits non-zero on blocked build scripts): did the target
-      // version actually land?
+      // Success is decided from the DISK, not the exit code (see
+      // runTrustingDisk — pnpm 10+ exits non-zero on blocked build scripts).
       let landedVersion: string | null = null;
       const { landed: reachedTarget, exitError: installError } = await runTrustingDisk(
         () => {
           execShellCommandSync(cmd, {
-            // Older versions still ship a postinstall script that honors this
-            // (current ones have none); keep it so downgrades and pinned
-            // installs of those versions stay quiet and don't double-kill.
-            env: { ...process.env, ARGENT_SKIP_POSTINSTALL: "1" },
-            // Local installs must rewrite the project's manifest/lockfile.
-            ...(mode === "local" ? { cwd: projectRoot } : {}),
+            // Current versions ship no postinstall, but downgrades and pinned
+            // installs fetch older ones whose postinstall honors this — keep it
+            // so they stay quiet and don't double-kill the tool server.
+            env: { ...(runIn.env ?? process.env), ARGENT_SKIP_POSTINSTALL: "1" },
+            cwd: runIn.cwd,
           });
         },
         () => {
           landedVersion =
             mode === "local"
-              ? // Cache-free read: the pre-install probe memoized the old version's
-                // realpath, so getLocallyInstalledVersion would report it stale here.
+              ? // Cache-free: the pre-install probe memoized the old version's
+                // realpath, so getLocallyInstalledVersion would read it stale.
                 (readLocalPackageVersionUncached(projectRoot) ??
                 getLocallyInstalledVersion(projectRoot))
               : getGloballyInstalledVersion();
@@ -478,6 +743,8 @@ export async function update(args: string[]): Promise<void> {
             UPDATE_PACKAGE_ACTION_FAILED
           );
           p.log.error(`${installed ? "Update" : "Install"} failed: ${installError}`);
+          const note = yarnClassicNote(cmd);
+          if (note) p.log.info(`Run ${pc.cyan(cmdStr)}${note}.`);
           return { failed: UPDATE_PACKAGE_ACTION_FAILED };
         }
         p.log.warn(
@@ -541,22 +808,20 @@ export async function update(args: string[]): Promise<void> {
     p.intro(pc.bgCyan(pc.black(" argent update ")));
 
     // `--no-telemetry` force-disables before the first track(); otherwise just
-    // surface the notice. update never prompts — it often runs from the old
-    // binary or non-TTY contexts where the init consent step can't apply.
+    // surface the notice. update never prompts for consent — it often runs
+    // detached or from the old binary, where init's consent step can't apply.
     await resolveTelemetryConsent({ nonInteractive: true, disableFlag: noTelemetry });
 
     // Establish the identity before the first event so cli_update_start carries
-    // the stable per-machine fingerprint instead of the fallback id the
-    // background upgrade would only migrate to afterward — see the matching note
-    // in init.ts before cli_init_start. SYNC by design (the async warm awaits an
-    // unref'd resolver that would exit a short-lived CLI). Bounded, best-effort,
-    // consent-gated.
+    // the stable per-machine fingerprint, not a fallback id migrated to later —
+    // same as init.ts before cli_init_start. SYNC by design: the async warm
+    // awaits an unref'd resolver that would exit a short-lived CLI.
     warmTelemetryIdentitySync();
 
     track("installation:cli_update_start", {});
 
-    // Validate a --version request once, up front: it applies to every target
-    // alike, so it must fail the run before any target acts on it.
+    // Validate --version once, up front: it applies to every target alike, so
+    // it must fail the run before any target acts on it.
     if (
       requestedVersion !== null &&
       (!semver.valid(requestedVersion) || semver.prerelease(requestedVersion))
@@ -572,20 +837,48 @@ export async function update(args: string[]): Promise<void> {
       process.exit(1);
     }
 
+    if (automatic) {
+      // An editor can launch a repo-local or temporary binary outside its
+      // project. Even a "global" launcher hint must match the actual package
+      // on PATH and the directory this package manager would update.
+      const runningRoot = fs.realpathSync(resolvePackageRoot(import.meta.dirname));
+      // Bypass interactive target selection and the project refresh. Both can
+      // modify a checkout even when only the global package needs an upgrade.
+      const result = requestedVersion ? await applyUpdateForTarget("global", runningRoot) : "noop";
+      if (result === "updated" && requestedVersion) {
+        writeCliRecord({
+          mode: "global",
+          projectRoot: runningRoot,
+          version: getGloballyInstalledVersion() ?? requestedVersion,
+        });
+        await refreshConfiguration({
+          projectRoot: os.homedir(),
+          installMode: "global",
+          nonInteractive: true,
+          globalOnly: true,
+        });
+        await completeUpdateTelemetry();
+      } else {
+        // The server resumes its normal reminder after a skipped/failed update.
+        process.exitCode = 1;
+        if (typeof result === "object") await failUpdateTelemetry(result.failed);
+        else await completeUpdateTelemetry();
+      }
+      return;
+    }
+
     // The committed .argent/install.json (else a manifest declaration) decides
-    // the project's mode, keying the config refresh below and the telemetry
-    // funnel. Which install(s) to update is a separate choice — see next.
+    // the project's mode. Which install(s) to update is a separate choice.
     const rootOverride = getProjectRootOverride(args);
     const projectRoot = rootOverride
       ? path.resolve(rootOverride)
       : resolveProjectRoot(process.cwd());
     installMode = resolveInstallMode(projectRoot);
 
-    // Target selection: explicit flags win; a lone PRESENT install is used
-    // as-is; a coexisting global + local pair prompts (both preselected) or,
-    // non-interactively, acts on both. Presence is what matters: a local-mode
-    // repo whose devDependency isn't materialized yet (fresh clone) must not
-    // shadow a present global install and leave it silently outdated.
+    // Explicit flags win; a lone PRESENT install is used as-is; a coexisting
+    // global + local pair prompts, or acts on both non-interactively. Presence
+    // is what matters: a local-mode repo whose devDependency isn't
+    // materialized yet (fresh clone) must not shadow a present global install.
     const flags = parseTargetFlags(args);
     const localInstalled = installMode === "local" && probeLocalInstall(projectRoot).installed;
     const globalInstalled = isGloballyInstalled();
@@ -641,14 +934,27 @@ export async function update(args: string[]): Promise<void> {
         outcomes.push("failed");
       } else {
         outcomes.push(outcome);
+        /**
+         * Re-point the provider CLI record at this install. Also on "noop":
+         * nothing was bumped, but the record may be stale or missing, and an
+         * update is the natural moment to repair it. Last writer wins when
+         * both targets are present — see `cli-record.ts`.
+         */
+        if (outcome === "updated" || outcome === "noop") {
+          const installedVersion =
+            mode === "local"
+              ? (readLocalPackageVersionUncached(projectRoot) ??
+                getLocallyInstalledVersion(projectRoot))
+              : getGloballyInstalledVersion();
+          writeCliRecord({ mode, projectRoot, version: installedVersion ?? "unknown" });
+        }
       }
     }
 
-    // "No" means no: when a prompt was declined and nothing was updated, end
-    // here — running the refresh (entry rewrites, allowlists, stale-config
-    // removals, skills) after a "no" would mutate files the user just refused
-    // to have touched. A partial run (one declined, another updated) still
-    // refreshes: the applied update needs its configuration re-emitted.
+    // A declined prompt with nothing updated ends the run: the refresh (entry
+    // rewrites, allowlists, stale-config removals, skills) would mutate files
+    // the user just refused to have touched. A partial run (one declined,
+    // another updated) still refreshes — the applied update needs its config.
     if (outcomes.includes("declined") && !outcomes.includes("updated") && !firstFailure) {
       await completeUpdateTelemetry();
       p.cancel("Update cancelled.");
@@ -656,166 +962,19 @@ export async function update(args: string[]): Promise<void> {
     }
 
     // Nothing updated and a target hard-failed: failure telemetry, exit 1, no
-    // refresh. (A partial run with an "updated" target falls through — it still
-    // needs its refresh; the failure resurfaces in the exit code below.)
+    // refresh. A partial run with an "updated" target falls through — it still
+    // needs its refresh, and the failure resurfaces in the exit code below.
     if (firstFailure && !outcomes.includes("updated")) {
       await failUpdateTelemetry(firstFailure);
       p.outro(pc.red("Update failed."));
       process.exit(1);
     }
 
-    // ── Refresh configuration ───────────────────────────────────────────────────
-    // Keyed on the PROJECT's mode (installMode), not the install just updated:
-    // a local-mode project keeps its committed node-path command even when only
-    // the global install was bumped. Only scopes already holding an argent
-    // entry are touched.
-    {
-      const spinner = p.spinner();
-      spinner.start("Refreshing workspace configuration...");
-
-      const results: string[] = [];
-
-      // Project-scope entries in local mode run the repo-local copy (the bin
-      // path may move across versions); global scopes keep the bare `argent`.
-      const localCmdMode = installMode === "local" ? resolveLocalCommandMode(projectRoot) : null;
-      // Never REWRITE existing entries to the degraded npx fallback: local-npx
-      // only means the repo-local bin can't be resolved right now (fresh clone,
-      // pruned pnpm store). The committed node-path command is right again once
-      // the install materializes — clobbering it would dirty the team's file
-      // with a strictly worse command. (init still writes the fallback from
-      // scratch, with its own warning.)
-      const skipEntryRewrite = localCmdMode?.kind === "local-npx";
-      const entryFor = (scope: "local" | "global"): McpServerEntry =>
-        getMcpEntryForScope(installMode, scope, localCmdMode);
-
-      // Only refresh adapter scopes that already contain an argent entry. A
-      // present editor dir (`.gemini`, `.cursor`, ...) is not consent — issue
-      // #195 — so we look for the argent MCP server key in the actual config.
-      const configuredScopes = findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot);
-      const adaptersByScope = new Map<"local" | "global", Set<McpConfigAdapter>>([
-        ["local", new Set()],
-        ["global", new Set()],
-      ]);
-
-      // Classify each configured entry BEFORE writing: an entry argent didn't
-      // author (custom command, extra args, env vars) is a deliberate override
-      // — rewriting it would destroy the customization AND launder it into a
-      // bare shape the stale-config sweep below could judge dead and delete.
-      // Everything else is rewritten unconditionally; the write also REPAIRS
-      // state the normalized view can't see (an opencode `enabled: false`, or
-      // getArgentEntry's unreadable sentinel { command: "" }).
-      for (const { adapter, scope, configPath } of configuredScopes) {
-        const normScope = scope === "project" ? "local" : "global";
-        // Allowlists and rules still refresh for this adapter either way — only
-        // the MCP entry itself is protected.
-        adaptersByScope.get(normScope)!.add(adapter);
-        if (skipEntryRewrite && normScope === "local") continue;
-        let existing: McpServerEntry | null;
-        try {
-          existing = adapter.getArgentEntry(configPath);
-        } catch {
-          continue;
-        }
-        const isUnreadableSentinel =
-          existing !== null && existing.command === "" && existing.args.length === 0;
-        if (existing !== null && !isUnreadableSentinel && !isArgentManagedEntry(existing)) {
-          results.push(
-            `${pc.yellow("!")} ${adapter.name} left a customized entry untouched ${pc.dim(configPath)}`
-          );
-          continue;
-        }
-        try {
-          adapter.write(configPath, entryFor(normScope));
-          results.push(`${pc.green("+")} ${adapter.name} ${pc.dim(configPath)}`);
-        } catch {
-          // Skip paths that can't be written.
-        }
-      }
-      if (skipEntryRewrite && configuredScopes.some(({ scope }) => scope === "project")) {
-        p.log.info(
-          pc.dim(
-            "Left project MCP entries unchanged — the repo-local argent binary can't be " +
-              "resolved right now (fresh checkout: run your package manager's install; " +
-              "after an out-of-band version bump, just re-run argent update)."
-          )
-        );
-      }
-
-      // Refresh allowlists only for scopes that already had argent configured —
-      // matches the editor list above.
-      for (const [scope, adapters] of adaptersByScope) {
-        for (const adapter of adapters) {
-          if (!adapter.addAllowlist) continue;
-          try {
-            adapter.addAllowlist(projectRoot, scope);
-          } catch {
-            // non-fatal
-          }
-        }
-      }
-
-      // Refresh rules/agents the same way: per-scope, only for adapters the user
-      // opted into in that scope.
-      const localAdapters = [...adaptersByScope.get("local")!];
-      const globalAdapters = [...adaptersByScope.get("global")!];
-      const ruleResults = [
-        ...copyRulesAndAgents(globalAdapters, projectRoot, "global", RULES_DIR, AGENTS_DIR),
-        ...copyRulesAndAgents(localAdapters, projectRoot, "local", RULES_DIR, AGENTS_DIR),
-      ];
-
-      spinner.stop("Configuration refreshed.");
-
-      if (results.length > 0) {
-        p.note(results.join("\n"), "MCP Configs Updated");
-      }
-
-      // The same stale-config sweep init runs (its step 1d): configs the
-      // refresh did not rewrite can still shadow or block the refreshed entries
-      // (a `claude mcp add` leftover, a dead global entry after a global→local
-      // migration, a recorded .mcp.json rejection).
-      const staleCleanup = await cleanupStaleMcpConfigs({
-        writtenAdapters: [...new Set([...localAdapters, ...globalAdapters])],
-        detectedAdapters: detectAdapters(),
-        installMode,
-        scope: localAdapters.length > 0 ? "local" : "global",
-        effectiveRoot: projectRoot,
-        // Same one-shot confirmation init uses for cross-project removals.
-        // --yes passes no confirmer (sweep goes report-only there) — the agent-
-        // triggered `update --yes` must never delete cross-project state on a
-        // fallible PATH probe.
-        confirmCrossProjectRemovals: nonInteractive
-          ? undefined
-          : async (items) => {
-              p.log.warn(
-                `Dead argent entries from a previous global install were found in\n` +
-                  `  global (cross-project) config files:\n` +
-                  items.map((item) => `    ${pc.cyan(item)}`).join("\n")
-              );
-              const choice = await p.confirm({
-                message: "Remove these dead global entries? - recommended",
-                initialValue: true,
-              });
-              return !p.isCancel(choice) && choice === true;
-            },
-      });
-      if (staleCleanup.lines.length > 0) {
-        p.note(staleCleanup.lines.join("\n"), "Stale Config Cleanup");
-        track("installation:stale_config_cleanup", {
-          removed_count: staleCleanup.removedCount,
-          warned_count: staleCleanup.warnedCount,
-        });
-      }
-
-      if (ruleResults.length > 0) {
-        p.note(ruleResults.join("\n"), "Rules & Agents Updated");
-      }
-
-      reportSkillRefresh(projectRoot, "installer_update_skills_refresh");
-    }
+    await refreshConfiguration({ projectRoot, installMode, nonInteractive, globalOnly: false });
 
     if (firstFailure) {
-      // Partial run: one target updated (its refresh just ran), another hard-
-      // failed. The exit code and terminal telemetry must not read as success.
+      // Partial run: one target updated (its refresh just ran), another
+      // hard-failed. Exit code and telemetry must not read as success.
       await failUpdateTelemetry(firstFailure);
       p.outro(pc.yellow("Update finished with errors — see above."));
       process.exit(1);

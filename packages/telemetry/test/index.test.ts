@@ -413,16 +413,6 @@ describe("telemetry public surface", () => {
     expect(getConsentState({}).enabled).toBe(true);
     expect(getConsentState({}).source.source).toBe("config_file");
   });
-
-  it("removes the local telemetry id", async () => {
-    track("toolserver:start", {});
-    expect(status().hasAnonIdOnDisk).toBe(true);
-
-    const result = await resetLocalTelemetryState();
-
-    expect(result.localIdRemoved).toBe(true);
-    expect(status().hasAnonIdOnDisk).toBe(false);
-  });
 });
 
 describe("the log record that goes on the wire", () => {
@@ -459,7 +449,9 @@ describe("the log record that goes on the wire", () => {
   });
 
   it("omits a null-valued property rather than sending an explicit null", () => {
-    // OTel rejects null attribute values, so toAttributes drops those keys.
+    // The SDK would accept a null attribute and serialize it as an empty OTLP
+    // value, indistinguishable downstream from a property that really was empty;
+    // toAttributes drops the key instead.
     const client = getClient()!;
     client.emit({
       distinctId: "d",

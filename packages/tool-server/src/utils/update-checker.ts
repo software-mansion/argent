@@ -1,20 +1,25 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import semver from "semver";
 import { version as currentVersion } from "../../package.json";
+import { isUpdateCheckDisabled } from "./update-check-env";
 import {
   detectMinReleaseAgeMs,
   fetchRegistryInfo,
   pickInstallableTarget,
 } from "@argent/update-core";
+import {
+  argentHomeDir,
+  isAutoUpdateEnabled,
+  writeFileAtomicSync,
+} from "@argent/configuration-core";
 
 const PACKAGE_NAME = "@swmansion/argent";
 const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME}`;
-const CHECK_INTERVAL_MS = 60 * 60 * 1000 * 24; // 24 hour
+const CHECK_INTERVAL_MS = 60 * 60 * 1000 * 24;
 
 function getSuppressionFilePath(): string {
-  return path.join(os.homedir(), ".argent", "update-suppression.json");
+  return path.join(argentHomeDir(), "update-suppression.json");
 }
 
 function loadSuppressUntil(): number {
@@ -24,7 +29,6 @@ function loadSuppressUntil(): number {
     const value = parsed.suppressUntil;
     return typeof value === "number" && Number.isFinite(value) ? value : 0;
   } catch {
-    // Missing file, parse error, or read error — treat as "no suppression".
     return 0;
   }
 }
@@ -32,22 +36,20 @@ function loadSuppressUntil(): number {
 function persistSuppressUntil(value: number): void {
   const filePath = getSuppressionFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify({ suppressUntil: value }));
+  writeFileAtomicSync(filePath, JSON.stringify({ suppressUntil: value }));
 }
 
 export interface UpdateState {
-  /** A newer stable version exists on npm (latest tag vs. current). */
+  /** A newer stable version exists on npm (`latest` tag vs. current). */
   updateAvailable: boolean;
   /**
-   * A newer version is installable now — newer AND aged past the
-   * minimum-release-age policy. The reminder gates on this, not
-   * `updateAvailable`. Equals `updateAvailable` when no policy is in effect.
+   * Newer AND aged past the minimum-release-age policy. The reminder gates on
+   * this, not `updateAvailable`. Equal to `updateAvailable` with no policy.
    */
   updateInstallable: boolean;
   /**
-   * The version the reminder advertises — the newest stable release the
-   * resolver would install under the policy. Not necessarily `latestVersion`:
-   * the latest publish may be held back while an older version is eligible.
+   * The version the reminder advertises. Can lag `latestVersion`: the newest
+   * publish may be held back while an older version is already eligible.
    */
   installableVersion: string | null;
   /** The latest version on npm (the `latest` dist-tag), or `null` if unknown. */
@@ -71,44 +73,55 @@ let state: UpdateState = {
 };
 
 let interval: ReturnType<typeof setInterval> | null = null;
-let suppressUntil = loadSuppressUntil();
+let lifecycleGeneration = 0;
+// Only an end time the file refused. With a writable Argent home the file is the
+// whole state, so every tool-server of that home honours one dismissal.
+let unpersistedUntil = 0;
 
-/** Returns the current update state (read-only snapshot). */
 export function getUpdateState(): Readonly<UpdateState> {
   return { ...state };
 }
 
-/** Returns true if the update notification is currently suppressed. */
 export function isUpdateNoteSuppressed(): boolean {
-  return Date.now() < suppressUntil;
+  return Date.now() < Math.max(loadSuppressUntil(), unpersistedUntil);
 }
 
 /**
- * Suppress update notifications for the given duration (milliseconds).
- * Persists across tool-server restarts. Throws if the suppression file
- * cannot be written.
+ * Suppress update notifications for `durationMs`. `persisted: false` means the
+ * file could not be written, so it holds only in this process until it exits.
  */
-export function suppressUpdateNote(durationMs: number): void {
-  const next = Date.now() + durationMs;
-  persistSuppressUntil(next);
-  suppressUntil = next;
+export function suppressUpdateNote(durationMs: number): { until: number; persisted: boolean } {
+  const until = Date.now() + durationMs;
+  try {
+    persistSuppressUntil(until);
+    unpersistedUntil = 0;
+    return { until, persisted: true };
+  } catch {
+    unpersistedUntil = until;
+    return { until, persisted: false };
+  }
 }
 
 function isNewerVersion(latest: string, current: string): boolean {
   if (!semver.valid(latest) || !semver.valid(current)) return false;
-  // Never push prereleases — only notify when a stable version is newer.
-  // This still flags correctly when `current` is a prerelease (e.g. 0.6.0-next.0
-  // → 0.6.0) because semver.gt treats stable as greater than its prereleases.
+  // Only stable releases are ever offered. A prerelease `current` still gets
+  // flagged (0.6.0-next.0 → 0.6.0): semver.gt ranks stable above its prereleases.
   if (semver.prerelease(latest)) return false;
   return semver.gt(latest, current);
 }
 
-/** Run a single check and update the runtime state. */
-async function check(): Promise<void> {
+interface UpdateCheckerOptions {
+  /** Called when an eligible update is found and autoUpdate.enabled is true. */
+  onAutoUpdate?: (version: string) => void;
+}
+
+async function check(options: UpdateCheckerOptions, generation: number): Promise<void> {
   const info = await fetchRegistryInfo(REGISTRY_URL);
-  if (info === null) return; // network issue — keep previous state
+  if (generation !== lifecycleGeneration || info === null) return;
 
   const minReleaseAgeMs = await detectMinReleaseAgeMs();
+  if (generation !== lifecycleGeneration) return;
+
   const updateAvailable = isNewerVersion(info.latest.version, currentVersion);
   const target = pickInstallableTarget(info.latest, info.times, currentVersion, minReleaseAgeMs);
 
@@ -124,9 +137,10 @@ async function check(): Promise<void> {
 
   if (target !== null) {
     process.stderr.write(`[argent] Update available: ${currentVersion} -> ${target.version}\n`);
+    if (isAutoUpdateEnabled()) {
+      options.onAutoUpdate?.(target.version);
+    }
   } else if (updateAvailable && minReleaseAgeMs > 0) {
-    // Newer version exists but none is installable yet under the policy — log
-    // once to explain the silence; no reminder is surfaced to the agent.
     process.stderr.write(
       `[argent] Update ${currentVersion} -> ${info.latest.version} is held by a minimum-release-age policy; ` +
         `reminder deferred until an eligible version ages past the gate.\n`
@@ -134,30 +148,34 @@ async function check(): Promise<void> {
   }
 }
 
-/**
- * Run an immediate check, then recheck every 24h. Returns a dispose fn for the
- * timer.
- */
-export function startUpdateChecker(): { dispose(): void } {
-  // Clear any leaked interval from a prior call.
+/** Checks immediately, then every 24h. Returns a dispose fn for the timer. */
+export function startUpdateChecker(options: UpdateCheckerOptions = {}): { dispose(): void } {
+  // Invalidate any in-flight check from a prior lifecycle.
+  const generation = ++lifecycleGeneration;
   if (interval) {
     clearInterval(interval);
   }
 
-  // Fire-and-forget initial check — don't block startup.
-  check().catch(() => {});
+  if (isUpdateCheckDisabled()) {
+    return { dispose() {} };
+  }
 
-  interval = setInterval(() => {
-    check().catch(() => {});
+  // Fire-and-forget initial check — don't block startup.
+  check(options, generation).catch(() => {});
+
+  const lifecycleInterval = setInterval(() => {
+    check(options, generation).catch(() => {});
   }, CHECK_INTERVAL_MS);
-  interval.unref(); // don't keep the process alive for update checks
+  lifecycleInterval.unref();
+  interval = lifecycleInterval;
 
   return {
     dispose() {
-      if (interval) {
-        clearInterval(interval);
+      clearInterval(lifecycleInterval);
+      if (interval === lifecycleInterval) {
         interval = null;
       }
+      if (lifecycleGeneration === generation) lifecycleGeneration++;
     },
   };
 }
