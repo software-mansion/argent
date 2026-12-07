@@ -76,6 +76,12 @@ export interface FileInputWire {
   /** How `path`'s basename is spelled in its directory on the client, sent with {@link canonical}. */
   spelling?: OnDiskSpelling;
   /**
+   * For an e2e test sent with {@link canonical}: the client directory that
+   * holds the baselines of a run of it (`baselineDirFor`). Absent from an
+   * older client, whose baselines are beside {@link canonical}.
+   */
+  baselineDir?: string;
+  /**
    * The project files the file at `path` makes the tool-server read, collected
    * by the client for a `collect` spec, and sent only when the call is routed
    * to a remote tool-server. Absent from an older client, and from every call
@@ -200,6 +206,8 @@ export interface ResolvedMember {
   /** Set for a flow: its real path and spelling on the client. */
   canonical?: string;
   spelling?: OnDiskSpelling;
+  /** Set for a flow by a client that sends it: see {@link FileInputWire.baselineDir}. */
+  baselineDir?: string;
   text?: string;
   /** A baseline's or a tool file's bytes, materialized on this host. */
   hostPath?: string;
@@ -224,6 +232,8 @@ export interface ResolvedFileInput {
   /** From a `collect` wire: the client's real path and spelling of `clientPath`. */
   canonical?: string;
   spelling?: OnDiskSpelling;
+  /** From a `collect` wire: see {@link FileInputWire.baselineDir}. */
+  baselineDir?: string;
   /** From a `collect` wire: each member by its key. Present (possibly empty) only when the wire had members. */
   members?: Record<string, ResolvedMember>;
 }
