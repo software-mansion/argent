@@ -628,10 +628,10 @@ settled=false or debugger-status's not_connected.
         : "No screen was captured";
       console.error(`${reason}, so ${screenOut} was not written.`);
     } else if (!observation.note && observation.lines.length === 0) {
-      const reason = profiling
-        ? "a profiler is recording on this device"
-        : "the capture failed or timed out";
-      console.error(`Note: no screen was captured after the action because ${reason}.`);
+      // A recording profiler comes with its own note, so only a failed capture gets here.
+      console.error(
+        "Note: no screen was captured after the action because the capture failed or timed out."
+      );
     }
   } else if (capture) {
     await drainStdout();

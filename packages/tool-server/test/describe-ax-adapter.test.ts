@@ -377,9 +377,10 @@ describe("describe ax-service adapter", () => {
       expect(row(reads.settingsLtr!, false)).not.toHaveProperty("tapPoint");
     });
 
-    it("prints the tap point after the frame", () => {
+    it("prints the resolved tap point directly in compact mode and after the frame in raw mode", () => {
       const root = adaptAXDescribeToDescribeResult(reads.settingsLtr!, { stockSwitches: true });
-      expect(formatDescribeTree(root, { source: "ax-service" })).toContain(
+      expect(formatDescribeTree(root, { source: "ax-service" })).toContain("@(0.832,0.762)");
+      expect(formatDescribeTree(root, { source: "ax-service", raw: true })).toContain(
         "(0.09,0.746,0.821,0.032) tap=(0.832,0.762)"
       );
     });

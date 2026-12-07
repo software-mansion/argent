@@ -43,11 +43,55 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
 
 /**
+ * The request header that carries the caller's values of the flags that
+ * follow the caller (`perCaller` in the flag registry): comma-separated
+ * `name=1` or `name=0`. The tool-server reads it as
+ * {@link InvokeToolOptions.clientFlags}.
+ */
+export const CLIENT_FLAGS_HEADER = "x-argent-client-flags";
+
+/**
+ * The request header an argent client sets to `off` on every call while its
+ * user has opted out of telemetry. The tool-server then records no telemetry
+ * for that call.
+ */
+export const CLIENT_TELEMETRY_HEADER = "x-argent-client-telemetry";
+
+/**
  * The request header that names the caller's session: one per MCP connection,
  * or `ARGENT_SESSION` for the CLI and the SDK. The tool-server reads it as
  * {@link InvokeToolOptions.session}.
  */
 export const SESSION_HEADER = "x-argent-session";
+
+/**
+ * Request header set to `1` by post-action auto-describe callers so `describe`
+ * may reuse the tree `await-screen-idle` just settled on instead of doing a
+ * duplicate live dump. Deliberate agent `describe` calls omit it and always
+ * read live.
+ */
+export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
+
+/**
+ * UI element roles representing opaque graphical surfaces whose contents are not
+ * exposed in the accessibility tree (shared by the `describe` formatter and the
+ * adaptive post-action screenshot evaluator).
+ */
+export const OPAQUE_VISUAL_ROLES: ReadonlySet<string> = new Set([
+  "Canvas",
+  "canvas",
+  "iframe",
+  "Map",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+  "VideoView",
+  "Video",
+  "video",
+  "XComponent",
+]);
 
 /** A usable session id: 1 to 128 printable ASCII characters without spaces. */
 export function isValidSession(session: string): boolean {
@@ -201,12 +245,31 @@ export interface InvokeToolOptions {
    */
   legacyE2eDir?: boolean;
   /**
+   * True when the call came over HTTP with `x-argent-reuse-settled-tree: 1`
+   * (post-action auto-describe), permitting `describe` to consume the tree
+   * `await-screen-idle` just settled on.
+   */
+  reuseSettledTree?: boolean;
+  /**
    * Secret values by name from the header `x-argent-client-secrets`, which
    * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
    * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
    * as the same object, so a sub-tool keeps the call's mode.
    */
   clientSecrets?: ClientSecrets;
+  /**
+   * The caller's values of the flags that follow the caller, from the header
+   * `x-argent-client-flags`, limited to the flags this tool-server marks
+   * `perCaller`. A flag absent here falls back to the tool-server's own files.
+   * Forwarded to every sub-tool call.
+   */
+  clientFlags?: Readonly<Record<string, boolean>>;
+  /**
+   * True when the caller opted out of telemetry (header
+   * `x-argent-client-telemetry: off`): a tool records no telemetry of its own
+   * for the call. Forwarded to every sub-tool call.
+   */
+  telemetryOff?: boolean;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested

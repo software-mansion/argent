@@ -235,7 +235,7 @@ describe("captureAfterAction", () => {
     expect(capture.screenshot).toBe(SHOT);
   });
 
-  it("adds only the screenshot after describe, whose result is the tree", async () => {
+  it("captures nothing after describe, whose result is already the tree", async () => {
     const { client, callTool } = fakeClient({ idle: { settled: true } });
 
     const capture = await captureAfterAction({
@@ -246,8 +246,8 @@ describe("captureAfterAction", () => {
       includeTree: true,
     });
 
-    expect(toolNames(callTool)).toEqual(["await-screen-idle", "screenshot"]);
-    expect(capture.lines).toEqual(["Screen after action: /tmp/after.png"]);
+    expect(callTool).not.toHaveBeenCalled();
+    expect(capture.lines).toEqual([]);
   });
 
   it("captures nothing after a call that types a secret", async () => {
