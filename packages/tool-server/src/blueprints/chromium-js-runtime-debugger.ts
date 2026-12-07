@@ -1,5 +1,3 @@
-import { WebSocketServer, WebSocket } from "ws";
-import * as http from "node:http";
 import {
   TypedEventEmitter,
   type DeviceInfo,
@@ -10,14 +8,11 @@ import { CHROMIUM_CDP_NAMESPACE, type ChromiumCdpApi } from "./chromium-cdp";
 import type { ConsoleAPICalledParams } from "../utils/debugger/cdp-client";
 import { SourceMapsRegistry } from "../utils/debugger/source-maps";
 import type { SourceResolver } from "../utils/debugger/source-resolver";
-import { LogFileWriter } from "../utils/debugger/log-file-writer";
+import { LogFileWriter, detachedCopy, type RichLogEntry } from "../utils/debugger/log-file-writer";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
 import { recordReapedSession } from "../utils/reaped-sessions";
-import {
-  type ConsoleLogEntry,
-  type ConsoleLogEvents,
-  type JsRuntimeDebuggerApi,
-} from "./js-runtime-debugger";
+import { networkSecretRedactor } from "../tools/network/network-secrets";
+import type { JsRuntimeDebuggerApi } from "./js-runtime-debugger";
 
 export const CHROMIUM_JS_RUNTIME_DEBUGGER_NAMESPACE = "ChromiumJsRuntimeDebugger";
 
@@ -54,46 +49,97 @@ function formatConsoleArgs(params: ConsoleAPICalledParams): string {
     .join(" ");
 }
 
-function createConsoleLogServer(
-  consoleEvents: TypedEventEmitter<ConsoleLogEvents>,
-  logWriter: LogFileWriter
-): Promise<{ url: string; close: () => Promise<void> }> {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer();
-    const wss = new WebSocketServer({ server });
+type StackTrace = RichLogEntry["stackTrace"];
 
-    wss.on("connection", (ws) => {
-      for (const entry of logWriter.readAll()) {
-        ws.send(JSON.stringify(entry));
+/** Matches the entry cap of LogFileWriter. */
+const MAX_REPLAY_KEYS = 50_000;
+const REPLAY_KEY_PREFIX_CHARS = 64;
+
+type RecordedFields = Omit<RichLogEntry, "marker" | "id" | "timestamp"> & { timestamp: number };
+
+function replayKey(targetId: string, { timestamp, level, message }: RecordedFields): string {
+  const prefix = detachedCopy(message.slice(0, REPLAY_KEY_PREFIX_CHARS));
+  return `${targetId}|${timestamp}|${level}|${message.length}|${prefix}`;
+}
+
+type ReplayDomain = "Runtime" | "Log";
+
+/**
+ * Selecting a tab again replays its earlier messages with their original
+ * timestamps, which Chrome gives to the microsecond. Chrome sends a domain's
+ * replays before it answers that domain's `enable`, and may keep fewer copies
+ * than were logged. After each attach and until that answer, a key counts as a
+ * replay while it has come fewer times than it was recorded.
+ */
+function createReplayFilter() {
+  const recorded = new Map<string, number>();
+  const seenSinceAttach = new Map<string, number>();
+  const replaying = new Set<ReplayDomain>();
+  return {
+    attached: () => {
+      seenSinceAttach.clear();
+      replaying.add("Runtime").add("Log");
+    },
+    enabled: (domain: string) => {
+      replaying.delete(domain as ReplayDomain);
+    },
+    isReplay(domain: ReplayDomain, key: string): boolean {
+      const seen = seenSinceAttach.get(key) ?? 0;
+      const count = recorded.get(key) ?? 0;
+      if (replaying.has(domain) && seen < count) {
+        seenSinceAttach.set(key, seen + 1);
+        return true;
       }
-      const onLog = (entry: ConsoleLogEntry) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(entry));
-        }
-      };
-      consoleEvents.on("log", onLog);
-      ws.on("close", () => consoleEvents.off("log", onLog));
-    });
-
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        reject(new Error("Failed to bind console log server"));
-        return;
+      if (count > 0 || recorded.size < MAX_REPLAY_KEYS) {
+        recorded.set(key, count + 1);
+        seenSinceAttach.set(key, seen + 1);
       }
-      const url = `ws://127.0.0.1:${addr.port}`;
-      resolve({
-        url,
-        close: () =>
-          new Promise<void>((res) => {
-            wss.clients.forEach((c) => c.close());
-            wss.close(() => server.close(() => res()));
-          }),
-      });
-    });
+      return false;
+    },
+  };
+}
 
-    server.on("error", reject);
-  });
+/** A failed load leads with its URL, so the log clusters failures per resource. */
+function withEntryUrl(text: string, { source, url }: { source?: string; url?: string }): string {
+  if (!url || text.includes(url)) return text;
+  return source === "network" ? `${url} ${text}` : `${text} ${url}`;
+}
+
+/** A `Log.entryAdded` message the browser wrote itself, such as a failed resource load. */
+function browserLogMessage(params: Record<string, unknown>): RecordedFields {
+  const entry = (params.entry ?? {}) as {
+    source?: string;
+    level?: string;
+    text?: string;
+    url?: string;
+    timestamp?: number;
+  };
+  const text = entry.text ?? "";
+  return {
+    level: entry.level === "verbose" ? "debug" : (entry.level ?? "info"),
+    message: withEntryUrl(text, entry),
+    timestamp: entry.timestamp ?? NaN,
+  };
+}
+
+/** A `Runtime.exceptionThrown` message: an uncaught error or an unhandled rejection. */
+function uncaughtExceptionMessage(params: Record<string, unknown>): RecordedFields {
+  const details = (params.exceptionDetails ?? {}) as {
+    text?: string;
+    exception?: { description?: string; value?: unknown };
+    stackTrace?: StackTrace;
+  };
+  const exception = details.exception;
+  const thrown =
+    exception?.description?.split("\n")[0] ??
+    (exception && "value" in exception ? stringifyConsoleValue(exception.value) : undefined);
+  const text = details.text ?? "Uncaught";
+  return {
+    level: "error",
+    message: thrown ? `${text} ${thrown}` : text,
+    timestamp: (params.timestamp as number | undefined) ?? NaN,
+    stackTrace: details.stackTrace,
+  };
 }
 
 function makeStubSourceResolver(): SourceResolver {
@@ -159,38 +205,48 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
     cdp.events.on("disconnected", onDisconnected);
 
     const logWriter = new LogFileWriter(port);
-    const consoleEvents = new TypedEventEmitter<ConsoleLogEvents>();
     let nextLogId = 0;
 
-    const onConsoleAPI = (params: ConsoleAPICalledParams) => {
-      // consoleAPICalled.timestamp is ms-since-epoch on Chrome as on Hermes (see
-      // consoleTimestampToIso); keep it finite so streamed entries carry a usable
-      // number.
-      const ts = Number.isFinite(params.timestamp) ? params.timestamp : Date.now();
-      const entry: ConsoleLogEntry = {
-        id: nextLogId++,
-        level: params.type,
-        args: params.args.map((a) => ({
-          type: a.type,
-          value: a.value,
-          description: a.description,
-        })),
-        message: formatConsoleArgs(params),
-        timestamp: ts,
-        stackTrace: params.stackTrace as ConsoleLogEntry["stackTrace"],
-      };
+    const replays = createReplayFilter();
+    cdp.events.on("connected", replays.attached);
+    cdp.events.on("domainEnabled", replays.enabled);
+    const isReplay = (domain: ReplayDomain, fields: RecordedFields): boolean =>
+      Number.isFinite(fields.timestamp) &&
+      replays.isReplay(domain, replayKey(chromium.server.tabs.activeTargetId(), fields));
+
+    const record = (
+      domain: ReplayDomain,
+      fields: RecordedFields,
+      { redactSecrets = false } = {}
+    ) => {
+      if (isReplay(domain, fields)) return;
       logWriter.write({
-        id: entry.id,
-        timestamp: consoleTimestampToIso(ts),
-        level: entry.level,
-        message: entry.message,
-        stackTrace: entry.stackTrace,
+        id: nextLogId++,
+        timestamp: consoleTimestampToIso(fields.timestamp),
+        level: fields.level,
+        message: redactSecrets ? networkSecretRedactor()(fields.message) : fields.message,
+        stackTrace: fields.stackTrace,
       });
-      consoleEvents.emit("log", entry);
+    };
+
+    const onConsoleAPI = (params: ConsoleAPICalledParams) => {
+      record("Runtime", {
+        level: params.type,
+        message: formatConsoleArgs(params),
+        timestamp: params.timestamp,
+        stackTrace: params.stackTrace as StackTrace,
+      });
     };
     cdp.events.on("consoleAPICalled", onConsoleAPI);
 
-    const consoleServer = await createConsoleLogServer(consoleEvents, logWriter);
+    const onBrowserEvent = (method: string, params: Record<string, unknown>) => {
+      if (method === "Log.entryAdded") {
+        record("Log", browserLogMessage(params), { redactSecrets: true });
+      } else if (method === "Runtime.exceptionThrown") {
+        record("Runtime", uncaughtExceptionMessage(params));
+      }
+    };
+    cdp.events.on("event", onBrowserEvent);
 
     // Best-effort: no Chromium-capable tool uses evaluateWithBinding today (its
     // only two callers are gated RN-only), so a failure here is not fatal.
@@ -219,16 +275,16 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
       sourceResolver,
       sourceMaps,
       logWriter,
-      consoleEvents,
-      consoleSocketUrl: consoleServer.url,
     };
 
     return {
       api,
       dispose: async () => {
         cdp.events.off("consoleAPICalled", onConsoleAPI);
+        cdp.events.off("event", onBrowserEvent);
+        cdp.events.off("connected", replays.attached);
+        cdp.events.off("domainEnabled", replays.enabled);
         cdp.events.off("disconnected", onDisconnected);
-        await consoleServer.close();
         // `logWriter.close()` below unlinks the log file unless the socket
         // dropped (likely an app crash), and this dispose is routinely
         // triggered by another agent's `stop-all-simulator-servers`
@@ -237,17 +293,24 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
         // empty result with no note means the app logged nothing. Only one key
         // to write, unlike Hermes: here `logicalDeviceId` IS `device.id`.
         const captured = logWriter.getStats().totalEntries;
-        const keepFile = captured > 0 && !cdp.isConnected();
+        const connectionLost = !cdp.isConnected();
+        // Past a file-size limit or on a full disk the file can exist yet hold nothing.
+        const inFile = logWriter.getFileEntryCount();
+        const stored = logWriter.hasFile() && inFile > 0;
+        const keepFile = captured > 0 && connectionLost && stored;
         if (captured > 0) {
           const entries = `${captured} captured console ${captured === 1 ? "entry" : "entries"}`;
           recordReapedSession(
             "js-runtime-debugger",
             device.id,
             keepFile
-              ? `The log file with its ${entries} is kept at ${logWriter.getFilePath()}.`
-              : `The ${entries} went with it — the log file is deleted on teardown, so this ` +
-                  `registry starts empty rather than the app having logged nothing.`,
-            keepFile
+              ? `The log file with ${inFile < captured ? `${inFile} of its` : "its"} ${entries} is kept at ${logWriter.getFilePath()}.`
+              : stored
+                ? `The ${entries} went with it: the log file is deleted on teardown. This ` +
+                  `registry holds only what the app has logged since.`
+                : `The ${entries} went with it: no log file held them. This ` +
+                  `registry holds only what the app has logged since.`,
+            connectionLost
           );
         }
         logWriter.close({ keepFile });

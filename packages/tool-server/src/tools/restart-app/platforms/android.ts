@@ -4,6 +4,7 @@ import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import {
   assertAmStartOk,
   followNativeNetworkCapture,
+  launcherStartArgs,
   normalizeActivityComponent,
   resolveLauncherActivity,
 } from "../../launch-app/platforms/android";
@@ -19,17 +20,20 @@ export const androidImpl: PlatformImpl<
     const { udid, bundleId, activity } = params;
     await adbShell(udid, `am force-stop ${shellQuote(bundleId)}`, { timeoutMs: 15_000 });
     let component: string;
+    let category: string | null = null;
     if (activity) {
       component = normalizeActivityComponent(bundleId, activity);
     } else {
       const isTv = await isAndroidTv(udid);
-      component = await resolveLauncherActivity(udid, bundleId, isTv);
+      ({ component, category } = await resolveLauncherActivity(udid, bundleId, isTv));
     }
-    const out = await adbShell(udid, `am start -W -n ${shellQuote(component)}`, {
+    const start = `am start -W${launcherStartArgs(category)} -n ${shellQuote(component)}`;
+    const out = await adbShell(udid, start, {
       timeoutMs: 30_000,
     });
+    let note: string | undefined;
     try {
-      assertAmStartOk(out);
+      note = assertAmStartOk(out);
     } catch (err) {
       throw new FailureError(
         `relaunch failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -43,6 +47,6 @@ export const androidImpl: PlatformImpl<
       );
     }
     const capture = await followNativeNetworkCapture(udid, bundleId);
-    return { restarted: true, bundleId, ...capture };
+    return { restarted: true, bundleId, ...(note && { note }), ...capture };
   },
 };

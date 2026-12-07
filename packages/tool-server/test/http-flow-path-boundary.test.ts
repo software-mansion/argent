@@ -6,12 +6,15 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { ArtifactStore, type Registry, type ToolContext } from "@argent/registry";
+import { ArtifactStore, e2eShadowWarning, type Registry, type ToolContext } from "@argent/registry";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
 import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
 import { createRunFlowTool, type FlowRunResult } from "../src/tools/flows/flow-run";
 import { flowReadPrerequisiteTool } from "../src/tools/flows/flow-read-prerequisite";
 import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording";
+import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
+import { flowFinishRecordingTool } from "../src/tools/flows/flow-finish-recording";
+import { flowAddScriptTool } from "../src/tools/flows/flow-add-script";
 import { parseFlow, serializeFlow } from "../src/tools/flows/flow-utils";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
 
@@ -21,10 +24,15 @@ vi.mock("../src/utils/update-checker", () => ({
   suppressUpdateNote: vi.fn(),
 }));
 
-// The step registry serves no describe tree, so a snapshot's settle would poll to its deadline.
+// The step registry serves no describe tree and no captures, so a snapshot's
+// settle would poll to its deadline.
 vi.mock("../src/tools/flows/flow-actions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/tools/flows/flow-actions")>()),
   settleTree: vi.fn(async () => ({})),
+}));
+vi.mock("../src/tools/flows/flow-pixels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/tools/flows/flow-pixels")>()),
+  settlesOnPixels: vi.fn(async () => false),
 }));
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab";
@@ -81,11 +89,17 @@ function httpRegistry(steps: Registry): Registry {
     | ReturnType<typeof createRunFlowTool | typeof createFlowAddStepTool>
     | typeof flowReadPrerequisiteTool
     | typeof flowStartRecordingTool
+    | typeof flowInsertEchoTool
+    | typeof flowFinishRecordingTool
+    | typeof flowAddScriptTool
   > = {
     "flow-execute": createRunFlowTool(steps),
     "flow-read-prerequisite": flowReadPrerequisiteTool,
     "flow-start-recording": flowStartRecordingTool,
     "flow-add-step": createFlowAddStepTool(steps),
+    "flow-add-echo": flowInsertEchoTool,
+    "flow-finish-recording": flowFinishRecordingTool,
+    "flow-add-script": flowAddScriptTool,
   };
   return {
     // GET /tools lists the step tools too, as one real registry does.
@@ -1004,7 +1018,7 @@ describe("flow-execute over a link, from the real argent client", () => {
       ["error", undefined],
     ]);
     expect(run.steps[3]!.reason).toContain(
-      `the client refused to send "${secret}": ${secret} links to a file that is not one of .png, .yaml`
+      `the client refused to send "${secret}": ${secret} links to a file that is not one of .png, .yaml, .wav, .mp3, .m4a, .aac, .caf, .aif, .aiff, .flac`
     );
   });
 
@@ -1068,6 +1082,88 @@ describe("flow-execute over a link, from the real argent client", () => {
     ]);
     expect(run.writes).toEqual([snap]);
     expect(await fs.readFile(snap)).toEqual(capture);
+  });
+
+  it.each([
+    ["on this host", false],
+    ["over a link", true],
+  ])(
+    "keeps the baselines of a test in a subdirectory and of its nested test in an e2e.baselinesDirectory beside the project %s",
+    async (_where, remote) => {
+      const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+      await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+      // The project is a subdirectory of a repository, the baselines a submodule beside it.
+      await fs.mkdir(path.join(tmpDir, ".git"));
+      await write(
+        ".argent/config.json",
+        JSON.stringify({ e2e: { baselinesDirectory: "../shots" } })
+      );
+      const nest = `  - tool: flow-execute\n    args: { name: child, project_root: ${JSON.stringify(projectRoot)} }\n`;
+      const root = await write(
+        ".argent/e2e/auth/root.yaml",
+        `steps:\n  - snapshot: title\n${nest}`
+      );
+      await write(".argent/e2e/child.yaml", "steps:\n  - snapshot: snap\n");
+      const shots = path.join(await fs.realpath(tmpDir), "shots");
+      const title = path.join(shots, "auth", "root", "title__ios-30x60.png");
+      const snap = path.join(shots, "child", "snap__ios-30x60.png");
+
+      await callFlow(remote, root, undefined, { updateBaselines: true });
+
+      expect(await fs.readFile(title)).toEqual(capture);
+      expect(await fs.readFile(snap)).toEqual(capture);
+      expect(await fs.readdir(path.join(projectRoot, ".argent", "e2e"))).not.toContain(
+        "__baselines__"
+      );
+
+      const compare = await callFlow(remote, root);
+
+      expect(
+        compare.steps.map(
+          (s) => (s.result as FlowRunResult | undefined)?.steps[0]?.reason ?? s.reason
+        )
+      ).toEqual([
+        "diff 0.00% ≤ 0.5% (title__ios-30x60.png)",
+        "diff 0.00% ≤ 0.5% (snap__ios-30x60.png)",
+      ]);
+    }
+  );
+
+  it("writes no baseline over a link through a link in the e2e.baselinesDirectory to outside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(".argent/config.json", JSON.stringify({ e2e: { baselinesDirectory: "../shots" } }));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "http-flow-outside-"));
+    await fs.mkdir(path.join(tmpDir, "shots"));
+    await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
+    const root = await write(".argent/e2e/auth/sub/root.yaml", "steps:\n  - snapshot: title\n");
+
+    try {
+      await callFlow(true, root, undefined, { updateBaselines: true });
+
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the first baselines over a link into an e2e.baselinesDirectory that is a link inside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(
+      ".argent/config.json",
+      JSON.stringify({ e2e: { baselinesDirectory: "../shots-link" } })
+    );
+    await fs.mkdir(path.join(tmpDir, "real-shots"));
+    await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
+    const root = await write(".argent/e2e/auth/root.yaml", "steps:\n  - snapshot: title\n");
+
+    await callFlow(true, root, undefined, { updateBaselines: true });
+
+    const title = path.join(tmpDir, "real-shots", "auth", "root", "title__ios-30x60.png");
+    expect(await fs.readFile(title)).toEqual(capture);
   });
 
   it("records a nested flow over a link from the files of that one step: its flow, fragment and baselines", async () => {
@@ -1155,10 +1251,9 @@ describe("flow-execute over a link, from the real argent client", () => {
   it("sends no fragment for arguments the tool-server refuses, and gets its error", async () => {
     // Each call names a flow whose run: target lies outside the project. The
     // roots taken from such arguments (the directory a bad name climbs to, a
-    // project_root with "..", the filesystem root for a relative e2e_test_path)
-    // would reach it, so they must not be taken before the arguments pass.
+    // project_root with "..") would reach it, so they must not be taken before
+    // the arguments pass.
     await write(".argent/flows/keep.yaml", "steps:\n  - echo: keep\n");
-    await write(".argent/flows/relative.yaml", "steps:\n  - run: ../../../sib/frag.yaml\n");
     const nested = await write("e2e/root.yaml", "steps:\n  - run: ../../sib/frag.yaml\n");
     const above = path.join(tmpDir, "above.yaml");
     await fs.writeFile(above, "steps:\n  - run: sib/frag.yaml\n");
@@ -1179,7 +1274,6 @@ describe("flow-execute over a link, from the real argent client", () => {
           { e2e_test_path: nested, project_root: `${projectRoot}/e2e/../..` },
           'project_root must not contain ".." segments',
         ],
-        [{ e2e_test_path: ".argent/flows/relative.yaml" }, "e2e test paths must be absolute"],
         [
           { name: "keep", e2e_test_path: above },
           "Pass exactly one e2e test source: name or e2e_test_path.",
@@ -1210,6 +1304,126 @@ describe("flow-execute over a link, from the real argent client", () => {
       process.chdir(originalCwd);
     }
   });
+
+  it("sends a relative e2e_test_path as the absolute path in the client's working directory", async () => {
+    await write(".argent/flows/relative.yaml", "steps:\n  - run: ../../../sib/frag.yaml\n");
+    await fs.mkdir(path.join(tmpDir, "sib"));
+    await fs.writeFile(path.join(tmpDir, "sib/frag.yaml"), "steps:\n  - echo: outside\n");
+    let wire: { path?: string; members?: { state?: string; content?: string }[] } = {};
+    const client = await toolsClient(true, "flow-execute", async (body) => {
+      wire = JSON.parse(body).e2e_test_path;
+    });
+
+    const originalCwd = process.cwd();
+    process.chdir(projectRoot);
+    try {
+      const err = await client
+        .callTool("flow-execute", {
+          e2e_test_path: ".argent/flows/relative.yaml",
+          project_root: projectRoot,
+          device: DEVICE,
+        })
+        .catch((e: unknown) => e);
+
+      expect(wire.path).toBe(path.join(process.cwd(), ".argent/flows/relative.yaml"));
+      // The run: target outside the project still goes out without its bytes.
+      expect(wire.members!.map((m) => [m.state, m.content])).toEqual([["refused", undefined]]);
+      expect(String(err)).toContain(
+        "run: ../../../sib/frag.yaml (../../../sib/frag.yaml is outside every root this client serves"
+      );
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it.each([false, true])(
+    "continues and finishes a recording started with a relative project_root (remote: %s)",
+    async (remote) => {
+      const client = await toolsClient(remote, "flow-finish-recording");
+      const recording = { name: "rel", project_root: "." };
+      const originalCwd = process.cwd();
+      process.chdir(projectRoot);
+      try {
+        await client.callTool("flow-start-recording", recording);
+        await client.callTool("flow-add-echo", { ...recording, message: "hi" });
+        const { data } = await client.callTool("flow-finish-recording", recording);
+
+        expect((data as { savedTo: string }).savedTo).toBe(
+          path.join(process.cwd(), ".argent/e2e/rel.yaml")
+        );
+        expect(parseFlow((data as { flowFile: string }).flowFile).steps).toEqual([
+          { kind: "echo", message: "hi" },
+        ]);
+      } finally {
+        process.chdir(originalCwd);
+      }
+    }
+  );
+
+  it("records a script step into a recording started with a relative project_root", async () => {
+    await write("scripts/seed.mjs", "output.ok = true;\n");
+    const client = await toolsClient(false, "flow-finish-recording");
+    const recording = { name: "rel", project_root: "." };
+    const originalCwd = process.cwd();
+    process.chdir(projectRoot);
+    try {
+      await client.callTool("flow-start-recording", recording);
+      const { data: added } = await client.callTool("flow-add-script", {
+        ...recording,
+        path: "../../scripts/seed.mjs",
+      });
+      const { data } = await client.callTool("flow-finish-recording", recording);
+
+      expect((added as { status: string }).status).toBe("pass");
+      expect(parseFlow((data as { flowFile: string }).flowFile).steps).toEqual([
+        { kind: "script", path: "../../scripts/seed.mjs" },
+      ]);
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  it.each([false, true])(
+    "replays a saved test by name with a relative project_root, warning of the legacy test it hides (remote: %s)",
+    async (remote) => {
+      await write(
+        ".argent/e2e/rel.yaml",
+        "executionPrerequisite: none\nsteps:\n  - echo: start\n  - run: frag.yaml\n"
+      );
+      await write(".argent/e2e/frag.yaml", "steps:\n  - echo: fragment\n");
+      await write(".argent/flows/rel.yaml", "steps:\n  - echo: legacy\n");
+      const client = await toolsClient(remote, "flow-execute");
+      const originalCwd = process.cwd();
+      process.chdir(projectRoot);
+      try {
+        const { data: run } = await client.callTool("flow-execute", {
+          name: "rel",
+          project_root: ".",
+          device: DEVICE,
+          prerequisiteAcknowledged: true,
+        });
+        const { data: read } = await client.callTool("flow-read-prerequisite", {
+          name: "rel",
+          project_root: ".",
+        });
+
+        expect((run as FlowRunResult).steps.map((s) => `${s.status} ${s.flow}`)).toEqual([
+          "pass rel",
+          "pass frag",
+          "pass frag",
+        ]);
+        expect((read as { executionPrerequisite: string }).executionPrerequisite).toBe("none");
+        const warning = e2eShadowWarning(
+          path.join(process.cwd(), ".argent/e2e/rel.yaml"),
+          path.join(process.cwd(), ".argent/flows/rel.yaml")
+        );
+        expect((run as { warning?: string }).warning).toBe(warning);
+        expect((read as { warning?: string }).warning).toBe(warning);
+      } finally {
+        process.chdir(originalCwd);
+      }
+    }
+  );
 
   /** A flow whose first step acts on the device, then runs `target`. */
   function tapThenRun(target: string): Promise<string> {
@@ -1245,6 +1459,60 @@ describe("flow-execute over a link, from the real argent client", () => {
     expect(steps.invokeTool).not.toHaveBeenCalled();
   });
 
+  it("keeps each refused step of a sent fragment on its own line", async () => {
+    const root = await tapThenRun('"sub\\nok/mid.yaml"');
+    const mid = await write(
+      ".argent/flows/sub\nok/mid.yaml",
+      'steps:\n  - script: { path: seed.mjs }\n  - run: "../../../../o\\nx/outside.yaml"\n'
+    );
+    const where = (await fs.realpath(mid)).replace("\n", "\\n");
+
+    const err = await callFlow(true, root).catch((e: unknown) => e);
+
+    expect(String(err)).toContain(
+      `  - step 1 in ${where}: script: { path: seed.mjs }\n` +
+        `  - step 2 in ${where}: run: ../../../../o\\nx/outside.yaml ` +
+        "(../../../../o\\nx/outside.yaml is outside every root this client serves"
+    );
+    expect(steps.invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("keeps on one line the reason for a run: target the client did not send", async () => {
+    const root = await write(
+      ".argent/flows/root.yaml",
+      'steps:\n  - echo: before\n  - run: "sub\\nx/frag.yaml"\n'
+    );
+    await write(".argent/flows/sub\nx/frag.yaml", "steps:\n  - echo: frag\n");
+    const { createToolsClient } = (await import(clientSrc)) as {
+      createToolsClient(options: object): {
+        callTool(name: string, args: unknown): Promise<{ data: unknown }>;
+      };
+    };
+    const client = createToolsClient({
+      baseUrl: async () => ({ url, token: "", remote: true }),
+      fetchImpl: async (target: string, init: RequestInit) => {
+        if (!target.endsWith("/tools/flow-execute")) return fetch(target, init);
+        const body = JSON.parse(String(init.body));
+        const wire = body.e2e_test_path;
+        wire.members = wire.members.filter((m: { key: string }) => !m.key.includes("\n"));
+        return fetch(target, { ...init, body: JSON.stringify(body) });
+      },
+    });
+
+    const { data } = await client.callTool("flow-execute", {
+      e2e_test_path: root,
+      project_root: projectRoot,
+      device: DEVICE,
+    });
+
+    const reason = (data as FlowRunResult).steps[1]?.reason ?? "";
+    expect(reason).toMatch(/^could not load fragment "sub\\nx\/frag\.yaml": /);
+    expect(reason).toContain(
+      "sub\\nx/frag.yaml is not a run: target of an e2e test this client sent"
+    );
+    expect(reason).not.toContain("\n");
+  });
+
   it("tells a client that sends a run: flow without its fragments to update", async () => {
     const root = await tapThenRun("frag.yaml");
     await write(".argent/flows/frag.yaml", "steps:\n  - echo: frag\n");
@@ -1269,11 +1537,8 @@ describe("flow-execute over a link, from the real argent client", () => {
       .catch((e: unknown) => e);
 
     expect(String(err)).toContain("  - step 2: run: frag.yaml\n");
-    expect(String(err)).toContain(
-      "This tool-server runs run: steps for a client that sends their fragments with the call. " +
-        "Update the argent CLI or MCP adapter on the client. A client older than the " +
-        "e2e_test_path param sends those files for a test passed as flow_path."
-    );
+    expect(String(err)).toMatch(/update.*CLI or MCP adapter/i);
+    expect(String(err)).toContain("flow_path");
     expect(steps.invokeTool).not.toHaveBeenCalled();
   });
 

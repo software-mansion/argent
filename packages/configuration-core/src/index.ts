@@ -9,6 +9,10 @@ export {
   unsetFlag,
   isFlagEnabled,
   isFeatureEnabled,
+  isCallerFeatureEnabled,
+  callerFlagValues,
+  encodeClientFlags,
+  decodeClientFlags,
   type FlagScope,
   type FlagDefinition,
   type FlagsPathOptions,
@@ -17,17 +21,36 @@ export {
 export {
   argentHomeDir,
   resolveHomeDir,
+  isHomeDir,
+  canonicalPath,
   configDir,
   configFilePath,
   type ConfigPathOptions,
 } from "./paths.js";
 
+export { writeFileAtomicSync } from "./write-file.js";
+
 export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
+
+export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
+
+// Telemetry consent: read by @argent/telemetry before it records anything, and
+// by the Argent client, which sends a caller's opt-out with each tool call.
+export {
+  getConsentState,
+  isEnabled as isTelemetryEnabled,
+  writeConsentFlag,
+  setSessionConsentOverride,
+  _resetConsentCacheForTest,
+  type ConsentState,
+  type ConsentSource,
+} from "./telemetry-consent.js";
 
 // Ordered environment + dotenv-file chain that `{{secret:…}}` placeholders and
 // `argent secrets` resolve names through.
 export {
   secretSources,
+  secretsFileSource,
   clientSecretSource,
   decodeClientSecrets,
   encodeClientSecrets,
@@ -39,8 +62,13 @@ export {
   describeSecretSources,
   secretPlacementAdvice,
   clientSecretPlacementAdvice,
+  callerSecretPlacementAdvice,
+  summarizeSecretSources,
+  encodeSecretSourceSummaries,
+  decodeSecretSourceSummaries,
   SECRET_ENV_PREFIX,
   type SecretSource,
+  type SecretSourceSummary,
   type SecretSourceOptions,
 } from "./secrets.js";
 
@@ -81,9 +109,30 @@ export {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getE2eBaselinesDirectory,
+  isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
   ConfigManagedElsewhereError,
   type ConfigEntryView,
 } from "./config-access.js";
+
+// Argent Cloud Android: the credential's canonical spelling and lease markers,
+// shared by the launcher and the tool-server.
+export {
+  parseCloudAndroidCredential,
+  cloudAndroidMarkersDir,
+  prepareCloudAndroidMarkersDir,
+  trustedCloudAndroidMarkersDir,
+  __setCloudAndroidMarkersDirForTesting,
+  UnsafeCloudAndroidMarkersError,
+  cloudAndroidMarkerFile,
+  readCloudAndroidMarker,
+  readCloudAndroidMarkers,
+  isLiveCloudAndroidMarker,
+  cloudAndroidLeaseHolders,
+  CLOUD_ANDROID_MARKER_TTL_MS,
+  type CloudAndroidCredential,
+  type CloudAndroidMarker,
+} from "./cloud-android.js";

@@ -19,65 +19,6 @@ import {
 } from "../../utils/harmony-uitest";
 import { sleep } from "../../utils/timing";
 
-const zodSchema = z.object({
-  udid: z
-    .string()
-    .describe(
-      "Target device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
-    ),
-  centerX: z
-    .number()
-    .describe(
-      "Center of pinch, horizontal: normalized 0.0–1.0 (fraction of screen width, not pixels)"
-    ),
-  centerY: z
-    .number()
-    .describe(
-      "Center of pinch, vertical: normalized 0.0–1.0 (fraction of screen height, not pixels)"
-    ),
-  startDistance: z
-    .number()
-    .describe(
-      "Initial distance between the two fingers: normalized 0.0–1.0 (fraction of screen, not pixels). " +
-        "E.g. 0.2 = fingers 20% of screen apart. " +
-        "Use a larger startDistance than endDistance to pinch in (zoom out)."
-    ),
-  endDistance: z
-    .number()
-    .describe(
-      "Final distance between the two fingers: normalized 0.0–1.0 (fraction of screen, not pixels). " +
-        "E.g. 0.6 = fingers 60% of screen apart. " +
-        "Use a larger endDistance than startDistance to pinch out (zoom in)."
-    ),
-  endCenterX: z
-    .number()
-    .optional()
-    .describe(
-      "Final horizontal center of the pinch: normalized 0.0–1.0. When set, the centroid drifts " +
-        "linearly from centerX to endCenterX over the gesture (e.g. to keep expanding fingers " +
-        "on-screen near an edge). Omit for a fixed center."
-    ),
-  endCenterY: z
-    .number()
-    .optional()
-    .describe(
-      "Final vertical center of the pinch: normalized 0.0–1.0. When set, the centroid drifts " +
-        "linearly from centerY to endCenterY over the gesture. Omit for a fixed center."
-    ),
-  angle: z
-    .number()
-    .optional()
-    .describe("Axis angle in degrees along which the fingers are placed (default 0 = horizontal)."),
-  durationMs: z
-    .number()
-    .optional()
-    .describe(
-      "Total gesture duration in milliseconds (default 300)<flag:harmonyos>. On HarmonyOS the device runs the whole move itself and takes this as wall-clock time, clamped to the 1–15000ms range `uinput` accepts.</flag:harmonyos>"
-    ),
-});
-
-type Params = z.infer<typeof zodSchema>;
-
 interface Result {
   pinched: boolean;
   timestampMs: number;
@@ -101,8 +42,38 @@ const capability: ToolCapability = {
   harmony: { device: true },
 };
 
+const zodSchema = z.object({
+  udid: z
+    .string()
+    .describe(
+      "Device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
+    ),
+  centerX: z.number().describe("Normalized center x."),
+  centerY: z.number().describe("Normalized center y."),
+  startDistance: z.number().describe("Initial normalized finger distance."),
+  endDistance: z.number().describe("Final normalized finger distance (> start = zoom in)."),
+  endCenterX: z.number().optional().describe("Optional final center x (centroid drifts linearly)."),
+  endCenterY: z.number().optional().describe("Optional final center y."),
+  angle: z
+    .number()
+    .optional()
+    .describe("Finger axis angle in degrees (0 = horizontal, 90 = vertical)."),
+  durationMs: z
+    .number()
+    .optional()
+    .describe(
+      "Duration in ms (default 300)<flag:harmonyos>; clamped to 1–15000ms on HarmonyOS</flag:harmonyos>."
+    ),
+});
+
+type Params = z.infer<typeof zodSchema>;
+
 export const gesturePinchTool: ToolDefinition<Params, Result> = {
   id: "gesture-pinch",
+  description: `Send a two-finger pinch-to-zoom gesture in normalized [0,1] coords (\`startDistance < endDistance\` zooms in, e.g. 0.2→0.6; \`>\` zooms out).
+Use when zooming maps, photos, or zoomable views (use \`gesture-rotate\` to rotate).
+Returns \`{ pinched: true, timestampMs, reactivated? }\` (on physical iOS, \`reactivated: true\` means re-describe). Fails if the backend<flag:harmonyos> (\`hdc\` on HarmonyOS)</flag:harmonyos> is unreachable or a physical iPhone app is not in portrait.`,
+  zodSchema,
   interaction: {
     startedMsg: ({ params }) =>
       `Pinching ${params.endDistance > params.startDistance ? "out" : "in"} at (${Math.round(params.centerX * 100)}%, ${Math.round(params.centerY * 100)}%)`,
@@ -110,12 +81,6 @@ export const gesturePinchTool: ToolDefinition<Params, Result> = {
       `Pinched ${params.endDistance > params.startDistance ? "out" : "in"} at (${Math.round(params.centerX * 100)}%, ${Math.round(params.centerY * 100)}%)`,
     failedMsg: ({ failureSignal }) => `Failed to pinch: ${failureSignal.error_code}`,
   },
-  description: `Execute a pinch-to-zoom gesture by moving two fingers toward or away from a center point to change the scale of on-screen content. All positions and distances are normalized 0.0–1.0 (fractions of screen width/height, not pixels), same coordinate space as gesture-tap and gesture-swipe.
-startDistance > endDistance = pinch in (zoom out). startDistance < endDistance = pinch out (zoom in).
-Typical values: startDistance 0.2, endDistance 0.6 for a zoom-in pinch at screen center.
-Auto-generates interpolated frames at ~60fps<flag:harmonyos> on iOS and Android; HarmonyOS takes both fingers' endpoints in one call and interpolates them on-device</flag:harmonyos>. The angle parameter controls the axis (0 = horizontal, 90 = vertical). Optional endCenterX/endCenterY drift the centroid linearly over the gesture (omitted = fixed center).
-Use when you need to zoom in or out on a map, image, or zoomable view. Physical iPhones play both fingers through the runner as one event stream. Returns { pinched: true, timestampMs }. On physical iOS, reactivated: true = app was re-fronted; re-describe. Fails if the simulator-server / emulator backend<flag:harmonyos>, or \`hdc\` on HarmonyOS,</flag:harmonyos> is not reachable for the given device, or on a physical iPhone when the app is not drawn in portrait.`,
-  zodSchema,
   capability,
   // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
   // whose abort replays the call: the gesture would land once per replay.

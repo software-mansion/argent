@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
+import { forgettingUiOrientation } from "../../utils/ios-ui-orientation";
 import { BUNDLE_ID_MESSAGE, BUNDLE_ID_PATTERN } from "../../utils/bundle-id";
 import type { ReinstallAppResult, ReinstallAppServices } from "./types";
 import { iosImpl } from "./platforms/ios";
@@ -10,28 +11,6 @@ import { iosRemoteImpl } from "./platforms/ios-remote";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
 
-const zodSchema = z.object({
-  udid: z
-    .string()
-    .min(1)
-    .describe(
-      "Target device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
-    ),
-  bundleId: z
-    .string()
-    .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
-    .describe(
-      "App identifier that matches the bundle at `appPath`. iOS: bundle id (used to uninstall first). Android: package name (used to uninstall first; the install itself identifies the app from the APK). Vega: interactive component app id (e.g. com.example.app.main), used to uninstall first.<flag:harmonyos> HarmonyOS: bundle name, which must match `app.bundleName` in the `.hap`.</flag:harmonyos>"
-    ),
-  appPath: z
-    .string()
-    .describe(
-      "Path to the app bundle. iOS: `.app` directory (e.g. ./build/.../MyApp.app). Android: `.apk` file (e.g. android/app/build/outputs/apk/debug/app-debug.apk). Vega: `.vpkg` file.<flag:harmonyos> HarmonyOS: `.hap` file.</flag:harmonyos> Relative paths are resolved from the current working directory."
-    ),
-});
-
-type Params = z.infer<typeof zodSchema>;
-
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
@@ -40,18 +19,43 @@ const capability: ToolCapability = {
   harmony: { device: true },
 };
 
+const zodSchema = z.object({
+  udid: z
+    .string()
+    .min(1)
+    .describe(
+      "Device id from `list-devices` (iOS UDID<flag:harmonyos>, HarmonyOS id,</flag:harmonyos> or Android serial)."
+    ),
+  bundleId: z
+    .string()
+    .regex(BUNDLE_ID_PATTERN, BUNDLE_ID_MESSAGE)
+    .describe(
+      "Bundle id (iOS), package name (Android), component id (Vega)<flag:harmonyos>, or bundleName (HarmonyOS)</flag:harmonyos>."
+    ),
+  appPath: z
+    .string()
+    .describe(
+      "Path to `.app` (iOS), `.apk` (Android), `.vpkg` (Vega)<flag:harmonyos>, or `.hap` (HarmonyOS)</flag:harmonyos>."
+    ),
+});
+
+type Params = z.infer<typeof zodSchema>;
+
 export const reinstallAppTool: ToolDefinition<Params, ReinstallAppResult> = {
   id: "reinstall-app",
+  // An uninstall plus install can take minutes, past the 30s MCP fetch timeout.
+  longRunning: true,
+  description: `Install a fresh app package after uninstalling any existing build (clears app data and permissions).
+Use when installing a new build or resetting to clean state.
+Returns \`{ reinstalled, bundleId }\`. Fails if \`appPath\` is invalid or \`bundleId\` does not match it (not checked on Vega or remote simulators; checks run before uninstall), or if install fails. An uninstall error fails the call on Android and physical iPhones, and on a local simulator only when it times out; Vega and remote simulators ignore it.`,
+  zodSchema,
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `Reinstalling ${params.bundleId}`,
     completedMsg: ({ params }) => `Reinstalled ${params.bundleId}`,
     failedMsg: ({ params, failureSignal }) =>
       `Failed to reinstall ${params.bundleId}: ${failureSignal.error_code}`,
   },
-  description: `Install or reinstall an app on the device. The previous installation (if any) is uninstalled first so app data and runtime permissions are cleared.
-Use for a full reinstall after rebuilding, or to start from a clean app state.
-Returns { reinstalled, bundleId }. Fails before uninstalling anything if the app path does not exist, is not the platform's package (.app for iOS, .apk for Android, .vpkg for Vega<flag:harmonyos>, .hap for HarmonyOS</flag:harmonyos>), or bundleId does not match it.`,
-  zodSchema,
   capability,
   fileInputs: [{ target: "appPath", path: "${appPath}", kind: "tar-upload" }],
   services: () => ({}),
@@ -68,10 +72,10 @@ Returns { reinstalled, bundleId }. Fails before uninstalling anything if the app
   >({
     toolId: "reinstall-app",
     capability,
-    ios: iosImpl,
+    ios: forgettingUiOrientation(iosImpl),
     android: androidImpl,
     iosDevice: iosDeviceImpl,
-    iosRemote: iosRemoteImpl,
+    iosRemote: forgettingUiOrientation(iosRemoteImpl),
     vega: vegaImpl,
     harmony: harmonyImpl,
   }),

@@ -1,42 +1,42 @@
-# Profiler Pipeline Design
+# Profiler pipeline design
 
-Living document tracking the reasoning behind pipeline architecture decisions.
+This note explains how the React profiler selects commits and reports findings.
 
-## Original State → Current State
+## Original state → current state
 
-**Original**: Flat CPU+React analysis, hot commit filter = linear 55% of max heat, React Compiler detection from hot commits only.
+The original pipeline combined CPU and React data, used a linear hot-commit threshold (55% of maximum heat), and checked only hot commits for React Compiler activity.
 
-**Problem 1 — React Compiler false negative**: Compiler-optimized components render fast → they appeared in cold commits → got discarded before the pipeline ran → `anyRuntimeCompilerDetected` stayed false → output printed a spurious "Compiler not found at runtime" warning.
+**React Compiler false negative:** Optimized components rendered quickly, so their commits fell below the hot-commit threshold. The pipeline discarded them before detection. As a result, `anyRuntimeCompilerDetected` stayed false and the report printed a spurious “Compiler not found at runtime” warning.
 
-**Problem 2 — Verbose JSON output**: Full `IssueReport` (commitTimeline, excluded arrays, full CPU list, all findings with every field) flooded the LLM context with noise.
+**Verbose JSON output:** The full `IssueReport` included commitTimeline, excluded arrays, the full CPU list, and every field of every finding. Much of that output took up context without helping the agent interpret the profile.
 
 ---
 
-## Key Decisions
+## Key decisions
 
 ### Drop CPU from react-profiler-analyze
 
-CPU data is too noisy and hard to attribute to specific component issues without a full flamegraph. `react-profiler-cpu-summary` remains for raw CPU inspection, but `react-profiler-analyze` focuses entirely on React commit data from `__RN_DEVTOOLS_MCP_COMMITS__`.
+CPU data is too noisy and hard to attribute to specific component issues without a full flamegraph. `profiler-cpu-query` covers raw CPU inspection, but `react-profiler-analyze` focuses entirely on React commit data from `__RN_DEVTOOLS_MCP_COMMITS__`.
 
 ### cbrt normalization
 
-Matches React DevTools commit bar chart behavior. Better than linear for distinguishing outliers in sessions with mixed duration ranges. A 100ms commit stands out much more clearly than linear would show.
+Cube-root normalization matches the React DevTools commit bar chart. It makes outliers such as a 100 ms commit easier to see when commit durations vary.
 
 ### Absolute floor before cbrt (two-layer threshold)
 
-cbrt alone creates false positives: a 2ms commit can be "hot" relative to a 1ms baseline. The absolute 16ms floor (one dev-mode frame budget at 60fps) gates entry before any normalization is applied.
+Cube-root normalization alone can produce false positives: A 2 ms commit can look hot against a 1 ms baseline. The profiler applies a 16 ms floor (one development-mode frame budget at 60 fps) before normalization.
 
-| Category  | Absolute threshold |
-| --------- | ------------------ |
-| All clear | all commits < 16ms |
-| Warm 🟡   | 16–50ms            |
-| Hot 🔴    | > 50ms             |
+| Category | Absolute threshold |
+| -------- | ------------------ |
+| No hot   | all commits < 16ms |
+| Warm 🟡  | 16–50ms            |
+| Hot 🔴   | > 50ms             |
 
 ### React Compiler detection moved to react-profiler-stop
 
 Scan ALL commits in react-profiler-stop (before hot filtering) to set `anyCompilerOptimized`. Store in session. Pass via `sessionMeta.anyCompilerOptimized` into pipeline. Stage 1 (reduce) seeds `anyRuntimeCompilerDetected` from this flag so cold commits contribute to detection.
 
-The "compiler not found at runtime" note in the output only fires when static detection is true AND `anyCompilerOptimized` is false.
+The “compiler not found at runtime” note appears only when static detection is true and `anyCompilerOptimized` is false.
 
 ### Markdown output over JSON
 
@@ -46,26 +46,28 @@ LLM context efficiency. Field names in JSON consume tokens without adding value.
 
 `Array<{offsetMs, label}>` where `offsetMs = Date.now() - profileStartWallMs` at action time. `react-profiler-start` records `profileStartWallMs = Date.now()` on the Node.js side. React commit timestamps are `performance.now()` from the device; commits are displayed with timestamps relative to the first commit (t=0 approximation).
 
-**No max-delta cutoff** — always show the most recent prior annotation regardless of elapsed time. The time delta is displayed so the developer/LLM can reason about causality. Example: a hot commit 2.0s after "sent message" suggests an async response handler.
+**No time cutoff:** The report shows the most recent prior annotation and how much time has elapsed. For example, a hot commit 2 seconds after “sent message” suggests an asynchronous response handler.
 
-### All-clear path
+### No-hot-commit path
 
-Prevents the pipeline from always finding "something" even in perfectly smooth sessions. 16ms threshold means a genuinely smooth app explicitly says so rather than manufacturing noise.
+Prevents the pipeline from always finding "something" in a session with no slow commit. The report states what was measured and gives no verdict: "no commit reached 16ms" does not show that the app is fine.
+
+No share of the recording decides the outcome either. The team dropped a threshold based on this share: The same 5 s burst read 18% in a 10 s recording and 9.8% in an 18.5 s one, and dev builds and Strict Mode inflate it by a varying amount. The Most Frequent Re-renders limits decide a listing only, and a row is not a finding.
 
 ### Cap + persist full report
 
-Top 10 hot commits in inline response to stay token-efficient. Full markdown written to `/tmp/argent-profiler-cwd/react-profiler-report.md` for agent to re-query without re-running profiling. Agent can use the Read tool directly on the file.
+Top 10 hot commits in inline response to stay token-efficient. The pipeline writes the full Markdown report to `/tmp/argent-profiler-cwd/react-profiler-report.md` for agent to re-query without re-running profiling. Agent can use the Read tool directly on the file.
 
 ### Findings threshold: renders ≥ 3 OR maxDuration ≥ 30ms
 
 Pure render-count threshold (≥ 3) misses single heavy renders like navigation-triggered list initialization. The OR condition captures:
 
 - **High-frequency cheap re-renders**: renders quickly but constantly (≥ 3 times across hot commits)
-- **Low-frequency expensive renders**: fires once but takes ≥ 30ms (e.g., heavy list init on navigation; ~10ms in production — still significant)
+- **Low-frequency expensive renders**: fires once but takes ≥ 30ms (e.g., heavy list init on navigation; about 10 ms in production, which is still significant)
 
 ---
 
-## Hook Name Resolution
+## Hook name resolution
 
 `fiber._debugHookTypes` is populated automatically in dev builds by React. The capture script already reads it. The pipeline maps changed hook indices to human-readable type names (e.g., `hook[2] → useState`).
 
@@ -79,14 +81,14 @@ The AST infrastructure (`06-resolve/ast-index.ts`) exists and this is a natural 
 
 ---
 
-## Stage Summary
+## Stage summary
 
 | Stage | File                | Purpose                                                              |
 | ----- | ------------------- | -------------------------------------------------------------------- |
-| 0     | `00-preprocess.ts`  | Parent chain tracing — annotates cascade commits with root cause     |
+| 0     | `00-preprocess.ts`  | Trace the parent chain to identify the root cause of cascade commits |
 | 00    | `00-hot-commits.ts` | Groups commits by index, marks hot/margin, builds HotCommitSummary[] |
 | 1     | `01-reduce.ts`      | One-pass React commit aggregation, n/sum/sumSq accumulators          |
 | 2     | `02-enrich.ts`      | Derive stats from accumulators                                       |
 | 3     | `03-tag.ts`         | False-positive flags (isAnimated, isRecyclerChild)                   |
 | 4     | `04-rank.ts`        | Filter, rank, serialize to ComponentFinding[]                        |
-| 5     | `05-render.ts`      | Render HotCommitSummary[] + ComponentFinding[] to markdown           |
+| 5     | `05-render.ts`      | Render HotCommitSummary[] + ComponentFinding[] to Markdown           |

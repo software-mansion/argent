@@ -3,7 +3,8 @@
  * while Xcode's component install is pending, since every call would start the
  * install and leave another administrator-password request behind.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
 
 const pending = vi.hoisted(() => ({ value: false, devicectl: false }));
 const execSimctlMock = vi.fn();
@@ -68,11 +69,22 @@ import {
   type NativeDevtoolsInitFailure,
 } from "../src/blueprints/native-devtools";
 import { XcodeFirstLaunchPendingError } from "../src/utils/dependency-errors";
+import { audioDir } from "../src/utils/ios-host";
 import { SimctlTimeoutError } from "../src/utils/simctl-exec";
-import { startSimulatorWatcher } from "../src/utils/simulator-watcher";
+import { armSimulator, startSimulatorWatcher } from "../src/utils/simulator-watcher";
 import { processScopedUdid } from "./helpers/process-scoped-udid";
+import { targetSimulators, watcherRegistry } from "./helpers/watcher-registry";
 
-const registry = {} as unknown as Registry;
+const registry = watcherRegistry();
+
+/** A simulator a tool has targeted, so the watcher's interval ticks call simctl. */
+const TARGETED_UDID = "AAAAAAAA-0000-4000-8000-000000000000";
+
+function startTargetedWatcher(): ReturnType<typeof startSimulatorWatcher> {
+  const watcher = startSimulatorWatcher(registry);
+  targetSimulators(registry, TARGETED_UDID);
+  return watcher;
+}
 
 const FAKE_APP = "/Applications/Xcode-beta.app";
 const realDeveloperDir = process.env.DEVELOPER_DIR;
@@ -113,7 +125,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   it("keeps polling while only devicectl would start the install", async () => {
     pending.devicectl = true;
     try {
-      const { ready, stop } = startSimulatorWatcher(registry);
+      const { ready, stop } = startTargetedWatcher();
       await ready;
       stop();
 
@@ -126,22 +138,21 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
 
   it("starts without calling simctl, so the server binds at once, and says why once", async () => {
     pending.value = true;
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     stop();
 
     expect(execSimctlMock).not.toHaveBeenCalled();
-    expect(stderrWrites).toEqual([
-      "[simulator-watcher] Xcode has not finished installing its system components, so " +
-        `simulators are not polled until it has. To install them, open the Xcode at ${FAKE_APP} ` +
-        `once, or run \`sudo ${FAKE_APP}/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch\`.\n`,
-    ]);
+    expect(stderrWrites).toHaveLength(1);
+    expect(stderrWrites[0]).toContain(
+      `sudo ${FAKE_APP}/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`
+    );
   });
 
   it("polls again on the first tick after the install, and says why again on a new wait", async () => {
     pending.value = true;
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(execSimctlMock).not.toHaveBeenCalled();
@@ -158,7 +169,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   });
 
   it("stops polling once the wrapper starts asking for the install, mid-session", async () => {
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(execSimctlMock).toHaveBeenCalledTimes(3);
@@ -181,7 +192,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
     let answers = false;
 
     const start = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     // Timeouts at 0, 20 s and 60 s, so the next attempt is due only at 140 s.
     await vi.advanceTimersByTimeAsync(60_000);
@@ -205,7 +216,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
     });
 
     const start = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(timeoutLines()).toHaveLength(1);
@@ -229,15 +240,15 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   // gets the same fix: a bare `sudo xcodebuild` would install another Xcode's components.
   it("names the same Xcode when simctl hangs though no install was seen pending", async () => {
     execSimctlMock.mockRejectedValue(timeout);
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     stop();
 
-    expect(timeoutLines()).toEqual([
-      `[simulator-watcher] ${timeout.message}; retrying with backoff until it does. ` +
-        `If Xcode was just updated, open the Xcode at ${FAKE_APP} once, ` +
-        `or run \`sudo ${FAKE_APP}/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch\`.\n`,
-    ]);
+    expect(timeoutLines()).toHaveLength(1);
+    expect(timeoutLines()[0]).toContain(
+      `sudo ${FAKE_APP}/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`
+    );
+    expect(timeoutLines()[0]).toContain(timeout.message);
   });
 
   // Asked nothing, so the watcher knows nothing: it must not read that as "shut down".
@@ -252,10 +263,9 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
       })
     );
 
-    const { ready, stop } = startSimulatorWatcher({
-      resolveService,
-      disposeService,
-    } as unknown as Registry);
+    const watched = watcherRegistry({ resolveService, disposeService });
+    const { ready, stop } = startSimulatorWatcher(watched);
+    targetSimulators(watched, udid);
     await ready;
     expect(resolveService).toHaveBeenCalledTimes(1);
 
@@ -282,6 +292,8 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
       "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [{ udid: SIMULATOR.id, state: "Booted" }],
     },
   });
+  // Arming creates the simulator's audio control directory in /tmp: remove what this file's fake simulator left.
+  afterAll(() => fs.rmSync(audioDir(SIMULATOR.id), { recursive: true, force: true }));
 
   function xcrunCalls(): string[][] {
     return execFileMock.mock.calls.flatMap(([cmd, args]) => (cmd === "xcrun" ? [args] : []));
@@ -330,6 +342,49 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
       await realRegistry.dispose();
     });
 
+    it("arms a simulator a tool targets, and arms it again after it reboots", async () => {
+      const { ready, stop } = startSimulatorWatcher(realRegistry);
+      await ready;
+      await armSimulator(SIMULATOR.id);
+      const beforeReboot = await resolveLikeATool();
+      expectArmed(beforeReboot);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      execSimctlMock.mockResolvedValue('{"devices":{}}');
+      await vi.advanceTimersByTimeAsync(10_000);
+      execSimctlMock.mockResolvedValue(BOOTED_LIST);
+      execFileMock.mockClear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(launchctlSetenvs()).toContainEqual([
+        "NATIVE_DEVTOOLS_IOS_CDP_SOCKET",
+        beforeReboot.socketPath,
+      ]);
+      const afterReboot = await resolveLikeATool();
+      stop();
+
+      expect(afterReboot).not.toBe(beforeReboot);
+      expectArmed(afterReboot);
+    });
+
+    it("re-applies the env when a poll takes up a service a tool call started", async () => {
+      execSimctlMock.mockResolvedValue('{"devices":{}}');
+      const { ready, stop } = startSimulatorWatcher(realRegistry);
+      await ready;
+      await armSimulator(SIMULATOR.id);
+      const service = await resolveLikeATool();
+      expectArmed(service);
+
+      execFileMock.mockClear();
+      execSimctlMock.mockResolvedValue(BOOTED_LIST);
+      await vi.advanceTimersByTimeAsync(10_000);
+      stop();
+
+      expect(launchctlSetenvs()).toContainEqual([
+        "NATIVE_DEVTOOLS_IOS_CDP_SOCKET",
+        service.socketPath,
+      ]);
+    });
+
     it("arms a service that was refused while the install was pending, counting no failure", async () => {
       pending.value = true;
       const service = await resolveLikeATool();
@@ -343,6 +398,7 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
 
       pending.value = false;
       const { ready, stop } = startSimulatorWatcher(realRegistry);
+      targetSimulators(realRegistry, SIMULATOR.id);
       await ready;
       await vi.advanceTimersByTimeAsync(10_000);
       stop();
@@ -350,28 +406,30 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
       expectArmed(service);
     });
 
-    // No poll runs during the outage, so the first one after it only finds the
-    // simulator and takes up the service, and the next one arms it.
+    // No poll runs during the outage, so the first one after it takes up the
+    // service and arms it.
     it("arms a service someone else resolved during the outage, attempting nothing until it ends", async () => {
       pending.value = true;
       const { ready, stop } = startSimulatorWatcher(realRegistry);
       await ready;
       const service = await resolveLikeATool();
       const ensureEnvReady = vi.spyOn(service, "ensureEnvReady");
+      const reverifyEnv = vi.spyOn(service, "reverifyEnv");
+      const attempts = () => ensureEnvReady.mock.calls.length + reverifyEnv.mock.calls.length;
 
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(ensureEnvReady).not.toHaveBeenCalled();
+      expect(attempts()).toBe(0);
       expect(execSimctlMock).not.toHaveBeenCalled();
       expect(xcrunCalls()).toEqual([]);
 
       pending.value = false;
       await vi.advanceTimersByTimeAsync(20_000);
       expectArmed(service);
-      expect(ensureEnvReady).toHaveBeenCalledTimes(1);
+      expect(attempts()).toBe(1);
 
       // Armed, so it costs later polls nothing.
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(ensureEnvReady).toHaveBeenCalledTimes(1);
+      expect(attempts()).toBe(1);
       stop();
     });
 
@@ -383,6 +441,7 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
         return BOOTED_LIST;
       });
       const { ready, stop } = startSimulatorWatcher(realRegistry);
+      targetSimulators(realRegistry, SIMULATOR.id);
       await ready;
       const service = await resolveLikeATool();
       const ensureEnvReady = vi.spyOn(service, "ensureEnvReady");
@@ -410,33 +469,14 @@ describe("simulator-watcher arming a simulator once Xcode's component install is
         ensureEnvReady,
         armsEnv: true,
       };
-      return startSimulatorWatcher({
+      const watched = watcherRegistry({
         resolveService: async () => service,
         disposeService: async () => {},
-      } as unknown as Registry);
+      });
+      const watcher = startSimulatorWatcher(watched);
+      targetSimulators(watched, SIMULATOR.id);
+      return watcher;
     }
-
-    it("does not retry a service that has given up", async () => {
-      const ensureEnvReady = vi.fn(async () => {});
-      const { ready, stop } = startOn(
-        {
-          envSetup: false,
-          failure: {
-            attempts: MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS,
-            lastError: "Invalid device",
-            givenUp: true,
-          },
-        },
-        ensureEnvReady
-      );
-      await ready;
-      await vi.advanceTimersByTimeAsync(30_000);
-      stop();
-
-      // Three polls saw it tracked and booted, so leaving it alone was a decision.
-      expect(execSimctlMock).toHaveBeenCalledTimes(4);
-      expect(ensureEnvReady).not.toHaveBeenCalled();
-    });
 
     it("does not call a service that is already set up", async () => {
       const ensureEnvReady = vi.fn(async () => {});

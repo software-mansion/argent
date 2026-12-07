@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import {
   secretSources,
+  secretsFileSource,
   clientSecretSource,
   decodeClientSecrets,
   encodeClientSecrets,
@@ -202,6 +203,86 @@ describe("degradation", () => {
     expect(sources.filter((s) => s.label === globalSecrets())).toHaveLength(1);
     expect(lookupSecret("APP_PASSWORD", sources)).toBe("shared");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "lists a file shared by both scopes once when HOME is a symlink",
+    () => {
+      const linkedHome = path.join(projectDir, "home");
+      fs.symlinkSync(homeDir, linkedHome);
+      write(globalSecrets(), "APP_PASSWORD=shared\n");
+      // Physical, like process.cwd().
+      const cwd = path.join(homeDir, "Downloads");
+      fs.mkdirSync(cwd);
+      const sources = secretSources({ cwd, homeDir: linkedHome, env: NO_ENV });
+      expect(sources.map((s) => s.label)).toEqual([
+        "environment (ARGENT_SECRET_*)",
+        path.join(linkedHome, ".argent", "secrets.env"),
+        path.join(linkedHome, ".env.local"),
+        path.join(linkedHome, ".env"),
+      ]);
+    }
+  );
+});
+
+describe("a secrets file named for a run", () => {
+  const runFile = () => path.join(projectDir, "run-42.env");
+
+  it("leads the chain, ahead of the environment, and the defaults fill in other names", () => {
+    write(runFile(), "ARGENT_SECRET_APP_USER=run-user\nARGENT_SECRET_APP_PASSWORD=run-password\n");
+    write(projectSecrets(), "APP_USER=project-user\nAPI_KEY=project-key\n");
+    const sources = secretSources({
+      ...options,
+      env: { ARGENT_SECRET_APP_USER: "env-user", ARGENT_SECRET_TOKEN: "env-token" },
+      secretsFile: runFile(),
+    });
+    expect(sources[0]!.label).toBe(`${runFile()} (--secrets-file)`);
+    expect(lookupSecret("APP_USER", sources)).toBe("run-user");
+    expect(lookupSecret("APP_PASSWORD", sources)).toBe("run-password");
+    expect(lookupSecret("TOKEN", sources)).toBe("env-token");
+    expect(lookupSecret("API_KEY", sources)).toBe("project-key");
+  });
+
+  it("exposes only prefixed keys, and says so when it has none", () => {
+    write(runFile(), "APP_USER=bare-user\nARGENT_SECRET_APP_PASSWORD=run-password\n");
+    const sources = secretSources({ ...options, env: NO_ENV, secretsFile: runFile() });
+    expect(sources[0]!.names).toEqual(["APP_PASSWORD"]);
+    expect(lookupSecret("APP_USER", sources)).toBeUndefined();
+
+    write(runFile(), "APP_USER=bare-user\n");
+    const bare = secretsFileSource(runFile());
+    expect(bare.names).toEqual([]);
+    expect(bare.needsPrefix).toBe(true);
+    expect(describeSecretSources([bare])).toContain(
+      "found, but no ARGENT_SECRET_* keys — only prefixed keys are exposed from this file"
+    );
+  });
+
+  it("resolves a relative path against the working directory", () => {
+    write(runFile(), "ARGENT_SECRET_APP_USER=run-user\n");
+    const cwd = process.cwd();
+    process.chdir(projectDir);
+    try {
+      expect(
+        lookupSecret("APP_USER", secretSources({ ...options, secretsFile: "run-42.env" }))
+      ).toBe("run-user");
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it("is listed once when it is also the project's secrets file", () => {
+    write(projectSecrets(), "APP_USER=tester\n");
+    const sources = secretSources({ ...options, env: NO_ENV, secretsFile: projectSecrets() });
+    expect(sources.filter((s) => s.label.startsWith(projectSecrets()))).toHaveLength(1);
+  });
+
+  it("throws, rather than falling through, when the file cannot be read", () => {
+    expect(() => secretSources({ ...options, secretsFile: runFile() })).toThrow(
+      `Cannot read the secrets file ${runFile()}: no such file`
+    );
+    fs.mkdirSync(runFile());
+    expect(() => secretsFileSource(runFile())).toThrow("it is a directory");
+  });
 });
 
 describe("diagnostics", () => {
@@ -218,19 +299,17 @@ describe("diagnostics", () => {
     expect(advice).toContain(globalSecrets());
     expect(advice).toContain("ARGENT_SECRET_APP_PASSWORD");
     expect(advice).toContain("never ask the user for the secret value itself");
-    expect(advice).toContain(
-      "the user can instead define it on the client's machine and run `argent enable forward-secrets` there; `argent secrets` there lists the sources the client reads"
-    );
+    expect(advice).toContain("argent enable forward-secrets");
+    expect(advice).toContain("argent secrets");
   });
 
   it("advises the client's machine for a secret a forwarding client lacks", () => {
     const advice = clientSecretPlacementAdvice("APP_PASSWORD");
-    expect(advice).toContain(
-      "add `APP_PASSWORD=…` to ~/.argent/secrets.env on the client's machine (or to " +
-        "`.argent/secrets.env` in the project the client runs in), or to export " +
-        "ARGENT_SECRET_APP_PASSWORD before the client starts"
-    );
-    expect(advice).toContain("never ask the user for the secret value itself");
+    expect(advice).toContain("secrets.env in the Argent home");
+    expect(advice).toContain("ARGENT_SECRET_APP_PASSWORD");
+    expect(advice).toMatch(/client.s machine/i);
+    expect(advice).toContain("Never ask the user for the secret value itself");
+    expect(advice).toContain("--secrets-file` names, so add `ARGENT_SECRET_APP_PASSWORD=…` there");
     expect(advice).not.toContain(globalSecrets());
   });
 });

@@ -3,12 +3,21 @@ import type { PlatformImpl } from "../../../utils/cross-platform-tool";
 import { adbShell, shellQuote, isAndroidTv } from "../../../utils/adb";
 import { attachAndroidNetworkInspectorToLaunch } from "../../../blueprints/android-network-inspector";
 import type { LaunchAppParams, LaunchAppResult } from "../types";
+import { similarPackages } from "./similar-packages";
 
 // `am start -W` always prints a `Status:` banner, so a positive match on
 // `Status: ok` beats scanning for keywords like "Error": those false-fail on
 // benign class names (`com.example.ErrorReportingActivity` in the `Activity:`
 // line) and false-succeed on `Status: null` when the activity dies in onCreate.
-export function assertAmStartOk(out: string): void {
+// `Status: timeout` is a start too: Android prints a status only for an
+// activity it started, and `timeout` when that activity did not draw its first
+// frame before the system stopped waiting (its idle timeout: 10 s times
+// `ro.hw_timeout_multiplier`), which a slow cold start on a phone can take.
+// That case returns a note: the app may not be on screen yet.
+export function assertAmStartOk(out: string): string | undefined {
+  if (/Status:\s*timeout/i.test(out)) {
+    return "Android started the app, but its launch wait ended first (Status: timeout). Wait for the app's screen before the next action.";
+  }
   if (!/Status:\s*ok/i.test(out)) {
     throw new FailureError(`am start failed: ${out.trim()}`, {
       error_code: FAILURE_CODES.ANDROID_LAUNCH_AM_START_FAILED,
@@ -19,6 +28,7 @@ export function assertAmStartOk(out: string): void {
   }
   // "Warning: Activity not started, its current task has been brought to the
   // front" also comes with Status: ok, and foregrounding is what callers want.
+  return undefined;
 }
 
 // Normalize a user-supplied `activity` into a `pkg/Activity` component for
@@ -53,14 +63,19 @@ function parseResolvedActivity(raw: string): string | null {
   return last;
 }
 
+const LAUNCHER = "android.intent.category.LAUNCHER";
+const LEANBACK_LAUNCHER = "android.intent.category.LEANBACK_LAUNCHER";
+
 // `isTv` resolves against LEANBACK_LAUNCHER first: Android TV apps often declare
 // no phone LAUNCHER, so a plain resolve returns the system resolver or nothing.
 // Falls back to the standard LAUNCHER so apps shipping both still launch.
+// Returns the category the activity was resolved for, so the launch can start it
+// the way a launcher does (see `launcherStartArgs`).
 export async function resolveLauncherActivity(
   udid: string,
   bundleId: string,
   isTv = false
-): Promise<string> {
+): Promise<{ component: string; category: string }> {
   // Surfaced in the failure message, e.g. to show only the system resolver matched.
   let lastRaw = "";
   const resolveFor = async (category?: string): Promise<string | null> => {
@@ -75,18 +90,18 @@ export async function resolveLauncherActivity(
   };
 
   if (isTv) {
-    const leanback = await resolveFor("android.intent.category.LEANBACK_LAUNCHER");
-    if (leanback) return leanback;
+    const leanback = await resolveFor(LEANBACK_LAUNCHER);
+    if (leanback) return { component: leanback, category: LEANBACK_LAUNCHER };
   }
   const launcher = await resolveFor();
-  if (launcher) return launcher;
+  if (launcher) return { component: launcher, category: LAUNCHER };
 
   const pmPath = await adbShell(udid, `pm path ${shellQuote(bundleId)}; true`);
   throw new FailureError(
     `Could not resolve a ${isTv ? "LEANBACK_LAUNCHER or LAUNCHER" : "LAUNCHER"} activity for ${bundleId}. ` +
       (pmPath.includes("package:")
         ? `It is installed but declares no such activity: pass an explicit \`activity\`. `
-        : `It is not installed on ${udid}: install it with \`reinstall-app\`. `) +
+        : await notInstalledHint(udid, bundleId, isTv)) +
       `(resolve-activity output: ${lastRaw.trim() || "empty"})`,
     {
       error_code: FAILURE_CODES.ANDROID_LAUNCH_ACTIVITY_RESOLVE_FAILED,
@@ -97,12 +112,40 @@ export async function resolveLauncherActivity(
   );
 }
 
+async function notInstalledHint(udid: string, bundleId: string, isTv: boolean): Promise<string> {
+  const install = "install it with `reinstall-app`";
+  const similar = similarPackages(bundleId, await launchablePackages(udid, isTv));
+  if (similar.length === 0) return `It is not installed on ${udid}: ${install}. `;
+  return (
+    `It is not installed on ${udid}. Similar installed apps: ${similar.join(", ")}. ` +
+    `Retry with one of these, or ${install}. `
+  );
+}
+
+async function launchablePackages(udid: string, isTv: boolean): Promise<string[]> {
+  const categories = isTv ? [LEANBACK_LAUNCHER, LAUNCHER] : [LAUNCHER];
+  const packages: string[] = [];
+  for (const category of categories) {
+    const raw = await adbShell(
+      udid,
+      `cmd package query-activities --brief -a android.intent.action.MAIN -c ${shellQuote(category)}; true`,
+      { timeoutMs: 10_000 }
+    ).catch(() => "");
+    for (const line of raw.split("\n")) {
+      const pkg = /^([\w.]+)\/[\w.$]+$/.exec(line.trim())?.[1];
+      if (pkg) packages.push(pkg);
+    }
+  }
+  return packages;
+}
+
 /**
- * Once `native-network-logs` has started native network capture for an app,
+ * Once `network-capture-start` has started native network capture for an app,
  * the capture follows the app into each process that launch-app and
- * restart-app start. The note in the launch result tells the caller whether
- * the new process is instrumented, or why capture did not follow it. Best
- * effort: a launch never fails because capture could not follow it.
+ * restart-app start, until `network-capture-stop`. The note in the launch
+ * result tells the caller whether the new process is instrumented, why capture
+ * did not follow it, or that it is stopped. Best effort: a launch never fails
+ * because capture could not follow it.
  */
 export async function followNativeNetworkCapture(
   udid: string,
@@ -121,6 +164,15 @@ export async function followNativeNetworkCapture(
   }
 }
 
+// A launcher starts an app with the MAIN action and its launcher category, and an
+// app can tell that start apart from a bare component start: an Expo development
+// build reopens its last project only for a MAIN start, and shows its own
+// launcher screen otherwise. An explicit `activity` gets no action or category,
+// since it need not be a launcher activity.
+export function launcherStartArgs(category: string | null): string {
+  return category ? ` -a android.intent.action.MAIN -c ${shellQuote(category)}` : "";
+}
+
 export const androidImpl: PlatformImpl<
   Record<string, unknown>,
   LaunchAppParams,
@@ -132,18 +184,20 @@ export const androidImpl: PlatformImpl<
     // `am start -W`, which blocks until the activity is drawn; otherwise
     // describe/tap can race a still-forking process.
     let component: string;
+    let category: string | null = null;
     if (params.activity) {
       component = normalizeActivityComponent(params.bundleId, params.activity);
     } else {
       // TV apps often declare only a LEANBACK_LAUNCHER activity.
       const isTv = await isAndroidTv(params.udid);
-      component = await resolveLauncherActivity(params.udid, params.bundleId, isTv);
+      ({ component, category } = await resolveLauncherActivity(params.udid, params.bundleId, isTv));
     }
-    const out = await adbShell(params.udid, `am start -W -n ${shellQuote(component)}`, {
+    const start = `am start -W${launcherStartArgs(category)} -n ${shellQuote(component)}`;
+    const out = await adbShell(params.udid, start, {
       timeoutMs: 30_000,
     });
-    assertAmStartOk(out);
+    const note = assertAmStartOk(out);
     const capture = await followNativeNetworkCapture(params.udid, params.bundleId);
-    return { launched: true, bundleId: params.bundleId, ...capture };
+    return { launched: true, bundleId: params.bundleId, ...(note && { note }), ...capture };
   },
 };

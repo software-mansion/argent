@@ -9,7 +9,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { FLOW_FILE_NAME_PATTERN, FLOW_NAME_PATTERN } from "./file-inputs";
-import { e2eFileCandidates } from "./e2e-dirs";
+import { e2eDirOf, e2eFileCandidates } from "./e2e-dirs";
 import { canonicalToolArgs, canonicalToolId } from "./tool-ids";
 
 /**
@@ -87,8 +87,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The text the runner hands the YAML parser for a flow file: whitespace around
+ * the content is dropped, but the line breaks before it are kept, so a parse
+ * error names the file's own line.
+ */
+export function flowYamlSource(content: string): string {
+  return content.replace(/^\s+/, (lead) => lead.replace(/[^\n]/g, "")).trimEnd();
+}
+
+/**
  * The project files a parsed flow document makes the runner read: the `run:`
- * targets of its steps and of the steps of its block directives (`when:`),
+ * targets of its steps and its `shutdown:` steps, and of the steps of its
+ * block directives (`when:`),
  * taken or not, spelled as the runner keeps them (extension completed), the
  * names of its `snapshot` steps, whose baselines the run reads or writes, and
  * its `tool:` steps, whose file arguments the run reads (which arguments are
@@ -138,7 +148,11 @@ export function collectFlowRequests(doc: unknown): {
       visit(step.steps, depth + 1);
     }
   };
-  if (isRecord(doc)) visit(doc.steps, 0);
+  if (isRecord(doc)) {
+    visit(doc.steps, 0);
+    // A `shutdown:` list runs in the same run and reads the same kinds of files.
+    visit(doc.shutdown, 0);
+  }
   return { runTargets: [...runTargets], snapshots: [...snapshots], toolSteps, nested };
 }
 
@@ -172,6 +186,27 @@ export function baselineKeyFor(canonicalPath: string, flowName: string): string 
   return FLOW_NAME_PATTERN.test(stem) ? stem : flowName;
 }
 
+/**
+ * The directory that holds the snapshot baselines of a run whose root test is
+ * at `canonicalPath`: `<dir>/__baselines__/<key>/` beside it by default. For a
+ * test in an e2e test directory whose project sets a baselines directory
+ * (`configuredDir`, `e2e.baselinesDirectory`), that directory plus the test's
+ * path in the e2e test directory, so tests with one name in two
+ * subdirectories keep apart. Shared by the runner and the argent client.
+ */
+export function baselineDirFor(
+  canonicalPath: string,
+  flowName: string,
+  configuredDir: (projectRoot: string) => string | null
+): string {
+  const key = baselineKeyFor(canonicalPath, flowName);
+  const testDir = path.dirname(canonicalPath);
+  const saved = e2eDirOf(canonicalPath);
+  const root = saved === null ? null : configuredDir(saved.project);
+  if (saved === null || root === null) return path.join(testDir, "__baselines__", key);
+  return path.join(root, path.relative(saved.e2eDir, testDir), key);
+}
+
 /** The key of a `run:` resolution: the directory the target resolves against, and the target as written. */
 export function flowMemberKey(anchorDir: string, target: string): string {
   return `${anchorDir}\0${target}`;
@@ -196,14 +231,14 @@ export type OnDiskSpelling =
 /**
  * Classify the supplied basename against `dir`'s listing. One classifier serves
  * every route that turns a caller's spelling into a file it will open — a flow,
- * or since the `script:` step a plain `.mjs` — so they can never drift apart in
- * which spellings they accept.
+ * or since the `script:` step a plain script file — so they can never drift
+ * apart in which spellings they accept.
  *
  * readdir, not realpath: realpath rewrites a symlinked flow to its target's
  * name, and a flow deliberately runs — and composes — under the link's own
  * name. Every call site hands a pure-ASCII basename (the flow-name charset,
- * plus ".yaml" or ".mjs"), so Unicode-normalizing filesystems cannot make the
- * comparison lie.
+ * plus ".yaml" or a script extension), so Unicode-normalizing filesystems
+ * cannot make the comparison lie.
  *
  * What an `absent` verdict means is the caller's to decide, and they differ:
  * `e2e_test_path` arrives with the boundary's stat already vouching for the file,

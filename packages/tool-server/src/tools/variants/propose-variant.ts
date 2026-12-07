@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { variantProposalStore } from "../../utils/variant-proposals";
 import { captureElementFrame } from "../../utils/match-element-frame";
+import { InvalidToolInputError } from "../../utils/capability";
+import { isCloudAndroidSerial } from "../../utils/cloud-android/leases";
 
 const zodSchema = z.object({
   element: z
@@ -82,7 +84,7 @@ const zodSchema = z.object({
         .optional()
         .describe(
           "Normalized [0..1] bounds (fractions of screen width/height) of the target element AS IT " +
-            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe` AFTER applying " +
+            "APPEARS IN THIS VARIANT. Read the matched node's `frame` from `describe({ raw: true })` AFTER applying " +
             "this variant. The preview window crops the screenshot to these bounds, so each variant " +
             "shows its own re-laid-out element instead of every variant sharing one stale frame. The " +
             "element moves/resizes between variants, so capture it per variant. Omit if unknown."
@@ -96,13 +98,6 @@ type Params = z.infer<typeof zodSchema>;
 export function createProposeVariantTool(registry: Registry): ToolDefinition<Params> {
   return {
     id: "propose_variant",
-    interaction: {
-      startedMsg: () => "Presenting variant options",
-      completedMsg: () => "Presented variant options",
-      failedMsg: ({ failureSignal }) =>
-        `Failed to present variant options: ${failureSignal.error_code}`,
-    },
-    featureFlag: "argent-lens",
     description: `Stage ONE design variant for ONE on-screen element, then return immediately (non-blocking).
 
 Use when you have produced multiple alternative designs for an element and want the human to pick.
@@ -120,10 +115,22 @@ arrives as a follow-up message (this is the case in an \`argent lens\` CLI sessi
 
 Returns { round, elementId, variantId, element, variantCount, totalElements }: confirmation only;
 it does not wait for the user.`,
-    searchHint: "propose design variant alternative option for element non-blocking ab choice",
     zodSchema,
+    searchHint: "propose design variant alternative option for element non-blocking ab choice",
+    featureFlag: "argent-lens",
+    interaction: {
+      startedMsg: () => "Presenting variant options",
+      completedMsg: () => "Presented variant options",
+      failedMsg: ({ failureSignal }) =>
+        `Failed to present variant options: ${failureSignal.error_code}`,
+    },
     services: () => ({}),
     async execute(_services, params) {
+      if (params.udid && isCloudAndroidSerial(params.udid)) {
+        throw new InvalidToolInputError(
+          `The Lens preview does not show Argent Cloud emulators such as ${params.udid}. Propose the variants on a local device.`
+        );
+      }
       // Describe NOW — the variant is on screen at propose time — so each variant
       // crops to its own layout instead of inheriting the first variant's frame.
       // Best-effort: failure leaves the frame undefined and the preview UI falls back.

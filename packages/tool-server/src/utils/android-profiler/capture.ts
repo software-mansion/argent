@@ -241,17 +241,13 @@ async function spawnPerfetto(
    * stdout while the daemon keeps running, so the argv substitution `runAdb`
    * would have applied has to be applied here.
    */
-  const child = spawn(adbPath, adbArgv(args), { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(adbPath, adbArgv(args), {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
 
   let stdout = "";
   let stderr = "";
-  child.stdout.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString("utf8");
-  });
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
-  });
-
   const pid = await new Promise<number>((resolve, reject) => {
     let settled = false;
 
@@ -327,7 +323,13 @@ async function spawnPerfetto(
       succeed(parsed);
     };
 
-    child.stdout.on("data", () => tryResolve());
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      tryResolve();
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
     child.once("exit", (code, signal) => {
       if (settled) return;
       // A signal kill leaves code=null.

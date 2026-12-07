@@ -1,4 +1,10 @@
-import { createToolsClient, type ToolMeta, type ToolsServerHandle } from "@argent/tools-client";
+import {
+  CALLER_DEADLINE_HEADER,
+  createToolsClient,
+  signalDeadline,
+  type ToolMeta,
+  type ToolsServerHandle,
+} from "@argent/tools-client";
 
 const MAX_RETRIES = 4;
 const EXP_BACKOFF_BASE = 250;
@@ -35,7 +41,20 @@ export async function fetchWithReconnect(
       const signal = callerSignal
         ? AbortSignal.any([controller.signal, callerSignal])
         : controller.signal;
-      return await fetch(getUrl(), { ...attemptInit, signal });
+      const headers = new Headers(attemptInit?.headers);
+      // The tools client declares its wait as of the call; a nearer limit of
+      // this attempt replaces it.
+      const declared = Number(headers.get(CALLER_DEADLINE_HEADER));
+      const callerDeadline = callerSignal ? signalDeadline(callerSignal) : undefined;
+      const waitMs = Math.min(
+        Number.isSafeInteger(declared) && declared > 0 ? declared : Infinity,
+        fetchTimeoutMs ?? Infinity,
+        callerDeadline === undefined ? Infinity : callerDeadline - performance.now()
+      );
+      if (waitMs !== Infinity) {
+        headers.set(CALLER_DEADLINE_HEADER, String(Math.max(1, Math.ceil(waitMs))));
+      }
+      return await fetch(getUrl(), { ...attemptInit, headers, signal });
     } catch (err) {
       lastError = err;
       // The caller stopped waiting, so a retry would only queue work behind
@@ -102,7 +121,7 @@ interface ToolCallerDeps {
 }
 
 interface ToolCaller {
-  fetchTools(): Promise<ToolMeta[]>;
+  fetchTools(opts?: { signal?: AbortSignal }): Promise<ToolMeta[]>;
   /**
    * `opts.signal` bounds the whole call, the listing it reads first included,
    * and is never retried once it fires.
@@ -110,7 +129,7 @@ interface ToolCaller {
   callTool(
     name: string,
     args: unknown,
-    opts?: { signal?: AbortSignal }
+    opts?: { signal?: AbortSignal; headers?: Record<string, string> }
   ): Promise<{ result: unknown; outputHint?: string; note?: string; profiling?: boolean }>;
 }
 
@@ -159,12 +178,14 @@ export function createToolCaller(deps: ToolCallerDeps): ToolCaller {
   const client = createToolsClient({
     baseUrl: async () => ({ ...deps.getHandle(), remote: deps.remote }),
     headers: deps.extraHeaders,
+    ignoreEnvSession: true,
+    refuseRelativeProjectPaths: true,
     fetchImpl: async (url, init, meta) => {
       // A retry cannot fix a URL that does not parse, so fail at once.
       parseUrl(url);
       return fetchWithReconnect(() => rebase(url), deps.reconnect, {
         init: () => withHeaders(init),
-        // A call that carried an upload is sent once and never aborted: the
+        // A call that carried an upload is sent once and never timed out: the
         // tool-server consumes the upload when it reads the call, so a second
         // attempt could only fail.
         fetchTimeoutMs: meta.longRunning || meta.carriesUpload ? null : timeout,

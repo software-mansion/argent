@@ -76,6 +76,12 @@ export interface FileInputWire {
   /** How `path`'s basename is spelled in its directory on the client, sent with {@link canonical}. */
   spelling?: OnDiskSpelling;
   /**
+   * For an e2e test sent with {@link canonical}: the client directory that
+   * holds the baselines of a run of it (`baselineDirFor`). Absent from an
+   * older client, whose baselines are beside {@link canonical}.
+   */
+  baselineDir?: string;
+  /**
    * The project files the file at `path` makes the tool-server read, collected
    * by the client for a `collect` spec, and sent only when the call is routed
    * to a remote tool-server. Absent from an older client, and from every call
@@ -200,6 +206,8 @@ export interface ResolvedMember {
   /** Set for a flow: its real path and spelling on the client. */
   canonical?: string;
   spelling?: OnDiskSpelling;
+  /** Set for a flow by a client that sends it: see {@link FileInputWire.baselineDir}. */
+  baselineDir?: string;
   text?: string;
   /** A baseline's or a tool file's bytes, materialized on this host. */
   hostPath?: string;
@@ -224,6 +232,8 @@ export interface ResolvedFileInput {
   /** From a `collect` wire: the client's real path and spelling of `clientPath`. */
   canonical?: string;
   spelling?: OnDiskSpelling;
+  /** From a `collect` wire: see {@link FileInputWire.baselineDir}. */
+  baselineDir?: string;
   /** From a `collect` wire: each member by its key. Present (possibly empty) only when the wire had members. */
   members?: Record<string, ResolvedMember>;
 }
@@ -241,15 +251,33 @@ export const FLOW_NAME_PATTERN = new RegExp(`^${FLOW_NAME_CHARSET}$`);
 export const FLOW_FILE_NAME_PATTERN = new RegExp(`^${FLOW_NAME_CHARSET}\\.yaml$`);
 
 /**
- * `<name>.mjs` filename check for a flow `script:` target. Shares the charset of
- * the flow-name patterns above, so a name legal in a `run:` target stays legal
- * in a `script:` path.
+ * The extensions a flow `script:` target may carry, in lowercase.
  *
- * `.mjs` and only `.mjs` pins the module type against a project's
- * `package.json` `type` field, so one script file behaves the same way in every
- * project it is copied into.
+ * `.mjs` and `.mts` pin the module type against a project's `package.json`
+ * `type` field, so one script file behaves the same way in every project it is
+ * copied into. `.js` and `.ts` do not — Node reads their module type from that
+ * field — and are here because they are what a project already writes.
+ * `.cjs` and `.cts` stay out: a script that wants CommonJS in an ES module
+ * project is not a case worth a fifth and sixth spelling. Node's error for
+ * `require` in such a project advises `.cjs` all the same, so the parser's
+ * refusal of the two (`parseScriptPath`) and the failed step's own reason
+ * (`cjsRenameNote`) both say to use `import` instead.
+ *
+ * Node runs the two TypeScript ones by stripping the types, with no type check
+ * and no `tsconfig.json`, and only where its build has the support
+ * (`cannotRunTypeScript`, flow-script-step.ts in the tool-server).
  */
-export const SCRIPT_FILE_NAME_PATTERN = new RegExp(`^${FLOW_NAME_CHARSET}\\.mjs$`);
+export const SCRIPT_FILE_EXTENSIONS = [".mjs", ".mts", ".js", ".ts"] as const;
+
+/**
+ * `<name><extension>` filename check for a flow `script:` target. Shares the
+ * charset of the flow-name patterns above, so a name legal in a `run:` target
+ * stays legal in a `script:` path. The charset has no dot, which also keeps a
+ * declaration file (`seed.d.ts`) out.
+ */
+export const SCRIPT_FILE_NAME_PATTERN = new RegExp(
+  `^${FLOW_NAME_CHARSET}(?:${SCRIPT_FILE_EXTENSIONS.map((ext) => `\\${ext}`).join("|")})$`
+);
 
 /** Discriminant key identifying a client-write directive inside a tool result. */
 export const CLIENT_FILE_MARKER = "__argentClientFile" as const;
@@ -313,10 +341,21 @@ export function interpolateFileInputPath(
 /**
  * The names a file argument of a `tool:` step may have to travel over a link,
  * in any case of letters: the files the tools take (`screenshot-diff` PNGs, a
- * `e2e_test_path`). The tool-server refuses another one before the first step,
- * and the client sends no other one.
+ * `e2e_test_path`, `audio-input` audio files). The tool-server refuses another
+ * one before the first step, and the client sends no other one.
  */
-export const TOOL_FILE_EXTENSIONS = [".png", ".yaml"] as const;
+export const TOOL_FILE_EXTENSIONS = [
+  ".png",
+  ".yaml",
+  ".wav",
+  ".mp3",
+  ".m4a",
+  ".aac",
+  ".caf",
+  ".aif",
+  ".aiff",
+  ".flac",
+] as const;
 
 export function hasToolFileExtension(file: string): boolean {
   const name = file.toLowerCase();
@@ -345,6 +384,17 @@ export function toolStepFiles(
     if (filled !== null) files.push({ spec, path: filled });
   }
   return files;
+}
+
+/**
+ * An unexpanded `~`, variable, command or URL: `~/app`, `$HOME/app`, `$1/app`,
+ * `$(pwd)/app`, `` `pwd`/app ``, `%USERPROFILE%\app`, `file:///app`. A scheme has
+ * two letters or more, so `D:dir` is not one.
+ */
+const UNEXPANDED_PATH = /^~|\$[A-Za-z0-9_{(]|`|%[A-Za-z_][A-Za-z0-9_]*%|^[A-Za-z][A-Za-z0-9+.-]+:/;
+
+export function isUnexpandedPath(p: string): boolean {
+  return UNEXPANDED_PATH.test(p);
 }
 
 /**

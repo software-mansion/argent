@@ -77,8 +77,11 @@ describe("resolveLauncherActivity — leanback (Android TV)", () => {
       return { stdout: "", stderr: "" };
     });
 
-    const component = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
-    expect(component).toBe("com.example.tv/com.example.tv.LeanbackActivity");
+    const resolved = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
+    expect(resolved).toEqual({
+      component: "com.example.tv/com.example.tv.LeanbackActivity",
+      category: "android.intent.category.LEANBACK_LAUNCHER",
+    });
     // The resolve query must have carried the leanback category.
     const calls = execFileMock.mock.calls.map((c) => shellCmd(c[1] as string[]));
     expect(calls.some((s) => s.includes("LEANBACK_LAUNCHER"))).toBe(true);
@@ -98,8 +101,11 @@ describe("resolveLauncherActivity — leanback (Android TV)", () => {
       return { stdout: "", stderr: "" };
     });
 
-    const component = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
-    expect(component).toBe("com.example.tv/com.example.tv.MainActivity");
+    const resolved = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
+    expect(resolved).toEqual({
+      component: "com.example.tv/com.example.tv.MainActivity",
+      category: "android.intent.category.LAUNCHER",
+    });
   });
 
   it("does NOT query leanback for a non-TV target", async () => {
@@ -111,8 +117,11 @@ describe("resolveLauncherActivity — leanback (Android TV)", () => {
       return { stdout: "", stderr: "" };
     });
 
-    const component = await resolveLauncherActivity("emulator-5554", "com.example.app", false);
-    expect(component).toBe("com.example.app/com.example.app.MainActivity");
+    const resolved = await resolveLauncherActivity("emulator-5554", "com.example.app", false);
+    expect(resolved).toEqual({
+      component: "com.example.app/com.example.app.MainActivity",
+      category: "android.intent.category.LAUNCHER",
+    });
     const calls = execFileMock.mock.calls.map((c) => shellCmd(c[1] as string[]));
     expect(calls.some((s) => s.includes("LEANBACK_LAUNCHER"))).toBe(false);
   });
@@ -136,8 +145,11 @@ describe("resolveLauncherActivity — leanback (Android TV)", () => {
       return { stdout: "", stderr: "" };
     });
 
-    const component = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
-    expect(component).toBe("com.example.tv/com.example.tv.MainActivity");
+    const resolved = await resolveLauncherActivity("emulator-5556", "com.example.tv", true);
+    expect(resolved).toEqual({
+      component: "com.example.tv/com.example.tv.MainActivity",
+      category: "android.intent.category.LAUNCHER",
+    });
   });
 
   it("throws (not launches the chooser) when only the system ResolverActivity resolves", async () => {
@@ -169,6 +181,27 @@ describe("resolveLauncherActivity — failure message", () => {
     }));
     await expect(resolveLauncherActivity("emulator-5554", "com.example.app")).rejects.toThrow(
       message
+    );
+  });
+
+  it("names similar launcher apps when the package is not installed", async () => {
+    const launchers = [
+      "2 activities found:",
+      "  Activity #0:",
+      "    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true",
+      "    com.android.settings/.Settings",
+      "  Activity #1:",
+      "    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true",
+      "    com.google.android.contacts/com.android.contacts.activities.PeopleActivity",
+      "",
+    ].join("\n");
+    execFileMock.mockImplementation((_cmd: string, args: string[]) => {
+      const cmd = shellCmd(args);
+      if (cmd.startsWith("cmd package query-activities")) return { stdout: launchers, stderr: "" };
+      return { stdout: cmd.startsWith("pm path ") ? "" : "No activity found\n", stderr: "" };
+    });
+    await expect(resolveLauncherActivity("emulator-5554", "com.android.contacts")).rejects.toThrow(
+      "Similar installed apps: com.google.android.contacts, com.android.settings."
     );
   });
 });

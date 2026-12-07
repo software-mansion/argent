@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToolInvocationError } from "@argent/tools-client";
 import { run } from "../src/run.js";
 
 const toolsClientMock = vi.hoisted(() => ({
   fetchTool: vi.fn(),
   callTool: vi.fn(),
+  baseUrl: vi.fn(async () => ({ url: "http://127.0.0.1:1", token: undefined })),
 }));
 
 const telemetryMock = vi.hoisted(() => ({
@@ -12,7 +14,8 @@ const telemetryMock = vi.hoisted(() => ({
   track: vi.fn(),
 }));
 
-vi.mock("@argent/tools-client", () => ({
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
   createToolsClient: vi.fn(() => toolsClientMock),
 }));
 
@@ -49,6 +52,24 @@ describe("argent run telemetry", () => {
     logSpy.mockRestore();
   });
 
+  it("emits cli:run_fail when the result reports a failure", async () => {
+    toolsClientMock.callTool.mockResolvedValue({ data: { ok: false }, failure: "it failed" });
+
+    await expect(run(["sample-tool"], { paths: {} as never })).rejects.toThrow("process.exit:1");
+
+    expect(telemetryMock.track).toHaveBeenCalledWith(
+      "cli:run_fail",
+      expect.objectContaining({
+        tool: "sample-tool",
+        error_code: "CLI_RUN_TOOL_RESULT_FAILED",
+        failure_stage: "cli_run_tool_result",
+        failure_area: "cli",
+        error_kind: "unknown",
+      })
+    );
+    expect(telemetryMock.shutdown).toHaveBeenCalledTimes(1);
+  });
+
   it("emits cli:run_fail, not tool:fail, when tool-server call fails", async () => {
     toolsClientMock.callTool.mockRejectedValue(new Error("server already tracked this"));
 
@@ -67,6 +88,26 @@ describe("argent run telemetry", () => {
     );
     expect(telemetryMock.track).not.toHaveBeenCalledWith("tool:fail", expect.anything());
     expect(telemetryMock.shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a device held by another session as DEVICE_IN_USE", async () => {
+    toolsClientMock.callTool.mockRejectedValue(
+      new ToolInvocationError("Device X is in use by another Argent session.", {
+        errorCode: "DEVICE_IN_USE",
+        errorKind: "validation",
+      })
+    );
+
+    await expect(run(["sample-tool"], { paths: {} as never })).rejects.toThrow("process.exit:1");
+
+    expect(telemetryMock.track).toHaveBeenCalledWith(
+      "cli:run_fail",
+      expect.objectContaining({
+        error_code: "DEVICE_IN_USE",
+        failure_stage: "cli_run_call_tool",
+        error_kind: "validation",
+      })
+    );
   });
 
   it("emits cli:run_fail, not tool:fail, for local CLI argument parsing failures", async () => {

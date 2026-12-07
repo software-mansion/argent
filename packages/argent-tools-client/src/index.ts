@@ -1,11 +1,18 @@
 export {
+  argentHomeRefusal,
+  assertPrivateArgentHome,
   ensureToolsServer,
   killToolServer,
+  clientCloudProfile,
+  linkedCloudCredentialNotice,
+  otherToolServersOfBundle,
   killToolServerForInstallDir,
   readAllToolsServerStates,
   stateFileForBundle,
   buildToolsServerEnv,
+  resolveToolsServerNode,
   spawnToolsServer,
+  parseListeningPort,
   findFreePort,
   isToolsServerHealthy,
   isToolsServerProcessAlive,
@@ -14,6 +21,7 @@ export {
   writeToolsServerStateSync,
   clearToolsServerState,
   formatToolsServerUrl,
+  healthCheckHost,
   generateAuthToken,
   AUTH_TOKEN_ENV,
   STATE_PATHS,
@@ -25,6 +33,7 @@ export {
 } from "./launcher.js";
 
 export {
+  callerPreferenceHeaders,
   createToolsClient,
   errorBodyMessage,
   secretsTransportRefusal,
@@ -37,7 +46,12 @@ export {
 
 export { ToolInvocationError } from "./errors.js";
 
-export { canonicalToolId } from "@argent/registry";
+export {
+  CALLER_DEADLINE_HEADER,
+  REUSE_SETTLED_TREE_HEADER,
+  SESSION_HEADER,
+  canonicalToolId,
+} from "@argent/registry";
 
 export {
   readLinkConfig,
@@ -61,6 +75,7 @@ export {
   isArtifactHandle,
   getDeviceIdFromArgs,
   artifactsRoot,
+  artifactDir,
   ARTIFACT_MARKER,
   type ArtifactHandle,
   type ArtifactKind,
@@ -71,6 +86,7 @@ export {
 export {
   prepareFileInputs,
   applyClientFileDirectives,
+  raiseSignal,
   FILE_INPUT_MARKER,
   CLIENT_FILE_MARKER,
   type FileInputSpec,
@@ -80,3 +96,33 @@ export {
   type PrepareFileInputsOptions,
   type AppliedClientFiles,
 } from "./file-inputs.js";
+
+export {
+  AUTO_DESCRIBE_HEADER,
+  CAPTURE_TIMEOUT_MS,
+  PROFILING_CAPTURE_SKIPPED_NOTE,
+  SECRET_CAPTURE_SKIPPED_NOTE,
+  VISUAL_ACTION_TOOLS,
+  autoScreenshotEnabled,
+  alwaysAutoScreenshotEnabled,
+  autoDescribeEnabled,
+  shouldAutoScreenshot,
+  shouldAutoDescribe,
+  isVisualActionTool,
+  isEffectivelyUnchangedTree,
+  evaluateAdaptiveScreenshot,
+  containsSecretPlaceholder,
+  getUdidFromArgs,
+  normalizeToolName,
+  getAutoScreenshotDelayMs,
+  describedTree,
+  awaitScreenSettled,
+  captureSettledScreen,
+  withDeadline,
+  signalDeadline,
+  type AdaptiveScreenshotDecision,
+  type AdaptiveScreenshotInput,
+  type AdaptiveScreenshotReason,
+  type CaptureToolCall,
+  type ScreenSettledResult,
+} from "./auto-capture.js";

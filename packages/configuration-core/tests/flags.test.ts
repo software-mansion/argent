@@ -4,10 +4,14 @@ import * as path from "node:path";
 import * as os from "node:os";
 import {
   FLAG_REGISTRY,
+  callerFlagValues,
+  decodeClientFlags,
+  encodeClientFlags,
   findProjectRoot,
   getFlagDefinition,
   getFlagsPath,
   isFlagEnabled,
+  isCallerFeatureEnabled,
   isFeatureEnabled,
   readFlags,
   resolveProjectRoot,
@@ -194,6 +198,17 @@ describe("setFlag / unsetFlag / readFlags", () => {
     expect(fs.existsSync(path.join(tmpHome, ".argent"))).toBe(true);
   });
 
+  it("never writes through a link planted at the temp file path", () => {
+    const victim = path.join(tmpHome, "victim");
+    fs.writeFileSync(victim, "untouched");
+    const flagsPath = getFlagsPath("global");
+    fs.mkdirSync(path.dirname(flagsPath), { recursive: true });
+    fs.symlinkSync(victim, `${flagsPath}.${process.pid}.tmp`);
+    setFlag("alpha", true, "global");
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+    expect(readFlags("global")).toEqual({ alpha: true });
+  });
+
   it("project + global live in separate files", () => {
     setFlag("alpha", true, "global");
     setFlag("alpha", false, "project");
@@ -304,8 +319,9 @@ describe("FLAG_REGISTRY / getFlagDefinition", () => {
   });
 
   it("getFlagDefinition defaults to the shipped registry", () => {
-    expect(getFlagDefinition("disable-auto-screenshot")?.description).toMatch(/auto/i);
-    expect(getFlagDefinition("tool-server-event-log")?.description).toMatch(/event/i);
+    for (const flag of FLAG_REGISTRY) {
+      expect(getFlagDefinition(flag.name)).toEqual(flag);
+    }
   });
 
   it("every shipped registry entry has a non-empty name and description", () => {
@@ -345,7 +361,87 @@ describe("opt-out (default-on) flags", () => {
   });
 
   it("the shipped video-watermark flag is declared opt-out (on by default)", () => {
-    expect(getFlagDefinition("video-watermark")?.defaultEnabled).toBe(true);
     expect(isFeatureEnabled("video-watermark")).toBe(true); // unset ⇒ on
+  });
+
+  it("the shipped ios-audio-always-inserted flag is on by default and off once disabled", () => {
+    expect(getFlagDefinition("ios-audio-always-inserted")?.defaultEnabled).toBe(true);
+    expect(isFeatureEnabled("ios-audio-always-inserted")).toBe(true); // unset ⇒ on
+    setFlag("ios-audio-always-inserted", false, "global"); // what `argent disable` stores
+    expect(isFeatureEnabled("ios-audio-always-inserted")).toBe(false);
+  });
+
+  it("the shipped macos-apps flag is declared opt-out (on by default)", () => {
+    expect(isFeatureEnabled("macos-apps")).toBe(true); // unset ⇒ on
+    setFlag("macos-apps", false, "global");
+    expect(isFeatureEnabled("macos-apps")).toBe(false);
+  });
+});
+
+describe("per-caller flags", () => {
+  // One flag that follows the caller and one the tool-server owns.
+  const CALLER_REGISTRY: readonly FlagDefinition[] = [
+    {
+      name: "caller-flag",
+      description: "Follows the caller.",
+      defaultEnabled: true,
+      perCaller: true,
+    },
+    { name: "server-flag", description: "Owned by the tool-server." },
+  ];
+
+  it("decodes only the flags the registry marks perCaller", () => {
+    expect(
+      decodeClientFlags("caller-flag=0,server-flag=1,flag-from-a-newer-client=1", CALLER_REGISTRY)
+    ).toEqual({ "caller-flag": false });
+    expect(decodeClientFlags(" caller-flag=1 ", CALLER_REGISTRY)).toEqual({ "caller-flag": true });
+    expect(decodeClientFlags("", CALLER_REGISTRY)).toEqual({});
+  });
+
+  it("the shipped registry lets a caller set video-watermark and nothing it owns", () => {
+    expect(decodeClientFlags("video-watermark=0,argent-lens=1,macos-apps=0")).toEqual({
+      "video-watermark": false,
+    });
+  });
+
+  it.each([
+    ["a value other than 0 or 1", "caller-flag=yes"],
+    ["an entry without a name", "=1"],
+    ["an entry without a value", "caller-flag"],
+    ["an empty entry", "caller-flag=1,,server-flag=0"],
+  ])("throws on %s", (_label, header) => {
+    expect(() => decodeClientFlags(header, CALLER_REGISTRY)).toThrow(
+      /^must be comma-separated name=1 or name=0 entries, got "/
+    );
+  });
+
+  it("round-trips the caller's stored values through the header", () => {
+    setFlag("caller-flag", false, "global");
+    const values = callerFlagValues({}, CALLER_REGISTRY);
+    expect(values).toEqual({ "caller-flag": false });
+    expect(decodeClientFlags(encodeClientFlags(values), CALLER_REGISTRY)).toEqual(values);
+  });
+
+  it("lets the caller's value win over the tool-server's files for a perCaller flag", () => {
+    setFlag("caller-flag", true, "global");
+    expect(
+      isCallerFeatureEnabled("caller-flag", { "caller-flag": false }, {}, CALLER_REGISTRY)
+    ).toBe(false);
+    setFlag("caller-flag", false, "global");
+    expect(
+      isCallerFeatureEnabled("caller-flag", { "caller-flag": true }, {}, CALLER_REGISTRY)
+    ).toBe(true);
+  });
+
+  it("falls back to the tool-server's files when the caller sent no value", () => {
+    expect(isCallerFeatureEnabled("caller-flag", undefined, {}, CALLER_REGISTRY)).toBe(true);
+    setFlag("caller-flag", false, "project");
+    expect(isCallerFeatureEnabled("caller-flag", {}, {}, CALLER_REGISTRY)).toBe(false);
+  });
+
+  it("ignores a caller's value for a flag the tool-server owns", () => {
+    expect(
+      isCallerFeatureEnabled("server-flag", { "server-flag": true }, {}, CALLER_REGISTRY)
+    ).toBe(false);
   });
 });

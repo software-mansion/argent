@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FAILURE_CODES } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { InvalidToolInputError } from "../../utils/capability";
@@ -8,59 +8,15 @@ import {
   redactSecretsFromError,
   resolveSecretPlaceholders,
 } from "../../utils/secrets";
+import { noteTypedSecrets } from "../../utils/typed-secrets";
 import type { KeyboardParams, KeyboardResult } from "./types";
 import { makeIosImpl, makeIosRemoteImpl } from "./platforms/ios";
 import { makeIosDeviceImpl } from "./platforms/ios-device";
 import { makeAndroidImpl } from "./platforms/android";
 import { makeChromiumImpl } from "./platforms/chromium";
+import { makeMacosImpl } from "./platforms/macos";
 import { vegaImpl } from "./platforms/vega";
 import { harmonyImpl } from "./platforms/harmony";
-
-// `text` and `key` are at-most-one, and the advertised JSON Schema cannot say
-// so: `not` is one of the top-level combinators #782 banned repo-wide, and
-// `tool-input-schema-contract.test.ts` fails any tool declaring one — the
-// Messages API rejects such a request with a 400 that fails EVERY tool in it.
-// The check therefore runs in `execute`, and the constraint reaches a client
-// only as prose: both fields' `.describe()` and the tool description each
-// restate it, so a caller reading either parameter alone still sees it.
-const zodSchema = z.object({
-  udid: z
-    .string()
-    .describe(
-      "Target device id from `list-devices` (iOS UDID, Android serial, Vega serial, <flag:harmonyos>HarmonyOS id, </flag:harmonyos>or Chromium id)."
-    ),
-  text: z
-    .string()
-    .optional()
-    .describe(
-      "Text to type character by character. Cannot be combined with `key` in one call (one call per action); " +
-        "to type and then press a key, put two `keyboard` steps in one `run-sequence`. " +
-        "Handles uppercase and common punctuation. " +
-        "To type a credential without its plaintext ever entering your context, use a secret placeholder: " +
-        '`{{secret:<NAME>}}`, e.g. text: "{{secret:APP_PASSWORD}}". The value is resolved on the machine running the ' +
-        "tool-server, from the first source that defines the name: the `ARGENT_SECRET_<NAME>` environment variable, " +
-        "`.argent/secrets.env` in the project, the project's `.env.local` / `.env` (only their `ARGENT_SECRET_`-prefixed keys), " +
-        "then `~/.argent/secrets.env`. Nothing else on the host is reachable. " +
-        "Over a link with the `forward-secrets` flag on, the client's own sources are checked first. " +
-        "Placeholders can be embedded in longer text and are never echoed back resolved. " +
-        "If the secret you need is not set, the failure lists the available names and every source it looked in; ask the user to add it " +
-        "to one of them (a secrets file applies immediately; an env var needs a restart), NEVER ask the user to paste the secret value into the conversation."
-    ),
-  key: z
-    .string()
-    .optional()
-    .describe(
-      "Named key to press: enter, escape, backspace, tab, space, arrow-up, arrow-down, arrow-left, arrow-right, f1-f12. Cannot be combined with `text` in one call: one call per action; to type and then press a key, put two `keyboard` steps in one `run-sequence`. Not supported on TV targets; move focus with `tv-remote` (up/down/left/right) instead. Physical iOS: only `enter` and `backspace`.<flag:harmonyos> HarmonyOS: only enter (return), backspace (delete), space, arrow-left and arrow-right; any other key fails with 400 KEYBOARD_KEY_UNSUPPORTED.</flag:harmonyos>"
-    ),
-  delayMs: z
-    .number()
-    .optional()
-    .describe(
-      "Delay in ms between key presses (default 50). Ignored on Android phones/tablets (typed via `adb input text`, which has no per-key cadence), <flag:harmonyos>on HarmonyOS (`uitest uiInput text` types the whole string in one shot), </flag:harmonyos>on Vega (text/keys injected in a single shot), on TV targets (Apple TV / Android TV type the whole string at the daemon's own cadence), and on physical iOS."
-    ),
-});
-
-type Params = z.infer<typeof zodSchema>;
 
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
@@ -69,7 +25,49 @@ const capability: ToolCapability = {
   chromium: { app: true },
   vega: { vvd: true },
   harmony: { device: true },
+  macos: { app: true, catalyst: true },
 };
+
+// `text` and `key` are at-most-one, and the advertised JSON Schema cannot say
+// so: `not` is one of the top-level combinators #782 banned repo-wide, and
+// `tool-input-schema-contract.test.ts` fails any tool declaring one — the
+// Messages API rejects such a request with a 400 that fails EVERY tool in it.
+// The check therefore runs in `execute`, and the constraint reaches a client
+// only as prose: both fields' `.describe()` restate it, so a caller reading
+// either parameter alone still sees it.
+const zodSchema = z.object({
+  udid: z.string().describe("Target device id from `list-devices`."),
+  text: z
+    .string()
+    .optional()
+    .describe(
+      "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
+        "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
+    ),
+  key: z
+    .string()
+    .optional()
+    .describe(
+      "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
+        "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
+    ),
+  clear: z
+    .boolean()
+    .optional()
+    .describe(
+      "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>TV, or Vega."
+    ),
+  repeat: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Repeat `key` N times (e.g. `{ key: "backspace", repeat: 12 }`). Only with `key`.'),
+  delayMs: z.number().optional().describe("Delay in ms between keys (default 50)."),
+});
+
+type Params = z.infer<typeof zodSchema>;
 
 // TV is a `runtimeKind`, not a `platform` — a tvOS sim dispatches as "ios" and
 // an Android TV as "android" by id shape — so those two branches probe the kind
@@ -99,9 +97,17 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
     chromium: makeChromiumImpl(registry),
     vega: vegaImpl,
     harmony: harmonyImpl,
+    macos: makeMacosImpl(registry),
   });
   return {
     id: "keyboard",
+    description: `Type text or press a named key on the focused field (tap/focus first; unfocused input is dropped).
+Use when entering text or pressing named keys (enter, escape, backspace, arrows).
+Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; on fields that submit on return, \`key: "enter"\` submits without an extra tap.`,
+    zodSchema,
+    alwaysLoad: true,
+    searchHint:
+      "type text keyboard input named key enter escape arrow tv vega fire tv <flag:harmonyos>harmony harmonyos </flag:harmonyos>search field hid leanback",
     interaction: {
       // Never quote the parameters: `text` may hold a plaintext credential and
       // `key` is an unvalidated free string here, yet these messages reach the
@@ -111,29 +117,30 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
       // rejects (text+key, `{ key: "" }`), while `completedMsg` runs only after
       // a success and sees neither. Both see the empty request, a no-op.
       startedMsg: ({ params }) => {
-        if (params.text === undefined) return "Pressing a key";
+        if (params.clear && params.key === undefined) {
+          return params.text !== undefined ? "Clearing field and entering text" : "Clearing field";
+        }
+        if (params.text === undefined) {
+          return (params.repeat ?? 1) > 1
+            ? `Pressing a key ${params.repeat} times`
+            : "Pressing a key";
+        }
         if (params.key === undefined) return "Entering text";
         return "Entering text and pressing a key";
       },
-      completedMsg: ({ params }) => (params.text === undefined ? "Pressed a key" : "Entered text"),
+      completedMsg: ({ params }) => {
+        if (params.clear) {
+          return params.text !== undefined ? "Cleared field and entered text" : "Cleared field";
+        }
+        if (params.text !== undefined) return "Entered text";
+        return (params.repeat ?? 1) > 1 ? `Pressed a key ${params.repeat} times` : "Pressed a key";
+      },
       failedMsg: ({ failureSignal }) => `Failed to use keyboard: ${failureSignal.error_code}`,
     },
-    description: `Type text or press special keys on the device (iOS simulator, Android emulator or device, <flag:harmonyos>HarmonyOS device, </flag:harmonyos>Chromium app, Vega Virtual Device, or Apple TV / Android TV) using keyboard events.
-Use when you need to enter text or trigger a named key such as enter, escape, or arrow keys. On Vega and Apple TV / Android TV, prefer the remote tools for D-pad navigation; use keyboard to type into a focused text field (e.g. a search or login box).
-Returns { typed: string, keys: number }. On physical iOS, reactivated: true = app was re-fronted; re-describe. Fails if text and key are both given in one call (rejected before anything is typed), if an unsupported key name is provided, or if the device's input backend is not reachable.
-A failure is not rolled back. An unsupported key name is always rejected before anything is sent. Un-typeable text is not: the iOS simulator and Chromium reject it mid-string and leave the characters before it in the field (Android, <flag:harmonyos>HarmonyOS, </flag:harmonyos>Vega and TV targets check the whole string up front). A transport failure partway also leaves the text already sent. On a retry, read the field's actual contents; do not assume it is unchanged.
-- text: types a string (supports uppercase, digits, common punctuation). To type a credential, use \`{{secret:<NAME>}}\`, resolved server-side from the \`ARGENT_SECRET_<NAME>\` env var or an argent secrets file (\`.argent/secrets.env\` in the project, \`~/.argent/secrets.env\`, or an \`ARGENT_SECRET_\`-prefixed key in the project's \`.env\`/\`.env.local\`; over a link with \`forward-secrets\` on, the client's own sources first), so the plaintext never enters agent context; the result echoes the placeholder, not the value, and the after-typing auto-screenshot is skipped. To submit after typing a secret, put both steps in ONE \`run-sequence\`: that keeps the skip covering the Enter, which a second bare \`keyboard\` call would not.
-- key: presses a single named key (enter, escape, backspace, tab, arrow-up/down/left/right, f1-f12). NOT supported on TV targets; move focus with \`tv-remote\` instead. <flag:harmonyos>HarmonyOS presses enter (or \`return\`), backspace (or \`delete\`), space and the horizontal arrows; any other key name is rejected. </flag:harmonyos>Physical iOS: only \`enter\` and \`backspace\`.
-On a TV target (runtimeKind 'tv') only \`text\` applies. Focus a text field first (with \`tv-remote\`), then type into it (injected HID keyboard on Apple TV, \`adb input text\` on Android TV).
-One call does one action: pass text OR key, never both. To type and then press a key, send two \`keyboard\` steps in one \`run-sequence\` ({ text: "hello" } then { key: "enter" }), which also keeps it to a single round-trip.`,
-    zodSchema,
     capability,
-    alwaysLoad: true,
     // Typing time grows with text length on several backends and can outlast the MCP
     // fetch timeout, whose abort replays the call: the text would be typed twice.
     longRunning: true,
-    searchHint:
-      "type text keyboard input named key enter escape arrow tv vega fire tv <flag:harmonyos>harmony harmonyos </flag:harmonyos>search field hid leanback",
     services: () => ({}),
     execute: async (services, params, options) => {
       // A combined call has no meaning a caller can rely on: `key: "enter"` reads
@@ -202,17 +209,55 @@ One call does one action: pass text OR key, never both. To type and then press a
           }
         );
       }
+      if (params.clear && params.key !== undefined) {
+        throw new InvalidToolInputError(
+          "keyboard `clear: true` cannot be combined with `key`, so nothing was changed. " +
+            "Pass `clear: true` alone to empty the field, or with `text` to replace its contents.",
+          {
+            failure_stage: "keyboard_clear_and_key_combined",
+          }
+        );
+      }
+      if (params.repeat !== undefined && params.key === undefined) {
+        throw new InvalidToolInputError(
+          "`repeat` only applies to `key`, not `text` or an empty request — nothing was typed. " +
+            'Pass a named `key` (e.g. { key: "backspace", repeat: 5 }), or omit `repeat`.',
+          {
+            failure_stage: "keyboard_repeat_without_key",
+          }
+        );
+      }
+      const runDispatch = async (callParams: KeyboardParams) => {
+        try {
+          return await dispatch(services, callParams, options);
+        } catch (err) {
+          // `clear: true` reuses the hidden `fill` clearing primitives; avoid telling an
+          // MCP agent to retry a tool name (`fill`) that is not in its catalog.
+          if (
+            callParams.clear &&
+            err instanceof Error &&
+            getFailureSignal(err)?.error_code?.startsWith("FILL_")
+          ) {
+            err.message = err.message
+              .replace(/\bthe fill\b/g, "clearing the field")
+              .replace(/\bfill\b/g, "keyboard");
+          }
+          throw err;
+        }
+      };
       // Resolve inside `execute`: after every logging boundary (agent
       // transcript, mcp-calls.log, the event log and recorded flow YAMLs all
       // see only the placeholder) and before the dispatch, so run-sequence and
       // flow `type` steps are covered for free.
-      if (params.text === undefined) return dispatch(services, params, options);
+      if (params.text === undefined) return runDispatch(params);
       const { text, secrets } = resolveSecretPlaceholders(params.text, {
         clientSecrets: options?.clientSecrets,
       });
-      if (secrets.length === 0) return dispatch(services, params, options);
+      if (secrets.length === 0) return runDispatch(params);
+      // Before the keys go out: a failure partway leaves part of a value typed.
+      noteTypedSecrets(params.udid, secrets);
       try {
-        const result = await dispatch(services, { ...params, text }, options);
+        const result = await runDispatch({ ...params, text });
         // Echo the placeholder form, never the resolved value.
         return { ...result, typed: params.text };
       } catch (err) {

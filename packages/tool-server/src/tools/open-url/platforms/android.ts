@@ -1,8 +1,11 @@
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { PlatformImpl } from "../../../utils/cross-platform-tool";
-import { adbShell } from "../../../utils/adb";
+import { runAdb } from "../../../utils/adb";
 import type { OpenUrlParams, OpenUrlResult, OpenUrlServices } from "../types";
 import { httpDeepLinkNote } from "../deep-link-note";
+
+const EXIT_MARKER = "argent-am-start-exit:";
+const EXIT_STATUS = new RegExp(`${EXIT_MARKER}(\\d+)\\s*$`);
 
 export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlResult> = {
   requires: ["adb"],
@@ -10,17 +13,33 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
     // `adb shell` re-parses the command in the device's shell, where `&`, `?`,
     // `#` and whitespace are metachars.
     const quoted = `'${params.url.replace(/'/g, "'\\''")}'`;
-    const out = await adbShell(params.udid, `am start -a android.intent.action.VIEW -d ${quoted}`, {
-      timeoutMs: 15_000,
-    });
+    const { stdout, stderr } = await runAdb(
+      [
+        "-s",
+        params.udid,
+        "shell",
+        `am start -a android.intent.action.VIEW -d ${quoted}; echo ${EXIT_MARKER}$?`,
+      ],
+      { timeoutMs: 15_000 }
+    );
+    // Without `-W`, failures go to stderr, with a non-zero exit since Android 14
+    // QPR2. The device shell echoes that exit, so the adb call itself succeeds.
+    const exitCode = Number(EXIT_STATUS.exec(stdout)?.[1] ?? 0);
+    // The stdout `Starting:` echo is skipped: it repeats the URL, which could match.
+    const out = `${stdout.replace(EXIT_STATUS, "")}\n${stderr}`
+      .split("\n")
+      .filter((line) => !line.startsWith("Starting: "))
+      .join("\n");
     // `am start` reports failures via several shapes that don't share an
     // `Error:` prefix.
     if (
+      exitCode !== 0 ||
       /Error:|No Activity found|Permission Denial|SecurityException|requires permission|denied/i.test(
         out
       )
     ) {
-      throw new FailureError(`open-url failed: ${out.trim()}`, {
+      const reason = out.trim() || `am start exited with status ${exitCode}`;
+      throw new FailureError(`open-url failed: ${reason}${nextStep(out)}`, {
         error_code: FAILURE_CODES.ANDROID_OPEN_URL_FAILED,
         failure_stage: "android_open_url_am_start",
         failure_area: "tool_server",
@@ -30,3 +49,8 @@ export const androidImpl: PlatformImpl<OpenUrlServices, OpenUrlParams, OpenUrlRe
     return { opened: true, url: params.url, note: httpDeepLinkNote(params.url) };
   },
 };
+
+function nextStep(amOutput: string): string {
+  if (!/unable to resolve Intent|No Activity found/i.test(amOutput)) return "";
+  return " No installed app handles this URL: check its scheme, or open the app with `launch-app`.";
+}

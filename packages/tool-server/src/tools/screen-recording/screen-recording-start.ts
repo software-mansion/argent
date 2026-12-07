@@ -9,12 +9,15 @@ import { resolveDevice } from "../../utils/device-info";
 import { assertSupported } from "../../utils/capability";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import { isCallerFeatureEnabled } from "@argent/configuration-core";
 import { setPointerTrail, setPointerVisible } from "../../utils/simulator-client";
 import { resolveLivePanel, streamUrlForScreen, unresolvedPanelNote } from "../../utils/foldable";
 import { startCapture, type PanelFollow, type PointerControl } from "./capture";
 import { startRemoteCapture } from "./capture-remote";
 import type { StartRecordingResult } from "./session-guards";
+import { startIosDeviceCapture } from "./ios-device-stream/start-device-capture";
+import { startMacosCapture } from "./capture-macos";
+import { resolveMacosApp } from "../../utils/macos-input";
 
 const DEFAULT_TIME_LIMIT_SECONDS = 180;
 const MAX_TIME_LIMIT_SECONDS = 600;
@@ -23,54 +26,51 @@ const POINTER_TRAIL_LENGTH = 8;
 /** Bound each pointer toggle so a wedged sim-server never stalls start/stop. */
 const POINTER_REQUEST_TIMEOUT_MS = 2_000;
 
+const capability = {
+  // A cabled iPhone records through a host-side CoreMediaIO helper, not
+  // simulator-server (see ios-device-stream/).
+  apple: { simulator: true, device: true },
+  appleRemote: { simulator: true },
+  android: { emulator: true, device: true, unknown: true },
+  // argent's library records the app's window from inside the app.
+  macos: { app: true, catalyst: true },
+} as const;
+
 const zodSchema = z.object({
   udid: z
     .string()
-    .describe("Target device id from `list-devices` (iOS Simulator UDID or Android serial)."),
+    .describe(
+      "Target ID from `list-devices`<flag:macos-apps> (Mac app: `macos-app-<bundle id>`)</flag:macos-apps>."
+    ),
   timeLimitSeconds: z
     .number()
     .int()
     .min(1)
     .max(MAX_TIME_LIMIT_SECONDS)
     .optional()
-    .describe(
-      `Auto-stop cap in seconds (default ${DEFAULT_TIME_LIMIT_SECONDS}, max ${MAX_TIME_LIMIT_SECONDS}). ` +
-        `Set it to slightly more than the interaction you plan to capture.`
-    ),
+    .describe(`Auto-stop cap in seconds (default ${DEFAULT_TIME_LIMIT_SECONDS}).`),
   trimStatic: z
     .boolean()
     .optional()
-    .describe(
-      "Default true. Collapse stretches where the screen does not change: the first second of " +
-        "each still stretch is kept, then unchanged frames are dropped until something moves again, " +
-        "so a long recording with brief activity comes back short instead of full of dead air " +
-        "(on a remote simulator the still stretches are removed whole). " +
-        "The returned durationMs is the trimmed length; wallClockMs/trimmedMs report what was removed. " +
-        "Set false to keep a faithful real-time recording."
-    ),
+    .describe("Collapse idle unchanged stretches after 1s (default true; false = real-time)."),
   showTouches: z
     .boolean()
     .optional()
     .describe(
-      "Default true. Draw simulator-server's touch visualizer into the recording: a pulse marks each " +
-        "tap, a comet trail follows swipes and drags, and paired markers show two-finger pinch/rotate, so " +
-        "the video makes clear where every interaction landed. On remote (`remote:`) simulators the overlay " +
-        "is drawn on the runner and is also visible in the live stream until the recording stops. " +
-        "Set false to record the raw screen with no overlay."
+      "Draw touch markers (default true; unsupported on physical iPhones)<flag:macos-apps>. Mac apps: shows pointer, click ring, and hold dot</flag:macos-apps>."
     ),
 });
-
-const capability = {
-  apple: { simulator: true },
-  appleRemote: { simulator: true },
-  android: { emulator: true, device: true, unknown: true },
-} as const;
 
 export function createScreenRecordingStartTool(
   registry: Registry
 ): ToolDefinition<z.infer<typeof zodSchema>, StartRecordingResult> {
   return {
     id: "screen-recording-start",
+    description: `Start an MP4 recording of the device screen<flag:macos-apps> or Mac app window</flag:macos-apps>. Use when capturing video of an interaction or animation (use \`screenshot\` for a still image).
+Continues until \`screen-recording-stop\` or \`timeLimitSeconds\` (always retrieve via \`screen-recording-stop\`). Requires \`ffmpeg\` on simulators, Android, and wired iPhones (needs \`transportType: "wired"\` and camera access for \`ios-screen-stream\`). Unsupported on tvOS, Chromium<flag:harmonyos>, HarmonyOS</flag:harmonyos>, and Vega.<flag:macos-apps> Mac apps: needs a visible window on one display, no capture protection, no Screen Recording permission or ffmpeg; on \`MACOS_APP_LIBRARY_OUTDATED\`, run \`restart-app\` and retry.</flag:macos-apps>
+Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailable or already recording.`,
+    zodSchema,
+    searchHint: "record video screen capture movie mp4 start filming screencast",
     interaction: {
       startedMsg: () => "Starting screen recording",
       completedMsg: () => "Started screen recording",
@@ -81,23 +81,13 @@ export function createScreenRecordingStartTool(
     // A remote start first ends a leftover runner-side recording, which can
     // take minutes, past the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Start recording the device screen to a video file (h264 mp4, 30fps at the device's native resolution).
-By default stretches where the screen does not change are trimmed out (see trimStatic), so a long session with only brief activity comes back as a short clip instead of minutes of dead air.
-By default every tap, swipe, drag, pinch and rotate is drawn into the video as an on-screen touch marker (see showTouches), so the recording shows where each interaction landed.
-The recording keeps running across other tool calls (every result carries a reminder) until \`screen-recording-stop\` is called or timeLimitSeconds elapses. Immediately after starting, set yourself a reminder/wakeup for the expected end of the recording so it is never left running.
-Use when the user wants a video of an interaction, animation, or app behavior; for a single still frame use \`screenshot\` instead.
-Returns { status: "recording", timeLimitSeconds, outputFile }. The video is retrieved later by \`screen-recording-stop\`, not by reading outputFile directly.
-On a remote (\`remote:\`) simulator the recording is made on the runner and downloaded by \`screen-recording-stop\`; trimming and the watermark are applied locally afterwards, and are skipped with a warning if ffmpeg is not installed rather than failing the recording.
-Fails if a recording is already running on the device, the device is not booted, ffmpeg is not installed (local devices only), or the platform cannot be recorded (tvOS, Chromium<flag:harmonyos>, HarmonyOS</flag:harmonyos> and Vega are unsupported).`,
-    searchHint: "record video screen capture movie mp4 start filming screencast",
-    zodSchema,
     // Resolved inside execute, not declared eagerly: a tvOS udid classifies as
     // iOS by shape, so an eager service would spawn simulator-server for a
     // device it cannot drive and hang on its ready timeout (as in `screenshot`).
     services: (params) => ({
       session: screenRecordingSessionRef(resolveDevice(params.udid)),
     }),
-    async execute(services, params) {
+    async execute(services, params, ctx) {
       const api = services.session as ScreenRecordingSessionApi;
       const device = resolveDevice(params.udid);
       assertSupported("screen-recording-start", capability, device);
@@ -107,7 +97,9 @@ Fails if a recording is already running on the device, the device is not booted,
       const isTvOs =
         device.platform === "ios-remote"
           ? await isRemoteTvOsSimulator(params.udid)
-          : device.platform === "ios" && (await isTvOsSimulator(params.udid));
+          : device.platform === "ios" &&
+            device.kind !== "device" &&
+            (await isTvOsSimulator(params.udid));
       if (isTvOs) {
         throw new FailureError(
           `Screen recording is not supported on tvOS simulators (device ${params.udid}).`,
@@ -123,8 +115,8 @@ Fails if a recording is already running on the device, the device is not booted,
       const timeLimitSeconds = params.timeLimitSeconds ?? DEFAULT_TIME_LIMIT_SECONDS;
       // Read the watermark flag live per call so `argent enable/disable
       // video-watermark` takes effect without restarting the long-lived
-      // tool-server.
-      const watermark = isFeatureEnabled("video-watermark");
+      // tool-server. The caller's own value, sent with the call, wins.
+      const watermark = isCallerFeatureEnabled("video-watermark", ctx?.clientFlags);
       const showTouches = params.showTouches ?? true;
 
       if (device.platform === "ios-remote") {
@@ -136,6 +128,25 @@ Fails if a recording is already running on the device, the device is not booted,
           watermark,
           trimStatic: params.trimStatic ?? true,
           showTouches,
+        });
+      }
+
+      if (device.platform === "macos") {
+        const app = await resolveMacosApp(registry, device, "screen-recording-start");
+        return startMacosCapture(api, app, {
+          timeLimitSeconds,
+          watermark,
+          trimStatic: params.trimStatic ?? true,
+          showTouches,
+        });
+      }
+
+      if (device.platform === "ios" && device.kind === "device") {
+        return startIosDeviceCapture(api, device.id, {
+          timeLimitSeconds,
+          watermark,
+          trimStatic: params.trimStatic ?? true,
+          showTouches: params.showTouches,
         });
       }
 

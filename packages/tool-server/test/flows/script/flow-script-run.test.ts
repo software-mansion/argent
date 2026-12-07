@@ -6,6 +6,7 @@ import {
   flowScriptExecutor,
 } from "../../../src/tools/flows/script/flow-script-executor";
 import { createScriptWorkspace, type ScriptWorkspace } from "../../helpers/flow-script-workspace";
+import { hostRunsTypeScript } from "../../helpers/host-typescript";
 
 const workspaces: ScriptWorkspace[] = [];
 
@@ -490,19 +491,24 @@ describe("flow script executor — module loading", () => {
     expect(result.failure?.kind).toBe("runtime");
   });
 
-  it("calls a script file it cannot open a load failure, not a runtime one", async () => {
-    const ws = workspace();
-    const script = ws.write("locked.mjs", `output.ok = true;`);
-    fs.chmodSync(script, 0o000);
-    try {
-      const result = await executor().execute({ scriptPath: script, projectRoot: ws.dir });
+  const enforcesMode = process.platform !== "win32" && process.getuid?.() !== 0;
 
-      expect(result.failure?.kind).toBe("load");
-      expect(result.failure?.message).toContain("EACCES");
-    } finally {
-      fs.chmodSync(script, 0o600);
+  it.skipIf(!enforcesMode)(
+    "calls a script file it cannot open a load failure, not a runtime one",
+    async () => {
+      const ws = workspace();
+      const script = ws.write("locked.mjs", `output.ok = true;`);
+      fs.chmodSync(script, 0o000);
+      try {
+        const result = await executor().execute({ scriptPath: script, projectRoot: ws.dir });
+
+        expect(result.failure?.kind).toBe("load");
+        expect(result.failure?.message).toContain("EACCES");
+      } finally {
+        fs.chmodSync(script, 0o600);
+      }
     }
-  });
+  );
 
   it("does not put a stream crash into the log of a passing step", async () => {
     const ws = workspace();
@@ -535,5 +541,29 @@ describe("flow script executor — the tool server's one executor", () => {
       projectRoot: ws.dir,
     });
     expect(result.output).toEqual({ viaShared: true });
+  });
+});
+
+describe("flow script executor — whether a script process runs TypeScript", () => {
+  it("answers as Node does, and asks once", async () => {
+    const shared = executor();
+    const asked = shared.stripsTypes();
+
+    expect(await asked).toBe(hostRunsTypeScript);
+    expect(shared.stripsTypes()).toBe(asked);
+  });
+
+  it("is not answered by a flag on the tool server, which no script process is given", async () => {
+    // The flag turns stripping off where it exists, and stops Node from
+    // starting at all where it does not, so either way it would change the
+    // answer if it reached the process that is asked.
+    const before = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = "--no-experimental-strip-types";
+    try {
+      expect(await executor().stripsTypes()).toBe(hostRunsTypeScript);
+    } finally {
+      if (before === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = before;
+    }
   });
 });

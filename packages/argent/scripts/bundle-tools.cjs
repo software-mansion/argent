@@ -35,6 +35,7 @@ const CONFIGURATION_ENTRY = path.resolve(
   WORKSPACE_ROOT,
   "packages/configuration-core/src/index.ts"
 );
+const UPDATE_CORE_ENTRY = path.resolve(WORKSPACE_ROOT, "packages/update-core/src/index.ts");
 const OUT_FILE = path.resolve(__dirname, "../dist/tool-server.cjs");
 const INSTALLER_OUT_FILE = path.resolve(__dirname, "../dist/installer.mjs");
 const MCP_OUT_FILE = path.resolve(__dirname, "../dist/mcp-server.mjs");
@@ -57,6 +58,7 @@ const ALIASES = {
   "@argent/mcp": MCP_ENTRY,
   "@argent/cli": CLI_ENTRY,
   "@argent/configuration-core": CONFIGURATION_ENTRY,
+  "@argent/update-core": UPDATE_CORE_ENTRY,
   "@argent/telemetry": TELEMETRY_ENTRY,
   "@argent/device-providers": DEVICE_PROVIDERS_ENTRY,
 };
@@ -78,6 +80,11 @@ const TELEMETRY_OTEL_INGEST_TOKEN = process.env.ARGENT_OTEL_INGEST_TOKEN ?? "";
 const TELEMETRY_DEFINE = {
   ARGENT_CLI_VERSION: JSON.stringify(TELEMETRY_CLI_VERSION),
   ARGENT_OTEL_INGEST_TOKEN: JSON.stringify(TELEMETRY_OTEL_INGEST_TOKEN),
+};
+
+const BUILD_DEFINE = {
+  ...TELEMETRY_DEFINE,
+  ARGENT_RELEASE_BUILD: JSON.stringify(process.env.ARGENT_RELEASE_BUILD === "1"),
 };
 
 // Prefer "module" over esbuild's node default ["main","module"]: UMD entries
@@ -173,12 +180,34 @@ const FLOW_SCRIPT_FILES = [
   "flow-script-watchdog-lifeline.mjs",
   "flow-script-watchdog-deadline.mjs",
 ];
+// The cabled-iPhone screen-capture helper ships as source: the tool-server
+// compiles it with `xcrun swiftc` on first use. It resolves the sources at
+// `<pkg>/assets/ios-screen-stream/` from its bundled `__dirname`.
+const IOS_SCREEN_STREAM_SRC = path.resolve(
+  WORKSPACE_ROOT,
+  "packages/tool-server/src/tools/screen-recording/ios-device-stream"
+);
+const IOS_SCREEN_STREAM_DEST = path.resolve(__dirname, "../assets/ios-screen-stream");
 const IOS_RUNNER_SRC = path.resolve(WORKSPACE_ROOT, "packages/ios-device-runner/ArgentRunner");
 const IOS_RUNNER_DEST = path.resolve(__dirname, "../dist/ios-device-runner/ArgentRunner");
-// Local Xcode state that must never ship: per-user schemes/breakpoints and
-// SwiftPM build output. Everything else in the project tree is source the
-// user-side xcodebuild needs.
-const IOS_RUNNER_SKIP_DIRS = new Set(["xcuserdata", ".build", ".swiftpm"]);
+// Local state that must never ship: per-user schemes/breakpoints, Xcode and
+// SwiftPM build output (`build` and `Build` are what a Legacy or a Custom,
+// relative to workspace build location leaves next to the project) and Finder
+// metadata. Everything else in the project tree is source the user-side
+// xcodebuild needs.
+//
+// Same names as FINGERPRINT_NOISE in tool-server's runner-artifact.ts, which
+// keeps them out of the runner's cache key: what is not hashed must not ship.
+// package-manifest.test.ts holds the two lists equal.
+const IOS_RUNNER_SKIP_NAMES = new Set([
+  "xcuserdata",
+  "DerivedData",
+  "build",
+  "Build",
+  ".build",
+  ".swiftpm",
+  ".DS_Store",
+]);
 
 // Declarative copy plan for copyAsset() below.
 //
@@ -250,8 +279,19 @@ const ASSETS = [
     copiedLabel: "tvos-hid-daemon binary",
     missLabel: "tvos-hid-daemon binary",
   },
+  // argent-macos-helper, the host binary that starts a native Mac app. The two
+  // macOS dylibs ship in dylibs/macos/ with the recursive dylibs/ copy.
+  {
+    kind: "file",
+    src: path.resolve(BIN_SRC_ROOT, "darwin/argent-macos-helper"),
+    dest: path.resolve(BIN_DIR, "darwin/argent-macos-helper"),
+    mode: 0o755,
+    required: false,
+    copiedLabel: "argent-macos-helper binary",
+    missLabel: "argent-macos-helper binary",
+  },
   // Android host-side Perfetto trace processor: the third-party WASM engine
-  // (trace_processor.wasm + emscripten glue + engine.mjs decoder + LICENSE).
+  // (trace_processor.wasm + emscripten glue + LICENSE).
   // wasm-trace-processor.ts resolves them at `<pkg>/assets/trace-processor/`,
   // i.e. this exact destination. Not committed; fetched + sha256-verified by
   // scripts/download-trace-processor.sh.
@@ -262,6 +302,9 @@ const ASSETS = [
     required: true,
     copiedLabel: "trace-processor WASM asset(s)",
     missLabel: "trace-processor WASM assets directory",
+    // A checkout downloaded before argent had its own RPC client still holds
+    // the old engine.mjs decoder; never ship it.
+    filter: (src) => path.basename(src) !== "engine.mjs",
     hint: "Run: bash scripts/download-trace-processor.sh (fetches from argent-private-releases)",
   },
   // iOS native devtools dylibs so the packaged tool-server can inject them at runtime.
@@ -285,7 +328,7 @@ const ASSETS = [
     dest: IOS_RUNNER_DEST,
     required: true,
     clean: true,
-    filter: (src) => !IOS_RUNNER_SKIP_DIRS.has(path.basename(src)),
+    filter: (src) => !IOS_RUNNER_SKIP_NAMES.has(path.basename(src)),
     copiedLabel: "iOS device-runner source file(s)",
     missLabel: "iOS device-runner Xcode project",
     // countExt reads one directory level; the Swift files sit two deep.
@@ -333,6 +376,18 @@ const ASSETS = [
     required: false,
     copiedLabel: "Argent.tracetemplate",
     missLabel: "Argent.tracetemplate",
+  },
+  {
+    kind: "dir",
+    src: IOS_SCREEN_STREAM_SRC,
+    dest: IOS_SCREEN_STREAM_DEST,
+    clean: true,
+    required: true,
+    copiedLabel: "iPhone screen-capture helper source",
+    missLabel: "iPhone screen-capture helper source",
+    // The TypeScript beside it is bundled into tool-server.cjs.
+    filter: (src) => !src.endsWith(".ts"),
+    hint: "screen-recording-start needs it to record a cabled iPhone.",
   },
   // Android profiler capture reads this via @argent/native-devtools-android's
   // `traceConfigPath()`, which resolves `<pkg>/assets/argent.tracecfg.pbtxt` —
@@ -419,7 +474,7 @@ function buildBundle({ entry, out, format, label, external = [] }) {
     outfile: out,
     alias: ALIASES,
     mainFields: MAIN_FIELDS,
-    define: TELEMETRY_DEFINE,
+    define: BUILD_DEFINE,
     // ESM bundles need the require() shim and must keep node: builtins external;
     // CJS bundles externalise only what the caller passes.
     ...(format === "esm"
@@ -514,49 +569,7 @@ export const PERFETTO_VERSION = "${version}";
   console.log(`✓ Generated bundled-meta.ts (perfetto=${version})`);
 }
 
-/** The bundles dist/cli.js lazy-imports for its subcommands. */
-const DISPATCHER_ESM_BUNDLES = [
-  { entry: INSTALLER_ENTRY, out: INSTALLER_OUT_FILE, label: "installer" },
-  { entry: MCP_ENTRY, out: MCP_OUT_FILE, label: "MCP server" },
-  // node-pty is a native addon `argent lens` loads at runtime (the agent PTY
-  // proxy); esbuild can't inline a .node. Absent install → loadNodePty() returns
-  // null → lens falls back to a new terminal window.
-  { entry: CLI_ENTRY, out: CLI_OUT_FILE, label: "CLI commands", external: ["node-pty"] },
-];
-
-if (process.argv.includes("--esm-only")) {
-  for (const b of DISPATCHER_ESM_BUNDLES) {
-    buildBundle({ ...b, format: "esm" });
-  }
-  process.exit(0);
-}
-
-// Must run before esbuild, so PERFETTO_VERSION is inlined into the bundles.
-generateBundledMeta();
-
-// Purge artifact directories so stale files don't survive across builds. Derived
-// from the table so it can't drift.
-const PURGE_DIRS = [BIN_DIR, ...ASSETS.filter((a) => a.kind === "dir").map((a) => a.dest)];
-for (const dir of PURGE_DIRS) {
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-}
-
-// The `argent-simulator-server` dispatcher npm's `bin` field publishes; it picks
-// the right per-platform binary at invocation time. Source lives in scripts/ so
-// it isn't entangled with the gitignored bundle output under bin/.
-const DISPATCHER_SRC = path.resolve(__dirname, "argent-simulator-server.cjs");
-const DISPATCHER_DEST = path.resolve(BIN_DIR, "argent-simulator-server.cjs");
-fs.copyFileSync(DISPATCHER_SRC, DISPATCHER_DEST);
-fs.chmodSync(DISPATCHER_DEST, 0o755);
-
-// The Android manifest is a single file under assets/, outside PURGE_DIRS, so
-// remove it explicitly: a stale manifest would fool helperManifest() into
-// pointing at an APK that's no longer present.
-fs.rmSync(ANDROID_MANIFEST_DEST, { force: true });
-
-fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-
+/** The tool-server CJS bundle, shared between full builds and `--tool-server-only`. */
 // tree-sitter / tree-sitter-typescript are native addons (.node) esbuild cannot
 // inline; external so the bundle `require()`s them at runtime from the published
 // package's own dependencies.
@@ -586,10 +599,10 @@ fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
 // alone — but a developer with sharp in node_modules (e.g. installed to test
 // that path) would have the bundle inline its native addon and fail. External
 // keeps the runtime require resolving against whatever the user installed.
-buildBundle({
+const TOOL_SERVER_BUNDLE = {
   entry: TOOLS_ENTRY,
   out: OUT_FILE,
-  format: "cjs",
+  format: /** @type {const} */ ("cjs"),
   label: "tools server",
   external: [
     "tree-sitter",
@@ -600,7 +613,58 @@ buildBundle({
     "dtrace-provider",
     "sharp",
   ],
-});
+};
+
+/** The bundles dist/cli.js lazy-imports for its subcommands. */
+const DISPATCHER_ESM_BUNDLES = [
+  { entry: INSTALLER_ENTRY, out: INSTALLER_OUT_FILE, label: "installer" },
+  { entry: MCP_ENTRY, out: MCP_OUT_FILE, label: "MCP server" },
+  // node-pty is a native addon `argent lens` loads at runtime (the agent PTY
+  // proxy); esbuild can't inline a .node. Absent install → loadNodePty() returns
+  // null → lens falls back to a new terminal window.
+  { entry: CLI_ENTRY, out: CLI_OUT_FILE, label: "CLI commands", external: ["node-pty"] },
+];
+
+if (process.argv.includes("--esm-only")) {
+  for (const b of DISPATCHER_ESM_BUNDLES) {
+    buildBundle({ ...b, format: "esm" });
+  }
+  process.exit(0);
+}
+
+if (process.argv.includes("--tool-server-only")) {
+  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+  buildBundle(TOOL_SERVER_BUNDLE);
+  process.exit(0);
+}
+
+// Must run before esbuild, so PERFETTO_VERSION is inlined into the bundles.
+generateBundledMeta();
+
+// Purge artifact directories so stale files don't survive across builds. Derived
+// from the table so it can't drift.
+const PURGE_DIRS = [BIN_DIR, ...ASSETS.filter((a) => a.kind === "dir").map((a) => a.dest)];
+for (const dir of PURGE_DIRS) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+// The `argent-simulator-server` dispatcher npm's `bin` field publishes; it picks
+// the right per-platform binary at invocation time. Source lives in scripts/ so
+// it isn't entangled with the gitignored bundle output under bin/.
+const DISPATCHER_SRC = path.resolve(__dirname, "argent-simulator-server.cjs");
+const DISPATCHER_DEST = path.resolve(BIN_DIR, "argent-simulator-server.cjs");
+fs.copyFileSync(DISPATCHER_SRC, DISPATCHER_DEST);
+fs.chmodSync(DISPATCHER_DEST, 0o755);
+
+// The Android manifest is a single file under assets/, outside PURGE_DIRS, so
+// remove it explicitly: a stale manifest would fool helperManifest() into
+// pointing at an APK that's no longer present.
+fs.rmSync(ANDROID_MANIFEST_DEST, { force: true });
+
+fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+
+buildBundle(TOOL_SERVER_BUNDLE);
 
 // The remaining bundles are ESM so that:
 //   - installer: import.meta.dirname works at runtime (the dispatcher
@@ -640,7 +704,7 @@ buildBundle({
 });
 
 // Require the darwin binary only when bundling ON darwin (the publish pipeline):
-// a Linux contributor running `npm run pack` can't produce the macOS binary, so
+// a Linux contributor running `bun run pack` can't produce the macOS binary, so
 // don't block them on its absence.
 for (const platform of SUPPORTED_HOST_PLATFORMS) {
   const binaryFile = simulatorServerFileName(platform);
@@ -695,9 +759,9 @@ if (fs.existsSync(apkSrc)) {
 }
 
 // The network inspector agent is optional at runtime: without it,
-// native-network-logs reports the Android app as not attachable and points to
-// the JS layer. So a local build without it only warns; publish-npm.yml fails a
-// release that lacks it.
+// network-capture-start reports the Android native layer as unavailable. So a
+// local build without it only warns; publish-npm.yml fails a release that
+// lacks it.
 const NETWORK_INSPECTOR_SRC = path.join(ANDROID_APK_SRC_DIR, "network-inspector");
 if (fs.existsSync(NETWORK_INSPECTOR_SRC)) {
   fs.cpSync(NETWORK_INSPECTOR_SRC, path.join(BIN_DIR, "network-inspector"), { recursive: true });

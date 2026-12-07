@@ -14,6 +14,7 @@ export const FAILURE_KINDS = [
   "network",
   "subprocess",
   "crash",
+  "cancelled",
   "unknown",
 ] as const;
 
@@ -35,6 +36,7 @@ export const FAILURE_COMMANDS = [
   "ax_service",
   "simulator_server",
   "ffmpeg",
+  "afconvert",
   "cdp",
   "electron",
   "npm",
@@ -42,6 +44,11 @@ export const FAILURE_COMMANDS = [
   "unknown",
   "devicectl",
   "xcodebuild",
+  "swiftc",
+  // The host-side helper that captures a cabled iPhone's screen.
+  "ios_screen_stream",
+  // `xcrun xcresulttool`, which reads an XCTest result bundle.
+  "xcresulttool",
 ] as const;
 
 export type FailureCommand = (typeof FAILURE_COMMANDS)[number];
@@ -160,6 +167,28 @@ export function wrapFailure(
   });
 }
 
+// Symbol.for, so a second copy of this module still reads the mark.
+const CALLER_DEADLINE = Symbol.for("argent.caller_deadline");
+
+/**
+ * The abort reason of a call whose caller hung up at the deadline it declared
+ * in `CALLER_DEADLINE_HEADER`. Tools match an abort by the AbortError name and
+ * the "aborted" in its message, so both stay; the registry reads the mark to
+ * class the failure as a timeout.
+ */
+export function callerDeadlineReason(): DOMException {
+  const reason = new DOMException(
+    "This operation was aborted at the caller's deadline",
+    "AbortError"
+  );
+  Object.defineProperty(reason, CALLER_DEADLINE, { value: true });
+  return reason;
+}
+
+export function isCallerDeadlineReason(reason: unknown): boolean {
+  return reason instanceof DOMException && CALLER_DEADLINE in reason;
+}
+
 const FAILURE_SIGNAL_NAME_SET = new Set<FailureSignalName>(FAILURE_SIGNAL_NAMES);
 
 const FAILURE_SPAWN_CODE_SET = new Set<FailureSpawnCode>(FAILURE_SPAWN_CODES);
@@ -177,20 +206,26 @@ export function subprocessFailureMetadata(
   > = { failure_command };
   const err = error as {
     code?: string | number | null;
+    // execFileSync reports the exit code here; execFile in `code`.
+    status?: number | null;
     signal?: string | null;
   };
-  if (
-    typeof err.code === "number" &&
-    Number.isInteger(err.code) &&
-    err.code >= 0 &&
-    err.code <= 255
-  ) {
-    metadata.failure_exit_code = err.code;
-  } else if (
-    typeof err.code === "string" &&
-    FAILURE_SPAWN_CODE_SET.has(err.code as FailureSpawnCode)
-  ) {
-    metadata.failure_spawn_code = err.code as FailureSpawnCode;
+  if (typeof err.code === "string") {
+    // A string code wins over `status`: an execFileSync timeout whose child
+    // traps SIGTERM carries both ETIMEDOUT and the child's exit status.
+    if (FAILURE_SPAWN_CODE_SET.has(err.code as FailureSpawnCode)) {
+      metadata.failure_spawn_code = err.code as FailureSpawnCode;
+    }
+  } else {
+    const exitCode = typeof err.code === "number" ? err.code : err.status;
+    if (
+      typeof exitCode === "number" &&
+      Number.isInteger(exitCode) &&
+      exitCode >= 0 &&
+      exitCode <= 255
+    ) {
+      metadata.failure_exit_code = exitCode;
+    }
   }
   if (
     typeof err.signal === "string" &&

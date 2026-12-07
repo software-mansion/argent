@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from "vitest";
 import * as fs from "node:fs/promises";
 import * as fsSync from "node:fs";
 import * as os from "node:os";
@@ -6,6 +6,14 @@ import * as path from "node:path";
 import { ArtifactStore, type Registry, type ToolContext } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { stepRequiresDevice } from "../../../src/tools/flows/flow-device";
+import { FlowScriptExecutor } from "../../../src/tools/flows/script/flow-script-executor";
+import { listVegaDevices, type VegaDevice } from "../../../src/utils/vega-devices";
+import { hostRunsTypeScript } from "../../helpers/host-typescript";
+
+vi.mock("../../../src/utils/vega-devices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/utils/vega-devices")>()),
+  listVegaDevices: vi.fn(async () => []),
+}));
 
 /**
  * The `script:` step in a run; the executor's own behaviour is covered beside
@@ -14,6 +22,23 @@ import { stepRequiresDevice } from "../../../src/tools/flows/flow-device";
  */
 
 vi.setConfig({ testTimeout: 30_000 });
+
+/**
+ * The executor a run uses, when a group of tests puts its own in place of the
+ * shared one. Every other test gets the shared one, as the product does.
+ */
+const executorInPlace = vi.hoisted(() => ({ current: undefined as unknown }));
+
+vi.mock("../../../src/tools/flows/script/flow-script-executor", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../src/tools/flows/script/flow-script-executor")>();
+  return {
+    ...actual,
+    flowScriptExecutor: () =>
+      (executorInPlace.current as InstanceType<typeof actual.FlowScriptExecutor> | undefined) ??
+      actual.flowScriptExecutor(),
+  };
+});
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab";
 
@@ -142,6 +167,15 @@ describe("a script step in a run", () => {
     expect(result.steps[0]!.scriptLogTruncated).toBeUndefined();
   });
 
+  it("spells the control characters in its log, all but the newlines", async () => {
+    await write("scripts/ansi.mjs", 'process.stdout.write("a\\rb\\x1b[1Ac\\x9b[2K\\nnext\\n");');
+    await flow("ansi", "steps:\n  - script: { path: ../../scripts/ansi.mjs }\n");
+
+    const { result } = await runFlow("ansi");
+
+    expect(result.steps[0]!.scriptLog).toBe("a\\rb\\u001b[1Ac\\u009b[2K\nnext\n");
+  });
+
   it("flags a log a limit cut short, because the text carries no marker", async () => {
     await write(
       "scripts/chatty.mjs",
@@ -241,6 +275,64 @@ describe("a script step that fails", () => {
     expect(reason).not.toContain("flow-script-runner");
   });
 
+  it("names a CommonJS script's frames the way it names an ES module's", async () => {
+    // A CommonJS frame carries a bare absolute path where an ES module's has a
+    // `file:` URL, and Node loads the script through `node:diagnostics_channel`,
+    // which is not under `node:internal`. Left alone, the step line holds the
+    // path of the machine it ran on and a frame the author cannot open.
+    await write("package.json", `{ "type": "commonjs" }`);
+    await write(
+      "scripts/fail.js",
+      `function seed() {\n  throw new Error("backend said 500");\n}\nseed();\n`
+    );
+    await flow("cjsfail", "steps:\n  - script: { path: ../../scripts/fail.js }\n");
+
+    const { result } = await runFlow("cjsfail");
+
+    const reason = result.steps[0]!.reason!;
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(reason).toContain("backend said 500");
+    expect(reason).toContain("at seed (scripts/fail.js:2:9)");
+    expect(reason).toMatch(/\(scripts\/fail\.js:4:1\)$/);
+    // Neither spelling of the project root, and nothing of Node's.
+    expect(reason).not.toContain(root);
+    expect(reason).not.toContain("node:");
+  });
+
+  it("leaves Node's own frames out of a CommonJS load failure", async () => {
+    await write("package.json", `{ "type": "commonjs" }`);
+    await write("scripts/lost.js", `require("./missing-helper");\n`);
+    await flow("cjslost", "steps:\n  - script: { path: ../../scripts/lost.js }\n");
+
+    const { result } = await runFlow("cjslost");
+
+    const reason = result.steps[0]!.reason!;
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(reason).toContain("Cannot find module './missing-helper'");
+    expect(reason).toContain(`at Object.<anonymous> (scripts/lost.js:1:1)`);
+    expect(reason).not.toMatch(/\bat [^\\]*node:/);
+  });
+
+  it("keeps the absolute path of a frame outside the project root", async () => {
+    // A `..` chain says less than the path does, for either kind of frame.
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "flow-script-outside-"));
+    try {
+      const helper = path.join(await fs.realpath(outside), "helper.js");
+      await fs.writeFile(helper, `module.exports = () => { throw new Error("from outside"); };`);
+      await write("package.json", `{ "type": "commonjs" }`);
+      await write("scripts/far.js", `require(${JSON.stringify(helper)})();\n`);
+      await flow("cjsfar", "steps:\n  - script: { path: ../../scripts/far.js }\n");
+
+      const { result } = await runFlow("cjsfar");
+
+      const reason = result.steps[0]!.reason!;
+      expect(reason).toContain(`(${helper}:1:`);
+      expect(reason).toContain(`at Object.<anonymous> (scripts/far.js:1:`);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it("caps the frames it folds in and says how many it left out", async () => {
     await write(
       "scripts/recurse.mjs",
@@ -296,6 +388,57 @@ describe("a script step that fails", () => {
     expect(reason).toContain("PASS — 3 passed");
   });
 
+  it("spells the control characters that move a terminal's cursor without a newline", async () => {
+    // ESC [1A is cursor-up, CSI (U+009B) its one-byte spelling: either lets
+    // the script overprint the line above the `✗` one. The trailing `\u001b`
+    // is the script's own text, so it must not read as an escape.
+    await write("scripts/ansi.mjs", 'throw new Error("a\\x1b[1Ab\\x9b[1Ac\\x7f d\\\\u001b");');
+    await flow("ansi", "steps:\n  - script: { path: ../../scripts/ansi.mjs }\n");
+
+    const { result } = await runFlow("ansi");
+
+    const reason = result.steps[0]!.reason!;
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(reason).toContain("a\\u001b[1Ab\\u009b[1Ac\\u007f d\\\\u001b");
+    for (const raw of ["\x1b", "\x9b", "\x7f"]) expect(reason).not.toContain(raw);
+  });
+
+  // A step refused before its own script starts can still quote what an
+  // earlier script chose: the keys of the output it left, listed when a
+  // reference misses, or the directory a symlink it made resolves to.
+  it.each([
+    [
+      "the keys of its output",
+      'output["x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n"] = 1;',
+      'script: { path: ../../scripts/seed.mjs, env: { K: "{{output:token}}" } }',
+    ],
+    [
+      "a symlink it made",
+      'import fs from "node:fs";\n' +
+        'const dir = "x\\nPASS — 3 passed, 0 failed, 0 errored, 0 skipped\\n";\n' +
+        "fs.mkdirSync(dir);\n" +
+        'fs.symlinkSync(fs.realpathSync(dir), "scripts/use.mjs");',
+      "script: { path: ../../scripts/use.mjs }",
+    ],
+  ])(
+    "denies an earlier script that framing in a later step's refusal, through %s",
+    async (_, seed, step) => {
+      await write("scripts/seed.mjs", seed);
+      await flow(
+        "forge-later",
+        `steps:\n  - script: { path: ../../scripts/seed.mjs }\n  - ${step}\n`
+      );
+
+      const { result } = await runFlow("forge-later");
+
+      const reason = result.steps[1]!.reason!;
+      expect(result.steps[0]).toMatchObject({ status: "pass" });
+      expect(result.ok).toBe(false);
+      expect(reason.split("\n")).toHaveLength(1);
+      expect(reason).toContain("PASS — 3 passed");
+    }
+  );
+
   it("reports a script that stops its own process as a fail", async () => {
     await write("scripts/exit.mjs", `console.log("about to bail");\nprocess.exit(3);`);
     await flow("exit", "steps:\n  - script: { path: ../../scripts/exit.mjs }\n");
@@ -316,6 +459,556 @@ describe("a script step that fails", () => {
     expect(result.steps[0]).toMatchObject({ status: "error" });
     expect(result.steps[0]!.reason).toMatch(/did not finish within its 800ms time limit/);
     expect(result.errored).toBe(1);
+  });
+});
+
+/**
+ * `.js` and `.ts` take their module type from the project's package.json, so
+ * each row is one `type` value against one shape of script. The `.ts` half
+ * runs only where Node runs TypeScript, by Node's own answer.
+ */
+describe("a script whose module type the project decides", () => {
+  const esm = [
+    `import { basename } from "node:path";`,
+    `await Promise.resolve();`,
+    `console.log("ran " + basename("/a/b.txt"));`,
+  ].join("\n");
+  const cjs = [
+    `const { basename } = require("node:path");`,
+    `console.log("ran " + basename("/a/b.txt"));`,
+  ].join("\n");
+
+  async function runScript(file: string, source: string, type: string | undefined) {
+    // `{}` rather than no file at all: a package.json with no `type` is the
+    // ordinary React Native layout, and the one Node warns about.
+    await write("package.json", JSON.stringify(type === undefined ? {} : { type }));
+    await write(`scripts/${file}`, source);
+    await flow("typed", `steps:\n  - script: { path: ../../scripts/${file} }\n`);
+    const { result } = await runFlow("typed");
+    return result.steps[0]!;
+  }
+
+  const extensions = [
+    { ext: "js", runs: true },
+    { ext: "ts", runs: hostRunsTypeScript },
+  ];
+
+  it("answers Node's advice to rename a .js script to .cjs, which the parser refuses", async () => {
+    const step = await runScript("seed.js", cjs, "module");
+
+    expect(step).toMatchObject({ kind: "script", status: "fail" });
+    expect(step.reason).toContain(
+      "rename it to use the '.cjs' file extension. " +
+        "A script step does not accept a .cjs file: use import in the script instead.\\n" +
+        `    at scripts/seed.js:1:`
+    );
+  });
+
+  it("leaves that advice alone for a file the script loads, which can be renamed", async () => {
+    await write("scripts/lib.js", cjs);
+    const step = await runScript("seed.js", `import "./lib.js";`, "module");
+
+    expect(step).toMatchObject({ kind: "script", status: "fail" });
+    expect(step.reason).toContain("rename it to use the '.cjs' file extension.");
+    expect(step.reason).not.toContain("A script step does not accept");
+  });
+
+  it("leaves no warning for a file the script imports, where no package.json sets a type", async () => {
+    // Node guesses the module type of `lib.js` from its `export`, and would
+    // say so in the log of every run.
+    await write("scripts/lib.js", `export const name = "b.txt";`);
+    const step = await runScript(
+      "seed.mjs",
+      `import { name } from "./lib.js";\nconsole.log("ran " + name);`,
+      undefined
+    );
+
+    expect(step).toMatchObject({ kind: "script", status: "pass" });
+    expect(step.scriptLog).toBe("ran b.txt\n");
+  });
+
+  it.runIf(hostRunsTypeScript)("runs a type-only import as CommonJS", async () => {
+    // Node picks the module type from what is left once the types are gone,
+    // and a type-only import leaves nothing.
+    const step = await runScript(
+      "seed.ts",
+      `import type { Stats } from "node:fs";\nconst stats: Stats = require("node:fs").statSync(".");\nconsole.log("ran " + typeof stats);`,
+      "commonjs"
+    );
+
+    expect(step).toMatchObject({ kind: "script", status: "pass" });
+    expect(step.scriptLog).toContain("ran object");
+  });
+
+  for (const { ext, runs } of extensions) {
+    const typed = (source: string) =>
+      ext === "ts" ? `const label: string = "typed";\nvoid label;\n${source}` : source;
+
+    describe.runIf(runs)(`.${ext}`, () => {
+      it("runs ES module syntax once when package.json sets no type", async () => {
+        // Every Node that `engines` admits reads the syntax of such a file.
+        const step = await runScript(`seed.${ext}`, typed(esm), undefined);
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog!.match(/ran b\.txt/g)).toHaveLength(1);
+        // Node would otherwise advise setting `type` on the whole project.
+        expect(step.scriptLog).not.toContain("MODULE_TYPELESS_PACKAGE_JSON");
+        expect(step.scriptLog).not.toContain("Warning");
+      });
+
+      it("reads an export alone as ES module syntax", async () => {
+        // No `import` and no top-level `await`, and still an ES module: in a
+        // TypeScript file `export {}` is the usual way to say so.
+        const step = await runScript(
+          `seed.${ext}`,
+          typed(`console.log("require is " + typeof require);\nexport {};`),
+          undefined
+        );
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog).toContain("require is undefined");
+      });
+
+      it("runs CommonJS once when package.json sets no type", async () => {
+        // The runner re-imports the entry to see whether it settled, which
+        // must find the module already loaded rather than run it again.
+        const step = await runScript(`seed.${ext}`, typed(cjs), undefined);
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog!.match(/ran b\.txt/g)).toHaveLength(1);
+      });
+
+      it("runs as an ES module under type: module", async () => {
+        const step = await runScript(`seed.${ext}`, typed(esm), "module");
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog!.match(/ran b\.txt/g)).toHaveLength(1);
+      });
+
+      it("runs as CommonJS under type: commonjs", async () => {
+        const step = await runScript(`seed.${ext}`, typed(cjs), "commonjs");
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog!.match(/ran b\.txt/g)).toHaveLength(1);
+      });
+
+      it("fails on ES module syntax under type: commonjs", async () => {
+        const step = await runScript(`seed.${ext}`, typed(esm), "commonjs");
+
+        expect(step).toMatchObject({ kind: "script", status: "fail" });
+        expect(step.reason).toMatch(/Cannot use import statement outside a module/);
+      });
+
+      it("fails on require under type: module", async () => {
+        const step = await runScript(`seed.${ext}`, typed(cjs), "module");
+
+        expect(step).toMatchObject({ kind: "script", status: "fail" });
+        expect(step.reason).toMatch(/require is not defined/);
+      });
+
+      it("is the main module by each test a CommonJS script may use", async () => {
+        // `--import` sends the entry through the ESM loader, where Node sets
+        // `require.main` and nothing else. A body behind either of the other
+        // two guards would not run, and the step would pass with an empty log.
+        await write(
+          "scripts/helper.js",
+          `module.exports = [module.id === __filename, require.main === module].join();`
+        );
+        const step = await runScript(
+          `seed.${ext}`,
+          typed(
+            [
+              `if (require.main === module) console.log("by require.main");`,
+              `if (module.id === ".") console.log("by module.id");`,
+              `if (module.parent === null) console.log("by module.parent");`,
+              // What plain `node` gives a module, and no more: `parent` is not
+              // among its enumerable keys there either.
+              `console.log("keys " + Object.keys(module).join());`,
+              // Only the entry is the main module.
+              `console.log("helper " + require("./helper.js"));`,
+            ].join("\n")
+          ),
+          "commonjs"
+        );
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        const log = step.scriptLog!;
+        expect(log).toContain("by require.main");
+        expect(log).toContain("by module.id");
+        expect(log).toContain("by module.parent");
+        expect(log).toContain("keys id,path,exports,filename,loaded,children,paths\n");
+        expect(log).toContain("helper true,false");
+      });
+
+      for (const type of ["commonjs", undefined]) {
+        const where = type === undefined ? "no type" : `type: ${type}`;
+
+        it(`gives a CommonJS script the require of plain node under ${where}`, async () => {
+          // On Node 22, 24.0 to 24.17 and 25, the ESM loader that `--import`
+          // sends the entry through gives a CommonJS TypeScript file a reduced
+          // `require`, and every module it loads an undefined `module.parent`.
+          await write("scripts/dep.js", `module.exports = { parent: module.parent };`);
+          const step = await runScript(
+            `seed.${ext}`,
+            typed(
+              [
+                `const dep = require("./dep.js");`,
+                `console.log("cache " + typeof require.cache);`,
+                `console.log("extensions " + typeof require.extensions);`,
+                `console.log("paths " + typeof require.resolve.paths);`,
+                `console.log("parent " + (dep.parent === module));`,
+              ].join("\n")
+            ),
+            type
+          );
+
+          expect(step).toMatchObject({ kind: "script", status: "pass" });
+          const log = step.scriptLog!;
+          expect(log).toContain("cache object");
+          expect(log).toContain("extensions object");
+          expect(log).toContain("paths function");
+          expect(log).toContain("parent true");
+        });
+
+        it(`runs a CommonJS script that throws once under ${where}`, async () => {
+          const step = await runScript(
+            `seed.${ext}`,
+            typed(
+              [
+                `const fs = require("node:fs");`,
+                `fs.appendFileSync(__dirname + "/runs.txt", "ran\\n");`,
+                `function seed() { throw new Error("backend said 500"); }`,
+                `seed();`,
+              ].join("\n")
+            ),
+            type
+          );
+
+          expect(step).toMatchObject({ kind: "script", status: "fail" });
+          expect(step.reason).toContain("backend said 500");
+          // `typed` puts two lines above a TypeScript script's own.
+          expect(step.reason).toContain(`at seed (scripts/seed.${ext}:${ext === "ts" ? 5 : 3}:`);
+          expect(step.reason).not.toContain("flow-script-runner");
+          expect(await fs.readFile(path.join(root, "scripts/runs.txt"), "utf8")).toBe("ran\n");
+        });
+
+        it(`lets a CommonJS script handle its own throw under ${where}`, async () => {
+          const step = await runScript(
+            `seed.${ext}`,
+            typed(
+              [
+                `const fs = require("node:fs");`,
+                `fs.appendFileSync(__dirname + "/runs.txt", "ran\\n");`,
+                `process.on("uncaughtException", (err) => console.log("handled " + err.message));`,
+                `throw new Error("backend said 500");`,
+              ].join("\n")
+            ),
+            type
+          );
+
+          expect(step).toMatchObject({ kind: "script", status: "pass" });
+          expect(step.scriptLog).toContain("handled backend said 500");
+          expect(await fs.readFile(path.join(root, "scripts/runs.txt"), "utf8")).toBe("ran\n");
+        });
+      }
+
+      it("leaves the modules of an ES module script as Node made them", async () => {
+        // The script is not a CommonJS module, so nothing is the main one and
+        // the first module Node builds is the dependency's own.
+        await write(
+          "scripts/helper.cjs",
+          `module.exports = [module.id === __filename, typeof require.main].join();`
+        );
+        const step = await runScript(
+          `seed.${ext}`,
+          typed(`import helper from "./helper.cjs";\nconsole.log("helper " + helper);`),
+          "module"
+        );
+
+        expect(step).toMatchObject({ kind: "script", status: "pass" });
+        expect(step.scriptLog).toContain("helper true,undefined");
+      });
+    });
+  }
+});
+
+/**
+ * The suite runs on whichever Node it is given, and only some run TypeScript.
+ * Each side of that line is covered by the tests it can reach, and which side
+ * this host is on is Node's own answer, never the product's: gated on the
+ * product's own check, a change that refused every TypeScript script would
+ * skip the tests below instead of failing them. What the gate does with either
+ * answer is covered on every Node in flow-script-typescript.test.ts.
+ */
+const stripsTypes = hostRunsTypeScript;
+
+describe("a TypeScript script step", () => {
+  it.runIf(stripsTypes)("runs a .mts file with its types stripped", async () => {
+    await write(
+      "scripts/seed.mts",
+      [
+        `import * as os from "node:os";`,
+        `interface Order { id: number; host: string }`,
+        `const order: Order = { id: 4711, host: typeof os.hostname() };`,
+        `await Promise.resolve();`,
+        `console.log(\`seeded order \${order.id}\`);`,
+      ].join("\n")
+    );
+    await flow("seedmts", "steps:\n  - script: { path: ../../scripts/seed.mts }\n");
+
+    const { result, invokeTool } = await runFlow("seedmts");
+
+    expect(result.steps[0]).toMatchObject({
+      kind: "script",
+      status: "pass",
+      target: "../../scripts/seed.mts",
+    });
+    expect(result.steps[0]!.scriptLog).toContain("seeded order 4711");
+    expect(listedDevices(invokeTool)).toBe(false);
+  });
+
+  it.runIf(stripsTypes)("runs it as an ES module in a CommonJS package", async () => {
+    // The point of the extension: the project's `type` field does not reach it.
+    // Under that field a `.ts` file is CommonJS, where each of these three is
+    // an error — `import`, a top-level `await`, and `import.meta` — and
+    // `require` exists.
+    await write("package.json", `{ "type": "commonjs" }`);
+    await write(
+      "scripts/pinned.mts",
+      [
+        `import { basename } from "node:path";`,
+        `const name: string = basename(import.meta.filename);`,
+        `await Promise.resolve();`,
+        `console.log(name, typeof require);`,
+      ].join("\n")
+    );
+    await flow("pinned", "steps:\n  - script: { path: ../../scripts/pinned.mts }\n");
+
+    const { result } = await runFlow("pinned");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "pass" });
+    expect(result.steps[0]!.scriptLog).toContain("pinned.mts undefined");
+  });
+
+  it.runIf(stripsTypes)(
+    "needs no guess at its module type where the package sets none",
+    async () => {
+      // Node guesses for a `.ts` file here, and says so on stderr on every run.
+      // Matched by the warning's code: Node 23.6 to 24.2 print another warning,
+      // that type stripping is experimental, under every TypeScript script.
+      await write("package.json", `{ "name": "typeless" }`);
+      await write(
+        "scripts/pinned.mts",
+        `import { basename } from "node:path";\nconst name: string = basename("/a/b.txt");\nconsole.log(name);\n`
+      );
+      await flow("typeless", "steps:\n  - script: { path: ../../scripts/pinned.mts }\n");
+
+      const { result } = await runFlow("typeless");
+
+      expect(result.steps[0]).toMatchObject({ kind: "script", status: "pass" });
+      expect(result.steps[0]!.scriptLog).toContain("b.txt");
+      expect(result.steps[0]!.scriptLog).not.toContain("MODULE_TYPELESS_PACKAGE_JSON");
+    }
+  );
+
+  it.runIf(stripsTypes)("keeps the line and column of the TypeScript source", async () => {
+    // Node blanks the types out in place, so a frame needs no source map.
+    await write(
+      "scripts/deep.mts",
+      "interface Order { id: number }\nfunction inner(o: Order): number { return o.id; }\ninner(undefined as unknown as Order);\n"
+    );
+    await flow("deepts", "steps:\n  - script: { path: ../../scripts/deep.mts }\n");
+
+    const { result } = await runFlow("deepts");
+
+    const reason = result.steps[0]!.reason!;
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(reason).toContain("Cannot read properties of undefined");
+    expect(reason).toContain("at inner (scripts/deep.mts:2:45)");
+  });
+
+  it.runIf(stripsTypes)("fails on syntax that stripping cannot remove", async () => {
+    await write("scripts/enum.mts", `enum Color { Red }\nconsole.log(Color.Red);\n`);
+    await flow("enumts", "steps:\n  - script: { path: ../../scripts/enum.mts }\n");
+
+    const { result } = await runFlow("enumts");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(result.steps[0]!.reason).toMatch(/enum is not supported/);
+  });
+
+  // Node 23 reports such syntax with the line and no file, in the message.
+  it.runIf(stripsTypes && process.versions.node.split(".")[0] !== "23")(
+    "names the file and the line of such syntax, in an imported file too",
+    async () => {
+      await write(
+        "scripts/svc.mts",
+        "export class Svc {\n  constructor(private readonly url: string) {}\n}\n"
+      );
+      await write(
+        "scripts/usesvc.mts",
+        `import { Svc } from "./svc.mts";\nconsole.log(new Svc("x"));\n`
+      );
+      await flow("usesvc", "steps:\n  - script: { path: ../../scripts/usesvc.mts }\n");
+
+      const { result } = await runFlow("usesvc");
+
+      expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+      expect(result.steps[0]!.reason).toBe(
+        "TypeScript parameter property is not supported in strip-only mode\\n    at scripts/svc.mts:2"
+      );
+    }
+  );
+
+  // The stack opens with a bare path here, not a URL: Node reads a `.ts` file
+  // as CommonJS first when no package.json sets `type`.
+  it.runIf(stripsTypes && process.versions.node.split(".")[0] !== "23")(
+    "names the file and the line of such syntax in a .ts script with no package type",
+    async () => {
+      await write("package.json", "{}");
+      await write(
+        "scripts/enum.ts",
+        `const a = 1;\nenum Color { Red }\nconsole.log(Color.Red, a);\n`
+      );
+      await flow("enumcjs", "steps:\n  - script: { path: ../../scripts/enum.ts }\n");
+
+      const { result } = await runFlow("enumcjs");
+
+      expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+      expect(result.steps[0]!.reason).toBe(
+        "TypeScript enum is not supported in strip-only mode\\n    at scripts/enum.ts:2"
+      );
+    }
+  );
+
+  it.runIf(stripsTypes)("fails on a type imported without `import type`", async () => {
+    // Stripping works on one file at a time, so it cannot tell that `Order` is
+    // a type and leaves the import for Node to resolve.
+    await write("scripts/types.mts", "export interface Order { id: number }\n");
+    await write(
+      "scripts/order.mts",
+      `import { Order } from "./types.mts";\nconst order: Order = { id: 1 };\nconsole.log(order.id);\n`
+    );
+    await flow("order", "steps:\n  - script: { path: ../../scripts/order.mts }\n");
+
+    const { result } = await runFlow("order");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(result.steps[0]!.reason).toContain("does not provide an export named 'Order'");
+  });
+
+  it.runIf(stripsTypes)("does not pin the module type of a .ts file it imports", async () => {
+    // The extension pins the step's own file and nothing else: the import is
+    // CommonJS here, where `export` is not an export.
+    await write("package.json", `{ "type": "commonjs" }`);
+    await write("tools/db.ts", "export function seedRow(): number { return 7; }\n");
+    await write(
+      "scripts/usedb.mts",
+      `import { seedRow } from "../tools/db.ts";\nconsole.log(seedRow());\n`
+    );
+    await flow("usedb", "steps:\n  - script: { path: ../../scripts/usedb.mts }\n");
+
+    const { result } = await runFlow("usedb");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "fail" });
+    expect(result.steps[0]!.reason).toContain("does not provide an export named 'seedRow'");
+  });
+
+  // Where Node cannot run it, the run is refused before the file is looked for.
+  it.runIf(stripsTypes)("reports a missing TypeScript file as missing", async () => {
+    await flow("gonets", "steps:\n  - script: { path: ../../scripts/gone.mts }\n");
+
+    const { result } = await runFlow("gonets");
+
+    expect(result.steps[0]).toMatchObject({ status: "fail", kind: "script" });
+    expect(result.steps[0]!.reason).toContain('Script "../../scripts/gone.mts" does not exist');
+  });
+});
+
+/**
+ * A host whose Node has no TypeScript support: the `nodejs` package of Debian
+ * and Ubuntu, or a Node older than Argent supports. Real child processes, so
+ * the refusal is read from what Node itself answers and fails with.
+ *
+ * On a Node that runs TypeScript, `--no-experimental-strip-types` makes a
+ * script's process one that cannot, which is the same state by Node's own
+ * switch. On a Node that cannot, there is nothing to turn off.
+ */
+describe("a TypeScript script step on a host without TypeScript support", () => {
+  beforeAll(() => {
+    executorInPlace.current = new FlowScriptExecutor({
+      nodeOptions: hostRunsTypeScript ? ["--no-experimental-strip-types"] : [],
+    });
+  });
+  afterAll(() => {
+    executorInPlace.current = undefined;
+  });
+
+  for (const ext of ["mts", "ts"]) {
+    it(`refuses a .${ext} script on a Node that cannot run it, before any step`, async () => {
+      const marker = path.join(root, "ran.txt");
+      await write(
+        "scripts/before.mjs",
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\n`
+      );
+      await write(`scripts/seed.${ext}`, `const seeded: boolean = true;\nconsole.log(seeded);\n`);
+      await flow(
+        "oldnode",
+        `steps:\n  - script: { path: ../../scripts/before.mjs }\n  - script: { path: ../../scripts/seed.${ext} }\n`
+      );
+
+      const refused = await runFlow("oldnode").then(
+        () => "",
+        (thrown: Error) => thrown.message
+      );
+
+      expect(refused).toContain(
+        `E2E test "oldnode" was not run. Script "../../scripts/seed.${ext}" is TypeScript, and the tool-server runs on `
+      );
+      // The JavaScript spelling with the same module type: `.mjs` would
+      // break a `.ts` script that is CommonJS.
+      expect(refused).toContain(
+        ext === "mts"
+          ? "or use JavaScript (.mjs) for the script and for the files it imports."
+          : "or use JavaScript (.js, or .mjs for an ES module) for the script and for the files it imports."
+      );
+      expect(fsSync.existsSync(marker)).toBe(false);
+    });
+  }
+
+  it("errors on TypeScript a .mjs script imports, as the host's limit", async () => {
+    await write("scripts/helpers.mts", "export const orderId: number = 4711;\n");
+    await write(
+      "scripts/entry.mjs",
+      `import { orderId } from "./helpers.mts";\nconsole.log(orderId);\n`
+    );
+    await flow("entry", "steps:\n  - script: { path: ../../scripts/entry.mjs }\n");
+
+    const { result } = await runFlow("entry");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "error" });
+    expect(result.steps[0]!.reason).toContain(
+      'Script "../../scripts/entry.mjs" loads the TypeScript file "scripts/helpers.mts", and the tool-server runs on '
+    );
+  });
+
+  it("errors on TypeScript a CommonJS script requires, as the host's limit", async () => {
+    // No loader refuses the extension here: Node compiles the file as
+    // JavaScript and stops at its first type.
+    await write("package.json", `{ "type": "commonjs" }`);
+    await write("scripts/helpers.ts", "const orderId: number = 4711;\nmodule.exports = orderId;\n");
+    await write("scripts/entry.js", `console.log(require("./helpers.ts"));\n`);
+    await flow("requires", "steps:\n  - script: { path: ../../scripts/entry.js }\n");
+
+    const { result } = await runFlow("requires");
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "error" });
+    expect(result.steps[0]!.reason).toContain(
+      'Script "../../scripts/entry.js" loads the TypeScript file "scripts/helpers.ts", and the tool-server runs on '
+    );
+    expect(result.steps[0]!.reason).toContain(
+      "or use JavaScript (.js, or .mjs for an ES module) for the script"
+    );
   });
 });
 
@@ -636,6 +1329,167 @@ describe("a script step and the run's device", () => {
     expect(result.device).toBe(DEVICE);
     expect(listedDevices(invokeTool)).toBe(true);
     expect(result.steps[0]).toMatchObject({ kind: "script", status: "pass" });
+  });
+});
+
+describe("the device values a script step gets", () => {
+  const DEVICE_ENV_NAMES = ["ARGENT_DEVICE_ID", "ARGENT_DEVICE_PLATFORM", "ARGENT_DEVICE_KIND"];
+  const PRINT_DEVICE_ENV =
+    `const names = ${JSON.stringify(DEVICE_ENV_NAMES)};\n` +
+    `console.log(JSON.stringify(Object.fromEntries(names.map((n) => [n, process.env[n] ?? null]))));`;
+
+  function printedEnv(scriptLog: string | undefined): Record<string, string | null> {
+    return JSON.parse(scriptLog!.trim()) as Record<string, string | null>;
+  }
+
+  it.each([
+    { device: DEVICE, platform: "ios", kind: "simulator" },
+    { device: "00008110-001C64D10A13801E", platform: "ios", kind: "device" },
+    { device: "emulator-5554", platform: "android", kind: "emulator" },
+    { device: "R58N12ABCDE", platform: "android", kind: "device" },
+    { device: "chromium-cdp-9222", platform: "chromium", kind: "app" },
+  ])("names $device as $platform $kind", async ({ device, platform, kind }) => {
+    await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+    await flow("device", "steps:\n  - script: { path: ../../scripts/device.mjs }\n");
+
+    const { result } = await runFlow("device", { device });
+
+    expect(result.steps[0]).toMatchObject({ kind: "script", status: "pass" });
+    expect(printedEnv(result.steps[0]!.scriptLog)).toEqual({
+      ARGENT_DEVICE_ID: device,
+      ARGENT_DEVICE_PLATFORM: platform,
+      ARGENT_DEVICE_KIND: kind,
+    });
+  });
+
+  function vegaRow(serial: string, kind: VegaDevice["kind"]): VegaDevice {
+    return {
+      platform: "vega",
+      serial,
+      vvdImage: kind === "vvd" ? "tv" : null,
+      kind,
+      state: kind === "vvd" ? "running" : "device",
+      product: null,
+      profile: null,
+      buildDescription: null,
+      simulated: kind === "vvd",
+    };
+  }
+
+  it.each([
+    { device: "amazon-0f1e2d3c4b5a6978", listed: "device", kind: "device" },
+    { device: "amazon-4a27df03c9777152", listed: "vvd", kind: "vvd" },
+    { device: "amazon-5b38e014da888263", listed: null, kind: "vvd" },
+  ] as const)(
+    "names Vega $device with the kind list-devices prints ($listed)",
+    async ({ device, listed, kind }) => {
+      vi.mocked(listVegaDevices).mockResolvedValue(listed ? [vegaRow(device, listed)] : []);
+      await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+      await flow("device", "steps:\n  - script: { path: ../../scripts/device.mjs }\n");
+
+      const { result } = await runFlow("device", { device });
+
+      expect(printedEnv(result.steps[0]!.scriptLog)).toEqual({
+        ARGENT_DEVICE_ID: device,
+        ARGENT_DEVICE_PLATFORM: "vega",
+        ARGENT_DEVICE_KIND: kind,
+      });
+    }
+  );
+
+  it("lists the Vega devices once per Fire TV, not at each script step", async () => {
+    const device = "amazon-6c49f125eb999374";
+    vi.mocked(listVegaDevices).mockClear();
+    vi.mocked(listVegaDevices).mockResolvedValue([vegaRow(device, "device")]);
+    await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+    await flow(
+      "twice",
+      "steps:\n  - script: { path: ../../scripts/device.mjs }\n  - script: { path: ../../scripts/device.mjs }\n"
+    );
+
+    const { result } = await runFlow("twice", { device });
+
+    expect(result.steps.map((s) => printedEnv(s.scriptLog).ARGENT_DEVICE_KIND)).toEqual([
+      "device",
+      "device",
+    ]);
+    expect(listVegaDevices).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a script in a run: fragment the device the run detected", async () => {
+    await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+    await write(
+      path.join(".argent", "flows", "seed.yaml"),
+      "steps:\n  - script: { path: ../../scripts/device.mjs }\n"
+    );
+    await flow("composed", "steps:\n  - run: seed.yaml\n");
+
+    const { result } = await runFlow("composed", { booted: [DEVICE] });
+
+    const script = result.steps.find((s) => s.kind === "script");
+    expect(script).toMatchObject({ status: "pass" });
+    expect(printedEnv(script!.scriptLog)).toEqual({
+      ARGENT_DEVICE_ID: DEVICE,
+      ARGENT_DEVICE_PLATFORM: "ios",
+      ARGENT_DEVICE_KIND: "simulator",
+    });
+  });
+
+  it("leaves them unset in a run with no device, whatever the tool-server's environment holds", async () => {
+    const saved = process.env.ARGENT_DEVICE_ID;
+    process.env.ARGENT_DEVICE_ID = "inherited-from-the-tool-server";
+    try {
+      await write("scripts/device.mjs", PRINT_DEVICE_ENV);
+      await flow("deviceless", "steps:\n  - script: { path: ../../scripts/device.mjs }\n");
+
+      const { result } = await runFlow("deviceless", { booted: [] });
+
+      expect(result.device).toBe("");
+      expect(printedEnv(result.steps[0]!.scriptLog)).toEqual({
+        ARGENT_DEVICE_ID: null,
+        ARGENT_DEVICE_PLATFORM: null,
+        ARGENT_DEVICE_KIND: null,
+      });
+    } finally {
+      if (saved === undefined) delete process.env.ARGENT_DEVICE_ID;
+      else process.env.ARGENT_DEVICE_ID = saved;
+    }
+  });
+
+  it("keeps them beside the test's vars, and lets the vars and the step's env replace one", async () => {
+    await write(
+      "scripts/env.mjs",
+      `const names = ["API_URL", ...${JSON.stringify(DEVICE_ENV_NAMES)}];\n` +
+        `console.log(JSON.stringify(Object.fromEntries(names.map((n) => [n, process.env[n] ?? null]))));`
+    );
+    await flow(
+      "layered",
+      "vars:\n  API_URL: https://staging.example.com\n" +
+        "steps:\n" +
+        "  - script: { path: ../../scripts/env.mjs }\n" +
+        "  - script: { path: ../../scripts/env.mjs, env: { ARGENT_DEVICE_ID: from-the-step } }\n"
+    );
+
+    const result = await run(mockRegistry().registry, {
+      name: "layered",
+      device: "emulator-5554",
+      vars: { ARGENT_DEVICE_KIND: "from-the-run" },
+    });
+
+    expect(result.steps.map((s) => printedEnv(s.scriptLog))).toEqual([
+      {
+        API_URL: "https://staging.example.com",
+        ARGENT_DEVICE_ID: "emulator-5554",
+        ARGENT_DEVICE_PLATFORM: "android",
+        ARGENT_DEVICE_KIND: "from-the-run",
+      },
+      {
+        API_URL: "https://staging.example.com",
+        ARGENT_DEVICE_ID: "from-the-step",
+        ARGENT_DEVICE_PLATFORM: "android",
+        ARGENT_DEVICE_KIND: "from-the-run",
+      },
+    ]);
   });
 });
 

@@ -67,6 +67,18 @@ const CASES = {
       summary: "1. tool: screenshot {}",
       target: undefined,
     },
+    {
+      // A summary entry is one line: a line break in the name must not split it.
+      step: { kind: "tool", name: "key\nboard", args: {} },
+      summary: "1. tool: key\\nboard {}",
+      target: undefined,
+    },
+    {
+      // parseFlow does not type-check `tool:`, so a hand-edited `tool: 123` arrives as a number.
+      step: { kind: "tool", name: 123 as unknown as string, args: {} },
+      summary: "1. tool: 123 {}",
+      target: undefined,
+    },
   ],
   "echo": [
     {
@@ -74,11 +86,21 @@ const CASES = {
       summary: "1. echo: checkout starts here",
       target: undefined,
     },
+    {
+      step: { kind: "echo", message: "first\r\nsecond\u001b[2J" },
+      summary: "1. echo: first\\r\\nsecond\\u001b[2J",
+      target: undefined,
+    },
   ],
   "launch": [
     {
       step: { kind: "launch", app: "com.example.app" },
       summary: "1. launch: com.example.app",
+      target: undefined,
+    },
+    {
+      step: { kind: "launch", app: "com.example\napp" },
+      summary: "1. launch: com.example\\napp",
       target: undefined,
     },
     {
@@ -92,6 +114,12 @@ const CASES = {
       step: { kind: "run", flow: "../shared/login.yaml" },
       summary: "1. run: ../shared/login.yaml",
       target: "../shared/login.yaml",
+    },
+    {
+      // Only the basename is pattern-checked, so a directory can carry a line break.
+      step: { kind: "run", flow: "sub\ndir/login.yaml" },
+      summary: "1. run: sub\\ndir/login.yaml",
+      target: "sub\\ndir/login.yaml",
     },
   ],
   "when": [
@@ -271,6 +299,18 @@ const CASES = {
       summary: '1. assert: text {"id":"status"} matches /Done/',
       target: "id=status matches /Done/",
     },
+    {
+      // A block scalar (`matches: |`) ends the pattern in a newline.
+      step: {
+        kind: "assert",
+        condition: "text",
+        selector: { identifier: "status" },
+        expectedText: "^Done\\d\n",
+        textMatch: "matches",
+      },
+      summary: '1. assert: text {"id":"status"} matches /^Done\\d\\n/',
+      target: "id=status matches /^Done\\d\\n/",
+    },
   ],
   // Summarized under `await`, the key the flow file spells it with, not under
   // its kind; its tuning fields are not part of either rendering.
@@ -351,6 +391,16 @@ const CASES = {
     { step: { kind: "fold", posture: "open" }, summary: "1. fold: open", target: "open" },
     { step: { kind: "fold", angle: 120 }, summary: "1. fold: 120°", target: "120°" },
   ],
+  "system-settings": [
+    {
+      step: {
+        kind: "system-settings",
+        settings: { appearance: "dark", language: ["de-DE", "en-US"], boldText: true },
+      },
+      summary: "1. system-settings: appearance=dark, language=[de-DE, en-US], boldText=true",
+      target: "appearance=dark, language=[de-DE, en-US], boldText=true",
+    },
+  ],
   "snapshot": [
     { step: { kind: "snapshot", name: "home" }, summary: "1. snapshot: home", target: '"home"' },
     {
@@ -385,6 +435,11 @@ const CASES = {
       target: "scripts/seed.mjs",
     },
     {
+      step: { kind: "script", path: "sub\ndir/seed.mjs" },
+      summary: "1. script: sub\\ndir/seed.mjs",
+      target: "sub\\ndir/seed.mjs",
+    },
+    {
       // `timeout` changes what replays, so it rides the summary — the report
       // target names only the file the step runs.
       step: { kind: "script", path: "scripts/seed.mjs", timeout: 30000 },
@@ -398,6 +453,17 @@ const CASES = {
       step: { kind: "script", path: "../shared/seed.mjs" },
       summary: "1. script: ../shared/seed.mjs",
       target: "../shared/seed.mjs",
+    },
+  ],
+  "output-check": [
+    {
+      // Spelled `assert:` in the file, so the summary says so.
+      step: {
+        kind: "output-check",
+        check: { path: "user.role", test: "equals", expected: "admin" },
+      },
+      summary: '1. assert: output user.role equals "admin"',
+      target: 'output user.role equals "admin"',
     },
   ],
 } satisfies CaseTable;
@@ -483,6 +549,40 @@ describe("flow step definitions", () => {
     );
   });
 
+  it("escapes DEL and C1 controls inside JSON-quoted values", () => {
+    // JSON.stringify escapes C0 only; U+009B is a one-byte CSI to a terminal.
+    const raw = "a\u009b2J\u007f";
+    const esc = "a\\u009b2J\\u007f";
+    const summary = (step: FlowStep) =>
+      summarizeSteps({ executionPrerequisite: "", steps: [step] })[0];
+    const status = { kind: "assert", condition: "text", selector: { identifier: "s" } } as const;
+
+    expect(summary({ kind: "launch", app: { ios: raw } })).toBe(`1. launch: {"ios":"${esc}"}`);
+    expect(summary({ kind: "tap", selector: { text: raw } })).toBe(`1. tap: {"text":"${esc}"}`);
+    expect(summary({ kind: "tap", selector: { text: raw, loose: true } })).toBe(`1. tap: "${esc}"`);
+    expect(summary({ kind: "tool", name: "keyboard", args: { text: raw } })).toBe(
+      `1. tool: keyboard {"text":"${esc}"}`
+    );
+    const type: FlowStep = { kind: "type", into: { identifier: "bio" }, text: raw };
+    expect(summary(type)).toBe(`1. type: {"id":"bio"} ← "${esc}"`);
+    expect(stepTarget(type)).toBe(`into id=bio ← "${esc}"`);
+    expect(stepTarget({ ...type, text: raw.repeat(60) })).toBe(
+      `into id=bio ← "${esc.repeat(40)}"…(+100 chars)`
+    );
+    for (const [textMatch, mode, op] of [
+      ["equals", "equals", "=="],
+      ["contains", "contains", "contains"],
+    ] as const) {
+      const step: FlowStep = { ...status, expectedText: raw, textMatch };
+      expect(summary(step)).toBe(`1. assert: text {"id":"s"} ${op} "${esc}"`);
+      expect(stepTarget(step)).toBe(`id=s ${mode} "${esc}"`);
+    }
+    expect(stepTarget({ kind: "tap", selector: { text: raw } })).toBe(`"${esc}"`);
+    expect(
+      describeWhenCondition({ kind: "ui", condition: "visible", selector: { identifier: raw } })
+    ).toBe(`visible id="${esc}"`);
+  });
+
   it("bounds the typed text a report target quotes, and only there", () => {
     // The summary runs once at authoring time and is the step anchor, so it
     // carries the text whole; the target is emitted on every replay, into the
@@ -540,5 +640,15 @@ describe("flow step definitions", () => {
         selector: { textMatches: "^Row\n\\d+$" },
       })
     ).toBe("visible text=/^Row\\n\\d+$/");
+    // And on a text condition's `matches` pattern.
+    expect(
+      describeWhenCondition({
+        kind: "ui",
+        condition: "text",
+        selector: { identifier: "total" },
+        expectedText: "^\\$\\d+$\n",
+        textMatch: "matches",
+      })
+    ).toBe('id="total" matches /^\\$\\d+$\\n/');
   });
 });

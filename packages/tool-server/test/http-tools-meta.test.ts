@@ -4,6 +4,12 @@ import { z } from "zod";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
 import type { Registry } from "@argent/registry";
 
+// A runtime without zstd, so GET /tools has to list what this one reads.
+vi.mock("@argent/archive", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/archive")>()),
+  ARCHIVE_FORMATS: ["gzip"],
+}));
+
 vi.mock("../src/utils/update-checker", () => ({
   getUpdateState: vi.fn(() => ({
     updateAvailable: false,
@@ -48,6 +54,7 @@ function stubRegistry(): Registry {
           inputSchema: { type: "object", properties: {} },
           alwaysLoad: true,
           searchHint: "always loaded discovery",
+          longRunning: true,
           services: () => ({}),
           execute: async () => ({}),
         };
@@ -97,6 +104,8 @@ function stubRegistry(): Registry {
           id: "boot-tool",
           description: "Boot tool",
           inputSchema: { type: "object", properties: {} },
+          destructive: true,
+          openWorld: true,
           capability: { apple: { simulator: true }, android: { emulator: true } },
           services: () => ({}),
           execute: async () => ({}),
@@ -149,6 +158,33 @@ describe("GET /tools progressive-loading metadata", () => {
 
     expect(byName.get("hinted-tool")).toMatchObject({ readOnly: true });
     expect(byName.get("plain-tool")).not.toHaveProperty("readOnly");
+  });
+
+  it("sends destructive and openWorld as booleans on every /tools entry", async () => {
+    const res = await request(handle.app).get("/tools").expect(200);
+    const byName = new Map<string, Record<string, unknown>>(
+      (res.body.tools as Record<string, unknown>[]).map((t) => [t.name as string, t])
+    );
+
+    expect(byName.get("boot-tool")).toMatchObject({ destructive: true, openWorld: true });
+    expect(byName.get("plain-tool")).toMatchObject({ destructive: false, openWorld: false });
+  });
+
+  it("passes longRunning through on /tools response only for tools that set it", async () => {
+    // The MCP adapter reads it from this listing to drop its per-attempt fetch
+    // timeout, whose abort replays a mutating call.
+    const res = await request(handle.app).get("/tools").expect(200);
+    const byName = new Map<string, Record<string, unknown>>(
+      (res.body.tools as Record<string, unknown>[]).map((t) => [t.name as string, t])
+    );
+
+    expect(byName.get("always-tool")).toMatchObject({ longRunning: true });
+    expect(byName.get("plain-tool")).not.toHaveProperty("longRunning");
+  });
+
+  it("lists the archive formats POST /upload accepts", async () => {
+    const res = await request(handle.app).get("/tools").expect(200);
+    expect(res.body.uploadFormats).toEqual(["gzip"]);
   });
 
   it("lists a hideFromMcp tool with the flag set, and still runs it", async () => {

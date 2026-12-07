@@ -15,6 +15,14 @@ export const INSTALL_GLOBAL_PACKAGE_FAILED: InstallerFailureSignal = {
   error_kind: "subprocess",
 };
 
+// Refused by the preflight; no install was attempted.
+export const INSTALL_GLOBAL_PREFIX_UNWRITABLE: InstallerFailureSignal = {
+  error_code: FAILURE_CODES.INSTALL_GLOBAL_PREFIX_UNWRITABLE,
+  failure_stage: "installer_global_prefix_preflight",
+  failure_area: "installer",
+  error_kind: "validation",
+};
+
 export const INSTALL_LOCAL_PACKAGE_FAILED: InstallerFailureSignal = {
   error_code: FAILURE_CODES.INSTALL_LOCAL_PACKAGE_FAILED,
   failure_stage: "installer_local_package_install",
@@ -48,6 +56,14 @@ export const INSTALL_FROM_TAR_PACKAGE_FAILED: InstallerFailureSignal = {
 export const INSTALL_INIT_TRIGGERED_UPDATE_FAILED: InstallerFailureSignal = {
   error_code: FAILURE_CODES.INSTALL_INIT_TRIGGERED_UPDATE_FAILED,
   failure_stage: "installer_init_triggered_update",
+  failure_area: "installer",
+  error_kind: "subprocess",
+};
+
+// Init finished everything else, but left no skills on disk.
+export const INSTALL_SKILLS_FAILED: InstallerFailureSignal = {
+  error_code: FAILURE_CODES.INSTALL_SKILLS_FAILED,
+  failure_stage: "installer_skills_install",
   failure_area: "installer",
   error_kind: "subprocess",
 };
