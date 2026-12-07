@@ -251,6 +251,29 @@ function parseLinePoint(trimmed: string): { x: number; y: number } | undefined {
 }
 
 /**
+ * True when an opaque surface (`iframe`, `video`, `canvas`, empty `WebView`,
+ * etc.) occupies a meaningful portion of the visible `[0,1]` viewport. Ignores
+ * zero-area / below-the-fold embeds (`(0.1,1,0.8,0)`) and tiny widgets such as
+ * chat launchers or reCAPTCHA badges that would otherwise force a screenshot on
+ * every interaction.
+ */
+function isSignificantOpaqueSurface(trimmed: string): boolean {
+  const m = BOUNDS_TAIL_RE.exec(trimmed);
+  if (!m) return true;
+  const x = Number(m[1]);
+  const y = Number(m[2]);
+  const w = Number(m[3]);
+  const h = Number(m[4]);
+  if (w <= 0 || h <= 0) return false;
+  // Preserve original width/height on unclipped axes to avoid IEEE-754
+  // `(x + w) - x` drift (e.g. `0.4 + 0.1 - 0.4 < 0.1`).
+  const vw = x >= 0 && x + w <= 1 ? w : Math.max(0, Math.min(1, x + w) - Math.max(0, x));
+  const vh = y >= 0 && y + h <= 1 ? h : Math.max(0, Math.min(1, y + h) - Math.max(0, y));
+  const eps = 1e-6;
+  return vw + eps >= 0.1 && vh + eps >= 0.08 && vw * vh + eps >= 0.04;
+}
+
+/**
  * True when `nextTree` matches `prevTree` (ignoring a single trailing newline)
  * or differs only in 1–2 lines that gained/lost `[focused]` (such as a clicked
  * button in Chromium) or non-interactive static-text lines whose digits ticked
@@ -294,10 +317,25 @@ export function isEffectivelyUnchangedTree(
 
     const coordA = COORD_TAIL_RE.exec(ta)?.[0] ?? "";
     const coordB = COORD_TAIL_RE.exec(tb)?.[0] ?? "";
-    if (coordA !== coordB) return false;
     const bodyA = coordA ? ta.slice(0, -coordA.length) : ta;
     const bodyB = coordB ? tb.slice(0, -coordB.length) : tb;
     if (bodyA.replace(/\d+/g, "#") !== bodyB.replace(/\d+/g, "#")) return false;
+    if (coordA !== coordB) {
+      // Proportional-digit fonts shift the center `@(x,y)` slightly when digits
+      // tick (e.g. `11:11:11` vs `10:08:40`); tolerate tiny horizontal `@(x,y)`
+      // jitter only when digits actually changed on the same row.
+      if (bodyA === bodyB) return false;
+      const ptA = AT_POINT_TAIL_RE.exec(ta);
+      const ptB = AT_POINT_TAIL_RE.exec(tb);
+      if (
+        !ptA ||
+        !ptB ||
+        Math.abs(Number(ptA[1]) - Number(ptB[1])) > 0.02 ||
+        Math.abs(Number(ptA[2]) - Number(ptB[2])) > 0.005
+      ) {
+        return false;
+      }
+    }
   }
 
   return diffCount > 0;
@@ -353,13 +391,16 @@ function inspectTreeForVisualNeed(
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i]!;
     if (OPAQUE_VISUAL_ROLES.has(el.role)) {
-      if (!(hasBrowserWebContent && el.role === "SurfaceView")) {
+      if (
+        !(hasBrowserWebContent && el.role === "SurfaceView") &&
+        isSignificantOpaqueSurface(el.trimmed)
+      ) {
         return "opaque-visual-surface";
       }
     }
     if (el.role === "WebView" || el.role === "AXWebArea") {
       const next = elements[i + 1];
-      if (!next || next.indent <= el.indent) {
+      if ((!next || next.indent <= el.indent) && isSignificantOpaqueSurface(el.trimmed)) {
         return "opaque-visual-surface";
       }
     }

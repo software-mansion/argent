@@ -936,5 +936,65 @@ describe("evaluateAdaptiveScreenshot", () => {
     ].join("\n");
     const clock2 = clock1.replace("11:58:40", "11:58:41");
     expect(isEffectivelyUnchangedTree(clock1, clock2)).toBe(true);
+
+    // Proportional-digit clocks shift `@(x,y)` slightly in x when digit widths change.
+    const propClock1 = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  div value="Toggle theme" [clickable] @(0.2,0.05)',
+      '  h1 value="Dashboard" @(0.2,0.12)',
+      '  span value="11:11:11" id="c" @(0.05,0.18)',
+    ].join("\n");
+    const propClock2 = propClock1.replace(
+      '"11:11:11" id="c" @(0.05,0.18)',
+      '"10:08:40" id="c" @(0.055,0.18)'
+    );
+    const propClockMoved = propClock1.replace(
+      '"11:11:11" id="c" @(0.05,0.18)',
+      '"10:08:40" id="c" @(0.5,0.18)'
+    );
+    const nonDigitSlide = propClock1.replace(
+      'h1 value="Dashboard" @(0.2,0.12)',
+      'h1 value="Dashboard" @(0.21,0.12)'
+    );
+    expect(isEffectivelyUnchangedTree(propClock1, propClock2)).toBe(true);
+    expect(isEffectivelyUnchangedTree(propClock1, propClockMoved)).toBe(false);
+    expect(isEffectivelyUnchangedTree(propClock1, nonDigitSlide)).toBe(false);
+  });
+
+  it("ignores tiny or off-viewport iframes/videos on otherwise rich pages", () => {
+    const base = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  h1 value="Sign in" @(0.5,0.1)',
+      '  input "Email" [clickable] @(0.5,0.3)',
+      '  button "Continue" [clickable] @(0.5,0.5)',
+    ];
+    for (const extra of [
+      '  iframe "Support chat" (0.92,0.9,0.05,0.08)',
+      '  iframe "reCAPTCHA" (0.78,0.9,0.2,0.075)',
+      '  iframe "YouTube video player" (0.1,1,0.8,0)',
+      '  video "Hero background" (0.1,1.1,0.8,0.4)',
+    ]) {
+      expect(
+        evaluateAdaptiveScreenshot({
+          toolName: "gesture-tap",
+          settled: true,
+          treeEnabled: true,
+          describeResult: { source: "cdp-dom" },
+          treeText: [...base, extra].join("\n"),
+        }),
+        extra
+      ).toEqual({ capture: false, reason: "rich-tree" });
+    }
+
+    // Unclipped 0.1-wide canvas at x=0.4 must still capture (no IEEE-754 0.4+0.1-0.4 < 0.1 drift).
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "cdp-dom" },
+        treeText: [...base, "  canvas (0.4,0.2,0.1,0.5)"].join("\n"),
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
   });
 });

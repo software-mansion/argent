@@ -27,8 +27,9 @@ const CONTENT_ROLES = new Set([
 // Vega UIToolkit roles: the toolkit emits these as undecorated leaves, which
 // the nested renderer's content gate would otherwise drop. Kept separate from
 // CONTENT_ROLES because the same lowercase roles occur on Chromium (an SVG
-// `<text>`/`<image>`, `role="image"`), where counting them as content would
-// print lines that are pruned today.
+// `<text>`/`<image>`, `role="image"`), where counting small unlabeled nodes as
+// content would print noise that is pruned today (large Chromium images are
+// kept separately by `isLargeImage`).
 const VEGA_CONTENT_ROLES = new Set([...CONTENT_ROLES, "button", "text", "image"]);
 
 function clampFinite(n: number): number {
@@ -456,7 +457,7 @@ function isKeyboardLetterKey(n: DescribeNode): boolean {
     !n.value &&
     n.frame.y >= 0.42 &&
     n.frame.width <= 0.16 &&
-    n.frame.height <= 0.14
+    n.frame.height <= 0.16
   );
 }
 
@@ -481,7 +482,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
   const isCandidateBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= 0.42 &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
-    n.frame.height <= 0.14 &&
+    n.frame.height <= 0.16 &&
     n.frame.width <= 0.6;
 
   // Require >= 2 distinct system utility keys (e.g. shift + space/more/emoji)
@@ -506,32 +507,53 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
     return nodes.map((n) => formatLine(n, 1, source, false));
   }
 
-  // Group single-letter keys into horizontal rows (y within 0.025) and keep
-  // only contiguous QWERTY rows (>= 5 distinct letters per row) stacked above
-  // the verified UIKit utility/action keys so isolated single-letter app
-  // buttons (avatar initials, A-Z chips) above the keyboard are never swallowed.
+  // Group single-letter keys into horizontal rows (matching y and height within
+  // 0.015 so thin app buttons sitting right above the top key row never merge
+  // into it) and keep only contiguous QWERTY rows (>= 5 distinct letters per
+  // row) stacked above the verified UIKit utility/action keys.
   const letterKeys = nodes.filter(isKeyboardLetterKey);
-  const rows: { y: number; keys: DescribeNode[]; letters: Set<string> }[] = [];
+  const rows: { y: number; height: number; keys: DescribeNode[]; letters: Set<string> }[] = [];
   for (const k of letterKeys.slice().sort((a, b) => a.frame.y - b.frame.y)) {
-    const row = rows.find((r) => Math.abs(r.y - k.frame.y) <= 0.025);
+    const row = rows.find(
+      (r) => Math.abs(r.y - k.frame.y) <= 0.015 && Math.abs(r.height - k.frame.height) <= 0.015
+    );
     if (row) {
       row.keys.push(k);
       row.letters.add(k.label!.toLowerCase());
     } else {
-      rows.push({ y: k.frame.y, keys: [k], letters: new Set([k.label!.toLowerCase()]) });
+      rows.push({
+        y: k.frame.y,
+        height: k.frame.height,
+        keys: [k],
+        letters: new Set([k.label!.toLowerCase()]),
+      });
     }
   }
 
   const keyboardLetterNodes = new Set<DescribeNode>();
   const distinctLetters = new Set<string>();
+  const matchedRowYs: number[] = [];
   let anchorY = utilityMaxY;
-  let matchedFirstRow = false;
   for (const row of rows.filter((r) => r.letters.size >= 5).sort((a, b) => b.y - a.y)) {
+    // Standard iOS alphabet keyboards have 3 letter rows; stop once 3 rows are
+    // matched so a row of app letter chips or quiz buttons directly above the
+    // keyboard is never folded into it.
+    if (matchedRowYs.length >= 3) break;
     if (row.y > utilityMaxY + 0.05) continue;
-    const maxGap = matchedFirstRow ? 0.12 : 0.18;
-    if (anchorY - row.y > maxGap) break;
+    const gap = anchorY - row.y;
+    let maxGap: number;
+    if (matchedRowYs.length === 0) {
+      maxGap = 0.2;
+    } else if (matchedRowYs.length === 1) {
+      // Allow headroom for landscape iPhone (~0.11–0.125) and iPad (~0.10–0.11) row pitches.
+      maxGap = 0.15;
+    } else {
+      const rowPitch = matchedRowYs[0]! - matchedRowYs[1]!;
+      maxGap = Math.min(0.15, Math.max(0.03, rowPitch * 1.45));
+    }
+    if (gap > maxGap) break;
     anchorY = row.y;
-    matchedFirstRow = true;
+    matchedRowYs.push(row.y);
     for (const k of row.keys) {
       keyboardLetterNodes.add(k);
       distinctLetters.add(k.label!.toLowerCase());
@@ -560,7 +582,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
   const isBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= bandTop &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
-    n.frame.height <= 0.14 &&
+    n.frame.height <= 0.16 &&
     n.frame.width <= 0.6;
 
   const isCollapsedKey = (n: DescribeNode): boolean => {

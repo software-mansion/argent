@@ -415,7 +415,7 @@ Through the MCP server and `argent run` with `--capture` or `--out`, an interact
 - The action is a visual or layout gesture (`gesture-pinch`, `gesture-rotate`, `gesture-drag`, `gesture-custom`, `gesture-hover`, `rotate`, `fold`, or a `run-sequence` containing one).
 - The tree is degraded, partial, stale, or focus-only (`should_restart`, `partial`, `stale`, a degraded `hint`, `macos-fallback`, or `tv-focus`).
 - The tree is unchanged (or changed only in live clock or counter digits) from the previous turn after a mutating action.
-- The tree is sparse, contains an opaque visual surface (such as a canvas, iframe, video, unexpanded WebView, or a native map view), or has many unlabeled controls.
+- The tree is sparse, contains a visible opaque visual surface (such as a canvas, iframe, video, unexpanded WebView, or a map view on platforms that expose a map role), or has many unlabeled controls.
 
 Enable the `always-auto-screenshot` flag to capture an automatic screenshot after every MCP interaction tool. These limits apply:
 
@@ -896,7 +896,7 @@ The app can respond to the pointer as it moves through intermediate points. The 
 
 The pointer stays where Argent puts it until another pointer action or [the user takes control](/docs/features/mac-apps#hover-and-your-pointer). Tap, drag, and scroll also move the pointer. Use `gesture-tap` directly to click a visible control. After `leave`, the app continues to ignore the user’s mouse movement until the user takes control.
 
-The MCP response normally includes a screenshot and the element tree. Use `screenshot` or `describe` if automatic capture is unavailable.
+Because `gesture-hover` checks visual hover effects, the MCP response attaches both a screenshot and the element tree unless automatic capture is disabled. Use `screenshot` or `describe` if automatic capture is unavailable.
 
 - `MACOS_APP_POINTER_TAKEN_OVER` means user input interrupted the move. The element tree can also report that the user ended a hover. Retry after the user finishes interacting with the app.
 - `MACOS_APP_LIBRARY_OUTDATED` means the app’s loaded Argent library cannot hover. Run `restart-app` to reload it, then retry.

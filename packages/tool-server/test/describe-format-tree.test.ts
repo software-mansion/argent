@@ -1551,4 +1551,107 @@ describe("formatDescribeTree", () => {
     expect(compact).toContain('  AXButton "B" @(0.09,0.625)');
     expect(compact).toContain("  [software keyboard visible (y>=0.675) — use `keyboard` tool]");
   });
+
+  it("preserves a row of 5+ single-letter app buttons right above the iOS keyboard and collapses landscape/iPad geometries", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+
+    const buildKeyboard = (topY: number, pitch: number, keyHeight: number): DescribeNode[] => {
+      const nodes: DescribeNode[] = [];
+      qwerty.forEach((row, r) =>
+        row.forEach((letter, c) =>
+          nodes.push(
+            leaf({
+              role: "AXGroup",
+              label: letter,
+              frame: {
+                x: 0.01 + c * 0.098,
+                y: topY + r * pitch,
+                width: 0.095,
+                height: keyHeight,
+              },
+            })
+          )
+        )
+      );
+      const bottomLetterY = topY + 2 * pitch;
+      const spaceY = bottomLetterY + pitch;
+      nodes.push(
+        leaf({
+          role: "AXGroup",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: bottomLetterY, width: 0.12, height: keyHeight },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: spaceY, width: 0.5, height: keyHeight },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          identifier: "Return",
+          frame: { x: 0.76, y: spaceY, width: 0.22, height: keyHeight },
+        })
+      );
+      return nodes;
+    };
+
+    // 1. Six single-letter quiz/chip buttons ("A".."F") at y=0.56 and tightly spaced thin chips
+    // at y=0.645 (height=0.018) right above a portrait keyboard (y=0.665) must both survive.
+    for (const [chipY, chipH] of [
+      [0.56, 0.04],
+      [0.645, 0.018],
+    ] as const) {
+      const chips = ["A", "B", "C", "D", "E", "F"].map((letter, idx) =>
+        leaf({
+          role: "AXButton",
+          label: letter,
+          frame: { x: 0.05 + idx * 0.15, y: chipY, width: 0.1, height: chipH },
+        })
+      );
+      const portraitWithChips: DescribeNode = {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [...chips, ...buildKeyboard(0.665, 0.062, 0.055)],
+      };
+      const portraitOut = elementLines(
+        formatDescribeTree(portraitWithChips, { source: "ax-service" })
+      );
+      for (const letter of ["A", "B", "C", "D", "E", "F"]) {
+        expect(portraitOut.some((l) => l.startsWith(`  AXButton "${letter}" @(`))).toBe(true);
+      }
+      expect(portraitOut).toContain(
+        "  [software keyboard visible (y>=0.665) — use `keyboard` tool]"
+      );
+    }
+
+    // 2. Landscape iPhone (row pitch 0.115, key height 0.105) and iPad (row pitch 0.105, key height 0.095).
+    for (const [topY, pitch, height] of [
+      [0.53, 0.115, 0.105],
+      [0.58, 0.105, 0.095],
+    ] as const) {
+      const root: DescribeNode = {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          leaf({
+            role: "AXTextField",
+            value: "Query",
+            focused: true,
+            frame: { x: 0.05, y: 0.35, width: 0.9, height: 0.06 },
+          }),
+          ...buildKeyboard(topY, pitch, height),
+        ],
+      };
+      const out = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+      expect(out).toContain(`  [software keyboard visible (y>=${topY}) — use \`keyboard\` tool]`);
+      expect(out.some((l) => l.includes('AXGroup "Q"'))).toBe(false);
+    }
+  });
 });
