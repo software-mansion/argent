@@ -14,6 +14,8 @@ a session run straight from Xcode comes up.
 USB sessions bind to loopback and use usbmux. Network sessions bind only to the
 CoreDevice tunnel IPv6 address passed in `ARGENT_RUNNER_ADDRESS` (forwarded by
 Xcode from `TEST_RUNNER_ARGENT_RUNNER_ADDRESS`). The address must be in `fc00::/7`.
+A listener that cannot serve, such as one on a tunnel address the device lacks, logs
+`ARGENT_RUNNER_LISTENER_FAILED error=...` and ends the session as a failed test.
 Both transports use the same HTTP protocol without application-level authentication.
 Any process that can reach the runner endpoint can issue commands. Network access
 uses the private CoreDevice tunnel rather than a public device address.
