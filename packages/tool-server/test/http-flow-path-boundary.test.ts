@@ -1102,9 +1102,10 @@ describe("flow-execute over a link, from the real argent client", () => {
       const nest = `  - tool: flow-execute\n    args: { name: child, project_root: ${JSON.stringify(projectRoot)} }\n`;
       const root = await write(
         ".argent/e2e/auth/root.yaml",
-        `steps:\n  - snapshot: title\n${nest}`
+        // Version 2: the settle mocked above is the current runner's.
+        `version: 2\nsteps:\n  - snapshot: title\n${nest}`
       );
-      await write(".argent/e2e/child.yaml", "steps:\n  - snapshot: snap\n");
+      await write(".argent/e2e/child.yaml", "version: 2\nsteps:\n  - snapshot: snap\n");
       const shots = path.join(await fs.realpath(tmpDir), "shots");
       const title = path.join(shots, "auth", "root", "title__ios-30x60.png");
       const snap = path.join(shots, "child", "snap__ios-30x60.png");
@@ -1138,7 +1139,11 @@ describe("flow-execute over a link, from the real argent client", () => {
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "http-flow-outside-"));
     await fs.mkdir(path.join(tmpDir, "shots"));
     await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
-    const root = await write(".argent/e2e/auth/sub/root.yaml", "steps:\n  - snapshot: title\n");
+    const root = await write(
+      ".argent/e2e/auth/sub/root.yaml",
+      // Version 2: the settle mocked above is the current runner's.
+      "version: 2\nsteps:\n  - snapshot: title\n"
+    );
 
     try {
       await callFlow(true, root, undefined, { updateBaselines: true });
@@ -1159,7 +1164,11 @@ describe("flow-execute over a link, from the real argent client", () => {
     );
     await fs.mkdir(path.join(tmpDir, "real-shots"));
     await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
-    const root = await write(".argent/e2e/auth/root.yaml", "steps:\n  - snapshot: title\n");
+    const root = await write(
+      ".argent/e2e/auth/root.yaml",
+      // Version 2: the settle mocked above is the current runner's.
+      "version: 2\nsteps:\n  - snapshot: title\n"
+    );
 
     await callFlow(true, root, undefined, { updateBaselines: true });
 
