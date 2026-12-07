@@ -11,12 +11,19 @@ import {
 import { tvosAxServiceBinaryPath, tvosHidDaemonBinaryPath } from "@argent/native-devtools-ios";
 import { ensureAutomationEnabled } from "./ax-service";
 import { listIosSimulators, cacheSimulatorRuntimeKind } from "../utils/ios-devices";
-import { cachedDeviceSetForUdid, simctlPrefix } from "../utils/ios-device-sets";
+import { simctlTargetForUdidSync } from "../utils/ios-device-sets";
+import { armSimulator } from "../utils/simulator-watcher";
 import { UnsupportedOperationError } from "../utils/capability";
-import type { TvControlApi, TvDescribeResponse, TvDirection, TvElement } from "./tv-control-types";
+import { planTvosTyping, pressLines, type TvosKeyPress } from "./tvos-typing";
+import type {
+  TvControlApi,
+  TvDescribeResponse,
+  TvDirection,
+  TvHierarchyResponse,
+} from "./tv-control-types";
 
 // Re-exported so existing importers of `tv-control` keep working.
-export type { TvControlApi, TvDescribeResponse, TvDirection, TvElement };
+export type { TvControlApi, TvDescribeResponse };
 
 export const TV_CONTROL_NAMESPACE = "TvControl";
 
@@ -40,12 +47,14 @@ export function tvControlRef(device: DeviceInfo): {
   };
 }
 
+// Per tool-server process, so neither a reap nor a dispose touches another
+// server's daemon.
 function axSocketPath(udid: string): string {
-  return `/tmp/argent-tv-ax-${udid.slice(0, 8)}.sock`;
+  return `/tmp/argent-tv-ax-${udid.slice(0, 8)}-${process.pid}.sock`;
 }
 
 function hidSocketPath(udid: string): string {
-  return `/tmp/argent-tv-hid-${udid.slice(0, 8)}.sock`;
+  return `/tmp/argent-tv-hid-${udid.slice(0, 8)}-${process.pid}.sock`;
 }
 
 /**
@@ -93,8 +102,31 @@ export function typeTimeoutMs(textLength: number): number {
   return TYPE_BASE_MS + textLength * TYPE_MS_PER_CHAR;
 }
 
-async function sendJson(socketPath: string, command: string, timeoutMs?: number): Promise<unknown> {
-  const raw = (await sendLine(socketPath, command, timeoutMs)).trim();
+// Every HID daemon request goes through here. The daemon answers a request it
+// refuses with `{"ok":false,"error":...}`. `verb` names the request in errors
+// instead of `command`, which can hold typed text.
+async function sendHid(
+  socketPath: string,
+  verb: string,
+  command: string,
+  timeoutMs?: number
+): Promise<void> {
+  const reply = parseReply((await sendLine(socketPath, command, timeoutMs)).trim(), verb);
+  if (reply && typeof reply === "object" && (reply as { ok?: unknown }).ok === false) {
+    const error = (reply as { error?: unknown }).error;
+    throw new Error(
+      `tvOS HID daemon refused "${verb}": ${typeof error === "string" ? error : "no reason given"}`
+    );
+  }
+}
+
+// How long a key stays down, and the gap around a modifier. Short and fixed, so
+// tvOS does not auto-repeat the key.
+const KEY_HOLD_MS = 20;
+const MODIFIER_GAP_MS = 10;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function parseReply(raw: string, command: string): unknown {
   if (!raw) return {};
   try {
     return JSON.parse(raw);
@@ -105,15 +137,17 @@ async function sendJson(socketPath: string, command: string, timeoutMs?: number)
 
 // Spawn the AX reader *inside* the simulator. It binds its own unix socket on
 // the host-shared /tmp, so the host connects to that path directly.
-function spawnAxDaemon(udid: string, socketPath: string): ChildProcess {
-  // The factory's device-list validation already learned this UDID's device
-  // set, so the synchronous cached lookup is warm here.
+function spawnAxDaemon(
+  udid: string,
+  socketPath: string,
+  axTarget: ReturnType<typeof simctlTargetForUdidSync>
+): ChildProcess {
   const proc = execFile(
     "xcrun",
     [
-      ...simctlPrefix(cachedDeviceSetForUdid(udid)),
+      ...axTarget.prefix,
       "spawn",
-      udid,
+      axTarget.nativeId,
       tvosAxServiceBinaryPath(),
       "--socket",
       socketPath,
@@ -125,6 +159,16 @@ function spawnAxDaemon(udid: string, socketPath: string): ChildProcess {
   const tag = udid.slice(0, 8);
   proc.stderr?.on("data", (data: string) => process.stderr.write(`[tvos-ax ${tag}] ${data}`));
   return proc;
+}
+
+// Kills every daemon (in-sim reader or host HID daemon) bound to `socketPath`.
+// SIGKILLing `simctl spawn` does not reach its reader, and a daemon left
+// running unlinks the path when its idle `--timeout` fires (or on SIGTERM),
+// even after a newer daemon has bound it. SIGKILL, so it never runs that unlink.
+function reapDaemons(socketPath: string): Promise<void> {
+  const pattern = `tvos-.* --socket ${socketPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+  // pkill exits 1 when nothing matched, the common case.
+  return new Promise((resolve) => execFile("pkill", ["-KILL", "-f", pattern], () => resolve()));
 }
 
 // Run the HID injector on the host. It loads SimulatorKit and holds one
@@ -249,9 +293,18 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
     const hidSock = hidSocketPath(udid);
     let disposed = false;
 
-    await ensureAutomationEnabled(udid);
+    // A select could open an app from the home screen, which must not launch
+    // before native-devtools injection is armed.
+    await Promise.all([ensureAutomationEnabled(udid), armSimulator(udid)]);
+    // Daemons of a dead tool-server that had this pid would read as ready, then
+    // unlink our sockets when they idle out.
+    await Promise.all([reapDaemons(axSock), reapDaemons(hidSock)]);
 
-    let axProc = spawnAxDaemon(udid, axSock);
+    // The device-list validation above already learned this UDID's device set,
+    // so the synchronous cached lookup is warm. Spawning the AX reader is the
+    // ax-service mechanism, so a provider's device needs that grant.
+    const axTarget = () => simctlTargetForUdidSync(udid, { granted: "ax-service" });
+    let axProc = spawnAxDaemon(udid, axSock, axTarget());
     const hidProc = spawnHidDaemon(udid, hidSock);
 
     // Spawned via `simctl spawn`, not as a child of the app, so it survives
@@ -300,11 +353,11 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       axProc.removeListener("error", onAxError);
       hidProc.removeListener("exit", onHidExit);
       hidProc.removeListener("error", onHidError);
-      // SIGKILL the ax daemon: under `simctl spawn` SIGTERM doesn't reliably
-      // reach the in-sim process, which would orphan it. The hid daemon is a
-      // direct host process, so SIGTERM reaps it.
+      // The ax reader is reaped by `reapDaemons`. The hid daemon is a direct
+      // host process, so SIGTERM reaps it.
       if (!axProc.killed) axProc.kill("SIGKILL");
       if (!hidProc.killed) hidProc.kill("SIGTERM");
+      await reapDaemons(axSock);
       // Drop any socket a daemon already bound, so a stale file can't make the
       // next factory's accept-probe read as "ready" against a dead socket.
       for (const p of [axSock, hidSock]) {
@@ -321,6 +374,9 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
     // half-spawned daemon or double-spawn.
     let axRespawn: Promise<void> | null = null;
     async function spawnFreshAx(): Promise<void> {
+      // Built before the old daemon is killed, so a respawn that is refused
+      // (Xcode's component install is pending) leaves a working daemon in place.
+      const target = axTarget();
       if (axProc && !axProc.killed) {
         axProc.removeListener("exit", onAxExit);
         axProc.removeListener("error", onAxError);
@@ -332,16 +388,18 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       } catch {
         /* no stale socket to remove */
       }
-      axProc = spawnAxDaemon(udid, axSock);
-      axProc.on("exit", onAxExit);
-      axProc.on("error", onAxError);
+      await reapDaemons(axSock);
       try {
+        axProc = spawnAxDaemon(udid, axSock, target);
+        axProc.on("exit", onAxExit);
+        axProc.on("error", onAxError);
         await waitForSocket(axSock, axProc, 15_000);
       } catch (err) {
         // The socket never came up (a bind that timed out, not a clean exit —
         // `onAxExit` only fires for the latter). Mark the daemon dead so the
         // next `ensureAxAlive` respawns instead of connecting to a socket that
-        // was unlinked and never rebound, and reap the half-spawned process.
+        // was unlinked and never rebound. Its reader is reaped by the next
+        // respawn or by dispose.
         axExited = true;
         if (!axProc.killed) {
           axProc.removeListener("exit", onAxExit);
@@ -350,9 +408,8 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
         }
         throw err;
       }
-      // dispose() may have run while we awaited the new socket: it kills only
-      // the axProc current at *its* moment and doesn't wait for an in-flight
-      // respawn, so reap what we spawned or it outlives teardown.
+      // dispose() may have run while we awaited the new socket. It reaps the
+      // reader once this respawn settles; drop the spawn process and socket.
       if (disposed) {
         if (!axProc.killed) {
           axProc.removeListener("exit", onAxExit);
@@ -406,7 +463,11 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       for (let attempt = 0; ; attempt++) {
         await ensureAxAlive();
         try {
-          return await sendJson(axSock, command, timeoutMs);
+          const raw = (await sendLine(axSock, command, timeoutMs)).trim();
+          // The reader answers every command, so no reply means it died
+          // mid-request, as a concurrent recycle's reap does.
+          if (!raw && axRespawn) throw new Error(`tvOS AX reader was reaped during "${command}"`);
+          return parseReply(raw, command);
         } catch (err) {
           // `axRespawn` is set synchronously (kill + unlink precede
           // spawnFreshAx's first await), so it is non-null here exactly when a
@@ -420,6 +481,29 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
       }
     }
 
+    // Presses one key with its modifiers wrapped around it.
+    async function pressKey(press: TvosKeyPress): Promise<void> {
+      const { down, up } = pressLines(press);
+      try {
+        for (const keyCode of down) {
+          await sendHid(hidSock, "key_down", `key_down ${keyCode}`);
+          await sleep(keyCode === press.keyCode ? KEY_HOLD_MS : MODIFIER_GAP_MS);
+        }
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`);
+          await sleep(MODIFIER_GAP_MS);
+        }
+      } catch (err) {
+        // Release every key, so a stuck Option does not alter the next input.
+        // A `key_up` for a key that is not down is a no-op in the daemon.
+        // Best effort: the original error is the one to report.
+        for (const keyCode of up) {
+          await sendHid(hidSock, "key_up", `key_up ${keyCode}`).catch(() => {});
+        }
+        throw err;
+      }
+    }
+
     const api: TvControlApi = {
       async describe(): Promise<TvDescribeResponse> {
         const r = (await sendAx("describe", 10_000)) as Partial<TvDescribeResponse>;
@@ -430,8 +514,12 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
         };
       },
 
+      async hierarchy(): Promise<TvHierarchyResponse> {
+        return (await sendAx("hierarchy", 10_000)) as TvHierarchyResponse;
+      },
+
       async navigate(direction: TvDirection): Promise<void> {
-        await sendJson(hidSock, `navigate ${direction}`);
+        await sendHid(hidSock, "navigate", `navigate ${direction}`);
       },
 
       async type(text: string): Promise<void> {
@@ -441,7 +529,15 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
         if (/[\n\r]/.test(text)) {
           throw new Error("Apple TV keyboard text must not contain newlines");
         }
-        await sendJson(hidSock, `type ${text}`, typeTimeoutMs(text.length));
+        // Throws before anything is typed if a character has no key sequence:
+        // the daemon's `type` skips non-ASCII yet replies ok.
+        for (const step of planTvosTyping(text)) {
+          if (step.kind === "text") {
+            await sendHid(hidSock, "type", `type ${step.text}`, typeTimeoutMs(step.text.length));
+            continue;
+          }
+          await pressKey(step.press);
+        }
       },
 
       async recycleAx(): Promise<void> {
@@ -463,11 +559,11 @@ export const tvControlBlueprint: ServiceBlueprint<TvControlApi, DeviceInfo> = {
             /* respawn failed — nothing extra to kill beyond the current axProc */
           }
         }
-        // SIGKILL for the same reason as spawnFreshAx: under `simctl spawn`
-        // SIGTERM doesn't reliably reach the in-sim process, which would leave
-        // it orphaned. The hid daemon is a direct host process, so SIGTERM does.
+        // The ax reader is reaped by `reapDaemons`. The hid daemon is a
+        // direct host process, so SIGTERM reaps it.
         if (!axProc.killed) axProc.kill("SIGKILL");
         if (!hidProc.killed) hidProc.kill("SIGTERM");
+        await reapDaemons(axSock);
         for (const p of [axSock, hidSock]) {
           try {
             fs.unlinkSync(p);

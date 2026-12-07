@@ -23,7 +23,13 @@ import { parseChromiumCdpPort, resolveDevice } from "../utils/device-info";
 
 export const CHROMIUM_CDP_NAMESPACE = "ChromiumCdp";
 
-type ChromiumFactoryOptions = Record<string, unknown> & { device: DeviceInfo };
+type ChromiumFactoryOptions = Record<string, unknown> & {
+  device: DeviceInfo;
+  /** See `answerTimeoutMs` on `createChromiumServer`; applies only when this resolve connects. */
+  answerTimeoutMs?: number;
+  /** See `openTabIfNone` on `createChromiumServer`; applies only when this resolve connects. */
+  openTabIfNone?: boolean;
+};
 
 /**
  * `ServiceRef` for a Chromium CDP session. Preferred over hand-building the URN:
@@ -43,7 +49,7 @@ export function chromiumCdpRef(device: DeviceInfo): {
 // `ChromiumServer` is the source of truth, but the blueprint keeps publishing
 // the original `ChromiumCdpApi` shape too so tools can migrate one at a time.
 
-export interface MouseEventArgs {
+interface MouseEventArgs {
   type: "mousePressed" | "mouseReleased" | "mouseMoved";
   /** CSS pixels relative to the page viewport. */
   x: number;
@@ -52,7 +58,7 @@ export interface MouseEventArgs {
   clickCount?: number;
 }
 
-export interface KeyEventArgs {
+interface KeyEventArgs {
   type: "keyDown" | "keyUp" | "rawKeyDown" | "char";
   /** Browser-style key value, e.g. "a", "Enter", "ArrowLeft". */
   key?: string;
@@ -63,14 +69,14 @@ export interface KeyEventArgs {
   modifiers?: number;
 }
 
-export interface ViewportSize {
+interface ViewportSize {
   width: number;
   height: number;
   /** Renderer-reported `window.devicePixelRatio`. */
   devicePixelRatio: number;
 }
 
-export interface ChromiumAxNode {
+interface ChromiumAxNode {
   nodeId: string;
   role?: string;
   name?: string;
@@ -165,7 +171,12 @@ export const chromiumCdpBlueprint: ServiceBlueprint<ChromiumCdpApi, DeviceInfo> 
       );
     }
 
-    const server = await createChromiumServer({ deviceId: device.id, port });
+    const server = await createChromiumServer({
+      deviceId: device.id,
+      port,
+      answerTimeoutMs: opts?.answerTimeoutMs,
+      openTabIfNone: opts?.openTabIfNone,
+    });
     const rootDomNodeId = await getDocumentNodeId(server.cdp);
 
     const events = new TypedEventEmitter<ServiceEvents>();

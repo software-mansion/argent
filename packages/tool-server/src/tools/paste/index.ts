@@ -1,10 +1,12 @@
 import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { redactSecretsFromError, resolveSecretPlaceholders } from "../../utils/secrets";
+import { noteTypedSecrets } from "../../utils/typed-secrets";
 import { pasteZodSchema } from "./schema";
-import type { PasteParams, PasteResult, PasteServices } from "./types";
+import type { PasteDispatchParams, PasteParams, PasteResult, PasteServices } from "./types";
 import { makeIosImpl, makeIosRemoteImpl } from "./platforms/ios";
 import { makeAndroidImpl } from "./platforms/android";
+import { makeMacosImpl } from "./platforms/macos";
 
 const capability: ToolCapability = {
   apple: { simulator: true },
@@ -15,6 +17,9 @@ const capability: ToolCapability = {
   // which a physical phone does not have. `unknown` is admitted because an
   // unresolved serial may still be an emulator.
   android: { emulator: true, unknown: true },
+  // A Mac app shares the host pasteboard, so its branch inserts the text
+  // and never touches the pasteboard.
+  macos: { app: true, catalyst: true },
   // No `chromium`: its only clipboard is the HOST one, so a paste would
   // overwrite what the user copied. No `vega`: VVD exposes no clipboard API.
   //
@@ -47,37 +52,45 @@ function serializedPerDevice<T>(deviceId: string, task: () => Promise<T>): Promi
 }
 
 export function createPasteTool(registry: Registry): ToolDefinition<PasteParams, PasteResult> {
-  const dispatch = dispatchByPlatform<PasteServices, PasteServices, PasteParams, PasteResult>({
+  const dispatch = dispatchByPlatform<
+    PasteServices,
+    PasteServices,
+    PasteDispatchParams,
+    PasteResult
+  >({
     toolId: "paste",
     capability,
     ios: makeIosImpl(registry),
     iosRemote: makeIosRemoteImpl(registry),
     android: makeAndroidImpl(registry),
+    macos: makeMacosImpl(registry),
   });
   return {
     id: "paste",
+    description: `Set the device clipboard to \`text\` and paste into the focused field (iOS simulator, Android emulator).<flag:macos-apps> Mac app: types \`text\` directly without touching the pasteboard.</flag:macos-apps>
+Use when pasting something a real user would paste (OTP/2FA code, long token/URL, or testing paste handling). Use \`keyboard\` for normal typing. Tap the field first to focus it.
+Returns \`{ pasted: true, via?, verified?, warning? }\`. On iOS simulators, pasting into an empty field verifies readback (\`verified: false\` warns). Fails on TV targets, if clipboard/typing fails<flag:macos-apps>, or if the Mac app focus accepts no text</flag:macos-apps>.`,
+    zodSchema: pasteZodSchema,
+    searchHint: "paste clipboard pasteboard otp 2fa code fill field",
     interaction: {
       startedMsg: () => "Pasting text",
       completedMsg: () => "Pasted text",
       failedMsg: ({ failureSignal }) => `Failed to paste text: ${failureSignal.error_code}`,
     },
-    description: `Paste text into the focused field: puts \`text\` on the DEVICE clipboard (the host clipboard is untouched), then triggers the platform's paste shortcut (iOS simulator, Android emulator).
-Do NOT use this in place of \`keyboard\`. \`keyboard\` types as a user would and is the default for all text entry; use \`paste\` only where a real user would paste — a 2FA/OTP code copied from another app, a long link or token, or when testing the app's own paste handling.
-Tap the field first so it has focus. Returns { pasted: true }. Fails on a TV target, when the device clipboard cannot be set, or when the simulator-server build lacks clipboard support.
-Supports \`{{secret:<NAME>}}\` placeholders like \`keyboard\`; the value is never echoed back.`,
-    searchHint: "paste clipboard pasteboard otp 2fa code fill field",
-    zodSchema: pasteZodSchema,
     capability,
     services: () => ({}),
     execute: async (services, params, options) => {
       // Resolve inside `execute`: after every logging boundary (transcript,
       // event log and recorded sequences see only the placeholder) and before
       // the dispatch.
-      const { text, secrets } = resolveSecretPlaceholders(params.text);
+      const { text, secrets } = resolveSecretPlaceholders(params.text, {
+        clientSecrets: options?.clientSecrets,
+      });
       return serializedPerDevice(params.udid, async () => {
         if (secrets.length === 0) return dispatch(services, params, options);
+        noteTypedSecrets(params.udid, secrets);
         try {
-          return await dispatch(services, { ...params, text }, options);
+          return await dispatch(services, { ...params, text, hasSecrets: true }, options);
         } catch (err) {
           throw redactSecretsFromError(err, secrets);
         }

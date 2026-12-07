@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
 import { CDPClient } from "../utils/debugger/cdp-client";
 
 export interface CdpTarget {
@@ -16,6 +16,8 @@ interface CdpVersionInfo {
   "Browser"?: string;
   "webSocketDebuggerUrl"?: string;
   "Protocol-Version"?: string;
+  /** Chrome on Android: the browser's package name. */
+  "Android-Package"?: string;
 }
 
 /** Liveness probe for a CDP endpoint (`/json/version`). */
@@ -63,7 +65,8 @@ export async function discoverPrimaryPage(port: number, signal?: AbortSignal): P
       );
     }
     throw new FailureError(
-      `Chromium CDP on port ${port} reported no page targets. Is the app started with --remote-debugging-port=${port}?`,
+      `Chromium CDP on port ${port} answered but exposes no page target ` +
+        `(the app is running with no window). Open an app window and retry; in a browser, \`open-url\` opens a tab.`,
       {
         error_code: FAILURE_CODES.CHROMIUM_CDP_NO_PAGE_TARGET,
         failure_stage: "chromium_cdp_discover_page_none",
@@ -101,20 +104,31 @@ export async function browserWebSocketUrl(port: number, signal?: AbortSignal): P
   return url;
 }
 
+/**
+ * Bound on one CDP HTTP request when the caller arms no signal of its own. A
+ * port that completes the TCP handshake and then never answers otherwise
+ * stalls for undici's 300s headers timeout, outliving every caller's deadline.
+ */
+const CDP_HTTP_TIMEOUT_MS = 5_000;
+
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url, { signal });
+    res = await fetch(url, { signal: signal ?? AbortSignal.timeout(CDP_HTTP_TIMEOUT_MS) });
   } catch (err) {
     // A caller-driven abort is expected control flow, not a reachability failure.
     if (err instanceof Error && err.name === "AbortError") throw err;
+    // A stalled port produces no OS error at all — it arrives as the abort
+    // signal's TimeoutError, and is a reachability failure like any other.
+    const timedOut = err instanceof Error && err.name === "TimeoutError";
     // undici wraps the OS error: the ECONN* code lives on err.cause, not on
     // err itself — check both, so the class is precise instead of always
     // connection_refused.
     const code =
       (err as NodeJS.ErrnoException).code ?? (err as { cause?: NodeJS.ErrnoException }).cause?.code;
-    const network_failure =
-      code === "ECONNREFUSED"
+    const network_failure = timedOut
+      ? "timeout"
+      : code === "ECONNREFUSED"
         ? "connection_refused"
         : code === "ECONNRESET"
           ? "connection_reset"
@@ -122,8 +136,11 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
             ? "timeout"
             : "other";
     throw new FailureError(
-      `Chromium CDP discovery: GET ${url} could not connect. ` +
-        `Is the app running with --remote-debugging-port?`,
+      timedOut
+        ? `Chromium CDP discovery: GET ${url} timed out. ` +
+            `Something is holding port ${new URL(url).port} without answering CDP.`
+        : `Chromium CDP discovery: GET ${url} could not connect. ` +
+            `Is the app running with --remote-debugging-port?`,
       {
         error_code: FAILURE_CODES.CHROMIUM_CDP_UNREACHABLE,
         failure_stage: "chromium_cdp_discovery_connect",
@@ -173,17 +190,50 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
  * header is suppressed because Chromium's devtools-target rejects WS upgrades
  * that carry one.
  */
-export async function connectCdp(port: number): Promise<{
+export async function connectCdp(
+  port: number,
+  opts: { openTabIfNone?: boolean } = {}
+): Promise<{
   cdp: CDPClient;
   wsUrl: string;
   target: CdpTarget;
 }> {
   await ensureCdpReachable(port);
-  const target = await discoverPrimaryPage(port);
+  const target = opts.openTabIfNone
+    ? await discoverOrOpenPage(port)
+    : await discoverPrimaryPage(port);
   const wsUrl = target.webSocketDebuggerUrl!;
   const cdp = new CDPClient(wsUrl, { sendOrigin: false });
   await cdp.connect();
   return { cdp, wsUrl, target };
+}
+
+/** Electron cannot create a target, so it keeps the no-page error. */
+async function discoverOrOpenPage(port: number): Promise<CdpTarget> {
+  try {
+    return await discoverPrimaryPage(port);
+  } catch (err) {
+    if (getFailureSignal(err)?.failure_stage !== "chromium_cdp_discover_page_none") throw err;
+    const targetId = await openBlankPage(port);
+    const target = targetId && (await listPageTargets(port)).find((t) => t.id === targetId);
+    if (!target) throw err;
+    return target;
+  }
+}
+
+async function openBlankPage(port: number): Promise<string | null> {
+  const browser = new CDPClient(await browserWebSocketUrl(port), { sendOrigin: false });
+  await browser.connect();
+  try {
+    const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank" })) as {
+      targetId: string;
+    };
+    return targetId;
+  } catch {
+    return null;
+  } finally {
+    await browser.disconnect().catch(() => {});
+  }
 }
 
 /**
@@ -200,7 +250,7 @@ export async function connectCdp(port: number): Promise<{
  * real blur or hidden state.
  */
 export async function primePageSession(cdp: CDPClient): Promise<void> {
-  for (const domain of ["Page", "DOM", "Runtime", "Accessibility"]) {
+  for (const domain of ["Page", "DOM", "Runtime", "Accessibility", "Log"]) {
     try {
       await cdp.send(`${domain}.enable`);
     } catch {

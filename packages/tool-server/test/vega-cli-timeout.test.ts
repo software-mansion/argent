@@ -23,8 +23,9 @@ import { runVega, __resetVegaBinaryCacheForTests } from "../src/utils/vega-cli";
 // itself blocks on a same-group `sleep <secs>` so the launcher stays alive long
 // enough to be timed out and snapshotted. Once both workers exist the descendant sweep
 // reaps them by itself; the group kill covers the window before they do, which is what the
-// overflow tests hit — their reap trips on the launcher's first write, so under load it can
-// snapshot an empty tree and only killing the group stops the sleep from outliving the call.
+// overflow tests hit — their reap trips on the launcher's flood, so it can snapshot a tree
+// that does not yet hold the sleep the launcher spawns next, and only killing the group
+// stops that sleep from outliving the call.
 // Each test passes its OWN sentinel so one test's strays can't be mistaken for
 // another's, and every sentinel shares a per-run prefix so afterEach can sweep them
 // all with a single tight pattern (see sweep()).
@@ -58,7 +59,7 @@ const SENTINEL_PREFIX = `${WORKER_LIFETIME_SECONDS}.${RUN_TAG}`;
  * have. A two-digit slot breaks that: pid 1234 / 567 / slot 10 spells `600.123456710`,
  * which pid 12345 / 671's sweep glob `600\.12345671[0-9]` matches and kills.
  */
-type SentinelSlot = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+type SentinelSlot = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 const sentinel = (slot: SentinelSlot): string => `${SENTINEL_PREFIX}${slot}`;
 const SENTINEL_DEADLINE = sentinel(1);
 const SENTINEL_REAP = sentinel(2);
@@ -67,7 +68,8 @@ const SENTINEL_LINGER = sentinel(4);
 const SENTINEL_OVERFLOW_ERR = sentinel(5);
 const SENTINEL_LINGER_NEAR_DEADLINE = sentinel(6);
 const SENTINEL_LINGER_GROUPED = sentinel(7);
-const SENTINEL_SWEEP = sentinel(8);
+const SENTINEL_ORPHAN = sentinel(9);
+const SENTINEL_HANG_SELF = sentinel(0);
 let dir: string;
 let prevPath: string | undefined;
 
@@ -77,19 +79,55 @@ beforeAll(() => {
     join(dir, "vega"),
     `#!/usr/bin/env node
 const { spawn, spawnSync } = require("node:child_process");
-const [cmd, secs] = process.argv.slice(2);
+const { existsSync } = require("node:fs");
+const [cmd, secs, gate] = process.argv.slice(2);
+// Block until the test creates \`gate\` — it does that once it has SEEN this branch's
+// sentinel worker. Bounded so a test that fails before writing it can't wedge the launcher
+// past the caller's timeoutMs; Atomics.wait sleeps without forking a process the sweep
+// would then have to account for.
+const awaitGate = () => {
+  const deadline = Date.now() + 3000;
+  const idle = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(gate) && Date.now() < deadline) Atomics.wait(idle, 0, 0, 20);
+};
+// The flood is multi-byte on purpose: 60 characters but 180 UTF-8 bytes, so against the
+// overflow tests' \`maxOutputBytes: 100\` it only trips the cap under a byte reading. An
+// ASCII flood trips under a \`chunk.length\` reading just as well, and so pins nothing.
+const FLOOD = "✓".repeat(60);
 if (cmd === "hang") {
   // A worker that ESCAPES the launcher's process group (detached → its own session/
   // pgid, like the real CLI's setsid'd worker), so the group-only SIGKILL can't reach
   // it — only the descendant sweep does. It also inherits our stdout, reproducing the
-  // pipe-held-open freeze. \`secs\` is a per-test sentinel so pgrep finds strays
-  // unambiguously.
-  const worker = spawn("sleep", [secs], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+  // pipe-held-open freeze; it sleeps only while that stdout is our pipe (a socket), so the
+  // reap test's count of its workers pins the inheritance. \`secs\` is a per-test sentinel
+  // so pgrep finds strays unambiguously.
+  const worker = spawn("sh", ["-c", "trap '' TERM; [ -S /dev/stdout ] && exec sleep " + secs], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
   worker.unref();
   // The launcher itself also hangs so it stays alive to be timed out and snapshotted.
   // This sleep is a descendant, so the sweep reaps it before the group kill runs.
   spawnSync("sleep", [secs]);
   process.exit(0);
+}
+if (cmd === "hang-self") {
+  // The launcher wedges itself with no child under it, like a real \`vega\` blocked on its
+  // device-agent socket, but with a worker left in its group: the double fork leaves the
+  // launcher no ppid edge to it. The descendant sweep finds nothing, so only the group kill
+  // reaps either. \`secs\` bounds the launcher's life, as it does a sentinel worker's.
+  spawnSync("sh", ["-c", "sleep " + secs + " &"], { stdio: "ignore" });
+  setTimeout(() => process.exit(0), Number(secs) * 1000);
+  return;
+}
+if (cmd === "orphan") {
+  // A worker holding our stdio that neither reap reaches: the double fork leaves the
+  // launcher no ppid edge to it, and \`detached\` puts it in its own group. It sleeps only
+  // while both are our pipes, as \`hang\`'s does. The launcher then wedges as \`hang-self\` does.
+  const holder =
+    'require("node:child_process").spawn("sh", ["-c", ' +
+    JSON.stringify("[ -S /dev/stdout ] && [ -S /dev/stderr ] && exec sleep " + secs) + '], ' +
+    '{ detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref()';
+  spawn(process.execPath, ["-e", holder], { stdio: ["ignore", "inherit", "inherit"] });
+  setTimeout(() => process.exit(0), Number(secs) * 1000);
+  return;
 }
 if (cmd === "fail") {
   // A fast, non-timeout failure: exit non-zero with stderr (like "device offline").
@@ -98,28 +136,38 @@ if (cmd === "fail") {
   process.exit(3);
 }
 if (cmd === "flood") {
-  // Emit more than the test's maxOutputBytes, then hang on a sentinel sleep so the
+  // The worker comes FIRST and the flood waits on the gate: the cap trips on the first
+  // write, so a worker spawned after it is reaped 20-100ms later, and the test's look at
+  // it would be racing that reap.
+  const worker = spawn("sleep", [secs], { stdio: "ignore" });
+  worker.unref();
+  awaitGate();
+  // Emit more than the test's maxOutputBytes, then hang on a second sentinel sleep so the
   // OVERFLOW reap — not a natural exit — is what settles runVega. The reap must clear
-  // this sleep too. \`secs\` is the per-test sentinel.
-  process.stdout.write("x".repeat(4096));
+  // both. \`secs\` is the per-test sentinel.
+  process.stdout.write(FLOOD);
   spawnSync("sleep", [secs]);
   process.exit(0);
 }
 if (cmd === "flood-err") {
-  // Same as \`flood\` but floods STDERR instead of stdout — the cap applies per stream
-  // (like execFile's maxBuffer), so an stderr flood must also reap+reject rather than
-  // grow unbounded. Hangs on a sentinel sleep so the overflow reap is what settles it.
-  process.stderr.write("x".repeat(4096));
+  // Same as \`flood\` — gated worker, then the flood, then a sentinel sleep to hang on —
+  // but flooding STDERR instead of stdout. The cap applies per stream (like execFile's
+  // maxBuffer), so an stderr flood must also reap+reject rather than grow unbounded.
+  const worker = spawn("sleep", [secs], { stdio: "ignore" });
+  worker.unref();
+  awaitGate();
+  process.stderr.write(FLOOD);
   spawnSync("sleep", [secs]);
   process.exit(0);
 }
 if (cmd === "linger") {
   // A CLEAN exit whose \`close\` is delayed: fork a detached worker that INHERITS our
-  // stdout (holding the write end open) and unref it, then write the result and let
-  // the launcher exit 0 naturally. \`close\` on our parent won't fire until the worker
+  // stdout and stderr (holding the write ends open) and unref it, then write the result
+  // and let the launcher exit 0 naturally. \`close\` on our parent won't fire until the worker
   // dies (its sentinel sleep), but \`exit\` fires now — runVega must resolve from the
-  // exit + drain grace with the captured stdout instead of waiting out the timeout.
-  const worker = spawn("sleep", [secs], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+  // exit + drain grace with the captured stdout instead of waiting out the timeout. It
+  // sleeps only while both are our pipes, as \`hang\`'s does.
+  const worker = spawn("sh", ["-c", "[ -S /dev/stdout ] && [ -S /dev/stderr ] && exec sleep " + secs], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
   worker.unref();
   process.stdout.write("OK-linger");
   // No process.exit: with the worker unref'd nothing keeps our loop alive, so we exit
@@ -138,6 +186,7 @@ if (cmd === "linger-grouped") {
   process.stdout.write("OK-linger");
   return;
 }
+if (cmd === "sig") process.kill(process.pid, "SIGTERM");
 process.stdout.write("OK-" + cmd);
 `,
     { mode: 0o755 }
@@ -192,7 +241,7 @@ function cmdlinePattern(target: string): string {
 
 function sweep(): void {
   try {
-    execSync(`pkill -f '${cmdlinePattern(`${SENTINEL_PREFIX}[0-9]`)}' || true`);
+    execSync(`pkill -9 -f '${cmdlinePattern(`${SENTINEL_PREFIX}[0-9]`)}' || true`);
   } catch {
     // `|| true` maps every `pkill` exit - no-match, or `pkill` itself missing - to 0, so
     // only the shell itself failing reaches here - fork EAGAIN under load, the same mode
@@ -255,9 +304,33 @@ async function waitForWorkerGroups(
   return sample;
 }
 
-function strayCount(sentinel: string): number {
+// A wedged launcher's own command line, as it is no `sleep` worker for sweep() to match.
+// `$` scopes it to this run, as in cmdlinePattern, and keeps out execSync's wrapper.
+function launcherPattern(cmd: "hang-self" | "orphan", tag: string): string {
+  return `/vega ${cmd} ${tag.replaceAll(".", "\\.")}$`;
+}
+
+// Live children of the launcher matching `pattern`, read in the same `ps` as the launcher so
+// a 0 is never about one already reaped; -1 when none matches or the read failed.
+function launcherChildren(pattern: string): number {
   try {
-    const out = execSync(`pgrep -f '${cmdlinePattern(sentinel)}' || true`, { encoding: "utf-8" });
+    const rows = execSync("ps -Ao pid=,ppid=,command=", {
+      encoding: "utf-8",
+      maxBuffer: 16 * 1024 * 1024,
+    })
+      .split("\n")
+      .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
+      .filter((m) => m !== null);
+    const launcher = rows.find((m) => new RegExp(pattern).test(m[3]!));
+    return launcher ? rows.filter((m) => m[2] === launcher[1]).length : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function strayCount(pattern: string): number {
+  try {
+    const out = execSync(`pgrep -f '${pattern}' || true`, { encoding: "utf-8" });
     return out.split("\n").filter((l) => l.trim()).length;
   } catch {
     // -1, not 0: 0 is the pass value of every clearance assertion, so a look that never
@@ -268,17 +341,24 @@ function strayCount(sentinel: string): number {
   }
 }
 
-// Poll `strayCount` until it reaches `want`, or the deadline passes. Returns the final
-// count, so the caller asserts on a number rather than on having timed out.
-async function waitForCount(sentinel: string, want: number, timeoutMs = 3_000): Promise<number> {
+// Returns the final count, so callers assert on the number rather than on a timeout.
+async function pollCount(read: () => number, want: number, timeoutMs: number): Promise<number> {
   const deadline = Date.now() + timeoutMs;
-  let count = strayCount(sentinel);
+  let count = read();
   while (count !== want && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
-    count = strayCount(sentinel);
+    count = read();
   }
   return count;
 }
+
+async function waitForCount(sentinel: string, want: number, timeoutMs = 3_000): Promise<number> {
+  return pollCount(() => strayCount(cmdlinePattern(sentinel)), want, timeoutMs);
+}
+
+// Our open pipe ends, runVega's stdio included.
+const openPipes = (): number =>
+  process.getActiveResourcesInfo().filter((k) => k === "PipeWrap").length;
 
 // Signal delivery and teardown are asynchronous, so poll rather than sample once.
 async function waitForClear(sentinel: string, timeoutMs = 3_000): Promise<number> {
@@ -307,8 +387,8 @@ describe("runVega timeout (real subprocess)", () => {
     // message match but re-introduce the stacked ~40s stall; this assertion catches it.
     expect(getFailureSignal(err)?.error_kind).toBe("timeout");
     const elapsed = Date.now() - start;
-    // Settles right around the 400ms deadline — proving it does NOT wait on the
-    // worker that holds the stdout pipe open.
+    // Settles near the 400ms deadline. The reap kills the pipe-holding worker within
+    // milliseconds, so this cannot tell settling at the deadline from waiting on `close`.
     expect(elapsed).toBeLessThan(2_500);
   });
 
@@ -330,9 +410,7 @@ describe("runVega timeout (real subprocess)", () => {
     // escaped, and the descendant sweep rather than the group SIGKILL the only thing that
     // can reap it; left unasserted, the fake's `detached: true` can be dropped and this
     // test stays green with the sweep deleted. The poll gets the whole deadline as its
-    // budget, for the reason the drain observation below spells out. The two output-cap
-    // reaps stay unpinned for want of such a window — theirs fires within ~100ms of the
-    // spawn (#841).
+    // budget, for the reason the drain observation below spells out.
     expect(await waitForWorkerGroups(SENTINEL_REAP, 2, REAP_DEADLINE_MS)).toEqual({
       workers: 2,
       groups: 2,
@@ -346,11 +424,57 @@ describe("runVega timeout (real subprocess)", () => {
     expect(await waitForClear(SENTINEL_REAP)).toBe(0);
   });
 
-  it("returns normally when the CLI responds before the deadline", async () => {
+  it("reaps a launcher wedged with nothing under it, and the worker left in its group (the group kill alone)", async () => {
+    const pattern = launcherPattern("hang-self", SENTINEL_HANG_SELF);
+    const HANG_SELF_DEADLINE_MS = 4_000;
+    const run = runVega(["hang-self", SENTINEL_HANG_SELF], {
+      timeoutMs: HANG_SELF_DEADLINE_MS,
+    }).catch((e: unknown) => e);
+    try {
+      expect(await waitForCount(SENTINEL_HANG_SELF, 1, HANG_SELF_DEADLINE_MS)).toBe(1);
+      // Nothing under the launcher leaves the worker to the group kill alone. Checked once the
+      // worker is up: before it forks, the launcher has nothing under it either.
+      expect(await pollCount(() => launcherChildren(pattern), 0, HANG_SELF_DEADLINE_MS)).toBe(0);
+      const err = await run;
+      expect((err as Error).message).toMatch(/timed out/i);
+      expect(await pollCount(() => strayCount(pattern), 0, 3_000)).toBe(0);
+      expect(await waitForClear(SENTINEL_HANG_SELF)).toBe(0);
+    } finally {
+      // Outside sweep()'s `sleep` namespace.
+      execSync(`pkill -9 -f '${pattern}' || true`);
+      await run;
+    }
+  });
+
+  it("closes its stdio on timeout when a worker neither reap reaches holds the pipe", async () => {
+    const pattern = launcherPattern("orphan", SENTINEL_ORPHAN);
+    const before = openPipes();
+    const ORPHAN_DEADLINE_MS = 3_000;
+    const run = runVega(["orphan", SENTINEL_ORPHAN], { timeoutMs: ORPHAN_DEADLINE_MS }).catch(
+      (e: unknown) => e
+    );
+    try {
+      expect(await waitForCount(SENTINEL_ORPHAN, 1, ORPHAN_DEADLINE_MS)).toBe(1);
+      expect(((await run) as Error).message).toMatch(/timed out/i);
+      expect(await pollCount(() => strayCount(pattern), 0, 3_000)).toBe(0);
+      // The worker outlives the reap, so only runVega dropping its read ends closes the pipes.
+      expect(await waitForCount(SENTINEL_ORPHAN, 0, 1_000)).toBe(1);
+      expect(await pollCount(openPipes, before, 3_000)).toBe(before);
+    } finally {
+      // Outside sweep()'s `sleep` namespace.
+      execSync(`pkill -9 -f '${pattern}' || true`);
+      await run;
+    }
+  });
+
+  it("returns normally, leaving no timer armed, when the CLI responds before the deadline", async () => {
+    const timeouts = () => process.getActiveResourcesInfo().filter((k) => k === "Timeout").length;
+    const before = timeouts();
     await expect(runVega(["go"], { timeoutMs: 5_000 })).resolves.toEqual({
       stdout: "OK-go",
       stderr: "",
     });
+    expect(timeouts()).toBe(before);
   });
 
   it("resolves a clean exit even when a worker holds the stdout pipe open (delayed close)", async () => {
@@ -360,6 +484,7 @@ describe("runVega timeout (real subprocess)", () => {
     // timeout and then reject it as a timeout — discarding valid output. runVega instead
     // falls back to `exit` + a short drain grace and resolves with the captured stdout.
     const start = Date.now();
+    const pipesBefore = openPipes();
     await expect(runVega(["linger", SENTINEL_LINGER], { timeoutMs: 10_000 })).resolves.toEqual({
       stdout: "OK-linger",
       stderr: "",
@@ -367,6 +492,12 @@ describe("runVega timeout (real subprocess)", () => {
     // Settles around the ~1s drain grace, well under the 10s timeout — proving it does
     // not wait out the timeout (which would also have rejected rather than resolved).
     expect(Date.now() - start).toBeLessThan(5_000);
+    // The worker still holds both pipes, so only runVega dropping its read ends closes
+    // them; a held one keeps accumulating whatever the worker writes.
+    expect(await pollCount(openPipes, pipesBefore, 3_000)).toBe(pipesBefore);
+    // Alive past the drain's group reap: escaping the group is what sets this worker apart
+    // from `linger-grouped`'s.
+    expect(await waitForCount(SENTINEL_LINGER, 0, 1_000)).toBe(1);
   });
 
   it("resolves a clean exit whose drain grace outlasts the deadline (does not reject as timeout)", async () => {
@@ -432,15 +563,28 @@ describe("runVega timeout (real subprocess)", () => {
     expect(getFailureSignal(err)?.error_kind).toBe("subprocess");
   });
 
+  it("classifies a signal death it did not cause as `subprocess`", async () => {
+    expect(await runVega(["sig"]).catch((e) => getFailureSignal(e)?.error_kind)).toBe("subprocess");
+  });
+
   it("rejects + reaps when output exceeds the cap, classified as `subprocess`", async () => {
     // A runaway child: output past the cap reaps the group and rejects. Like the
     // non-zero exit (and unlike a timeout) it is a misbehaving child, so it must
     // classify as `subprocess` — the killed=true shape would otherwise read as a
-    // wedged-agent "timeout". The sentinel sleep it hangs on must be reaped too.
-    const err = await runVega(["flood", SENTINEL_OVERFLOW], {
+    // wedged-agent "timeout". The sentinel sleeps it leaves behind must be reaped too.
+    const OVERFLOW_DEADLINE_MS = 5_000;
+    const gate = join(dir, "flood-gate");
+    const run = runVega(["flood", SENTINEL_OVERFLOW, gate], {
       maxOutputBytes: 100,
-      timeoutMs: 5_000,
+      timeoutMs: OVERFLOW_DEADLINE_MS,
     }).catch((e: unknown) => e);
+    // See a worker alive BEFORE the reap: `waitForClear` below reads 0 just as readily for
+    // a launcher that never spawned one. The cap trips on the first write, so the window to
+    // see one in exists only because the fake spawns its worker first and holds the flood —
+    // and so the reap — until this gate file lands.
+    expect(await waitForCount(SENTINEL_OVERFLOW, 1, OVERFLOW_DEADLINE_MS)).toBe(1);
+    writeFileSync(gate, "");
+    const err = await run;
     expect(err).toBeInstanceOf(Error);
     // The message prefers the child's captured output (matching execFile's maxBuffer
     // error), so it's the flood, not "output exceeded" — what matters is that it
@@ -454,44 +598,24 @@ describe("runVega timeout (real subprocess)", () => {
     // instead of stdout must trip the same overflow path, not grow stderr unbounded
     // until the timeout — otherwise a misbehaving CLI could exhaust the long-lived
     // tool-server's memory. Classifies `subprocess` (a misbehaving child, not a wedged
-    // agent) and the sentinel sleep it hangs on must be reaped too.
-    const err = await runVega(["flood-err", SENTINEL_OVERFLOW_ERR], {
+    // agent) and the sentinel sleeps it leaves behind must be reaped too.
+    const OVERFLOW_DEADLINE_MS = 5_000;
+    const gate = join(dir, "flood-err-gate");
+    const run = runVega(["flood-err", SENTINEL_OVERFLOW_ERR, gate], {
       maxOutputBytes: 100,
-      timeoutMs: 5_000,
+      timeoutMs: OVERFLOW_DEADLINE_MS,
     }).catch((e: unknown) => e);
+    // Same gated observation as the stdout twin, and for the same reason.
+    expect(await waitForCount(SENTINEL_OVERFLOW_ERR, 1, OVERFLOW_DEADLINE_MS)).toBe(1);
+    writeFileSync(gate, "");
+    const err = await run;
     expect(err).toBeInstanceOf(Error);
     expect(getFailureSignal(err)?.error_kind).toBe("subprocess");
     expect(await waitForClear(SENTINEL_OVERFLOW_ERR)).toBe(0);
   });
 });
 
-describe("sentinel bookkeeping", () => {
-  it("keeps the random block a fixed three digits", () => {
-    // The other half of the equal-width invariant `SentinelSlot` documents: the slot is a
-    // compile error if it widens, but the random block only stays three digits because it
-    // is padded. Dropping the padding narrows it 10% of the time — too rare to surface as
-    // a failing run, and it hands a shorter-pid run a sweep glob that reaches into ours.
-    const widths = new Set(Array.from({ length: 2_000 }, () => randomTagBlock().length));
-    expect([...widths]).toEqual([3]);
-  });
-
-  it("sees a live worker and sweeps it", async () => {
-    // Positive control for every `waitForClear(...)).toBe(0)` above. Those read 0 both
-    // when a reap succeeded and when the pattern matches nothing at all — a
-    // `cmdlinePattern` that stopped matching the shape `spawn` actually produces, or a
-    // host without `pgrep`/`pkill`, where `|| true` makes strayCount return 0 rather
-    // than throw. Requiring a count of 1 first makes that failure loud.
-    //
-    // It also pins sweep(), which is otherwise unasserted: the two `linger` tests'
-    // detached workers are documented as unreapable by runVega, so this is the only
-    // thing that removes them.
-    const worker = spawn("sleep", [SENTINEL_SWEEP], { stdio: "ignore" });
-    worker.unref();
-    expect(await waitForCount(SENTINEL_SWEEP, 1)).toBe(1);
-    sweep();
-    expect(await waitForClear(SENTINEL_SWEEP)).toBe(0);
-  });
-
+describe("concurrent Vega test runs", () => {
   it("leaves a longer-pid run's sentinel alone", async () => {
     // A run whose pid has one more digit builds sentinels that begin with our entire tag
     // and carry two trailing digits where ours carry one, so a sweep without `$` reaches

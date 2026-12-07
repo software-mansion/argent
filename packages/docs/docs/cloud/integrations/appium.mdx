@@ -1,0 +1,80 @@
+---
+sidebar_position: 3
+sidebar_label: Appium
+title: Run Appium tests on Argent Cloud iOS simulators
+description: Run the stock Appium server with the XCUITest driver on a hosted iOS simulator. The sim-remote stand-ins replace the Apple tools, also on Linux without Xcode.
+sidebar_custom_props:
+  icon: brand-appium
+---
+
+# Appium
+
+The [Appium](https://appium.io) XCUITest driver runs its sessions through the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
+
+## Prerequisites
+
+- `sim-remote` on `PATH` and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
+- The stock `appium` server with the `xcuitest` driver. Install the driver with `appium driver install xcuitest`.
+- A version of Node.js that Appium supports.
+
+## Start an Appium session
+
+Log in, install the stand-ins, and start the Appium server:
+
+```bash
+sim-remote login
+eval "$(sim-remote install-shims)"
+appium
+```
+
+In fish, pipe the output of `install-shims` to `source`:
+
+```fish
+sim-remote install-shims --shell fish | source
+```
+
+An Appium session needs these capabilities:
+
+```json
+{
+  "platformName": "iOS",
+  "appium:automationName": "XCUITest",
+  "appium:udid": "<UDID>",
+  "appium:isHeadless": true
+}
+```
+
+`appium:isHeadless` is required. Without it, the driver shuts the simulator down to open a window, and a hosted simulator has no window. The driver boots the simulator if it is not booted.
+
+## Capabilities
+
+The stand-ins handle these other capabilities:
+
+| Capability                  | Value               | Notes                                                                                                              |
+| --------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `appium:app`                | A local `.app` path | Optional. The stand-in uploads and installs the bundle                                                             |
+| `appium:wdaLocalPort`       | Default `8100`      | The local port that the stand-in tunnels to WebDriverAgent                                                         |
+| `appium:mjpegServerPort`    | Default `9100`      | The local port that the stand-in tunnels to the MJPEG stream                                                       |
+| `appium:wdaLaunchTimeout`   | Default 60 seconds  | WebDriverAgent must start within this time. Increase the timeout on a slow network                                 |
+| `appium:showXcodeLog`       | `false`             | Set `true` to see the steps of the stand-in in the server log                                                      |
+| `appium:useNewWDA`          | `false`             | `true` replaces the running runner                                                                                 |
+| `appium:updatedWDABundleId` | Ignored             | The dedicated simulator host ships one WebDriverAgent build with the bundle id `com.facebook.WebDriverAgentRunner` |
+| `appium:wdaBindingIP`       | Ignored             | WebDriverAgent binds to `127.0.0.1` on the simulator host                                                          |
+
+The stand-ins ignore capabilities that require a different WebDriverAgent build (for example, `appium:xcodeOrgId`).
+
+## How it works
+
+Appium builds WebDriverAgent with `xcodebuild`, which needs Xcode. The simulator host ships a prebuilt WebDriverAgent instead. The `xcodebuild` stand-in installs this copy on the simulator and launches it. Then the stand-in opens forward tunnels from the local ports that the driver polls. The stand-in stops the runner and the tunnels when the driver ends the Appium session.
+
+Appium keeps one `xcodebuild` process per server, so the launch cost applies one time per server. The MJPEG tunnel makes `mobile: startRecordingScreen` and the MJPEG screenshot path work.
+
+On Linux, the driver refuses a simulator session unless Node.js reports macOS. The printed code of `install-shims` adds a preload to `NODE_OPTIONS` that reports macOS to the Appium entry points only.
+
+## Limits
+
+- Appium sees the Xcode version from `SIM_REMOTE_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
+- Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
+- The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
+
+The [test driver shims reference](/docs/cloud/reference/shims) describes the stand-ins.

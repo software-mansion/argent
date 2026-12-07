@@ -1,9 +1,9 @@
 import * as path from "node:path";
-import { homedir } from "node:os";
-import { mkdir, writeFile, readFile, unlink, chmod } from "node:fs/promises";
+import { mkdir, readFile, unlink } from "node:fs/promises";
+import { argentHomeDir, writeFileAtomicSync } from "@argent/configuration-core";
 import { AUTH_TOKEN_ENV } from "./launcher.js";
 
-const LINK_DIR = path.join(homedir(), ".argent");
+const LINK_DIR = argentHomeDir();
 const LINK_FILE = path.join(LINK_DIR, "link.json");
 
 export interface LinkConfig {
@@ -47,13 +47,7 @@ export async function readLinkConfig(): Promise<LinkConfig | null> {
 
 export async function writeLinkConfig(cfg: LinkConfig): Promise<void> {
   await mkdir(LINK_DIR, { recursive: true });
-  // Force 0600 (the file may hold a bearer token): writeFile's `mode` applies
-  // only on create, so chmod also covers an existing looser file.
-  await writeFile(LINK_FILE, JSON.stringify(cfg, null, 2) + "\n", {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  await chmod(LINK_FILE, 0o600);
+  writeFileAtomicSync(LINK_FILE, JSON.stringify(cfg, null, 2) + "\n", 0o600);
 }
 
 export async function clearLinkConfig(): Promise<void> {
@@ -80,7 +74,7 @@ export interface ResolvedToolsUrl {
 }
 
 /**
- * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > ~/.argent/link.json
+ * Precedence: ARGENT_TOOLS_URL (token from ARGENT_AUTH_TOKEN) > <argent-home>/link.json
  * (token from the file) > null, where the caller falls back to auto-spawn.
  */
 export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {
@@ -89,7 +83,7 @@ export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {
     const link = await readLinkConfig();
     const envToken = process.env[AUTH_TOKEN_ENV];
     return {
-      url: envUrl,
+      url: envUrl.replace(/\/+$/, ""),
       source: "env",
       ...(envToken ? { token: envToken } : {}),
       ...(link ? { shadowedLink: link } : {}),
@@ -100,16 +94,6 @@ export async function getResolvedToolsUrl(): Promise<ResolvedToolsUrl> {
     return { url: link.url, source: "link", ...(link.token ? { token: link.token } : {}) };
   }
   return { url: null, source: "none" };
-}
-
-/**
- * True when an env var or link file routes requests to an external tool-server.
- * The MCP server gates auto-spawn and health restarts on it — a remote target
- * must never silently fall back to a local spawn.
- */
-export async function isRemoteRouted(): Promise<boolean> {
-  const { url } = await getResolvedToolsUrl();
-  return url !== null;
 }
 
 export const LINK_PATHS = { LINK_DIR, LINK_FILE };

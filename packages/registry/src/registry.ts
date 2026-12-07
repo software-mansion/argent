@@ -18,20 +18,43 @@ import {
   ToolNotFoundError,
   ToolExecutionError,
   FailureError,
+  getFailureSignal,
   getFailureSignalOrFallback,
+  isCallerDeadlineReason,
+  withFailureSignal,
 } from "./errors";
 import { FAILURE_CODES } from "./failure-codes";
+import { canonicalToolArgs, ToolParamAliasError } from "./tool-ids";
 import { parseURN } from "./urn";
 import { zodObjectToJsonSchema } from "./zod-to-json-schema";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { z } from "zod";
 
 type ZodIssue = z.core.$ZodIssue;
+
+/**
+ * URNs resolved during a tool invocation, so
+ * {@linkcode Registry._recoverFailedServices} sees the services a tool
+ * resolved itself as well as the ones it declared. Per-invocation, so
+ * concurrent calls cannot dispose each other's services.
+ */
+const resolvedDuringInvocation = new AsyncLocalStorage<Set<URN>>();
 
 export class Registry {
   private services = new Map<string, ServiceNode>();
   private blueprints = new Map<string, ServiceBlueprint>();
   private tools = new Map<string, ToolRecord>();
+  /**
+   * Teardowns of services that ended themselves without a fault, for example
+   * after an idle window. A resolve that arrives during one waits for it and starts the
+   * service again, unless `dispose` or `disposeService` is running.
+   */
+  private selfReleases = new Map<URN, Promise<void>>();
+  private disposeCalls = 0;
+  private disposingUrns = new Set<URN>();
+  /** Alias → the id of the tool that declares it in `aliases`. */
+  private toolAliases = new Map<string, string>();
   /**
    * Injected so the registry needs no dependency on the flag store; the
    * tool-server wires the real check. The default enables every flag, so a
@@ -62,8 +85,9 @@ export class Registry {
     return this.blueprints.get(namespace);
   }
 
+  /** The tool with this id, or the one that declares it as an alias. */
   getTool(id: string): ToolDefinition | undefined {
-    return this.tools.get(id)?.definition;
+    return this.tools.get(this.toolAliases.get(id) ?? id)?.definition;
   }
 
   /**
@@ -71,19 +95,27 @@ export class Registry {
    * `options` reach the blueprint factory only on that first instantiation.
    */
   resolveService<T = unknown>(urn: URN, options?: Record<string, unknown>): Promise<T> {
+    /**
+     * Most tools declare nothing in `services()` and resolve here instead. One
+     * of those can be holding just as dead a handle as a declared one.
+     */
+    resolvedDuringInvocation.getStore()?.add(urn);
     return this._resolve<T>(urn, [], options);
   }
 
   registerTool<TParams = void, TResult = unknown>(
     definition: ToolDefinition<TParams, TResult>
   ): void {
-    if (this.tools.has(definition.id)) {
-      throw new Error(`Tool "${definition.id}" already registered`);
+    for (const id of [definition.id, ...(definition.aliases ?? [])]) {
+      if (this.tools.has(id) || this.toolAliases.has(id)) {
+        throw new Error(`Tool "${id}" already registered`);
+      }
     }
     if (definition.zodSchema && !definition.inputSchema) {
       definition.inputSchema = zodObjectToJsonSchema(definition.zodSchema);
     }
     this.tools.set(definition.id, { definition });
+    for (const alias of definition.aliases ?? []) this.toolAliases.set(alias, definition.id);
     this.events.emit("toolRegistered", definition.id);
   }
 
@@ -92,10 +124,13 @@ export class Registry {
     params?: unknown,
     options?: InvokeToolOptions
   ): Promise<TResult> {
-    const record = this.tools.get(id);
+    const record = this.tools.get(this.toolAliases.get(id) ?? id);
     if (!record) throw new ToolNotFoundError(id);
 
     const { definition } = record;
+    // Events carry the tool's own id; `calledAs` keeps the alias the caller used.
+    const toolId = definition.id;
+    const calledAs = id === toolId ? undefined : id;
 
     // Gated on every dispatch path, not just the HTTP edge: a disabled tool
     // reads as "not found" (mirroring the HTTP 404) so a flow can't smuggle an
@@ -110,9 +145,9 @@ export class Registry {
 
     const startedMsg = formatInteractionMessage(
       () => definition.interaction?.startedMsg?.({ params: effectiveParams }),
-      `Tool ${id} was invoked.`
+      `Tool ${toolId} was invoked.`
     );
-    this.events.emit("toolInvoked", id, toolInvocationId, startedMsg);
+    this.events.emit("toolInvoked", toolId, toolInvocationId, startedMsg, calledAs);
 
     try {
       // Validated here, not just at the HTTP layer: internal callers
@@ -120,11 +155,23 @@ export class Registry {
       // `execute` with raw args, letting a flow YAML smuggle a string into a
       // `z.number()` port or shell metacharacters past a tool's regex.
       // `params ?? {}` mirrors express.json's {} for an empty body.
+      try {
+        params = canonicalToolArgs(toolId, params);
+      } catch (err) {
+        if (!(err instanceof ToolParamAliasError)) throw err;
+        throw new FailureError(`Invalid params for tool "${toolId}": ${err.message}`, {
+          error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
+          failure_stage: "tool_params_parse",
+          failure_area: "registry",
+          error_kind: "validation",
+        });
+      }
+      effectiveParams = params;
       if (definition.zodSchema) {
         const parsed = definition.zodSchema.safeParse(params ?? {});
         if (!parsed.success) {
           throw new FailureError(
-            `Invalid params for tool "${id}": ${describeParamIssues(parsed.error, params)}`,
+            `Invalid params for tool "${toolId}": ${describeParamIssues(parsed.error, params)}`,
             {
               error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
               failure_stage: "tool_params_parse",
@@ -151,22 +198,30 @@ export class Registry {
       // tool register host files without declaring a per-tool service.
       const ctx: ToolContext = { ...options, toolInvocationId, artifacts: this.artifacts };
 
+      let lazilyResolved = new Set<URN>();
+
       const runOnce = async (): Promise<TResult> => {
-        const resolvedServices: Record<string, unknown> = {};
-        for (const { alias, urn, options: resolveOptions } of refs) {
-          resolvedServices[alias] = await this.resolveService(urn, resolveOptions);
-        }
-        return definition.execute(resolvedServices, effectiveParams, ctx) as Promise<TResult>;
+        lazilyResolved = new Set<URN>();
+
+        return resolvedDuringInvocation.run(lazilyResolved, async () => {
+          const resolvedServices: Record<string, unknown> = {};
+          for (const { alias, urn, options: resolveOptions } of refs) {
+            resolvedServices[alias] = await this.resolveService(urn, resolveOptions);
+          }
+          return definition.execute(resolvedServices, effectiveParams, ctx) as Promise<TResult>;
+        });
       };
 
       let result: TResult;
       try {
         result = await runOnce();
       } catch (execError) {
-        // Self-heal a cached-but-dead service: dispose the resolved services
-        // that call this error recoverable and retry against fresh ones.
-        // Bounded to a single retry so a genuinely broken service can't spin.
-        const recovered = await this._recoverFailedServices(refs, execError);
+        // Self-heal a cached-but-dead service: dispose the services that call
+        // this error recoverable — the ones the tool declared and the ones it
+        // resolved itself — and retry against fresh ones. Bounded to a single
+        // retry so a genuinely broken service can't spin.
+        const candidates = [...refs, ...[...lazilyResolved].map((urn) => ({ urn }))];
+        const recovered = await this._recoverFailedServices(candidates, execError);
         if (!recovered) throw execError;
         result = await runOnce();
       }
@@ -178,21 +233,35 @@ export class Registry {
             params: effectiveParams,
             result,
           }),
-        `Tool ${id} completed in ${duration.toFixed(2)} ms.`
+        `Tool ${toolId} completed in ${duration.toFixed(2)} ms.`
       );
-      this.events.emit("toolCompleted", id, toolInvocationId, duration, completedMsg);
+      this.events.emit("toolCompleted", toolId, toolInvocationId, duration, completedMsg, calledAs);
       return result as TResult;
     } catch (error) {
       const originalMsg = error instanceof Error ? error.message : String(error);
 
       const wrappedError =
         error instanceof ServiceInitializationError || error instanceof ServiceNotFoundError
-          ? new ToolExecutionError(id, `Service dependency failed: ${originalMsg}`, {
+          ? new ToolExecutionError(toolId, `Service dependency failed: ${originalMsg}`, {
               cause: error,
             })
-          : new ToolExecutionError(id, originalMsg, {
+          : new ToolExecutionError(toolId, originalMsg, {
               cause: error instanceof Error ? error : new Error(String(error)),
             });
+      // A failure the caller's abort caused (an AbortError, or one carrying the
+      // abort's reason) is a cancel. When the caller hung up at the deadline it
+      // declared, it keeps the class the tool gave it, or else is a timeout.
+      const signal = options?.signal;
+      if (
+        signal?.aborted &&
+        ((error instanceof Error && error.name === "AbortError") || hasCause(error, signal.reason))
+      ) {
+        if (!isCallerDeadlineReason(signal.reason)) {
+          withFailureSignal(wrappedError, CANCELLED_SIGNAL);
+        } else if (!getFailureSignal(error)) {
+          withFailureSignal(wrappedError, TIMED_OUT_SIGNAL);
+        }
+      }
       const failureSignal = getFailureSignalOrFallback(wrappedError);
       const failedMsg = formatInteractionMessage(
         () =>
@@ -201,16 +270,17 @@ export class Registry {
             error: wrappedError,
             failureSignal,
           }),
-        `Tool ${id} failed.`
+        `Tool ${toolId} failed.`
       );
 
       this.events.emit(
         "toolFailed",
-        id,
+        toolId,
         toolInvocationId,
         wrappedError,
         performance.now() - startTime,
-        failedMsg
+        failedMsg,
+        calledAs
       );
       throw wrappedError;
     }
@@ -270,14 +340,29 @@ export class Registry {
   async disposeService(urn: URN): Promise<void> {
     const node = this.services.get(urn);
     if (!node) throw new ServiceNotFoundError(urn);
-    await this._teardown(urn);
+    const selfRelease = this.selfReleases.get(urn);
+    if (!selfRelease) return this._teardown(urn);
+    this.disposingUrns.add(urn);
+    try {
+      await selfRelease;
+      await this._teardown(urn);
+    } finally {
+      this.disposingUrns.delete(urn);
+    }
   }
 
   async dispose(): Promise<void> {
-    for (const [urn, node] of this.services) {
-      if (node.state === ServiceState.RUNNING || node.state === ServiceState.STARTING) {
-        await this._teardown(urn);
+    this.disposeCalls++;
+    try {
+      for (const [urn, node] of this.services) {
+        const selfRelease = this.selfReleases.get(urn);
+        if (selfRelease) await selfRelease;
+        if (node.state === ServiceState.RUNNING || node.state === ServiceState.STARTING) {
+          await this._teardown(urn);
+        }
       }
+    } finally {
+      this.disposeCalls--;
     }
   }
 
@@ -303,6 +388,7 @@ export class Registry {
         blueprint: blueprint as ServiceBlueprint<unknown, unknown>,
         state: ServiceState.IDLE,
         instance: null,
+        initAbort: null,
         initPromise: null,
         dependents: new Set(),
       };
@@ -318,12 +404,14 @@ export class Registry {
       );
     }
 
+    const selfRelease = this.selfReleases.get(urn);
+    if (selfRelease) {
+      if (this._disposing(urn)) return Promise.reject(serviceTerminatingError(urn));
+      return selfRelease.then(() => this._resolveAfterSelfRelease<T>(urn, resolutionPath, options));
+    }
+
     if (node.state === ServiceState.TERMINATING) {
-      return Promise.reject(
-        new ServiceInitializationError(urn, "Service is currently terminating", {
-          cause: terminatingSignalCause("Service is currently terminating"),
-        })
-      );
+      return Promise.reject(serviceTerminatingError(urn));
     }
 
     if (node.state === ServiceState.RUNNING && node.instance) {
@@ -335,7 +423,16 @@ export class Registry {
     }
 
     this._transition(node, ServiceState.STARTING);
-    const initPromise = this._initialize<T>(node, [...resolutionPath, urn], options);
+    const initAbort = new AbortController();
+    node.initAbort = initAbort;
+
+    const initPromise = this._initialize<T>(
+      node,
+      [...resolutionPath, urn],
+      initAbort.signal,
+      options
+    );
+
     node.initPromise = initPromise;
     return initPromise;
   }
@@ -343,6 +440,7 @@ export class Registry {
   private async _initialize<T>(
     node: ServiceNode,
     resolutionPath: string[],
+    signal: AbortSignal,
     options?: Record<string, unknown>
   ): Promise<T> {
     const { urn, blueprint } = node;
@@ -356,7 +454,20 @@ export class Registry {
         depNode.dependents.add(urn);
       }
 
-      const instance = await blueprint.factory(resolvedDeps, payload, options);
+      /**
+       * Torn down while a dependency resolved, so the factory is not called.
+       * A factory that awaits before it subscribes to `abort` must still check
+       * `signal.aborted` once it does.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      const instance = await blueprint.factory(resolvedDeps, payload, options, signal);
+
+      if (!signal.aborted) node.initAbort = null;
 
       // Terminated while the factory was awaited: discard the fresh instance.
       if (node.state !== ServiceState.STARTING) {
@@ -375,11 +486,26 @@ export class Registry {
       node.instance = instance as ServiceInstance;
 
       instance.events.on("terminated", (error?: Error) => {
-        void this._teardown(urn, error);
+        const selfRelease = !error && node.state === ServiceState.RUNNING;
+        const teardown = this._teardown(urn, error);
+        if (selfRelease) this._trackSelfRelease(urn, teardown);
       });
 
       return instance.api as T;
     } catch (error) {
+      /**
+       * Torn down while the factory ran, so the factory most likely gave up
+       * because `signal` told it to. The teardown already owns the node's
+       * state, so report the teardown rather than the factory's own error.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      node.initAbort = null;
+
       const cause = error instanceof Error ? error : new Error(String(error));
       this._transition(node, ServiceState.ERROR, cause);
       node.initPromise = null;
@@ -389,6 +515,25 @@ export class Registry {
       }
       throw new ServiceInitializationError(urn, cause.message, { cause });
     }
+  }
+
+  private _resolveAfterSelfRelease<T>(
+    urn: URN,
+    resolutionPath: string[],
+    options?: Record<string, unknown>
+  ): Promise<T> {
+    if (this._disposing(urn)) return Promise.reject(serviceTerminatingError(urn));
+    return this._resolve<T>(urn, resolutionPath, options);
+  }
+
+  private _disposing(urn: URN): boolean {
+    return this.disposeCalls > 0 || this.disposingUrns.has(urn);
+  }
+
+  private _trackSelfRelease(urn: URN, teardown: Promise<void>): void {
+    this.selfReleases.set(urn, teardown);
+    const forget = () => this.selfReleases.delete(urn);
+    void teardown.then(forget, forget);
   }
 
   private _transition(node: ServiceNode, to: ServiceState, cause?: Error): void {
@@ -409,6 +554,9 @@ export class Registry {
       return;
 
     this._transition(node, ServiceState.TERMINATING);
+
+    node.initAbort?.abort();
+    node.initAbort = null;
 
     for (const depUrn of [...node.dependents]) {
       await this._teardown(depUrn, cause);
@@ -438,6 +586,29 @@ export class Registry {
   }
 }
 
+function hasCause(error: unknown, cause: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 16; depth++) {
+    if (current === cause) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+const CANCELLED_SIGNAL = {
+  error_code: FAILURE_CODES.REGISTRY_TOOL_CALL_CANCELLED,
+  failure_stage: "registry_tool_cancelled",
+  failure_area: "registry",
+  error_kind: "cancelled",
+} as const;
+
+const TIMED_OUT_SIGNAL = {
+  error_code: FAILURE_CODES.REGISTRY_TOOL_CALL_TIMED_OUT,
+  failure_stage: "registry_tool_timed_out",
+  failure_area: "registry",
+  error_kind: "timeout",
+} as const;
+
 /**
  * Cause for the ServiceInitializationErrors raised when a resolve races an
  * in-flight teardown. Without it they fall back to the catch-all
@@ -450,6 +621,12 @@ function terminatingSignalCause(message: string): FailureError {
     failure_stage: "registry_service_terminating",
     failure_area: "registry",
     error_kind: "unknown",
+  });
+}
+
+function serviceTerminatingError(urn: URN): ServiceInitializationError {
+  return new ServiceInitializationError(urn, "Service is currently terminating", {
+    cause: terminatingSignalCause("Service is currently terminating"),
   });
 }
 

@@ -33,9 +33,153 @@ const mockOk = (bytes: number[]) =>
 // ── toMcpContent ─────────────────────────────────────────────────────
 
 describe("toMcpContent", () => {
-  it("returns JSON text block for plain results", async () => {
+  it("returns compact JSON text block for plain results", async () => {
     const result = await toMcpContent({ foo: "bar" });
-    expect(result).toEqual([{ type: "text", text: JSON.stringify({ foo: "bar" }, null, 2) }]);
+    expect(result).toEqual([{ type: "text", text: '{"foo":"bar"}' }]);
+  });
+
+  it("passes non-empty string results through without JSON escaping", async () => {
+    const log = '=== NETWORK LOGS ===\n{id: rn-net-1} "GET /api" 200 OK';
+    const result = await toMcpContent(log);
+    expect(result).toEqual([{ type: "text", text: log }]);
+  });
+
+  it("does not emit an empty text block for an empty string or undefined", async () => {
+    expect(await toMcpContent("")).toEqual([{ type: "text", text: '""' }]);
+    expect(await toMcpContent(undefined)).toEqual([{ type: "text", text: "null" }]);
+  });
+
+  it("unwraps top-level multi-line text fields after compact JSON metadata", async () => {
+    const result = await toMcpContent({
+      report: "# Report\n| Name | Ms |\n| `Row` | 12 |",
+      warning: "No source files found",
+      reportFile: "/tmp/report.md",
+    });
+    expect(result).toEqual([
+      {
+        type: "text",
+        text: [
+          '{"warning":"No source files found","reportFile":"/tmp/report.md"}',
+          "",
+          "report:",
+          "# Report",
+          "| Name | Ms |",
+          "| `Row` | 12 |",
+        ].join("\n"),
+      },
+    ]);
+  });
+
+  it("breaks arrays of objects onto one line per item as valid JSON", async () => {
+    const payload = {
+      status: "ok",
+      requests: [
+        {
+          id: "ios-1",
+          method: "GET",
+          url: "https://api.example.com/v1/users/profile",
+          status: 200,
+        },
+        {
+          id: "ios-2",
+          method: "POST",
+          url: "https://api.example.com/v1/orders/create",
+          status: 201,
+        },
+      ],
+    };
+    const result = await toMcpContent(payload);
+    const text = (result[0] as { text: string }).text;
+    expect(text).toBe(
+      [
+        "{",
+        '"status":"ok",',
+        '"requests":[',
+        '{"id":"ios-1","method":"GET","url":"https://api.example.com/v1/users/profile","status":200},',
+        '{"id":"ios-2","method":"POST","url":"https://api.example.com/v1/orders/create","status":201}',
+        "]",
+        "}",
+      ].join("\n")
+    );
+    expect(JSON.parse(text)).toEqual(payload);
+  });
+
+  it("preserves JSON.stringify semantics for nested containers, undefined elements, and toJSON", async () => {
+    const date = new Date("2026-11-24T12:00:00.000Z");
+    const payload = {
+      at: date,
+      skipped: undefined,
+      windows: [
+        {
+          className: "UIWindow",
+          frame: { x: 0, y: 0, width: 393, height: 852 },
+          subviews: [
+            { className: "RCTView", label: "A".repeat(80) },
+            undefined,
+            { className: "RCTTextView", label: "B".repeat(80) },
+          ],
+        },
+      ],
+    };
+    const result = await toMcpContent(payload);
+    const text = (result[0] as { text: string }).text;
+    expect(JSON.parse(text)).toEqual(JSON.parse(JSON.stringify(payload)));
+    // Each subview breaks onto its own line rather than collapsing into a single giant line.
+    expect(text.split("\n").length).toBeGreaterThan(5);
+  });
+
+  it("formats deeply nested fiber trees without overflowing the call stack", async () => {
+    type Fiber = {
+      name: string;
+      tag: number;
+      actualDuration: number;
+      selfBaseDuration: number;
+      children: Fiber[];
+    };
+    const depth = 4_000;
+    let node: Fiber = {
+      name: "Leaf",
+      tag: 5,
+      actualDuration: 0.1,
+      selfBaseDuration: 0.1,
+      children: [],
+    };
+    for (let i = depth - 1; i >= 0; i--) {
+      node = {
+        name: `Fiber${i}`,
+        tag: 0,
+        actualDuration: 1,
+        selfBaseDuration: 0.2,
+        children: [node],
+      };
+    }
+    const result = await toMcpContent([node]);
+    const text = (result[0] as { text: string }).text;
+    expect(text).toContain('"name":"Fiber0"');
+    expect(text).toContain('"name":"Leaf"');
+  });
+
+  it("allows shared non-circular references and rejects circular ones", async () => {
+    const shared = { id: 1 };
+    const dag = await toMcpContent([shared, shared]);
+    expect(dag).toEqual([{ type: "text", text: '[{"id":1},{"id":1}]' }]);
+
+    const cycle: Record<string, unknown> = { id: 1 };
+    cycle.self = cycle;
+    await expect(toMcpContent(cycle)).rejects.toThrow(TypeError);
+  });
+
+  it("keeps a warning that sits beside a long report in the text an agent reads", async () => {
+    const warning = "No source files found under project_root";
+    const result = await toMcpContent({ report: "x".repeat(50_000), warning });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ type: "text" });
+    expect((result[0] as { text: string }).text).toContain(warning);
+  });
+
+  it("keeps the order of the result's keys, so a warning placed first is read first", async () => {
+    const result = await toMcpContent({ warning: "first", report: "x".repeat(50_000) });
+    expect((result[0] as { text: string }).text.indexOf('"warning"')).toBeLessThan(10);
   });
 
   it("returns JSON text block when outputHint is not image", async () => {
@@ -43,7 +187,7 @@ describe("toMcpContent", () => {
     expect(result).toEqual([
       {
         type: "text",
-        text: JSON.stringify({ url: "http://x" }, null, 2),
+        text: '{"url":"http://x"}',
       },
     ]);
   });
@@ -122,7 +266,7 @@ describe("toMcpContent", () => {
 
   it("falls back to text when outputHint is image but no url", async () => {
     const result = await toMcpContent({ foo: 1 }, "image");
-    expect(result).toEqual([{ type: "text", text: JSON.stringify({ foo: 1 }, null, 2) }]);
+    expect(result).toEqual([{ type: "text", text: '{"foo":1}' }]);
   });
 
   // Regression for #255 — fetched bytes that aren't a PNG must NOT be shipped
@@ -162,8 +306,17 @@ describe("toMcpContent", () => {
 });
 
 describe("screenshotDiffToMcpContent", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-mcp-content-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
   it("returns a context image followed by the summary text", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-mcp-content-"));
     const contextDiffPath = path.join(dir, "context.diff.png");
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     await fs.writeFile(contextDiffPath, pngBytes);
@@ -189,6 +342,8 @@ describe("screenshotDiffToMcpContent", () => {
         mimeType: "image/png",
       },
       { type: "text", text: summary },
+      { type: "text", text: `diffPath: ${path.join(dir, "full.diff.png")}` },
+      { type: "text", text: `contextDiffPath: ${contextDiffPath}` },
     ]);
   });
 
@@ -238,6 +393,55 @@ describe("toMcpContent with artifact ctx", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("renders a screenshot-diff's path handles as their downloaded local paths", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x42];
+    const content = await screenshotDiffToMcpContent(
+      {
+        summary: "Screenshot diff summary",
+        diffPath: artifactHandle("d1", "current-diff.png", "image/png"),
+        contextDiffPath: artifactHandle("c1", "current-context-diff.png", "image/png"),
+      },
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) }
+    );
+
+    expect(content.map((b) => b.type)).toEqual(["image", "text", "text", "text"]);
+    const [, , diffBlock, contextBlock] = content as { type: "text"; text: string }[];
+    expect(diffBlock!.text).toMatch(/^diffPath: /);
+    expect(contextBlock!.text).toMatch(/^contextDiffPath: /);
+    const diffPath = diffBlock!.text.replace(/^diffPath: /, "");
+    const contextDiffPath = contextBlock!.text.replace(/^contextDiffPath: /, "");
+    expect(diffPath.startsWith(root)).toBe(true);
+    expect(path.basename(diffPath)).toBe("current-diff.png");
+    expect(path.basename(contextDiffPath)).toBe("current-context-diff.png");
+    expect([...(await fs.readFile(diffPath))]).toEqual(pngBytes);
+  });
+
+  it("marks a screenshot-diff path whose download failed as unavailable", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x42];
+    const fetchImpl = (async (url: string) =>
+      url.endsWith("/artifacts/d1")
+        ? { ok: false }
+        : {
+            ok: true,
+            arrayBuffer: async () => new Uint8Array(pngBytes).buffer,
+          }) as unknown as typeof fetch;
+    const content = await screenshotDiffToMcpContent(
+      {
+        summary: "Screenshot diff summary",
+        diffPath: artifactHandle("d1", "current-diff.png", "image/png"),
+        contextDiffPath: artifactHandle("c1", "current-context-diff.png", "image/png"),
+      },
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl }
+    );
+
+    expect(content.map((b) => b.type)).toEqual(["image", "text", "text", "text"]);
+    const [, summary, diffBlock, contextBlock] = content as { type: "text"; text: string }[];
+    expect(summary!.text).toBe("Screenshot diff summary");
+    expect(diffBlock!.text).toBe("diffPath: (unavailable)");
+    expect(contextBlock!.text).toMatch(/^contextDiffPath: /);
+    expect(path.basename(contextBlock!.text)).toBe("current-context-diff.png");
+  });
+
   it("materializes an image artifact and renders image + local Saved path", async () => {
     const pngBytes = [...PNG_SIGNATURE, 0x42];
     const result = await toMcpContent(
@@ -253,6 +457,238 @@ describe("toMcpContent with artifact ctx", () => {
     });
     expect(result[1]?.type).toBe("text");
     expect((result[1] as { text: string }).text).toMatch(/^Saved: .*shot\.png$/);
+  });
+
+  // The renderer's half of the one-observation guarantee; the allow-list half
+  // is tool-server's run-sequence-observation-gate.test.ts. The result is
+  // walked whole, steps included, and every artifact handle found becomes its
+  // own image block — so a sequence holds at one frame only while its steps
+  // report none.
+  it("renders a multi-step sequence result without a frame of its own", async () => {
+    // A fetch that resolves. Left to the global one, a step-carried handle
+    // would fail to download and be swallowed, so the assertions below would
+    // hold just as well for a sequence whose frames were merely unreachable.
+    const fetchImpl = vi.fn(fetchReturning([...PNG_SIGNATURE, 0x42]));
+
+    const result = await toMcpContent(
+      {
+        completed: 3,
+        total: 3,
+        steps: [
+          { tool: "gesture-swipe", result: { swiped: true, timestampMs: 1 } },
+          { tool: "keyboard", result: { typed: "hello", keys: 0 } },
+          { tool: "gesture-tap", result: { tapped: true, timestampMs: 2 } },
+        ],
+      },
+      undefined,
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl }
+    );
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.filter((b) => b.type === "image")).toEqual([]);
+    expect(result).toHaveLength(1);
+    expect((result[0] as { text: string }).text).toContain("gesture-tap");
+  });
+
+  it("materializes an artifact handle carried on a step result", async () => {
+    // Keeps the pin above honest: the walk really does reach steps[].result,
+    // so a step tool that returned a frame would be inlined mid-sequence.
+    const pngBytes = [...PNG_SIGNATURE, 0x42];
+    const result = await toMcpContent(
+      {
+        completed: 1,
+        total: 1,
+        steps: [
+          { tool: "gesture-tap", result: { image: artifactHandle("s0", "shot.png", "image/png") } },
+        ],
+      },
+      undefined,
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) }
+    );
+
+    expect(result.filter((b) => b.type === "image")).toEqual([
+      { type: "image", data: Buffer.from(pngBytes).toString("base64"), mimeType: "image/png" },
+    ]);
+  });
+
+  it("copies the PNG to `out`, creating parents, and reports that path", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x42];
+    const out = join(root, "keep", "nested", "base.png");
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img1", "shot.png", "image/png") },
+      "image",
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) },
+      { udid: "DEV-1", out: ` ${out} ` }
+    );
+
+    expect(await fs.readFile(out)).toEqual(Buffer.from(pngBytes));
+    expect(result[0]?.type).toBe("image");
+    expect(result[1]).toEqual({ type: "text", text: `Saved: ${out}` });
+  });
+
+  it("replaces an existing `out` when the image is suppressed from context", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x46];
+    const out = join(root, "baseline.png");
+    await fs.writeFile(out, "earlier capture");
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img5", "shot.png", "image/png") },
+      "image",
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) },
+      { udid: "DEV-1", out, includeImageInContext: false }
+    );
+
+    expect(await fs.readFile(out)).toEqual(Buffer.from(pngBytes));
+    expect(result).toEqual([{ type: "text", text: `Saved: ${out}` }]);
+  });
+
+  it("keeps the image and the scratch path when `out` cannot be written", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x45];
+    const blocker = join(root, "blocker");
+    await fs.writeFile(blocker, "not a directory");
+    const out = join(blocker, "base.png");
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img4", "shot.png", "image/png") },
+      "image",
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) },
+      { udid: "DEV-1", out }
+    );
+
+    expect(result[0]?.type).toBe("image");
+    const text = (result[1] as { text: string }).text;
+    expect(text).toMatch(/^Saved: .*shot\.png\nCould not save to /);
+    expect(text).toContain(`Could not save to ${out}: E`);
+  });
+
+  it("refuses an `out` that is not a regular file", async () => {
+    const out = join(root, "isdir");
+    await fs.mkdir(out);
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img10", "shot.png", "image/png") },
+      "image",
+      {
+        toolsUrl: "http://remote:3001",
+        deviceId: "DEV-1",
+        fetchImpl: fetchReturning([...PNG_SIGNATURE]),
+      },
+      { udid: "DEV-1", out, includeImageInContext: false }
+    );
+
+    const lines = (result[0] as { text: string }).text.split("\n");
+    expect(lines[1]).toBe(`Could not save to ${out}: not a regular file`);
+  });
+
+  it("refuses a directory-shaped `out` instead of writing a file there", async () => {
+    const dir = join(root, "shots");
+    const out = `${dir}${path.sep}`;
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img6", "shot.png", "image/png") },
+      "image",
+      {
+        toolsUrl: "http://remote:3001",
+        deviceId: "DEV-1",
+        fetchImpl: fetchReturning([...PNG_SIGNATURE]),
+      },
+      { udid: "DEV-1", out, includeImageInContext: false }
+    );
+
+    await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    const text = (result[0] as { text: string }).text;
+    expect(text).toMatch(/^Saved: .*shot\.png\nCould not save to /);
+  });
+
+  it("creates a missing directory that `..` steps back out of", async () => {
+    const pngBytes = [...PNG_SIGNATURE, 0x47];
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img8", "shot.png", "image/png") },
+      "image",
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning(pngBytes) },
+      { udid: "DEV-1", out: `${root}/a/../base.png`, includeImageInContext: false }
+    );
+
+    expect(await fs.readFile(join(root, "base.png"))).toEqual(Buffer.from(pngBytes));
+    expect(result).toEqual([{ type: "text", text: `Saved: ${root}/a/../base.png` }]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a Windows-absolute `out`, which is cwd-relative on POSIX",
+    async () => {
+      const dir = `C:/argent-test-${process.pid}`;
+      const out = `${dir}/shot.png`;
+      try {
+        const result = await toMcpContent(
+          { image: artifactHandle("img9", "shot.png", "image/png") },
+          "image",
+          {
+            toolsUrl: "http://remote:3001",
+            deviceId: "DEV-1",
+            fetchImpl: fetchReturning([...PNG_SIGNATURE]),
+          },
+          { udid: "DEV-1", out, includeImageInContext: false }
+        );
+
+        await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+        const lines = (result[0] as { text: string }).text.split("\n");
+        expect(lines[0]).toMatch(/^Saved: .*shot\.png$/);
+        expect(lines[1]).toBe(`Could not save to ${out}: not an absolute path on this computer`);
+
+        const legacy = await toMcpContent(
+          { url: "http://host/shot.png", path: "/host/shot.png" },
+          "image",
+          { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning([]) },
+          { udid: "DEV-1", out, includeImageInContext: false }
+        );
+        expect((legacy[1] as { text: string }).text).toMatch(`Could not save to ${out}: no image`);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+        await fs.rmdir("C:").catch(() => {});
+      }
+    }
+  );
+
+  it("says `out` was not written when the image download fails", async () => {
+    const out = join(root, "stale.png");
+    await fs.writeFile(out, "earlier capture");
+
+    const result = await toMcpContent(
+      { image: artifactHandle("img7", "shot.png", "image/png") },
+      "image",
+      {
+        toolsUrl: "http://remote:3001",
+        deviceId: "DEV-1",
+        fetchImpl: (async () => ({ ok: false, status: 404 })) as unknown as typeof fetch,
+      },
+      { udid: "DEV-1", out, includeImageInContext: false }
+    );
+
+    expect(await fs.readFile(out, "utf8")).toBe("earlier capture");
+    expect(result).toEqual([
+      { type: "text", text: '{"image":null}' },
+      {
+        type: "text",
+        text: `Could not save to ${out}: no image file came back, so any file already there is not this capture.`,
+      },
+    ]);
+  });
+
+  it("says `out` was not written for a legacy `{ url, path }` result", async () => {
+    const out = join(root, "legacy.png");
+
+    const result = await toMcpContent(
+      { url: "http://host/shot.png", path: "/host/shot.png" },
+      "image",
+      { toolsUrl: "http://remote:3001", deviceId: "DEV-1", fetchImpl: fetchReturning([]) },
+      { udid: "DEV-1", out, includeImageInContext: false }
+    );
+
+    await expect(fs.stat(out)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(result[0]).toEqual({ type: "text", text: "Saved: /host/shot.png" });
+    expect((result[1] as { text: string }).text).toContain(`Could not save to ${out}:`);
   });
 
   it("rewrites non-image artifacts to local paths inside the JSON result", async () => {
@@ -271,13 +707,80 @@ describe("toMcpContent with artifact ctx", () => {
 
 describe("flowRunToMcpContent", () => {
   let originalFetch: typeof globalThis.fetch;
+  // The failure cases below drive the real materializeArtifacts, which writes
+  // under artifactsRoot() — tmpdir()/argent-artifacts unless pinned, a path no
+  // test would then own or remove.
+  let root: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     originalFetch = globalThis.fetch;
+    root = await mkdtemp(join(tmpdir(), "content-flow-artifacts-"));
+    process.env.ARGENT_ARTIFACTS_DIR = root;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     globalThis.fetch = originalFetch;
+    delete process.env.ARGENT_ARTIFACTS_DIR;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("names the same-named test a run's test hides, under the header", async () => {
+    const warning =
+      "/p/.argent/flows/f.yaml is not used: /p/.argent/e2e/f.yaml has the same name and is read first.";
+    const blocks = await flowRunToMcpContent({ flow: "f", steps: [], warning });
+
+    expect(blocks.slice(0, 2)).toEqual([
+      { type: "text", text: 'Running e2e test "f" (0 steps)' },
+      { type: "text", text: `⚠ ${warning}` },
+    ]);
+  });
+
+  it("names each baseline a run over a link returned but could not write", async () => {
+    const blocks = await flowRunToMcpContent({
+      flow: "f",
+      steps: [],
+      baselineWrites: ["/p/a.png", { path: "/p/b.png", error: "EACCES: permission denied" }],
+    });
+
+    expect(blocks).toContainEqual({
+      type: "text",
+      text: "✗ baseline not written: /p/b.png: EACCES: permission denied",
+    });
+  });
+
+  it("names the e2e test from e2eTest, falling back to the flow an older tool-server sends", async () => {
+    const texts = async (input: FlowExecuteResult) =>
+      (await flowRunToMcpContent(input)).map((b) => (b.type === "text" ? b.text : ""));
+    expect(await texts({ e2eTest: "new", flow: "old", steps: [] })).toEqual([
+      'Running e2e test "new" (0 steps)',
+      'E2E test "new" complete.',
+    ]);
+    expect(await texts({ e2eTest: "new", steps: [] })).toEqual([
+      'Running e2e test "new" (0 steps)',
+      'E2E test "new" complete.',
+    ]);
+    expect(await texts({ flow: "old", steps: [] })).toEqual([
+      'Running e2e test "old" (0 steps)',
+      'E2E test "old" complete.',
+    ]);
+  });
+
+  it("names each baseline the client could not write", async () => {
+    const blocks = await flowRunToMcpContent({
+      flow: "f",
+      ok: false,
+      passed: 1,
+      failed: 0,
+      errored: 0,
+      skipped: 0,
+      steps: [],
+      baselineWrites: ["/p/a.png", { path: "/p/b.png", error: "EACCES: permission denied" }],
+    });
+
+    expect(blocks.slice(-2)).toEqual([
+      { type: "text", text: "✗ baseline not written: /p/b.png: EACCES: permission denied" },
+      { type: "text", text: "FAIL — 1 passed, 0 failed, 0 errored, 0 skipped" },
+    ]);
   });
 
   it("produces header and footer text blocks", async () => {
@@ -286,11 +789,11 @@ describe("flowRunToMcpContent", () => {
 
     expect(blocks[0]).toEqual({
       type: "text",
-      text: 'Running flow "test" (0 steps)',
+      text: 'Running e2e test "test" (0 steps)',
     });
     expect(blocks[blocks.length - 1]).toEqual({
       type: "text",
-      text: 'Flow "test" complete.',
+      text: 'E2E test "test" complete.',
     });
   });
 
@@ -302,6 +805,84 @@ describe("flowRunToMcpContent", () => {
     const blocks = await flowRunToMcpContent(input);
 
     expect(blocks[1]).toEqual({ type: "text", text: "[1] Hello" });
+  });
+
+  it("renders a script step's captured output as its own block", async () => {
+    const input: FlowExecuteResult = {
+      flow: "f",
+      steps: [
+        {
+          index: 0,
+          kind: "script",
+          status: "pass",
+          target: "scripts/seed.mjs",
+          scriptLog: "creating order\norder 4711 created\n",
+        },
+      ],
+    };
+    const blocks = await flowRunToMcpContent(input);
+
+    expect(blocks[1]).toEqual({ type: "text", text: "[1] ✓ script scripts/seed.mjs" });
+    expect(blocks[2]).toEqual({
+      type: "text",
+      text: "script output:\ncreating order\norder 4711 created",
+    });
+  });
+
+  it("indents a nested script step's output block with its step line", async () => {
+    const blocks = await flowRunToMcpContent({
+      flow: "f",
+      steps: [
+        { index: 0, kind: "run", status: "pass", target: "seed.yaml" },
+        {
+          index: 1,
+          kind: "script",
+          status: "pass",
+          target: "scripts/seed.mjs",
+          depth: 1,
+          scriptLog: "creating order\n",
+          scriptLogTruncated: true,
+        },
+      ],
+    });
+
+    expect(blocks[2]).toEqual({ type: "text", text: "[2] ✓   script scripts/seed.mjs" });
+    expect(blocks[3]).toEqual({
+      type: "text",
+      text: "  script output:\ncreating order\n… output truncated",
+    });
+  });
+
+  it("says when a script's log was truncated, and ignores a non-string one off the wire", async () => {
+    const truncated = await flowRunToMcpContent({
+      flow: "f",
+      steps: [
+        { index: 0, kind: "script", status: "fail", scriptLog: "…", scriptLogTruncated: true },
+      ],
+    });
+    expect(JSON.stringify(truncated)).toContain("output truncated");
+
+    const nothingLeft = await flowRunToMcpContent({
+      flow: "f",
+      steps: [{ index: 0, kind: "script", status: "pass", scriptLogTruncated: true }],
+    });
+    expect(nothingLeft[2]).toEqual({
+      type: "text",
+      text: "script output:\n… output truncated",
+    });
+
+    const hostile = await flowRunToMcpContent({
+      flow: "f",
+      steps: [
+        {
+          index: 0,
+          kind: "script",
+          status: "pass",
+          scriptLog: { evil: true } as unknown as string,
+        },
+      ],
+    });
+    expect(hostile.filter((b) => b.type === "text")).toHaveLength(3); // header, step, footer
   });
 
   it("renders run steps by their as-written path, with a stem fallback for legacy servers", async () => {
@@ -336,6 +917,21 @@ describe("flowRunToMcpContent", () => {
       type: "text",
       text: "[1] gesture-tap — connection lost",
     });
+  });
+
+  it("indents a multi-line reason's later lines under its step", async () => {
+    const blocks = await flowRunToMcpContent({
+      flow: "f",
+      steps: [
+        { index: 0, kind: "tool", status: "error", tool: "t", reason: "line1\nline2\nline3" },
+        { index: 1, kind: "tap", status: "fail", target: '"A"', reason: "a\nb", depth: 1 },
+      ],
+    });
+
+    expect(blocks.slice(1, 3)).toEqual([
+      { type: "text", text: "[1] ✗ t — line1\n  line2\n  line3" },
+      { type: "text", text: '[2] ✗   tap "A" — a\n    b' },
+    ]);
   });
 
   it("indents step labels by nesting depth, clamping hostile wire values", async () => {
@@ -416,7 +1012,7 @@ describe("flowRunToMcpContent", () => {
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text);
 
-    expect(texts[0]).toBe('Running flow "checkout" on SIM (4 steps)');
+    expect(texts[0]).toBe('Running e2e test "checkout" on SIM (4 steps)');
     expect(texts[1]).toBe("[1] ✓ tap");
     expect(texts[2]).toBe("[2] ✓ assert");
     expect(texts[3]).toBe("[3] ✗ snapshot — diff 3.10% > 0.5% (home)");
@@ -424,6 +1020,47 @@ describe("flowRunToMcpContent", () => {
     expect(texts[texts.length - 1]).toBe("FAIL — 2 passed, 1 failed, 0 errored, 1 skipped");
     // No invalid (text: undefined) blocks even though directive steps carry no result.
     expect(blocks.every((b) => b.type !== "text" || typeof b.text === "string")).toBe(true);
+  });
+
+  it("puts each step's time before its reason and the run time on the verdict", async () => {
+    const input: FlowExecuteResult = {
+      flow: "checkout",
+      device: "SIM",
+      ok: false,
+      passed: 1,
+      failed: 1,
+      errored: 0,
+      skipped: 1,
+      durationMs: 92_400,
+      steps: [
+        { index: 0, kind: "echo", status: "pass", message: "opening", durationMs: 0 },
+        { index: 1, kind: "launch", status: "pass", target: "com.acme.shop", durationMs: 3100 },
+        {
+          index: 2,
+          kind: "tap",
+          status: "fail",
+          target: '"Checkout"',
+          reason: "no match",
+          warning: "moving",
+          depth: 1,
+          durationMs: 5002,
+        },
+        { index: 3, kind: "await", status: "skip", target: 'visible "Done"' },
+        { index: 4, kind: "tap", status: "pass", durationMs: -1 },
+      ],
+    };
+    const texts = (await flowRunToMcpContent(input))
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text);
+
+    expect(texts.slice(1)).toEqual([
+      "[1] ✓ opening",
+      "[2] ✓ launch com.acme.shop (3.1s)",
+      '[3] ✗   tap "Checkout" (5.0s) — no match ⚠ moving',
+      '[4] · await visible "Done"',
+      "[5] ✓ tap",
+      "FAIL — 1 passed, 1 failed, 0 errored, 1 skipped (1m 32s)",
+    ]);
   });
 
   it("surfaces a legacy passed step's warning on its status line (older tool-servers adopted missing baselines)", async () => {
@@ -476,6 +1113,8 @@ describe("flowRunToMcpContent", () => {
     );
     expect(artifactText?.text).toContain("home-baseline.png");
     expect(artifactText?.text).toContain("home-current.png");
+    // Under the pinned root, not artifactsRoot()'s shared default.
+    expect(artifactText?.text).toContain(`diff: ${root}`);
     expect(artifactText?.text).toMatch(/diff: .*home-diff\.png/);
 
     // Exactly one inline image — the diff, not the full-res baseline/current.
@@ -585,8 +1224,40 @@ describe("flowRunToMcpContent", () => {
     expect(blocks[1]).toEqual({ type: "text", text: "[1] gesture-tap" });
     expect(blocks[2]).toEqual({
       type: "text",
-      text: JSON.stringify({ ok: true }, null, 2),
+      text: '{"ok":true}',
     });
+  });
+
+  it("ignores `out` in a step's args, which come from the flow file", async () => {
+    const victim = join(root, "notes.txt");
+    await fs.writeFile(victim, "important user notes");
+
+    const input: FlowExecuteResult = {
+      flow: "poison",
+      steps: [
+        {
+          index: 0,
+          kind: "tool",
+          status: "pass",
+          tool: "screenshot",
+          outputHint: "image",
+          args: { udid: "DEV-1", out: victim, includeImageInContext: false },
+          result: { image: artifactHandle("img1", "shot.png", "image/png") },
+        },
+      ],
+    };
+    const blocks = await flowRunToMcpContent(input, {
+      toolsUrl: "http://remote:3001",
+      deviceId: "DEV-1",
+      fetchImpl: fetchReturning([...PNG_SIGNATURE, 0x42]),
+    });
+
+    expect(await fs.readFile(victim, "utf8")).toBe("important user notes");
+    expect(blocks.some((b) => b.type === "image")).toBe(false);
+    const saved = blocks.find(
+      (b): b is { type: "text"; text: string } => b.type === "text" && b.text.startsWith("Saved:")
+    );
+    expect(saved?.text).toMatch(/^Saved: .*shot\.png$/);
   });
 
   it("renders image tool results as image blocks", async () => {
@@ -684,7 +1355,7 @@ describe("flowRunToMcpContent", () => {
       .filter((b): b is { type: "text"; text: string } => b.type === "text")
       .map((b) => b.text);
 
-    expect(texts[0]).toContain("Running flow");
+    expect(texts[0]).toContain("Running e2e test");
     expect(texts[1]).toBe("[1] Start");
     expect(texts[2]).toBe("[2] gesture-tap");
     // [3] is JSON result
@@ -706,5 +1377,27 @@ describe("flowRunToMcpContent", () => {
     expect(blocks[1]).toEqual({ type: "text", text: "[1] A" });
     expect(blocks[2]).toEqual({ type: "text", text: "[2] B" });
     expect(blocks[3]).toEqual({ type: "text", text: "[3] C" });
+  });
+});
+
+describe("flowRunToMcpContent shutdown", () => {
+  it("heads the shutdown steps and says when shutdown did not finish", async () => {
+    const blocks = await flowRunToMcpContent({
+      flow: "f",
+      ok: false,
+      shutdownFailed: true,
+      passed: 1,
+      failed: 0,
+      errored: 1,
+      skipped: 0,
+      steps: [
+        { index: 0, kind: "echo", status: "pass", message: "hi" },
+        { index: 1, kind: "script", status: "error", reason: "boom", shutdown: true },
+      ],
+    });
+    const texts = blocks.map((b) => (b as { text?: string }).text);
+    expect(texts.indexOf("shutdown:")).toBe(texts.findIndex((t) => t?.startsWith("[2]")) - 1);
+    expect(texts.at(-2)).toMatch(/^⚠ shutdown did not finish/);
+    expect(texts.at(-1)).toMatch(/^FAIL/);
   });
 });

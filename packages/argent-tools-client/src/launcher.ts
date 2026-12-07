@@ -1,13 +1,19 @@
 import * as net from "node:net";
+import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { homedir } from "node:os";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, writeFile, readFile, readdir, unlink, rename, chmod } from "node:fs/promises";
+import { readFile, readdir, unlink } from "node:fs/promises";
+import {
+  argentHomeDir,
+  cloudAndroidLeaseHolders,
+  parseCloudAndroidCredential,
+  writeFileAtomicSync,
+} from "@argent/configuration-core";
 
-const STATE_DIR = path.join(homedir(), ".argent");
+const STATE_DIR = argentHomeDir();
 // Legacy single-slot state file: read (and cleared) for older-argent compat,
 // never written — each install now has its own file (see stateFileForBundle).
 const STATE_FILE = path.join(STATE_DIR, "tool-server.json");
@@ -22,6 +28,63 @@ export const AUTH_TOKEN_ENV = "ARGENT_AUTH_TOKEN";
 // Idle shutdown for auto-spawned servers only; `argent server start` passes its
 // own (0 = never).
 const AUTOSPAWN_IDLE_TIMEOUT_MINUTES = 30;
+
+/**
+ * Argent Cloud Android credentials, read from the client's environment. Android
+ * on Argent Cloud is invitation-only, so these are set only by invited users.
+ *
+ * A client that has them never talks to the shared tool-server about them:
+ * it gets a tool-server of its own for that credential (see
+ * {@linkcode ensureToolsServer}), started with the two variables in its
+ * environment and authenticated like every auto-spawned server. Its state
+ * file is named after an opaque digest of the credential, so another client
+ * with the same two variables (an `argent run` in the user's shell) finds and
+ * joins it, and a client without them never does. The key itself is never
+ * written to a state file, a request or a log.
+ */
+const CLOUD_URL_ENV = "ARGENT_CLOUD_URL";
+const CLOUD_API_KEY_ENV = "ARGENT_CLOUD_API_KEY";
+
+export interface CloudCredential {
+  url: string;
+  apiKey: string;
+}
+
+/**
+ * The client's Argent Cloud Android credential, in the spelling the
+ * tool-server reads it in, or null when either variable is unset or the URL is
+ * unusable. One spelling per router, so `https://h` and `https://h/` reach the
+ * same server and its lease.
+ */
+export function cloudCredential(env: NodeJS.ProcessEnv = process.env): CloudCredential | null {
+  const parsed = parseCloudAndroidCredential(env);
+  return parsed ? { url: parsed.baseUrl, apiKey: parsed.apiKey } : null;
+}
+
+/**
+ * The one line a client prints when it talks to a linked tool-server while it
+ * has a credential: the link never carries it, so the linked server leases
+ * nothing. Null without a credential, so nobody else ever sees it.
+ */
+export function linkedCloudCredentialNotice(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!cloudCredential(env)) return null;
+  return (
+    "[argent] ARGENT_CLOUD_URL and ARGENT_CLOUD_API_KEY are not used over a linked tool-server " +
+    "(ARGENT_TOOLS_URL or `argent link`): it never receives them. Unlink to use them on this machine."
+  );
+}
+
+/** Names a credential's tool-server without revealing the credential. */
+export function cloudProfileId(credential: CloudCredential): string {
+  return createHash("sha256")
+    .update(`argent-cloud-android\u0000${credential.url}\u0000${credential.apiKey}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+// Passed explicitly: the child inherits this process's env, so an exported
+// ARGENT_HOST would bind it away from the url and state file recorded here.
+const AUTOSPAWN_HOST = "127.0.0.1";
 
 /**
  * Filesystem locations needed to spawn tool-server. Provided by the consuming
@@ -55,9 +118,9 @@ export interface ToolsServerPaths {
 }
 
 export interface BuildToolsServerEnvOptions {
-  /** Bind host. Omit to inherit the tool-server default (127.0.0.1). */
+  /** Bind host. Omit to keep `baseEnv`'s `ARGENT_HOST`. */
   host?: string;
-  /** Idle-timeout minutes (0 disables). Omit to inherit the tool-server default. */
+  /** Idle-timeout minutes (0 disables). Omit to keep `baseEnv`'s value. */
   idleTimeoutMinutes?: number;
   /**
    * Auth token, exported as `ARGENT_AUTH_TOKEN` so the tool-server enforces
@@ -65,6 +128,13 @@ export interface BuildToolsServerEnvOptions {
    * unauthenticated (`argent server start --no-auth`).
    */
   token?: string;
+  /** Who manages the server's lifecycle. `cli` servers keep the consent path for updates. */
+  managed?: "autospawn" | "cli";
+  /** Only for a credential's own tool-server; every other server runs without one. */
+  cloud?: CloudCredential;
+  /** CLI session selected by the local launcher, including the default (empty name). */
+  cloudSession?: string;
+  useCloudLogin?: boolean;
 }
 
 export function buildToolsServerEnv(
@@ -79,11 +149,27 @@ export function buildToolsServerEnv(
     ARGENT_SIMULATOR_SERVER_DIR: paths.simulatorServerDir,
     ARGENT_NATIVE_DEVTOOLS_DIR: paths.nativeDevtoolsDir,
   };
+  // Only a credential's own server holds it; the shared one never inherits it.
+  delete env[CLOUD_API_KEY_ENV];
+  delete env[CLOUD_URL_ENV];
+  delete env.ARGENT_USE_CLOUD_LOGIN;
+  if (options.useCloudLogin) env.ARGENT_USE_CLOUD_LOGIN = "1";
+  if (options.cloudSession !== undefined) {
+    delete env.SIM_REMOTE_SESSION;
+    if (options.cloudSession) env.ARGENT_CLOUD_SESSION = options.cloudSession;
+    else delete env.ARGENT_CLOUD_SESSION;
+  }
+  if (options.cloud) {
+    env[CLOUD_URL_ENV] = options.cloud.url;
+    env[CLOUD_API_KEY_ENV] = options.cloud.apiKey;
+  }
   if (options.host !== undefined) env.ARGENT_HOST = options.host;
   if (options.idleTimeoutMinutes !== undefined) {
     env.ARGENT_IDLE_TIMEOUT_MINUTES = String(options.idleTimeoutMinutes);
   }
-  if (options.token) env[AUTH_TOKEN_ENV] = options.token;
+  // Never inherited: an exported token would authenticate a `--no-auth` server.
+  env[AUTH_TOKEN_ENV] = options.token ?? "";
+  env.ARGENT_SERVER_MANAGED = options.managed ?? "autospawn";
   if (paths.installKind) env.ARGENT_INSTALL_KIND = paths.installKind;
   if (paths.installProjectRoot) env.ARGENT_PROJECT_ROOT = paths.installProjectRoot;
   return env;
@@ -114,6 +200,11 @@ export interface ToolsServerState {
    * legacy state files, which are treated as "not ours to kill".
    */
   managed?: "autospawn" | "cli";
+  /**
+   * {@linkcode cloudProfileId} of the credential this server was started with.
+   * Absent on the shared server.
+   */
+  cloudProfile?: string;
 }
 
 /** Handle returned to clients: the base URL plus the matching auth token. */
@@ -223,7 +314,7 @@ export function isToolsServerProcessAlive(pid: number): boolean {
 }
 
 /** Wildcard bind hosts (`0.0.0.0`, `::`) cannot be connected to; use loopback. */
-function healthCheckHost(host: string): string {
+export function healthCheckHost(host: string): string {
   if (host === "0.0.0.0" || host === "") return "127.0.0.1";
   if (host === "::" || host === "::0") return "::1";
   return host;
@@ -292,6 +383,20 @@ function killSpawnedChild(child: ReturnType<typeof spawn>, pid: number): void {
   }
 }
 
+export function resolveToolsServerNode(): string {
+  // Bun, Deno and Electron need a separate Node executable for the tool-server.
+  const { bun, deno, electron } = process.versions;
+  return !(bun || deno || electron) && fs.existsSync(process.execPath) ? process.execPath : "node";
+}
+
+/** The port in the tool-server's "listening" banner line, or null for any other line. */
+export function parseListeningPort(line: string): number | null {
+  // Greedy `.+` backtracks to the trailing `:port`, so hostnames, IPv4 and
+  // bracketed IPv6 (`[::1]`) all match.
+  const match = line.match(/Tools server listening on http:\/\/.+:(\d+)/);
+  return match ? parseInt(match[1]!, 10) : null;
+}
+
 export function spawnToolsServer(
   paths: ToolsServerPaths,
   port: number,
@@ -306,17 +411,27 @@ export function spawnToolsServer(
       logFd = fs.openSync("/dev/null", "w");
     }
 
-    const child = spawn("node", [paths.bundlePath, "start"], {
+    const nodeBin = resolveToolsServerNode();
+    const child = spawn(nodeBin, [paths.bundlePath, "start"], {
       detached: true,
       stdio: ["ignore", "pipe", logFd],
       env: buildToolsServerEnv(paths, port, process.env, options),
     });
-
-    child.unref();
+    fs.closeSync(logFd);
 
     const pid = child.pid;
     if (!pid) {
-      reject(new Error("Failed to get PID of spawned tools server"));
+      // A failed spawn emits `error` (ENOENT/EACCES) on the next tick; with no
+      // listener it is an unhandled event that crashes the host process.
+      child.once("error", (err: NodeJS.ErrnoException) =>
+        reject(
+          new Error(
+            err.code === "ENOENT" && nodeBin === "node"
+              ? "Could not start the argent tool-server: `node` was not found on PATH. Install Node.js 22.18+ or add it to PATH."
+              : `Could not start the argent tool-server: ${err.message}`
+          )
+        )
+      );
       return;
     }
 
@@ -338,11 +453,8 @@ export function spawnToolsServer(
     const rl = readline.createInterface({ input: child.stdout! });
 
     rl.on("line", (line) => {
-      // Greedy `.+` backtracks to the trailing `:port`, so hostnames, IPv4 and
-      // bracketed IPv6 (`[::1]`) all match.
-      const match = line.match(/Tools server listening on http:\/\/.+:(\d+)/);
-      if (match) {
-        const actualPort = parseInt(match[1]!, 10);
+      const actualPort = parseListeningPort(line);
+      if (actualPort !== null) {
         rl.close();
         // Keep the pipe draining so the child's writes don't back up once
         // readline stops consuming it.
@@ -353,6 +465,8 @@ export function spawnToolsServer(
         // At runtime it is a net.Socket with unref(); the ChildProcess type
         // widens it to Readable, hence the narrowing.
         (child.stdout as { unref?: () => void } | null)?.unref?.();
+        // Unref only once ready, so a short-lived caller still sees an early exit.
+        child.unref();
         settle(() => resolve({ port: actualPort, pid }));
       }
     });
@@ -384,9 +498,10 @@ export function spawnToolsServer(
  * slot, so spawning one install's server never clobbers another's record and
  * orphans that server.
  */
-export function stateFileForBundle(bundlePath: string): string {
+export function stateFileForBundle(bundlePath: string, cloudProfile?: string): string {
   const key = createHash("sha256").update(bundlePath).digest("hex").slice(0, 12);
-  return path.join(STATE_DIR, `tool-server-${key}.json`);
+  const profile = cloudProfile ? `-cloud-${cloudProfile}` : "";
+  return path.join(STATE_DIR, `tool-server-${key}${profile}.json`);
 }
 
 async function readStateFile(file: string): Promise<ToolsServerState | null> {
@@ -403,56 +518,126 @@ async function readStateFile(file: string): Promise<ToolsServerState | null> {
  * legacy single-slot file when it records the same bundle. Without, the legacy
  * file only.
  */
-export async function readToolsServerState(bundlePath?: string): Promise<ToolsServerState | null> {
+export async function readToolsServerState(
+  bundlePath?: string,
+  cloudProfile?: string
+): Promise<ToolsServerState | null> {
   if (bundlePath === undefined) return readStateFile(STATE_FILE);
+  if (cloudProfile) {
+    const own = await readStateFile(stateFileForBundle(bundlePath, cloudProfile));
+    return own?.cloudProfile === cloudProfile ? own : null;
+  }
   const own = await readStateFile(stateFileForBundle(bundlePath));
   if (own) return own;
   const legacy = await readStateFile(STATE_FILE);
   return legacy && legacy.bundlePath === bundlePath ? legacy : null;
 }
 
-export async function writeToolsServerState(state: ToolsServerState): Promise<void> {
-  const target = stateFileForBundle(state.bundlePath);
-  await mkdir(STATE_DIR, { recursive: true });
-  // Atomic publish via per-process temp + rename(2), so a concurrent reader
-  // never observes a missing / half-written / looser-perm file holding the auth
-  // token. chmod as well as `mode`, which only applies when writeFile creates.
-  const tmp = `${target}.${process.pid}.tmp`;
+/**
+ * The passwd primary group, which `sg` and `newgrp` do not change. A uid with no
+ * passwd entry, as in `docker run --user`, falls back to the process group.
+ */
+function primaryGid(): number | undefined {
   try {
-    await writeFile(tmp, JSON.stringify(state, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await chmod(tmp, 0o600);
-    await rename(tmp, target);
-  } catch (err) {
-    await unlink(tmp).catch(() => {});
-    throw err;
+    return os.userInfo().gid;
+  } catch {
+    return process.getgid?.();
   }
 }
 
+class UnsafeArgentHomeError extends Error {
+  override name = "UnsafeArgentHomeError";
+}
+
+/** Creates a missing home as 0700. Null when it cannot be created: nothing can be planted in it then. */
+function statHome(): fs.Stats | null {
+  try {
+    fs.mkdirSync(path.dirname(STATE_DIR), { recursive: true });
+    fs.mkdirSync(STATE_DIR, { mode: 0o700 });
+  } catch {
+    // Already there, or reported by whatever later needs the directory.
+  }
+  try {
+    return fs.statSync(STATE_DIR);
+  } catch {
+    return null;
+  }
+}
+
+function isWritable(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function homeRefusal(stat: fs.Stats, uid: number): string | null {
+  if (stat.uid !== uid && !(stat.uid === 0 && isWritable(STATE_DIR))) {
+    return `The Argent home ${STATE_DIR} belongs to another user. Change its owner or set ARGENT_HOME_DIR to a directory you own.`;
+  }
+  // A home made under umask 002 is group-writable on Linux systems that give
+  // each user a private primary group. On macOS every user shares `staff`.
+  const ownPrivateGroup = process.platform === "linux" && stat.gid === primaryGid();
+  const groupCanWrite = (stat.mode & 0o020) !== 0 && !ownPrivateGroup;
+  if ((stat.mode & 0o002) !== 0 || groupCanWrite) {
+    return `The Argent home ${STATE_DIR} is writable by other users. If only you have used it, run \`chmod -R go-w '${STATE_DIR}/'\`. Otherwise set ARGENT_HOME_DIR to a new private directory.`;
+  }
+  return null;
+}
+
 /**
- * Sync counterpart of {@link writeToolsServerState}, for the CLI's foreground
- * `server start`: a fast child exit must not race the write and leave a stale
- * file pointing at a dead pid. 0600 — the state may hold an auth token.
+ * Refuses a home that another user owns or can write: it holds the auth token,
+ * the server records and the link that clients trust. Root may own a home that
+ * the user can write.
  */
+export function assertPrivateArgentHome(): void {
+  const uid = process.getuid?.();
+  if (uid === undefined) return;
+  const stat = statHome();
+  if (!stat) return;
+  const refusal = homeRefusal(stat, uid);
+  if (refusal) throw new UnsafeArgentHomeError(refusal);
+}
+
+/** The refusal `assertPrivateArgentHome` would raise, without creating the home. */
+export function argentHomeRefusal(): string | null {
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  try {
+    return homeRefusal(fs.statSync(STATE_DIR), uid);
+  } catch {
+    return null;
+  }
+}
+
+export async function writeToolsServerState(state: ToolsServerState): Promise<void> {
+  writeToolsServerStateSync(state);
+}
+
+/** 0600: the record may hold an auth token. */
 export function writeToolsServerStateSync(state: ToolsServerState): void {
-  const target = stateFileForBundle(state.bundlePath);
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(target, JSON.stringify(state, null, 2) + "\n", {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  fs.chmodSync(target, 0o600);
+  writeFileAtomicSync(
+    stateFileForBundle(state.bundlePath, state.cloudProfile),
+    JSON.stringify(state, null, 2) + "\n",
+    0o600
+  );
 }
 
 /**
  * With `bundlePath`, remove that install's per-bundle file plus the legacy file
  * when it records the same bundle; without, the legacy file only.
  */
-export async function clearToolsServerState(bundlePath?: string): Promise<void> {
+export async function clearToolsServerState(
+  bundlePath?: string,
+  cloudProfile?: string
+): Promise<void> {
   const files = [STATE_FILE];
-  if (bundlePath !== undefined) {
+  if (bundlePath !== undefined && cloudProfile) {
+    files[0] = stateFileForBundle(bundlePath, cloudProfile);
+  } else if (bundlePath !== undefined) {
     files[0] = stateFileForBundle(bundlePath);
     const legacy = await readStateFile(STATE_FILE);
     if (legacy && legacy.bundlePath === bundlePath) files.push(STATE_FILE);
@@ -466,7 +651,7 @@ export async function clearToolsServerState(bundlePath?: string): Promise<void> 
   }
 }
 
-const STATE_FILE_RE = /^tool-server(-[0-9a-f]{12})?\.json$/;
+const STATE_FILE_RE = /^tool-server(-[0-9a-f]{12}(-cloud-[0-9a-f]{12})?)?\.json$/;
 
 /**
  * Every tracked record: the legacy single-slot file plus all per-bundle files.
@@ -511,11 +696,8 @@ export async function sweepDeadStateFiles(): Promise<void> {
     if (fs.existsSync(fresh.bundlePath)) continue;
     // Same identity guard as killToolServerForInstallDir: never signal a
     // recycled pid, and keep an unidentifiable-but-live record reachable by
-    // `server stop`/status (swept once its pid dies). On Windows `ps` is
-    // unavailable and the check always fails, so the kill stays unguarded there
-    // rather than never retiring dead-bundle servers.
-    const guarded = process.platform !== "win32";
-    if (guarded && !processCommandMatches(fresh.pid, fresh.bundlePath)) continue;
+    // `server stop`/status (swept once its pid dies).
+    if (!couldBeOurToolServer(fresh.pid, fresh.bundlePath)) continue;
     // Unlink first, then terminate WITHOUT awaiting the grace window: the sweep
     // runs under the spawn lock while a session waits for tools, so a wedged
     // orphan must not add its multi-second SIGTERM grace to that wait.
@@ -523,10 +705,7 @@ export async function sweepDeadStateFiles(): Promise<void> {
     // await and never rejects; only the SIGKILL escalation outlives this call,
     // and its pending poll keeps a short-lived process alive until it lands.
     await unlink(file).catch(() => {});
-    void terminatePid(
-      fresh.pid,
-      guarded ? () => processCommandMatches(fresh.pid, fresh.bundlePath) : undefined
-    );
+    void terminatePid(fresh.pid, () => couldBeOurToolServer(fresh.pid, fresh.bundlePath));
   }
 }
 
@@ -581,12 +760,53 @@ async function terminatePid(pid: number, stillOurs?: () => boolean): Promise<voi
 /**
  * Terminate the tracked tool-server and drop its record. With `bundlePath`,
  * THAT install's server; without, the legacy single-slot record only.
+ * Resolves true when a live tool-server was stopped, false when the record was
+ * missing or stale. A live pid that is not verifiably our tool-server (a
+ * recycled pid) is left alone, and its record kept, as in
+ * killToolServerForInstallDir.
  */
-export async function killToolServer(bundlePath?: string): Promise<void> {
-  const state = await readState(bundlePath);
-  if (!state) return;
-  await terminatePid(state.pid);
-  await clearToolsServerState(bundlePath ?? state.bundlePath);
+export async function killToolServer(bundlePath?: string, cloudProfile?: string): Promise<boolean> {
+  // One server only: another credential's server holds another session's
+  // billed emulator, and only `argent update` / `uninstall` stop them all.
+  const state = await readState(bundlePath, cloudProfile);
+  if (!state) return false;
+  const stillOurs = () => couldBeOurToolServer(state.pid, state.bundlePath);
+  const alive = isProcessAlive(state.pid);
+  if (alive && !stillOurs()) return false;
+  if (alive) await terminatePid(state.pid, stillOurs);
+  await clearToolsServerState(bundlePath ?? state.bundlePath, cloudProfile);
+  return alive;
+}
+
+/**
+ * Which server of a bundle a client with `env` uses: a credential's own
+ * (its {@linkcode cloudProfileId}), or `undefined` for the shared one.
+ */
+export function clientCloudProfile(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const cloud = cloudCredential(env);
+  const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "";
+  const credential = cloud ? cloudProfileId(cloud) : undefined;
+  const incomplete = !cloud && !!(env[CLOUD_URL_ENV] || env[CLOUD_API_KEY_ENV]);
+  if (!session && !incomplete) return credential;
+  return createHash("sha256")
+    .update(JSON.stringify([session, credential, incomplete]))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/** The live servers of `bundlePath` other than the one `cloudProfile` names. */
+export async function otherToolServersOfBundle(
+  bundlePath: string,
+  cloudProfile: string | undefined
+): Promise<ToolsServerState[]> {
+  return (await readAllToolsServerStates())
+    .map(({ state }) => state)
+    .filter(
+      (state) =>
+        state.bundlePath === bundlePath &&
+        state.cloudProfile !== cloudProfile &&
+        isProcessAlive(state.pid)
+    );
 }
 
 function isPathWithin(child: string, parent: string): boolean {
@@ -623,22 +843,16 @@ export async function killToolServerForInstallDir(packageDir: string): Promise<n
     const fresh = await readStateFile(file);
     if (!fresh || fresh.pid !== state.pid || fresh.bundlePath !== state.bundlePath) continue;
     // A long-lived record's pid may have been recycled onto an unrelated
-    // process. On Windows `ps` is unavailable and the check always fails, so we
-    // keep the unguarded kill there rather than silently never stopping servers
-    // during update/uninstall.
+    // process — same guard as the wedged-server kill in ensureToolsServer.
     const alive = isProcessAlive(fresh.pid);
-    const guarded = process.platform !== "win32";
-    if (alive && guarded && !processCommandMatches(fresh.pid, fresh.bundlePath)) {
+    if (alive && !couldBeOurToolServer(fresh.pid, fresh.bundlePath)) {
       // Unidentifiable live pid: keep the record, since unlinking a live
       // server orphans it for `server stop`/status. A truly stale record is
       // swept once its pid dies.
       continue;
     }
     if (alive) {
-      await terminatePid(
-        fresh.pid,
-        guarded ? () => processCommandMatches(fresh.pid, fresh.bundlePath) : undefined
-      );
+      await terminatePid(fresh.pid, () => couldBeOurToolServer(fresh.pid, fresh.bundlePath));
     }
     await unlink(file).catch(() => {});
     killed += 1;
@@ -646,30 +860,96 @@ export async function killToolServerForInstallDir(packageDir: string): Promise<n
   return killed;
 }
 
+// Absolute path to `ps`, resolved once. An MCP server launched from a GUI /
+// launchd context inherits a sanitized PATH that omits `/bin`, so a bare `"ps"`
+// spawn ENOENTs — and the guard below reads that as "not one of ours" for every
+// live server, skipping the kill and orphaning it. Same pin as tool-server's
+// PS_BIN; bare `"ps"` stays the fallback for an atypical layout.
+const PS_BIN = ["/bin/ps", "/usr/bin/ps"].find((p) => fs.existsSync(p)) ?? "ps";
+
+// `-ww` disables ps's width truncation. Without it procps-ng clips the command
+// to $COLUMNS, so a bundle path longer than that never matches its own marker,
+// the guard returns false, and the kill-before-respawn is skipped — orphaning
+// the live server. Same flag tool-server's vega-process PS_ARGS uses.
+const PS_WIDTH_FLAGS = ["-ww"] as const;
+
+// Outside a UTF-8 locale ps escapes every non-ASCII byte (`M-E` on macOS, `?`
+// on procps), so a bundle path under e.g. `/Users/Łukasz` never matches its own
+// marker and the guard vetoes the kill. A launchd-, systemd- or container-
+// spawned process often has no locale at all. macOS always ships en_US.UTF-8;
+// Linux ships C.UTF-8 as a locale file, which a stripped image can lack.
+const PS_LOCALE = process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+
 /**
- * Best-effort check that `pid` is one of OUR tool-servers, matching its command
- * line against `marker` (the bundle path recorded when we spawned it). Guards
- * kills against PID reuse. Returns false when the command line can't be read
- * (ps missing / unsupported platform) — fail safe, don't kill.
+ * `pid`'s full command line from `ps`. Throws whatever `ps` failed with, its
+ * stderr included. `flags` replaces the width flags, so a caller can measure
+ * what this host's `ps` truncates without them. `env` replaces the UTF-8 one.
  */
-function processCommandMatches(pid: number, marker: string | undefined): boolean {
+export function readProcessCommandLine(
+  pid: number,
+  flags: readonly string[] = PS_WIDTH_FLAGS,
+  env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: PS_LOCALE }
+): string {
+  return execFileSync(PS_BIN, [...flags, "-p", String(pid), "-o", "command="], {
+    env,
+    encoding: "utf8",
+    timeout: 2_000,
+    // A recycled pid can sit on a process with an argv past Node's 1 MiB exec
+    // default, where the overrun surfaces as ENOBUFS instead of a command line.
+    // Same ceiling as tool-server's vega-process ps probes.
+    maxBuffer: 16 * 1024 * 1024,
+    // Piping ps's stderr is what puts a rejected flag ("ps: invalid option --
+    // 'w'") into the thrown error's message.
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+/**
+ * Whether `pid` may be signalled as one of OUR tool-servers, matching its
+ * command line against `marker` (the bundle path recorded when we spawned it).
+ * Guards kills against PID reuse. A command line `ps` declines to produce
+ * answers false — fail safe, don't kill.
+ */
+function couldBeOurToolServer(pid: number, marker: string | undefined): boolean {
   if (!marker) return false;
-  try {
-    const cmd = execFileSync("ps", ["-p", String(pid), "-o", "command="], {
-      encoding: "utf8",
-      timeout: 2_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (!cmd) return false;
-    // Our servers run `node <bundlePath> start`. Requiring the path at an
-    // argument boundary followed by `start` keeps an unrelated process that
-    // merely mentions it from matching; matching the raw command string rather
-    // than split argv keeps bundle paths containing spaces working.
-    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`(?:^|\\s)${escaped} start(?:\\s|$)`).test(cmd);
-  } catch {
-    return false;
+  // Windows ships no `ps`: the check can never confirm anything there, and a
+  // false would veto every kill and leave the servers running. Callers there
+  // decide on the record alone.
+  if (process.platform === "win32") return true;
+  // Our servers run `<any node path> <bundlePath> start`. Requiring the path at an
+  // argument boundary followed by `start` keeps a mention that is not being run
+  // from matching, though a command line embedding the pair mid-argv — a
+  // `sh -c` wrapper — still does; matching the raw command string rather than
+  // split argv keeps bundle paths containing spaces working. Only ASCII
+  // whitespace is a boundary: ps joins argv with spaces, and the UTF-8 read must
+  // not turn a no-break space inside some other argv into one.
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ours = new RegExp(`(?:^|[\\t\\n\\v\\f\\r ])${escaped} start(?:[\\t\\n\\v\\f\\r ]|$)`);
+  // The UTF-8 read, then the read in the caller's own locale that this guard
+  // made before: a host without PS_LOCALE renders a non-ASCII path escaped where
+  // the caller's locale may not, and a failed UTF-8 read may work without it. An
+  // ASCII path renders the same in every locale, so one read answers for it.
+  const nonAscii = [...marker].some((c) => c.charCodeAt(0) > 0x7f);
+  let failure: string | undefined;
+  for (const env of [undefined, process.env]) {
+    try {
+      if (ours.test(readProcessCommandLine(pid, PS_WIDTH_FLAGS, env))) return true;
+      failure = undefined;
+      if (!nonAscii) break;
+    } catch (err) {
+      failure = String(err);
+      // A ps that timed out once would time out again.
+      if ((err as NodeJS.ErrnoException).code === "ETIMEDOUT") break;
+    }
   }
+  if (failure !== undefined) {
+    // Say why: a rejected flag, or a bare-`"ps"` ENOENTing under a sanitized
+    // PATH, orphans every live server — silently, without this.
+    process.stderr.write(
+      `[launcher] ps could not read pid ${pid}'s command line; leaving it alone: ${failure}\n`
+    );
+  }
+  return false;
 }
 
 // ensureToolsServer's "is there a healthy server? no → spawn one" is a
@@ -795,7 +1075,11 @@ async function reusableHandle(
   // SIGTERMs. Only when the disk is unreadable do we fall back to the caller's
   // frozen version, and then only when it is newer. A server with no recorded
   // version is reused.
-  if (wantBundlePath !== undefined && state.version !== undefined) {
+  // A credential's server holding a billed emulator keeps serving, on its old
+  // code, until the lease ends: replacing it would end the lease and its app
+  // state. Its next client after that starts the new version.
+  const holdsLease = cloudAndroidLeaseHolders().has(state.pid);
+  if (wantBundlePath !== undefined && state.version !== undefined && !holdsLease) {
     const diskVersion = readBundlePackageVersion(wantBundlePath);
     if (diskVersion !== undefined) {
       if (diskVersion !== state.version) return null;
@@ -813,15 +1097,20 @@ async function reusableHandle(
   return { url: formatUrl(healthCheckHost(host), state.port), token: state.token ?? "" };
 }
 
-export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsServerHandle> {
+export async function ensureToolsServer(
+  paths: ToolsServerPaths,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ToolsServerHandle> {
+  assertPrivateArgentHome();
+  // A client with an Argent Cloud Android credential gets that credential's
+  // own server; everyone else the bundle's shared one, exactly as before.
+  const cloud = cloudCredential(env) ?? undefined;
+  const cloudProfile = clientCloudProfile(env);
+  const readOwnState = () => readState(paths.bundlePath, cloudProfile);
   // Fast path: a healthy server running OUR bundle is already tracked — reuse
   // it without paying for the spawn lock. Records are per bundle, so another
   // install's server is neither considered nor disturbed.
-  const fast = await reusableHandle(
-    await readState(paths.bundlePath),
-    paths.bundlePath,
-    paths.version
-  );
+  const fast = await reusableHandle(await readOwnState(), paths.bundlePath, paths.version);
   if (fast) return fast;
 
   // Slow path: a spawn is likely needed. Serialize it across processes so two
@@ -830,7 +1119,7 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
   const lock = await acquireSpawnLock();
   try {
     // A peer may have spawned a healthy server of our bundle while we waited.
-    const state = await readState(paths.bundlePath);
+    const state = await readOwnState();
     const reuse = await reusableHandle(state, paths.bundlePath, paths.version);
     if (reuse) return reuse;
 
@@ -848,14 +1137,14 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
       state.managed === "autospawn" &&
       state.bundlePath === paths.bundlePath &&
       isProcessAlive(state.pid) &&
-      processCommandMatches(state.pid, state.bundlePath)
+      couldBeOurToolServer(state.pid, state.bundlePath)
     ) {
-      await terminatePid(state.pid, () => processCommandMatches(state.pid, state.bundlePath));
+      await terminatePid(state.pid, () => couldBeOurToolServer(state.pid, state.bundlePath));
     }
     // Retire only OUR OWN record — another install's must survive so its server
     // stays reachable by its owner. The sweep then clears per-bundle files whose
     // pid is gone or whose bundle was deleted from disk.
-    await clearToolsServerState(paths.bundlePath);
+    await clearToolsServerState(paths.bundlePath, cloudProfile);
     await sweepDeadStateFiles();
 
     // A missing bundle means the install serving this session was replaced (a
@@ -881,21 +1170,26 @@ export async function ensureToolsServer(paths: ToolsServerPaths): Promise<ToolsS
     const port = await findFreePort();
     const { port: actualPort, pid } = await spawnToolsServer(paths, port, {
       token,
+      host: AUTOSPAWN_HOST,
       idleTimeoutMinutes: AUTOSPAWN_IDLE_TIMEOUT_MINUTES,
+      ...(cloud ? { cloud } : {}),
+      cloudSession: env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "",
+      useCloudLogin: !env[CLOUD_URL_ENV] && !env[CLOUD_API_KEY_ENV],
     });
 
     await writeState({
+      ...(cloudProfile ? { cloudProfile } : {}),
       port: actualPort,
       pid,
       startedAt: new Date().toISOString(),
       bundlePath: paths.bundlePath,
       version: diskVersion,
-      host: "127.0.0.1",
+      host: AUTOSPAWN_HOST,
       token,
       managed: "autospawn",
     });
 
-    return { url: formatUrl("127.0.0.1", actualPort), token };
+    return { url: formatUrl(AUTOSPAWN_HOST, actualPort), token };
   } finally {
     lock?.release();
   }

@@ -1,15 +1,20 @@
-import { Registry } from "@argent/registry";
-import { isFlagEnabled } from "@argent/configuration-core";
+import { Registry, type ToolDefinition } from "@argent/registry";
+import { isFeatureEnabled } from "@argent/configuration-core";
 import { simulatorServerBlueprint } from "../blueprints/simulator-server";
+import { iosDeviceRunnerBlueprint } from "../blueprints/ios-device-runner";
 import { nativeDevtoolsBlueprint } from "../blueprints/native-devtools";
 import { androidDevtoolsBlueprint } from "../blueprints/android-devtools";
+import { androidChromeCdpBlueprint } from "../blueprints/android-chrome-cdp";
 import { axServiceBlueprint } from "../blueprints/ax-service";
 import { chromiumCdpBlueprint } from "../blueprints/chromium-cdp";
 import { chromiumJsRuntimeDebuggerBlueprint } from "../blueprints/chromium-js-runtime-debugger";
 import { tvControlBlueprint } from "../blueprints/tv-control";
 import { androidTvControlBlueprint } from "../blueprints/android-tv-control";
+import { macosAppBlueprint } from "../blueprints/macos-app";
+import { androidNetworkInspectorBlueprint } from "../blueprints/android-network-inspector";
+import { androidNetworkShaperBlueprint } from "../blueprints/android-network-shaper";
 import { nativeDevtoolsStatusTool } from "../tools/native-devtools/native-devtools-status";
-import { nativeNetworkLogsTool } from "../tools/native-devtools/native-network-logs";
+import { createNativeNetworkLogsTool } from "../tools/native-devtools/native-network-logs";
 import { nativeFindViewsTool } from "../tools/native-devtools/native-find-views";
 import { nativeFullHierarchyTool } from "../tools/native-devtools/native-full-hierarchy";
 import { nativeDescribeScreenTool } from "../tools/native-devtools/native-describe-screen";
@@ -19,16 +24,20 @@ import { jsRuntimeDebuggerBlueprint } from "../blueprints/js-runtime-debugger";
 import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
 import { listDevicesTool } from "../tools/devices/list-devices";
+import { releaseDeviceTool } from "../tools/devices/release-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createLaunchAppTool } from "../tools/launch-app";
 import { createRestartAppTool } from "../tools/restart-app";
+import { terminateAppTool } from "../tools/terminate-app";
 import { reinstallAppTool } from "../tools/reinstall-app";
 import { settingsPermissionsTool } from "../tools/settings-permissions";
+import { systemSettingsTool } from "../tools/system-settings";
 import { openUrlTool } from "../tools/open-url";
 import { createScreenshotTool } from "../tools/screenshot";
 import { gestureTapTool } from "../tools/gesture-tap";
 import { gestureSwipeTool } from "../tools/gesture-swipe";
 import { gestureScrollTool } from "../tools/gesture-scroll";
+import { gestureHoverTool } from "../tools/gesture-hover";
 import { gestureDragTool } from "../tools/gesture-drag";
 import { gestureCustomTool } from "../tools/gesture-custom";
 import { gesturePinchTool } from "../tools/gesture-pinch";
@@ -36,21 +45,29 @@ import { gestureRotateTool } from "../tools/gesture-rotate";
 import { buttonTool } from "../tools/button";
 import { createKeyboardTool } from "../tools/keyboard";
 import { createPasteTool } from "../tools/paste";
-import { rotateTool } from "../tools/rotate";
+import { createRotateTool } from "../tools/rotate";
 import { shakeTool } from "../tools/shake";
+import { networkConditionsTool } from "../tools/network-conditions";
+import { foldTool } from "../tools/fold";
 import { createTvRemoteTool } from "../tools/tv-remote";
 import { createRunSequenceTool } from "../tools/run-sequence";
 import { debuggerConnectTool } from "../tools/debugger/debugger-connect";
 import { createDebuggerStatusTool } from "../tools/debugger/debugger-status";
 import { debuggerEvaluateTool } from "../tools/debugger/debugger-evaluate";
 import { debuggerReloadMetroTool } from "../tools/debugger/debugger-reload-metro";
-import { debuggerComponentTreeTool } from "../tools/debugger/debugger-component-tree";
+import { createDebuggerComponentTreeTool } from "../tools/debugger/debugger-component-tree";
 import { debuggerInspectElementTool } from "../tools/debugger/debugger-inspect-element";
 import { createDebuggerLogRegistryTool } from "../tools/debugger/debugger-log-registry";
 import { networkLogsTool } from "../tools/network/network-logs";
 import { networkRequestTool } from "../tools/network/network-request";
+import { createNetworkCaptureStartTool } from "../tools/network/network-capture-start";
+import { createNetworkCaptureStopTool } from "../tools/network/network-capture-stop";
 import { createDescribeTool } from "../tools/describe";
+import { createUiTreeTool } from "../tools/ui-tree";
+import { createForegroundAppTool } from "../tools/foreground-app";
+import { createFillTool } from "../tools/fill";
 import { createAwaitUiElementTool } from "../tools/await-ui-element";
+import { createAwaitNetworkRequestTool } from "../tools/await-network-request";
 import { createAwaitScreenIdleTool } from "../tools/await-screen-idle";
 import { createReactProfilerStartTool } from "../tools/profiler/react/react-profiler-start";
 import { createReactProfilerStopTool } from "../tools/profiler/react/react-profiler-stop";
@@ -63,8 +80,12 @@ import { reactProfilerFiberTreeTool } from "../tools/profiler/react/react-profil
 import { nativeProfilerStartTool } from "../tools/profiler/native-profiler/native-profiler-start";
 import { nativeProfilerStopTool } from "../tools/profiler/native-profiler/native-profiler-stop";
 import { nativeProfilerAnalyzeTool } from "../tools/profiler/native-profiler/native-profiler-analyze";
+import { nativeProfilerLaunchAnalysisTool } from "../tools/profiler/native-profiler/native-profiler-launch-analysis";
 import { nativeProfilerSessionBlueprint } from "../blueprints/native-profiler-session";
+import { createAudioInputTool } from "../tools/audio/audio-input";
 import { screenRecordingSessionBlueprint } from "../blueprints/screen-recording-session";
+import { iosAudioSessionBlueprint } from "../blueprints/ios-audio-session";
+import { iosRemoteAudioSessionBlueprint } from "../blueprints/ios-remote-audio-session";
 import { createScreenRecordingStartTool } from "../tools/screen-recording/screen-recording-start";
 import { screenRecordingStopTool } from "../tools/screen-recording/screen-recording-stop";
 import { profilerCpuQueryTool } from "../tools/profiler/query/profiler-cpu-query";
@@ -78,8 +99,11 @@ import { stopMetroTool } from "../tools/simulator/stop-metro";
 import { flowStartRecordingTool } from "../tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../tools/flows/flow-add-step";
 import { flowInsertEchoTool } from "../tools/flows/flow-insert-echo";
+import { flowSetVarsTool } from "../tools/flows/flow-set-vars";
+import { flowAddScriptTool } from "../tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../tools/flows/flow-finish-recording";
 import { createRunFlowTool } from "../tools/flows/flow-run";
+import { createCheckFlowTool } from "../tools/flows/flow-check";
 import { flowReadPrerequisiteTool } from "../tools/flows/flow-read-prerequisite";
 import { gatherWorkspaceDataTool } from "../tools/workspace/gather-workspace-data";
 import { updateArgentTool } from "../tools/system/update-argent";
@@ -90,44 +114,75 @@ import { awaitUserSelectionTool } from "../tools/variants/await-user-selection";
 import { chromiumTabsTool } from "../tools/chromium-tabs";
 import { chromiumCookiesTool } from "../tools/chromium-cookies";
 import { chromiumStorageTool } from "../tools/chromium-storage";
+import { filePanelTool } from "../tools/file-panel";
+import { menuBarTool } from "../tools/menu-bar";
+import { axServiceRef, type AXServiceApi } from "../blueprints/ax-service";
+import { resolveDevice } from "./device-info";
+import { setLivePanelSourceProvider } from "./foldable";
+import { setUiOrientationSourceProvider } from "./ios-ui-orientation";
 
 export function createRegistry(): Registry {
   // Gates every dispatch path (flow-execute, flow-add-step, run-sequence), not
   // just the HTTP edge in http.ts. Re-read per invocation, so `argent
   // enable/disable <flag>` needs no tool-server restart.
-  const registry = new Registry({ isFlagEnabled: (flag) => isFlagEnabled(flag) });
+  const registry = new Registry({ isFlagEnabled: (flag) => isFeatureEnabled(flag) });
 
+  // The panel a foldable renders to is asked of the ax-service before every
+  // touch and capture (`utils/foldable.ts`); that daemon is a service of this
+  // registry, started on first use like a `describe` starts it.
+  setLivePanelSourceProvider((udid) => {
+    const ref = axServiceRef(resolveDevice(udid));
+    return registry.resolveService<AXServiceApi>(ref.urn, ref.options);
+  });
+  // The same daemon names the interface orientation, which the tools turn
+  // captures, frames and touches by on an iOS simulator (`utils/ios-ui-orientation.ts`).
+  setUiOrientationSourceProvider((udid) => {
+    const ref = axServiceRef(resolveDevice(udid));
+    return registry.resolveService<AXServiceApi>(ref.urn, ref.options);
+  });
   registry.registerBlueprint(simulatorServerBlueprint);
+  registry.registerBlueprint(iosDeviceRunnerBlueprint);
   registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
   registry.registerBlueprint(networkInspectorBlueprint);
   registry.registerBlueprint(reactProfilerSessionBlueprint);
   registry.registerBlueprint(nativeProfilerSessionBlueprint);
   registry.registerBlueprint(screenRecordingSessionBlueprint);
+  registry.registerBlueprint(iosAudioSessionBlueprint);
+  registry.registerBlueprint(iosRemoteAudioSessionBlueprint);
   registry.registerBlueprint(nativeDevtoolsBlueprint);
   registry.registerBlueprint(androidDevtoolsBlueprint);
+  registry.registerBlueprint(androidChromeCdpBlueprint);
   registry.registerBlueprint(axServiceBlueprint);
   registry.registerBlueprint(chromiumCdpBlueprint);
   registry.registerBlueprint(chromiumJsRuntimeDebuggerBlueprint);
   registry.registerBlueprint(tvControlBlueprint);
   registry.registerBlueprint(androidTvControlBlueprint);
+  registry.registerBlueprint(macosAppBlueprint);
+  registry.registerBlueprint(androidNetworkInspectorBlueprint);
+  registry.registerBlueprint(androidNetworkShaperBlueprint);
 
   registry.registerTool(listDevicesTool);
+  registry.registerTool(releaseDeviceTool);
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
   registry.registerTool(createRestartAppTool(registry));
+  registry.registerTool(terminateAppTool);
   registry.registerTool(reinstallAppTool);
   registry.registerTool(settingsPermissionsTool);
+  registry.registerTool(systemSettingsTool);
   registry.registerTool(openUrlTool);
   registry.registerTool(createScreenshotTool(registry));
   registry.registerTool(createScreenshotDiffTool(registry));
   registry.registerTool(createScreenRecordingStartTool(registry));
   registry.registerTool(screenRecordingStopTool);
+  registry.registerTool(createAudioInputTool(registry));
   registry.registerTool(gestureTapTool);
   registry.registerTool(chromiumTabsTool);
   registry.registerTool(chromiumCookiesTool);
   registry.registerTool(chromiumStorageTool);
   registry.registerTool(gestureSwipeTool);
   registry.registerTool(gestureScrollTool);
+  registry.registerTool(gestureHoverTool);
   registry.registerTool(gestureDragTool);
   registry.registerTool(gestureCustomTool);
   registry.registerTool(gesturePinchTool);
@@ -135,20 +190,30 @@ export function createRegistry(): Registry {
   registry.registerTool(buttonTool);
   registry.registerTool(createKeyboardTool(registry));
   registry.registerTool(createPasteTool(registry));
-  registry.registerTool(rotateTool);
+  registry.registerTool(filePanelTool);
+  registry.registerTool(menuBarTool);
+  registry.registerTool(createRotateTool(registry));
   registry.registerTool(shakeTool);
+  registry.registerTool(networkConditionsTool);
+  registry.registerTool(foldTool);
   registry.registerTool(createTvRemoteTool(registry));
   registry.registerTool(createRunSequenceTool(registry));
   registry.registerTool(debuggerConnectTool);
   registry.registerTool(createDebuggerStatusTool(registry));
   registry.registerTool(debuggerEvaluateTool);
   registry.registerTool(debuggerReloadMetroTool);
-  registry.registerTool(debuggerComponentTreeTool);
+  registry.registerTool(createDebuggerComponentTreeTool());
   registry.registerTool(debuggerInspectElementTool);
   registry.registerTool(createDebuggerLogRegistryTool(registry));
   registry.registerTool(networkLogsTool);
   registry.registerTool(networkRequestTool);
+  registry.registerTool(createNetworkCaptureStartTool(registry));
+  registry.registerTool(createNetworkCaptureStopTool(registry));
+  registry.registerTool(createAwaitNetworkRequestTool(registry));
   registry.registerTool(createDescribeTool(registry));
+  registry.registerTool(createUiTreeTool(registry));
+  registry.registerTool(createForegroundAppTool(registry));
+  registry.registerTool(createFillTool(registry));
   registry.registerTool(createAwaitUiElementTool(registry));
   registry.registerTool(createAwaitScreenIdleTool(registry));
   registry.registerTool(createReactProfilerStartTool(registry));
@@ -162,6 +227,7 @@ export function createRegistry(): Registry {
   registry.registerTool(nativeProfilerStartTool);
   registry.registerTool(nativeProfilerStopTool);
   registry.registerTool(nativeProfilerAnalyzeTool);
+  registry.registerTool(nativeProfilerLaunchAnalysisTool);
   registry.registerTool(profilerCpuQueryTool);
   registry.registerTool(profilerCommitQueryTool);
   registry.registerTool(profilerStackQueryTool);
@@ -169,7 +235,7 @@ export function createRegistry(): Registry {
   registry.registerTool(profilerLoadTool);
   registry.registerTool(gatherWorkspaceDataTool);
   registry.registerTool(nativeDevtoolsStatusTool);
-  registry.registerTool(nativeNetworkLogsTool);
+  registry.registerTool(createNativeNetworkLogsTool(registry));
   registry.registerTool(nativeFindViewsTool);
   registry.registerTool(nativeFullHierarchyTool);
   registry.registerTool(nativeDescribeScreenTool);
@@ -183,9 +249,12 @@ export function createRegistry(): Registry {
   registry.registerTool(flowStartRecordingTool);
   registry.registerTool(createFlowAddStepTool(registry));
   registry.registerTool(flowInsertEchoTool);
+  registry.registerTool(flowSetVarsTool);
+  registry.registerTool(flowAddScriptTool);
   registry.registerTool(flowFinishRecordingTool);
   registry.registerTool(flowReadPrerequisiteTool);
   registry.registerTool(createRunFlowTool(registry));
+  registry.registerTool(createCheckFlowTool(registry));
 
   registry.registerTool(updateArgentTool);
   registry.registerTool(dismissUpdateTool);
@@ -194,9 +263,20 @@ export function createRegistry(): Registry {
   // unknown there rather than hidden. On darwin their `featureFlag:
   // "argent-lens"` gates exposure in http.ts, re-checked per request.
   if (process.platform === "darwin") {
-    registry.registerTool(createProposeVariantTool(registry));
-    registry.registerTool(awaitUserSelectionTool);
+    for (const tool of createLensTools(registry)) registry.registerTool(tool);
   }
 
   return registry;
+}
+
+function createLensTools(registry: Registry): ToolDefinition<any, any>[] {
+  return [createProposeVariantTool(registry), awaitUserSelectionTool];
+}
+
+/** Every tool argent can serve, keyed by id, including the Lens tools off macOS. */
+export function listToolDefinitions(registry: Registry): Map<string, ToolDefinition<any, any>> {
+  const definitions = new Map<string, ToolDefinition<any, any>>();
+  for (const id of registry.getSnapshot().tools) definitions.set(id, registry.getTool(id)!);
+  for (const tool of createLensTools(registry)) definitions.set(tool.id, tool);
+  return definitions;
 }

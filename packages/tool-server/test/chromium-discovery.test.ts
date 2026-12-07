@@ -20,7 +20,8 @@ interface FakeCdpServer {
 async function startFakeCdpServer(options?: {
   responses?: {
     version?: number | object;
-    list?: number | object;
+    /** A function is re-read per request, so a test can change the reply mid-run. */
+    list?: number | object | (() => number | object);
   };
 }): Promise<FakeCdpServer> {
   const server = http.createServer((req, res) => {
@@ -39,7 +40,8 @@ async function startFakeCdpServer(options?: {
       return;
     }
     if (req.url === "/json/list") {
-      const r = options?.responses?.list ?? [
+      const configured = options?.responses?.list;
+      const r = (typeof configured === "function" ? configured() : configured) ?? [
         {
           id: "abc",
           type: "page",
@@ -156,7 +158,7 @@ describe("discoverChromiumDevices", () => {
     expect(devices).toEqual([]);
   });
 
-  it("filters out ports with no page targets", async () => {
+  it("lists a running browser with every tab closed", async () => {
     const server = await startFakeCdpServer({
       responses: {
         list: [
@@ -166,7 +168,50 @@ describe("discoverChromiumDevices", () => {
     });
     serversToCleanup.push(server);
     const devices = await discoverChromiumDevices({ timeoutMs: 1500, ports: [server.port] });
-    expect(devices).toEqual([]);
+    expect(devices).toEqual([expect.objectContaining({ port: server.port, title: "", url: "" })]);
+  });
+
+  it("keeps a running app tracked while it shows only devtools pages", async () => {
+    let pages: object[] = [
+      {
+        id: "d",
+        type: "page",
+        title: "DevTools",
+        url: "devtools://devtools/bundled/inspector.html",
+        webSocketDebuggerUrl: "ws://127.0.0.1:0/devtools/page/d",
+      },
+    ];
+    const server = await startFakeCdpServer({ responses: { list: () => pages } });
+    serversToCleanup.push(server);
+    trackChromiumPort(server.port);
+    portsToCleanup.push(server.port);
+
+    expect(await discoverChromiumDevices({ timeoutMs: 1500, ports: [server.port] })).toEqual([]);
+    expect(getCandidateChromiumPorts()).toContain(server.port);
+    expect(JSON.parse(fs.readFileSync(TEST_PORTS_FILE, "utf8"))).toContain(server.port);
+
+    pages = [
+      {
+        id: "abc",
+        type: "page",
+        title: "Test Page",
+        url: "file:///tmp/index.html",
+        webSocketDebuggerUrl: "ws://127.0.0.1:0/devtools/page/abc",
+      },
+    ];
+    const devices = await discoverChromiumDevices({ timeoutMs: 1500 });
+    expect(devices.some((d) => d.port === server.port)).toBe(true);
+  });
+
+  it("keeps a tracked port whose endpoint answers with a non-2xx status", async () => {
+    const server = await startFakeCdpServer({ responses: { version: 500 } });
+    serversToCleanup.push(server);
+    trackChromiumPort(server.port);
+    portsToCleanup.push(server.port);
+
+    expect(await discoverChromiumDevices({ timeoutMs: 1500, ports: [server.port] })).toEqual([]);
+    expect(getCandidateChromiumPorts()).toContain(server.port);
+    expect(JSON.parse(fs.readFileSync(TEST_PORTS_FILE, "utf8"))).toContain(server.port);
   });
 
   it("untracks a port after it stops responding", async () => {

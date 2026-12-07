@@ -1,0 +1,36 @@
+---
+sidebar_position: 3
+sidebar_label: How it works
+title: How Argent Cloud works
+description: "Argent Cloud has three parts: the sim-remote CLI on your computer, the Argent Cloud server, and a dedicated simulator host with four isolated sessions."
+sidebar_custom_props:
+  icon: network
+---
+
+# How it works
+
+Argent Cloud has three parts:
+
+- The `sim-remote` CLI runs on your computer.
+- The Argent Cloud server checks your API key and assigns sessions.
+- A dedicated simulator host runs the iOS simulators. It is a macOS computer that serves one customer only.
+
+The CLI sends each command to your session on the simulator host and prints the result. The simulator has no window on your screen. You see it in [Argent Cloud Viewer](/docs/cloud/guides/watch-simulators), or through screenshots, screen recordings, or Argent.
+
+## Simulator hosts and sessions
+
+A simulator host has four sessions. A session is one isolated part of a simulator host, with its own macOS user, disk volume, and resources. `sim-remote login` reserves a session for you, and `sim-remote release` gives it back. See [Manage sessions](/docs/cloud/guides/sessions).
+
+A simulator host runs at most six booted simulators at the same time, shared by its four sessions. Keep at most two booted simulators in each session, including the pre-booted simulator, so that the session stays responsive. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+
+The [glossary](/docs/cloud/reference/glossary) defines these and the other Argent Cloud terms.
+
+## Simulator control
+
+`sim-remote simctl` is a drop-in replacement for `xcrun simctl`, with the same subcommands, arguments, output, and exit codes. It uploads the local files that a subcommand reads, such as the bundle for `install`. It downloads the files that a subcommand writes, such as the image of `io screenshot`. See [Run your app](/docs/cloud/guides/run-your-app).
+
+## Networking
+
+Your computer and the hosted simulator are on different networks. Neither side can reach the `localhost` of the other. A reverse tunnel lets the simulator reach a server on your computer. A forward tunnel lets your computer reach a server on the simulator host. `sim-remote` keeps the tunnels open between commands. See [Connect to local servers](/docs/cloud/guides/local-servers).
+
+The [CLI reference](/docs/cloud/reference/cli) lists all commands.

@@ -10,20 +10,23 @@ import type { DescribeResult, DescribeTreeData } from "./contract";
 import { dispatchByPlatform } from "../../utils/cross-platform-tool";
 import { describeAndroid, androidRequires } from "./platforms/android";
 import { iosRequires, describeIos, withBootCaveatOncePerDevice } from "./platforms/ios";
+import { describeIosDevice } from "./platforms/ios-device";
 import { describeChromium } from "./platforms/chromium";
 import { describeTv } from "./platforms/tv";
 import { describeVega, vegaRequires } from "./platforms/vega";
+import { describeHarmony, harmonyRequires } from "./platforms/harmony";
+import { describeMacos } from "./platforms/macos";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
-import { resolveDevice } from "../../utils/device-info";
+import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
-// never pays for the JSON tree. Pruning stays in the per-platform adapters.
-function withDescription(data: DescribeTreeData): DescribeResult {
+// never pays for the JSON tree. Most pruning stays in the per-platform adapters.
+function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult {
   const out: DescribeResult = {
-    description: formatDescribeTree(data.tree, { source: data.source }),
+    description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
   if (data.should_restart) out.should_restart = data.should_restart;
@@ -31,31 +34,14 @@ function withDescription(data: DescribeTreeData): DescribeResult {
   return out;
 }
 
-const zodSchema = z.object({
-  udid: z
-    .string()
-    .min(1)
-    .describe(
-      "Target device id from `list-devices` (iOS UDID, Android serial, Vega serial, or Chromium id)."
-    ),
-  bundleId: z
-    .string()
-    .optional()
-    .describe(
-      "Optional app bundle ID. Used as a target hint on iOS when the AX-service returns no elements " +
-        "and the describe tool falls back to native-devtools inspection. " +
-        "If omitted, the fallback auto-detects the frontmost connected app. Ignored on Android / Chromium."
-    ),
-});
-
-type Params = z.infer<typeof zodSchema>;
-
 const capability: ToolCapability = {
   apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
   vega: { vvd: true },
+  harmony: { device: true },
+  macos: { app: true, catalyst: true },
 };
 
 interface ChromiumServices {
@@ -94,13 +80,19 @@ function makeDescribeExecute(
       handler: async (_services, params, device) =>
         // Probe tvOS once here, then pass the verdict into describeIos.
         (await isTvOsSimulator(device.id))
-          ? describeTv(registry, device)
+          ? describeTv(registry, device, params.raw)
           : withDescription(
               withBootCaveatOncePerDevice(
                 device.id,
                 await describeIos(registry, device, params, { isTvOs: false })
-              )
+              ),
+              params.raw
             ),
+    },
+    iosDevice: {
+      requires: iosRequires,
+      handler: async (_services, params, device) =>
+        withDescription(await describeIosDevice(registry, device), params.raw),
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
@@ -112,7 +104,8 @@ function makeDescribeExecute(
           withBootCaveatOncePerDevice(
             device.id,
             await describeIos(registry, device, params, { isTvOs: false })
-          )
+          ),
+          params.raw
         ),
     },
     android: {
@@ -121,61 +114,72 @@ function makeDescribeExecute(
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
         (await isAndroidTv(device.id))
-          ? describeTv(registry, device)
-          : withDescription(await describeAndroid(registry, params.udid, params.bundleId, false)),
+          ? describeTv(registry, device, params.raw)
+          : withDescription(
+              await describeAndroid(registry, params.udid, params.bundleId, false),
+              params.raw
+            ),
     },
     chromium: {
-      handler: async (services) => withDescription(await describeChromium(services.chromium)),
+      handler: async (services, params) =>
+        withDescription(await describeChromium(services.chromium), params.raw),
     },
     vega: {
       requires: vegaRequires,
-      handler: async (_services, params) => withDescription(await describeVega(params.udid)),
+      handler: async (_services, params) =>
+        withDescription(await describeVega(params.udid), params.raw),
+    },
+    harmony: {
+      requires: harmonyRequires,
+      handler: async (_services, params, device) =>
+        withDescription(await describeHarmony(harmonyConnectKey(device.id)), params.raw),
+    },
+    // The in-app library's connection resolves through the closed-over
+    // registry, after the macos-apps flag check, as the iOS services do.
+    macos: {
+      handler: async (_services, params, device) =>
+        withDescription(await describeMacos(registry, device), params.raw),
     },
   });
 }
 
+const zodSchema = z.object({
+  udid: z.string().min(1).describe("Target device id from `list-devices`."),
+  bundleId: z
+    .string()
+    .optional()
+    .describe(
+      "iOS simulator only: fallback bundle id when AX-service returns empty (auto-detects frontmost if omitted)."
+    ),
+  raw: z
+    .boolean()
+    .optional()
+    .describe(
+      "Return the unpruned tree, keeping bare structural wrapper containers and duplicate child labels omitted by default."
+    ),
+});
+
+type Params = z.infer<typeof zodSchema>;
+
 export function createDescribeTool(registry: Registry): ToolDefinition<Params, DescribeResult> {
   return {
     id: "describe",
+    // Android's device probes plus the tree dump can outlast the 30s MCP fetch timeout.
+    longRunning: true,
+    description: `Read the accessibility / DOM element tree for the current screen (or focused/focusable elements on TV targets). On a physical iPhone it covers only the app started with \`launch-app\`; call \`launch-app\` \`com.apple.springboard\` first to read system dialogs.<flag:harmonyos> On HarmonyOS (\`source: "harmony-uitest"\`), each top-level child is a window whose \`identifier\` is the owning bundle; a suspended display dumps its last frame with a \`hint\`.</flag:harmonyos><flag:macos-apps> On a Mac app, frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
+Use when you need tap coordinates or labels and have no fresh tree: interaction tools already attach one after each action (or reference an earlier \`Tree id\`).
+Returns \`{ description, source, hint? }\`: one line per element with role, label/value/id/hint, flags, and normalized \`[0,1]\` frame \`(x,y,w,h)\`, and \`tap=(x,y)\` where the center misses the control. Tap at \`tap\` when present, else at \`(x+w/2, y+h/2)\`. No z-order/occlusion info; check a screenshot if a tap hits an overlay or a text field shows its placeholder as value. Fails if the tree backend is unreachable.
+For UIKit view properties (iOS sim) use \`native-find-views\`; for React Native components/testIDs use \`debugger-component-tree\`.`,
+    zodSchema,
+    alwaysLoad: true,
+    searchHint:
+      "accessibility element tree ui hierarchy tap coordinates ios android chromium vega <flag:harmonyos>harmony harmonyos </flag:harmonyos><flag:macos-apps>macos mac app </flag:macos-apps>dom tv tvos apple tv android tv fire tv focus focusable remote dpad",
+    readOnly: true,
     interaction: {
       startedMsg: () => "Reading screen",
       completedMsg: () => "Read screen",
       failedMsg: ({ failureSignal }) => `Failed to read screen: ${failureSignal.error_code}`,
     },
-    description: `Get the accessibility / DOM element tree for the current screen.
-On iOS, uses the AXRuntime accessibility service to inspect whatever is currently visible — including
-system dialogs, permission prompts, and any foreground app content. On Android, runs \`uiautomator dump\`.
-On Chromium, walks the renderer's DOM via Chrome DevTools Protocol — every visible element with its ARIA
-role, accessible name, and bounding rect (normalized to 0–1).
-On Vega (Fire TV), reads the on-device automation toolkit (\`getPageSource\`); each element carries
-\`[focused]\`/\`[selected]\` so you can see where the D-pad cursor is, then move it with the \`tv-remote\` tool
-(Vega is remote-driven, not touch). If describe returns an empty tree on Vega, relaunch the foreground
-app (the toolkit attaches at launch) and try again.
-
-When a system dialog is visible, describe returns the dialog's interactive elements (buttons, text)
-with tap coordinates. When no dialog is present, it returns the foreground app's accessible elements.
-
-Returns \`{ description, source }\` where \`description\` is a text rendering of the UI tree — one
-line per element with its role, label/value/id, interactivity flags, and frame. Frame coordinates
-are normalized [0,1] fractions of the screen / window width/height (not pixels) — the same space as
-gesture-tap / gesture-swipe / gesture-pinch.
-
-To tap an element use the centre of its frame: \`tap_x = frame.x + frame.width / 2\`,
-\`tap_y = frame.y + frame.height / 2\`. The same formula appears in the response header so it
-can be applied to a line in isolation.
-
-For app-scoped inspection with full UIKit properties (accessibilityIdentifier, viewClassName),
-use native-describe-screen with an explicit bundleId instead (iOS only).
-For React Native apps, debugger-component-tree returns React component names with tap coordinates.
-
-On a TV target (Apple TV / Android TV — a \`list-devices\` entry with runtimeKind 'tv') this returns
-the focus-driven view instead: the currently FOCUSED element and the list of FOCUSABLE elements,
-since a TV UI has no tap coordinates. Move the highlight with \`tv-remote\` (up/down/left/right/select/
-back/menu/home), then call describe again to confirm where focus landed.`,
-    alwaysLoad: true,
-    searchHint:
-      "accessibility element tree ui hierarchy tap coordinates ios android chromium vega dom tv tvos apple tv android tv fire tv focus focusable remote dpad",
-    zodSchema,
     capability,
     services: (params): Record<string, ServiceRef> => {
       const device = resolveDevice(params.udid);

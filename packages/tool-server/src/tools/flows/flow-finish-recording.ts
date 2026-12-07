@@ -6,70 +6,17 @@ import {
   clearRecordingSession,
   withFlowFileLock,
   clientFileDirective,
+  PROJECT_ROOT_INPUT,
   parseFlow,
   serializeFlow,
-  selectorToYaml,
-  swipeByLabel,
-  type FlowFile,
   type FlowStep,
   type FlowSavedTo,
-  type FlowSelector,
-  type GestureTarget,
   type RecordedStepWarning,
-  type RecordingSession,
+  fragmentShutdownNote,
+  runDeferredShutdown,
+  type FragmentShutdownReport,
 } from "./flow-utils";
-import type { TextMatchMode } from "../../utils/ui-tree-match";
-
-// Spell selectors the way the flow FILE does (`id`, bare string for loose): the
-// summary is read before hand-editing the YAML, so the spellings must agree.
-//
-// Key ORDER is normalised on top of that. This render is also the step ANCHOR
-// ({@link stepAnchor}), which compares a selector built in memory — whose key
-// order is the source object's — against one that came back through
-// `parseSelector`, whose key order is the zod schema's. Two spellings of one
-// selector would then render differently and drop every verdict in the
-// recording. `deriveSelector` returns a single-field selector on every branch
-// today, so sorting removes a dependency rather than fixes a live bug.
-function selectorLabel(sel: FlowSelector): string {
-  const yaml = selectorToYaml(sel);
-  if (typeof yaml !== "object" || yaml === null) return JSON.stringify(yaml);
-  const sorted = Object.fromEntries(
-    Object.entries(yaml).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  );
-  return JSON.stringify(sorted);
-}
-
-// One spelling for every step kind carrying a text condition (await/assert/when).
-// The comparator is preserved, and JSON quoting keeps embedded quotes and
-// control characters unambiguous.
-function textConditionLabel(
-  sel: FlowSelector,
-  expectedText: string | undefined,
-  textMatch: TextMatchMode | undefined
-): string {
-  const selector = selectorLabel(sel);
-  const expected = expectedText ?? "";
-  return textMatch === "matches"
-    ? `text ${selector} matches /${expected}/`
-    : textMatch === "equals"
-      ? `text ${selector} == ${JSON.stringify(expected)}`
-      : `text ${selector} contains ${JSON.stringify(expected)}`;
-}
-
-function targetLabel(target: GestureTarget): string {
-  return "selector" in target ? selectorLabel(target.selector) : `(${target.x}, ${target.y})`;
-}
-
-const zodSchema = z.object({
-  name: z
-    .string()
-    .describe("Name of the flow being recorded — the one passed to flow-start-recording."),
-  project_root: z
-    .string()
-    .describe(
-      "Absolute path to the project root of the flow being recorded — the same value passed to flow-start-recording. Together with `name` it identifies which recording to finish."
-    ),
-});
+import { stepAnchor, summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
 
 /**
  * Fold each recorded step's cross-tree verdict into its own summary line.
@@ -110,9 +57,9 @@ function attachStepWarnings(
  * answer, but reporting it as a pass is not: a recording where every wait
  * diverged would otherwise return the same payload as a clean one.
  */
-function warningHeadline(warnings: Map<number, RecordedStepWarning>, discarded: number): string {
+function warningHeadline(warnings: Iterable<RecordedStepWarning>, discarded: number): string {
   const counts = { conversion: 0, wait: 0 };
-  for (const { kind } of warnings.values()) counts[kind] += 1;
+  for (const { kind } of warnings) counts[kind] += 1;
   const clauses: string[] = [];
   if (counts.conversion > 0) {
     clauses.push(
@@ -161,14 +108,14 @@ function warningHeadline(warnings: Map<number, RecordedStepWarning>, discarded: 
  * flow-utils.
  */
 function anchoredWarnings(
-  session: RecordingSession,
+  recorded: FlowStep[],
+  warnings: Map<number, RecordedStepWarning> | undefined,
   steps: FlowStep[]
 ): Map<number, RecordedStepWarning> {
   const kept = new Map<number, RecordedStepWarning>();
-  const recorded = session.flow.steps;
   if (recorded.length !== steps.length) return kept;
   if (!steps.every((step, i) => stepAnchor(step) === stepAnchor(recorded[i]))) return kept;
-  for (const [n, verdict] of session.stepWarnings ?? []) {
+  for (const [n, verdict] of warnings ?? []) {
     // `steps[n - 1]` is defined on every reachable path; the guard is a
     // fail-safe. `stepAnchor(undefined)` would throw inside the finish's
     // critical section and lose the whole recording rather than one warning.
@@ -178,6 +125,11 @@ function anchoredWarnings(
   return kept;
 }
 
+const zodSchema = z.object({
+  name: z.string().describe("E2E test name from `e2e-start-recording`."),
+  project_root: z.string().describe("Project root from `e2e-start-recording`."),
+});
+
 export const flowFinishRecordingTool: ToolDefinition<
   z.infer<typeof zodSchema>,
   {
@@ -185,29 +137,46 @@ export const flowFinishRecordingTool: ToolDefinition<
     path: string;
     executionPrerequisite: string;
     steps: number;
+    /** Steps in the `shutdown:` list, when it has any. */
+    shutdownSteps?: number;
+    /** The deferred shutdown of the recorded `run:` fragments, which the finish ran. */
+    fragmentShutdown?: FragmentShutdownReport;
     summary: string[];
+    e2eTestFile: string;
+    /** @deprecated Same value as `e2eTestFile`, kept for clients that predate it. */
     flowFile: string;
     savedTo: FlowSavedTo;
   }
 > = {
-  id: "flow-finish-recording",
+  id: "e2e-finish-recording",
+  description: `Finalize an open e2e recording (runs pending fragment cleanup first).
+Use when all steps have been recorded and you are ready to polish or replay the YAML (check any \`warning:\` lines in \`summary\` for recorded waits).
+Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2eTestFile, savedTo }\`. Fails if no recording is open for \`name\` + \`project_root\`.`,
+  zodSchema,
+  destructive: true,
+  openWorld: true,
+  fileInputs: PROJECT_ROOT_INPUT,
+  aliases: ["flow-finish-recording"],
+  // It may run the fragments' shutdown, on the device.
+  longRunning: true,
   interaction: {
     // Name the flow: other recordings stay live, so an unqualified message would
     // not identify which one.
-    startedMsg: ({ params }) => `Finishing recording of flow ${params.name}`,
+    startedMsg: ({ params }) => `Finishing recording of e2e test ${params.name}`,
     // `params.name` equals the basename of `result.path` on every branch
     // (`assertSafeFlowName` admits no dots or separators), and matches the two
     // formatters either side.
-    completedMsg: ({ params }) => `Saved recorded flow ${params.name}`,
+    completedMsg: ({ params }) => `Saved recorded e2e test ${params.name}`,
     failedMsg: ({ params, failureSignal }) =>
-      `Failed to finish recording of flow ${params.name}: ${failureSignal.error_code}`,
+      `Failed to finish recording of e2e test ${params.name}: ${failureSignal.error_code}`,
   },
-  description: `Finish recording the flow named by \`name\` + \`project_root\`, leaving recordings under any other key untouched. Returns { message, path, executionPrerequisite, steps, summary, flowFile, savedTo } - a summary of all recorded steps plus the final YAML. Use when you have added all desired steps and want to finalize the flow file. Fails if that flow has no recording in progress.
-A warning flow-add-step raised on a recorded \`await-ui-element\` is repeated in \`summary\` as a \`warning:\` line of its own, right below the step it judges, and \`message\` counts them by kind. A warning is repeated only while the step it judges is still identifiable by its number: hand-editing the .yaml during the recording moves the steps, so those warnings are DROPPED rather than pinned on whichever step inherited the number, and \`message\` says how many were dropped. A step that carries a cross-tree warning was re-probed against the runner's tree: read it before converting that wait to \`await:\`/\`assert:\`, which is what the verdict is about and what this moment is for. A step that recorded a wait which did not pass was never probed at all, and its own warning names the CAUSE, because only one of them judges the condition: an unmet wait was read and found false, and it stops the run at replay; a wait whose tree source could not be read, or one that was cancelled, observed nothing and leaves the condition UNKNOWN rather than known-bad. Read those before replaying.
-You can still edit the .yaml file directly afterwards to remove or reorder steps.`,
-  zodSchema,
   services: () => ({}),
-  async execute(_services, params) {
+  async execute(_services, params, ctx) {
+    // A replay runs the shutdown of the fragments recorded as `run:` steps at
+    // the end of the test, so the finish runs what no shutdown call ran. In
+    // the lock, so a `run:` step cannot land after it and be dropped with the
+    // session. A finish that then fails says it ran.
+    let fragmentShutdown: FragmentShutdownReport | undefined;
     // Resolve, read and clear as ONE critical section: host mode's
     // `await fs.readFile` is a yield, and an append landing in it would be on
     // disk while the summary and step count — taken from the pre-append read —
@@ -217,6 +186,17 @@ You can still edit the .yaml file directly afterwards to remove or reorder steps
       params.name,
       async () => {
         const session = await requireRecordingSession(params.project_root, params.name);
+        fragmentShutdown = await runDeferredShutdown(session, ctx);
+        // Kept for a later call after a cancel: the session must stay open to
+        // run them. A block a `run:` step queued meanwhile runs when its
+        // append fails on the closed session.
+        if (ctx?.signal?.aborted && session.deferredShutdown?.length) {
+          throw new Error(
+            `The finish was cancelled before the kept shutdown: of the fragments recorded as ` +
+              `run: steps ran, so the recording "${params.name}" is still open. Call ` +
+              `e2e-finish-recording again.`
+          );
+        }
 
         // Host mode re-reads so manual edits made during the recording reach the
         // summary; in client mode this host never has the file, so the in-memory
@@ -240,192 +220,66 @@ You can still edit the .yaml file directly afterwards to remove or reorder steps
         const flow = parseFlow(flowFile);
         // Summarize before clearing for the same reason: it walks step bodies the
         // parser does not fully constrain, and nothing that can throw may run
-        // after the session is destroyed. The one known thrower is guarded in
-        // {@link renderToolArgs}; the order is what keeps the next one
-        // recoverable.
-        const anchored = anchoredWarnings(session, flow.steps);
-        const summary = attachStepWarnings(summarizeSteps(flow), anchored);
+        // after the session is destroyed. The one known thrower —
+        // `JSON.stringify` on a cyclic `args` anchor — is guarded in
+        // flow-step-definitions; keeping the order is what makes the next one
+        // recoverable rather than fatal.
+        const anchored = anchoredWarnings(session.flow.steps, session.stepWarnings, flow.steps);
+        const shutdownAnchored = anchoredWarnings(
+          session.flow.shutdown ?? [],
+          session.shutdownStepWarnings,
+          flow.shutdown ?? []
+        );
+        const summary = [
+          ...attachStepWarnings(summarizeSteps(flow), anchored),
+          ...attachStepWarnings(
+            (flow.shutdown ?? []).map((step, i) => summarizeShutdownStep(step, i + 1)),
+            shutdownAnchored
+          ),
+        ];
         // Everything raised, less what survived. `discardedWarnings` counts
         // what the appends threw away; `stepWarnings` what the finish still
         // held.
         const discarded =
-          (session.discardedWarnings ?? 0) + (session.stepWarnings?.size ?? 0) - anchored.size;
-        const headline = warningHeadline(anchored, discarded);
+          (session.discardedWarnings ?? 0) +
+          (session.stepWarnings?.size ?? 0) +
+          (session.shutdownStepWarnings?.size ?? 0) -
+          anchored.size -
+          shutdownAnchored.size;
+        const headline = warningHeadline(
+          [...anchored.values(), ...shutdownAnchored.values()],
+          discarded
+        );
         clearRecordingSession(session);
         return { filePath, flowFile, savedTo, flow, summary, headline };
       }
-    );
+    ).catch((err: unknown) => {
+      if (fragmentShutdown && err instanceof Error) {
+        err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
+      }
+      throw err;
+    });
+    // Assigned in the lock callback, which TypeScript does not follow.
+    const ran = fragmentShutdown as FragmentShutdownReport | undefined;
 
     return {
       // Name the counts in `message` as well. A caller that reads only
       // `message` would otherwise polish blind.
-      message: `Finished recording "${params.name}" flow (${flow.steps.length} steps)` + headline,
+      message:
+        `Finished recording "${params.name}" e2e test (${flow.steps.length} steps` +
+        (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
+        `)` +
+        headline +
+        (ran ? `. ${fragmentShutdownNote(ran)}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
       steps: flow.steps.length,
+      ...(flow.shutdown ? { shutdownSteps: flow.shutdown.length } : {}),
+      ...(ran ? { fragmentShutdown: ran } : {}),
       summary,
+      e2eTestFile: flowFile,
       flowFile,
       savedTo,
     };
   },
 };
-
-/**
- * A `tool:` step's `args` is the one step body the parser does not constrain, so
- * a cyclic YAML alias in a hand-edited file reaches here as a cyclic object and
- * `JSON.stringify` throws on it. Fall back to a marker, the way `parseFlow` does
- * for the same input class (`badEntry` in flow-utils), rather than failing an
- * otherwise fine summary on one unrenderable step.
- *
- * Interpolated rather than returning `JSON.stringify(args)` directly, because
- * `JSON.stringify(undefined)` is the VALUE `undefined`, not a string, and
- * TypeScript does not flag it (the overload is declared to return `string`). No
- * reachable input is undefined today on either path into {@link summarizeStep};
- * what this guards is the switch's `default:` arm, where a step kind added
- * without its own `case` is rendered as a `tool:` step with no `args` field.
- */
-function renderToolArgs(args: unknown): string {
-  try {
-    return `${JSON.stringify(args)}`;
-  } catch {
-    return "[cyclic args]";
-  }
-}
-
-/**
- * The pre-step sleep a replay performs, when the step carries one. Narrowed to
- * the one arm that has a `delayMs`; over the whole union it could only be read
- * through a cast, which would also stop the compiler checking it.
- *
- * A runtime check is still needed: `fromYamlStep` copies `delayMs` across
- * unvalidated and `validateFlow` does not check it, so a hand-edited non-number
- * survives a parse. It must mirror the RUNNER's check, not `typeof`: flow-run
- * gates on truthiness and hands the raw value to `setTimeout`, which coerces it.
- * A quoted `delayMs: "2000"` sleeps two real seconds; `delayMs: .nan` IS a
- * number and sleeps none — `typeof` was wrong in both directions.
- */
-function delayLabel(step: Extract<FlowStep, { kind: "tool" }>): string {
-  // The runner's own gate: a falsy `delayMs` is never slept.
-  if (!step.delayMs) return "";
-  const ms = Number(step.delayMs);
-  // What `setTimeout` will actually wait: anything under 1ms — including a
-  // non-numeric value, which coerces to NaN — and anything out of range floors
-  // to an immediate tick, so there is no delay to describe.
-  return Number.isFinite(ms) && ms >= 1 ? ` (after ${ms}ms)` : "";
-}
-
-/** One human-readable line per recorded step, in the flow file's own spellings. */
-function summarizeSteps(flow: FlowFile): string[] {
-  return flow.steps.map((step, i) => summarizeStep(step, i + 1));
-}
-
-/**
- * WHICH step this is, told apart from where it sits.
- *
- * The same renderer as the summary, on a fixed number, so the identity does not
- * move with the position.
- *
- * The anchor rests on {@link summarizeStep} being STABLE across a
- * serialize-then-parse round trip: two of the three comparisons put a raw
- * in-memory step against a parsed one. Every field it reads has to survive that
- * trip — including the selector, whose key order {@link selectorLabel} sorts
- * because the round trip does not preserve it.
- */
-export function stepAnchor(step: FlowStep): string {
-  return summarizeStep(step, 0);
-}
-
-/**
- * One recorded step, rendered the way the flow FILE spells it. Shared with the
- * recorder, which echoes just the line it appended.
- */
-export function summarizeStep(step: FlowStep, n: number): string {
-  switch (step.kind) {
-    case "echo":
-      return `${n}. echo: ${step.message}`;
-    case "launch":
-      return `${n}. launch: ${typeof step.app === "string" ? step.app : JSON.stringify(step.app)}`;
-    case "run":
-      return `${n}. run: ${step.flow}`;
-    case "tap":
-    case "long-press": {
-      // `times` (tap) and `duration` (long-press) change what replays, so a
-      // line that drops them misdescribes the file — and `tap` is recorder-built,
-      // where this line is the author's only per-step view of what was appended.
-      // Neither kind carries a `delayMs` (only `tool` steps do), so no
-      // delayLabel here.
-      //
-      // Not applied file-wide: `type.submit` and `await.timeout` also change what
-      // replays and still render nothing. Neither kind is recorder-built, so both
-      // reach an author only through the finish `summary`, beside the `flowFile`
-      // that spells them out.
-      const target = targetLabel(
-        step.selector ? { selector: step.selector } : { x: step.x as number, y: step.y as number }
-      );
-      // `times: 1` is the default and never lands in the file (parseTapTimes
-      // normalizes it to absent), so `×1` would describe a file that can't exist.
-      const times =
-        step.kind === "tap" && step.times !== undefined && step.times > 1 ? ` ×${step.times}` : "";
-      const held =
-        step.kind === "long-press" && step.duration !== undefined ? ` for ${step.duration}ms` : "";
-      return `${n}. ${step.kind}: ${target}${times}${held}`;
-    }
-    case "swipe": {
-      // The summary runs over `parseFlow`'s output, and parse enforces exactly
-      // one of direction/to/by, so with the first two absent `to` is present.
-      // The cast is that invariant.
-      const travel =
-        step.direction ??
-        (step.by ? `by ${swipeByLabel(step.by)}` : `to ${targetLabel(step.to as GestureTarget)}`);
-      const from = step.from ? ` from ${targetLabel(step.from)}` : "";
-      // Present options only, so distinct gestures don't collapse into one line.
-      const options = [
-        ...(step.momentum === false ? ["momentum-free"] : []),
-        ...(step.duration !== undefined ? [`${step.duration}ms`] : []),
-      ];
-      const tail = options.length > 0 ? ` (${options.join(", ")})` : "";
-      return `${n}. swipe: ${travel}${from}${tail}`;
-    }
-    case "type":
-      return `${n}. type: ${selectorLabel(step.into)} ← "${step.text}"`;
-    case "await":
-    case "assert": {
-      const tail =
-        step.condition === "text"
-          ? textConditionLabel(step.selector, step.expectedText, step.textMatch)
-          : `${step.condition} ${selectorLabel(step.selector)}`;
-      return `${n}. ${step.kind}: ${tail}`;
-    }
-    case "wait":
-      return `${n}. wait: ${step.ms}ms`;
-    case "when": {
-      // Mirror the await/assert rendering above.
-      const cond =
-        step.condition.kind === "platform"
-          ? `platform ${step.condition.platform}`
-          : step.condition.condition === "text"
-            ? textConditionLabel(
-                step.condition.selector,
-                step.condition.expectedText,
-                step.condition.textMatch
-              )
-            : `${step.condition.condition} ${selectorLabel(step.condition.selector)}`;
-      // Pluralize like flow-run's skip reason so the two surfaces agree.
-      const count = step.steps.length;
-      return `${n}. when: ${cond} (${count} step${count === 1 ? "" : "s"})`;
-    }
-    case "scroll-to":
-      return `${n}. scroll-to: ${selectorLabel(step.target)} (${step.direction})`;
-    case "pinch":
-      return `${n}. pinch: scale ${step.scale}${step.selector ? ` on ${selectorLabel(step.selector)}` : ""}`;
-    case "rotate":
-      return `${n}. rotate: by ${step.by}°${step.selector ? ` on ${selectorLabel(step.selector)}` : ""}`;
-    case "snapshot":
-      return `${n}. snapshot: ${step.name}`;
-    case "idle":
-      return `${n}. await: screen idle`;
-    case "tool":
-    default:
-      return `${n}. tool: ${step.name} ${renderToolArgs(step.args)}${delayLabel(step)}`;
-  }
-}

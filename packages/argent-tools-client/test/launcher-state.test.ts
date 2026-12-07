@@ -1,23 +1,31 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { redirectHomeTo } from "./helpers/home-redirect.js";
 
 // The launcher captures STATE_DIR from `homedir()` at module load. Redirect
 // HOME to a per-file temp dir BEFORE the dynamic import runs so the entire
 // state-file API operates against an isolated sandbox.
 let launcher: typeof import("../src/launcher.js");
 let TEST_HOME: string;
+let restoreHome: () => void;
 let STATE_DIR: string;
 let LEGACY_STATE_FILE: string;
 
 beforeAll(async () => {
   TEST_HOME = mkdtempSync(join(tmpdir(), "argent-state-test-"));
-  // os.homedir() — which STATE_DIR and the link file are built from — reads
-  // USERPROFILE on Windows and HOME elsewhere, so pin both or the redirect
-  // is inert there and these tests operate on the real ~/.argent.
-  process.env.HOME = TEST_HOME;
-  process.env.USERPROFILE = TEST_HOME;
+  restoreHome = redirectHomeTo(TEST_HOME);
   vi.resetModules();
   launcher = await import("../src/launcher.js");
   STATE_DIR = launcher.STATE_PATHS.STATE_DIR;
@@ -26,6 +34,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  restoreHome();
   rmSync(TEST_HOME, { recursive: true, force: true });
 });
 
@@ -59,11 +68,6 @@ describe("writeToolsServerState ↔ readToolsServerState round-trip (per-bundle)
     expect(existsSync(launcher.stateFileForBundle(BUNDLE))).toBe(true);
     expect(existsSync(LEGACY_STATE_FILE)).toBe(false); // new code never writes the legacy slot
     expect(await launcher.readToolsServerState(BUNDLE)).toEqual(sampleState);
-  });
-
-  it("creates the state directory if it does not exist", async () => {
-    await launcher.writeToolsServerState(sampleState);
-    expect(existsSync(launcher.stateFileForBundle(BUNDLE))).toBe(true);
   });
 
   it("overwrites prior state on subsequent writes", async () => {
@@ -101,6 +105,88 @@ describe("writeToolsServerStateSync", () => {
     // synchronously (e.g. EADDRINUSE).
     const raw = JSON.parse(readFileSync(launcher.stateFileForBundle(BUNDLE), "utf8"));
     expect(raw).toEqual(sampleState);
+  });
+});
+
+describe("record files planted by another user", () => {
+  function plantFile(): string {
+    mkdirSync(STATE_DIR, { recursive: true });
+    const planted = join(TEST_HOME, "planted");
+    writeFileSync(planted, "planted\n", { mode: 0o666 });
+    chmodSync(planted, 0o666);
+    return planted;
+  }
+
+  it("replaces a pre-created 0666 record instead of writing into it", async () => {
+    const planted = plantFile();
+    const target = launcher.stateFileForBundle(BUNDLE);
+    linkSync(planted, target);
+
+    launcher.writeToolsServerStateSync({ ...sampleState, token: "secret" });
+
+    expect(readFileSync(planted, "utf8")).toBe("planted\n");
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+    expect((await launcher.readToolsServerState(BUNDLE))?.token).toBe("secret");
+  });
+
+  it("does not follow a hard link planted at the pid-named temp path", async () => {
+    const planted = plantFile();
+    linkSync(planted, `${launcher.stateFileForBundle(BUNDLE)}.${process.pid}.tmp`);
+
+    await launcher.writeToolsServerState({ ...sampleState, token: "secret" });
+
+    expect(readFileSync(planted, "utf8")).toBe("planted\n");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("assertPrivateArgentHome", () => {
+  beforeEach(() => {
+    mkdirSync(STATE_DIR, { recursive: true });
+    chmodSync(STATE_DIR, 0o755);
+    vi.restoreAllMocks();
+  });
+
+  it("refuses to start a tool-server in a home that other users can write", async () => {
+    chmodSync(STATE_DIR, 0o777);
+    const paths = { bundlePath: BUNDLE, simulatorServerDir: "", nativeDevtoolsDir: "" };
+    await expect(launcher.ensureToolsServer(paths)).rejects.toThrow(/writable by other users/);
+  });
+
+  it.runIf(process.platform === "linux")(
+    "accepts a home writable by the user's own primary group on Linux",
+    () => {
+      chmodSync(STATE_DIR, 0o775);
+      expect(() => launcher.assertPrivateArgentHome()).not.toThrow();
+    }
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "refuses a home writable by the shared primary group on macOS",
+    () => {
+      chmodSync(STATE_DIR, 0o775);
+      expect(() => launcher.assertPrivateArgentHome()).toThrow(/writable by other users/);
+    }
+  );
+
+  it("creates a missing home as 0700", () => {
+    rmSync(STATE_DIR, { recursive: true, force: true });
+    launcher.assertPrivateArgentHome();
+    expect(statSync(STATE_DIR).mode & 0o777).toBe(0o700);
+  });
+
+  it("lets a caller go on when the home cannot be created", () => {
+    rmSync(STATE_DIR, { recursive: true, force: true });
+    chmodSync(TEST_HOME, 0o500);
+    try {
+      expect(() => launcher.assertPrivateArgentHome()).not.toThrow();
+    } finally {
+      chmodSync(TEST_HOME, 0o700);
+    }
+  });
+
+  it("refuses a home that belongs to another user", () => {
+    vi.spyOn(process, "getuid").mockReturnValue(statSync(STATE_DIR).uid + 1);
+    expect(() => launcher.assertPrivateArgentHome()).toThrow(/belongs to another user/);
   });
 });
 
@@ -191,13 +277,13 @@ describe("readAllToolsServerStates", () => {
 
 describe("killToolServer — empty state cases", () => {
   it("is a no-op when no state file exists", async () => {
-    await expect(launcher.killToolServer()).resolves.toBeUndefined();
-    await expect(launcher.killToolServer(BUNDLE)).resolves.toBeUndefined();
+    await expect(launcher.killToolServer()).resolves.toBe(false);
+    await expect(launcher.killToolServer(BUNDLE)).resolves.toBe(false);
   });
 
   it("clears state pointing at a long-dead pid without throwing", async () => {
     await launcher.writeToolsServerState({ ...sampleState, pid: DEAD_PID });
-    await launcher.killToolServer(BUNDLE);
+    expect(await launcher.killToolServer(BUNDLE)).toBe(false);
     expect(await launcher.readToolsServerState(BUNDLE)).toBeNull();
   });
 
@@ -212,6 +298,18 @@ describe("killToolServer — empty state cases", () => {
     expect(await launcher.readToolsServerState(BUNDLE)).toBeNull();
     expect(await launcher.readToolsServerState(OTHER_BUNDLE)).not.toBeNull();
   });
+
+  // win32 has no `ps`, so the guard is deliberately disabled there — this test
+  // would SIGTERM the test runner itself.
+  it.skipIf(process.platform === "win32")(
+    "signals nothing and keeps the record when the LIVE pid is not our tool-server",
+    async () => {
+      // A recycled pid: alive, but its command line is the vitest runner.
+      await launcher.writeToolsServerState({ ...sampleState, pid: process.pid });
+      expect(await launcher.killToolServer(BUNDLE)).toBe(false);
+      expect(await launcher.readToolsServerState(BUNDLE)).not.toBeNull();
+    }
+  );
 });
 
 describe("killToolServerForInstallDir", () => {

@@ -22,6 +22,8 @@
 #
 # Phases: install introspection validation android chromium rn
 #   (default: all that apply to this OS; iOS/tvOS/Vega are intentionally omitted)
+#   ios-duo is opt-in: --phase ios-duo with E2E_IOS_DUO_UDID set to a booted
+#   iPhone Duo (and optionally E2E_IOS_FLAT_UDID to a booted non-foldable sim)
 set -uo pipefail
 
 E2E_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,7 +61,7 @@ done
 
 # A misspelled phase would otherwise select nothing, and a run that executes no
 # phase records no failure: "pass:0 fail:0" and exit 0 for an untested release.
-ALL_PHASES="install introspection validation android chromium rn"
+ALL_PHASES="install introspection validation android chromium rn device-provider ios-duo"
 for _p in ${PHASES//,/ }; do
   case " $ALL_PHASES " in
     *" $_p "*) ;;
@@ -161,6 +163,10 @@ export E2E_TOOLS_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("12
 # The RN tier looks for the Bluesky checkout under the real HOME.
 export HOME_REAL="$HOME"
 export HOME="$E2E_HOME"
+# An exported XDG dir outranks $HOME for Electron's profile, editor configs and
+# the skills lock, so those would land in the real one.
+export XDG_CONFIG_HOME="$E2E_HOME/.config" XDG_CACHE_HOME="$E2E_HOME/.cache" \
+  XDG_DATA_HOME="$E2E_HOME/.local/share" XDG_STATE_HOME="$E2E_HOME/.local/state"
 # Device state must stay visible through the sandbox HOME or the android tier
 # false-fails on every gesture/screenshot: adb auth keys live in ~/.android, and
 # on macOS the emulator writes its gRPC discovery files under
@@ -186,8 +192,8 @@ export TGZ_VERSION
 
 if [ -z "$PHASES" ]; then
   case "$E2E_OS" in
-    linux)  PHASES="install,introspection,validation,android,chromium,rn";;
-    darwin) PHASES="install,introspection,validation,android,chromium,rn";;
+    linux)  PHASES="install,introspection,validation,android,chromium,rn,device-provider";;
+    darwin) PHASES="install,introspection,validation,android,chromium,rn,device-provider";;
     *)      PHASES="install,introspection,validation";;
   esac
 fi
@@ -203,6 +209,15 @@ if [ "$_selected" -eq 0 ]; then
   exit 2
 fi
 unset _p _selected
+
+# The iOS simulators of the default device set live under
+# ~/Library/Developer/CoreSimulator, which simctl resolves via $HOME as well, so
+# under the sandbox HOME the ios-duo tier would list none. Only that tier needs
+# them, and it names its device, so only it gets the real set.
+if [ "$E2E_OS" = darwin ] && selected ios-duo && [ -d "$HOME_REAL/Library/Developer/CoreSimulator" ]; then
+  mkdir -p "$E2E_HOME/Library/Developer"
+  ln -s "$HOME_REAL/Library/Developer/CoreSimulator" "$E2E_HOME/Library/Developer/CoreSimulator"
+fi
 
 if [ "$SKIP_INSTALL" -eq 1 ]; then
   export ARGENT_BIN="node $E2E_UNPACKED/dist/cli.js"
@@ -256,11 +271,15 @@ run_one() { # phase-name file
 }
 
 if [ "$SKIP_INSTALL" -eq 0 ] && selected install;      then run_one install       "$E2E_ROOT/phases/00-install.sh"; fi
-if selected introspection; then run_one introspection "$E2E_ROOT/phases/10-introspection.sh"; fi
-if selected validation;    then run_one validation    "$E2E_ROOT/phases/20-validation.sh"; fi
-if selected android;       then run_one android       "$E2E_ROOT/phases/30-android.sh"; fi
-if selected chromium;      then run_one chromium      "$E2E_ROOT/phases/40-chromium.sh"; fi
-if selected rn;            then run_one rn            "$E2E_ROOT/phases/50-rn-bluesky.sh"; fi
+if selected introspection;   then run_one introspection   "$E2E_ROOT/phases/10-introspection.sh"; fi
+if selected validation;      then run_one validation      "$E2E_ROOT/phases/20-validation.sh"; fi
+if selected android;         then run_one android         "$E2E_ROOT/phases/30-android.sh"; fi
+if selected chromium;        then run_one chromium        "$E2E_ROOT/phases/40-chromium.sh"; fi
+# Opt-in: never in the default list (iOS tiers are out of scope there), so it
+# runs only when named with --phase and given E2E_IOS_DUO_UDID.
+if selected ios-duo;         then run_one ios-duo         "$E2E_ROOT/phases/70-ios-duo.sh"; fi
+if selected rn;              then run_one rn              "$E2E_ROOT/phases/50-rn-bluesky.sh"; fi
+if selected device-provider; then run_one device-provider "$E2E_ROOT/phases/60-device-provider.sh"; fi
 
 # Every selected phase ran. The EXIT trap does cleanup, report and exit code —
 # the same path an aborted run takes, so teardown cannot depend on getting here.

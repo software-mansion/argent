@@ -42,6 +42,23 @@ describe("consent", () => {
     return {};
   }
 
+  it("keeps a ~/.argent opt-out under ARGENT_HOME_DIR", () => {
+    const restore = snapshotEnv(["ARGENT_HOME_DIR"]);
+    try {
+      delete process.env.ARGENT_HOME_DIR;
+      writeConsentFlag(false);
+      process.env.ARGENT_HOME_DIR = path.join(tmp(), "relocated");
+      _resetConsentCacheForTest();
+      expect(getConsentState(emptyEnv(), tmp())).toMatchObject({
+        enabled: false,
+        source: { detail: `${path.join(tmp(), ".argent", "config.json")} (user)` },
+      });
+    } finally {
+      restore();
+      _resetConsentCacheForTest();
+    }
+  });
+
   it("defaults to enabled in an empty env / no config file", () => {
     const restore = restoreEnv();
     try {
@@ -213,6 +230,41 @@ describe("consent", () => {
         restore();
       }
     });
+
+    function expectHomeRootedOptOutCountedOnce(home: string): void {
+      const restore = restoreEnv();
+      try {
+        process.env.HOME = home;
+        _resetConsentCacheForTest();
+        writeConsentFlag(false, "global");
+        // Physical, like process.cwd().
+        const cwd = path.join(fs.realpathSync(home), "Downloads");
+        fs.mkdirSync(cwd);
+        const state = getConsentState(emptyEnv(), cwd);
+        expect(state.enabled).toBe(false);
+        expect(state.source.detail).toBe("config.json (global)");
+      } finally {
+        restore();
+      }
+    }
+
+    it("a project rooted at home counts the shared document once", () => {
+      expectHomeRootedOptOutCountedOnce(fs.realpathSync(tmp()));
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "a project rooted at a symlinked home counts the shared document once",
+      () => {
+        const linkDir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-consent-link-"));
+        try {
+          const linkedHome = path.join(linkDir, "home");
+          fs.symlinkSync(fs.realpathSync(tmp()), linkedHome);
+          expectHomeRootedOptOutCountedOnce(linkedHome);
+        } finally {
+          fs.rmSync(linkDir, { recursive: true, force: true });
+        }
+      }
+    );
 
     it("true in both scopes is enabled from config, not the default", () => {
       const restore = restoreEnv();

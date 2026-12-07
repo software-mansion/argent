@@ -6,16 +6,22 @@ import {
   type ToolDefinition,
 } from "@argent/registry";
 import type { JsRuntimeDebuggerApi } from "../../blueprints/js-runtime-debugger";
-import { DEBUGGER_TOOL_CAPABILITY, debuggerServiceRef } from "./debugger-service-ref";
+import {
+  DEBUGGER_TOOL_CAPABILITY,
+  debuggerServiceRef,
+  isChromiumDebuggerTarget,
+} from "./debugger-service-ref";
+import { guardModuleLoadErrors } from "../../utils/debugger/scripts/guard-module-errors";
+import { metroPortField } from "../../utils/debugger/metro-port";
 
 const zodSchema = z.object({
-  port: z.coerce.number().default(8081).describe("Metro server port (ignored for Chromium)"),
+  port: metroPortField,
   device_id: z
     .string()
     .describe(
-      "Device id from list-devices — the SAME id you passed to debugger-connect (iOS simulator UDID, Android serial, Vega serial, or Chromium device id). The logicalDeviceId debugger-connect returns also resolves here, but prefer the stable list-devices id."
+      "Device id from `debugger-connect`<flag:macos-apps> (macOS: Mac app id)</flag:macos-apps>."
     ),
-  expression: z.string().describe("JavaScript expression to evaluate in the app runtime"),
+  expression: z.string().describe("JavaScript expression to evaluate."),
 });
 
 export const debuggerEvaluateTool: ToolDefinition<
@@ -23,15 +29,20 @@ export const debuggerEvaluateTool: ToolDefinition<
   { result: unknown; deviceName: string; appName: string; logicalDeviceId: string | undefined }
 > = {
   id: "debugger-evaluate",
+  description: `Run JavaScript in the app runtime (Hermes on React Native/Vega<flag:macos-apps>/Mac apps</flag:macos-apps>; V8 on Chromium; awaits Promises).
+Use when inspecting runtime state (e.g. localStorage/sessionStorage on Chromium) or calling app functions.
+Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; cyclic objects fail). Fails if disconnected or the expression throws.`,
+  zodSchema,
+  searchHint:
+    "javascript js eval expression runtime app state localstorage sessionstorage web storage",
+  destructive: true,
+  openWorld: true,
   interaction: {
     startedMsg: () => "Running JavaScript in the app",
     completedMsg: () => "Ran JavaScript in the app",
     failedMsg: ({ failureSignal }) =>
       `Failed to run JavaScript in the app: ${failureSignal.error_code}`,
   },
-  description: `Execute arbitrary JavaScript in the app's JS runtime via CDP — Hermes on iOS / Android / Vega, V8 on Chromium.
-Returns the evaluation result as a JSON-serializable value, along with deviceName, appName, and logicalDeviceId for context. Use when you need to read app state, call app functions, or test logic at runtime. The result is serialized by value, so cyclic objects (many RN runtime values — fiber nodes, navigation refs, global — are cyclic) fail with a serialization error rather than returning silently. Fails if the expression throws or the runtime is not connected.`,
-  zodSchema,
   capability: DEBUGGER_TOOL_CAPABILITY,
   services: (params) => ({
     debugger: debuggerServiceRef(params),
@@ -40,7 +51,11 @@ Returns the evaluation result as a JSON-serializable value, along with deviceNam
     const api = services.debugger as JsRuntimeDebuggerApi;
     let result: unknown;
     try {
-      result = await api.cdp.evaluate(params.expression);
+      // Chromium has no Metro module loader, and a page's CSP may forbid eval.
+      const expression = isChromiumDebuggerTarget(params.device_id)
+        ? params.expression
+        : guardModuleLoadErrors(params.expression);
+      result = await api.cdp.evaluateAwaited(expression);
     } catch (err) {
       // The agent's expression throwing is not a tool malfunction, so re-code it
       // to keep it separable from genuine CDP faults in telemetry. getFailureSignal

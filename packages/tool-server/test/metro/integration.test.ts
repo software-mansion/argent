@@ -1,11 +1,16 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { WebSocketServer, WebSocket } from "ws";
 import * as http from "node:http";
 import { Registry } from "@argent/registry";
-import { jsRuntimeDebuggerBlueprint } from "../../src/blueprints/js-runtime-debugger";
+import {
+  jsRuntimeDebuggerBlueprint,
+  type JsRuntimeDebuggerApi,
+} from "../../src/blueprints/js-runtime-debugger";
 import { debuggerConnectTool } from "../../src/tools/debugger/debugger-connect";
 import { createDebuggerStatusTool } from "../../src/tools/debugger/debugger-status";
 import { debuggerEvaluateTool } from "../../src/tools/debugger/debugger-evaluate";
+import { guardModuleLoadErrors } from "../../src/utils/debugger/scripts/guard-module-errors";
+import { readLogFile } from "../helpers/read-log-file";
 import { scopeTempHome } from "../helpers/temp-home";
 
 // The JS-runtime-debugger / network blueprints build a real LogFileWriter,
@@ -23,6 +28,8 @@ let wss: WebSocketServer;
 let cdpConn: WebSocket | null = null;
 let mockPort: number;
 let registry: Registry;
+let sourceMapRequests = 0;
+const evaluateParams: Record<string, unknown>[] = [];
 
 function handleCDPMessage(ws: WebSocket, raw: string) {
   const msg = JSON.parse(raw);
@@ -49,7 +56,7 @@ function handleCDPMessage(ws: WebSocket, raw: string) {
             url: "http://localhost/index.bundle?platform=ios&dev=true",
             startLine: 0,
             endLine: 50000,
-            sourceMapURL: "index.bundle.map",
+            sourceMapURL: `http://127.0.0.1:${mockPort}/index.bundle.map`,
           },
         })
       );
@@ -65,6 +72,7 @@ function handleCDPMessage(ws: WebSocket, raw: string) {
       break;
 
     case "Runtime.evaluate":
+      evaluateParams.push(params);
       ws.send(
         JSON.stringify({
           id,
@@ -141,6 +149,21 @@ beforeAll(async () => {
         );
         return;
       }
+      if (req.url === "/index.bundle.map") {
+        sourceMapRequests++;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ version: 3, sources: [], mappings: "" }));
+        return;
+      }
+      if (req.url === "/symbolicate" && req.method === "POST") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            stack: [{ file: "/mock/project/screens/Example.tsx", lineNumber: 12, column: 8 }],
+          })
+        );
+        return;
+      }
       res.statusCode = 404;
       res.end("Not found");
     });
@@ -151,7 +174,7 @@ beforeAll(async () => {
       ws.on("message", (raw) => handleCDPMessage(ws, raw.toString()));
     });
 
-    mockServer.listen(0, () => {
+    mockServer.listen(0, "127.0.0.1", () => {
       mockPort = (mockServer.address() as { port: number }).port;
       resolve();
     });
@@ -195,9 +218,9 @@ describe("JsRuntimeDebugger integration (mock server)", () => {
 
     expect(result.status).toBe("connected");
     expect(result.connected).toBe(true);
-    expect(result.loadedScripts).toBeGreaterThanOrEqual(1);
+    expect(result.loadedScripts).toBe(0);
     expect(result.enabledDomains).toContain("Runtime");
-    expect(result.enabledDomains).toContain("Debugger");
+    expect(result.enabledDomains).not.toContain("Debugger");
   });
 
   it("debugger-evaluate executes JS and returns result", async () => {
@@ -208,5 +231,96 @@ describe("JsRuntimeDebugger integration (mock server)", () => {
     })) as { result: unknown };
 
     expect(result.result).toBe("eval-result-42");
+    expect(evaluateParams).toContainEqual({
+      expression: guardModuleLoadErrors("1 + 1"),
+      returnByValue: false,
+    });
+  });
+
+  it("connects to Metro without downloading unused source maps", async () => {
+    const before = sourceMapRequests;
+    const result = (await registry.invokeTool("debugger-connect", {
+      port: mockPort,
+      device_id: "legacy-device",
+    })) as Record<string, unknown>;
+    expect(result.connected).toBe(true);
+    expect(sourceMapRequests).toBe(before);
+    const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+      `JsRuntimeDebugger:${mockPort}:legacy-device`
+    );
+    expect(api.cdp.getEnabledDomains()).toContain("Runtime");
+    expect(api.cdp.getEnabledDomains()).not.toContain("Debugger");
+    const location = await api.sourceResolver.symbolicate(
+      `http://localhost:${mockPort}/index.bundle?platform=ios&dev=true`,
+      200,
+      10
+    );
+    expect(location).toEqual({ file: "screens/Example.tsx", line: 12, column: 8 });
+    expect(sourceMapRequests).toBe(before);
+    const evaluation = (await registry.invokeTool("debugger-evaluate", {
+      port: mockPort,
+      device_id: "legacy-device",
+      expression: "1+1",
+    })) as { result: unknown };
+    expect(evaluation.result).toBe("eval-result-42");
+  });
+
+  it("opens no listening socket of its own", async () => {
+    const listening = () =>
+      process.getActiveResourcesInfo().filter((r) => r === "TCPServerWrap").length;
+    const before = listening();
+    const result = (await registry.invokeTool("debugger-connect", {
+      port: mockPort,
+      device_id: "socket-count-device",
+    })) as Record<string, unknown>;
+    expect(result.connected).toBe(true);
+    expect(listening()).toBe(before);
+  });
+  it("writes a console call to the log file with its time, text and source", async () => {
+    const result = (await registry.invokeTool("debugger-connect", {
+      port: mockPort,
+      device_id: "console-device",
+    })) as Record<string, unknown>;
+    expect(result.connected).toBe(true);
+    const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+      `JsRuntimeDebugger:${mockPort}:console-device`
+    );
+    const timestamp = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
+    cdpConn!.send(
+      JSON.stringify({
+        method: "Runtime.consoleAPICalled",
+        params: {
+          type: "warning",
+          args: [{ type: "string", value: "low battery" }],
+          timestamp,
+          stackTrace: {
+            callFrames: [
+              {
+                functionName: "render",
+                url: "http://localhost:8081/src/App.tsx",
+                lineNumber: 41,
+                columnNumber: 2,
+              },
+            ],
+          },
+        },
+      })
+    );
+    cdpConn!.send(
+      JSON.stringify({
+        method: "Runtime.consoleAPICalled",
+        params: { type: "log", args: [{ type: "string", value: "ok" }], timestamp },
+      })
+    );
+    await vi.waitFor(() => expect(readLogFile(api.logWriter)).toHaveLength(2));
+    const [warning, log] = readLogFile(api.logWriter);
+    expect(warning).toMatchObject({
+      id: 0,
+      timestamp: "2026-01-02T03:04:05.678Z",
+      level: "WARNING",
+      source: "src/App.tsx:41",
+      message: "low battery",
+    });
+    expect(log).toMatchObject({ id: 1, level: "LOG", message: "ok" });
   });
 });

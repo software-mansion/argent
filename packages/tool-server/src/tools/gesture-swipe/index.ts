@@ -1,7 +1,20 @@
 import { z } from "zod";
-import type { ToolCapability, ToolContext, ToolDefinition } from "@argent/registry";
+import type { ServiceRef, ToolCapability, ToolContext, ToolDefinition } from "@argent/registry";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
-import { resolveDevice } from "../../utils/device-info";
+import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
+import { requireCurrentIosDeviceApp } from "../../utils/ios-device/app-session";
+import { dragBetween, getViewport, toPoints } from "../../utils/ios-device/runner-commands";
+import { isIosPhysicalDevice, resolveDevice, harmonyConnectKey } from "../../utils/device-info";
+import {
+  HARMONY_INTERACTION_TIMEOUT_MS,
+  assertHarmonyDisplayReady,
+  harmonyDisplay,
+  holdUitestQueue,
+  HARMONY_DISPLAY_TIMEOUT_MS,
+  remainingBudget,
+  toDevicePoint,
+} from "../../utils/harmony-uitest";
+import { ensureDep } from "../../utils/check-deps";
 import { sendCommand } from "../../utils/simulator-client";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -29,27 +42,50 @@ const MOMENTUM_FREE_MIN_DURATION_MS = 150;
 // applied to the same thing: one finger-down-to-lift stroke.
 const MAX_DURATION_MS = 10_000;
 
+interface Result {
+  swiped: boolean;
+  timestampMs: number;
+  /**
+   * Physical iOS only: the target app was backgrounded and the runner
+   * re-fronted it to run this swipe, so the foreground screen changed as a
+   * side effect. Set only when true.
+   */
+  reactivated?: true;
+  /**
+   * Foldable iOS simulators only: the panel the device renders to could not
+   * be resolved, so the swipe went to the cover panel. Says why and what to check.
+   */
+  warning?: string;
+}
+
+// Touch platforms only: on a desktop renderer a mouse drag selects text instead
+// of scrolling, so Chromium callers use `gesture-scroll` (wheel-based) instead.
+const capability: ToolCapability = {
+  apple: { simulator: true, device: true },
+  appleRemote: { simulator: true },
+  android: { emulator: true, device: true, unknown: true },
+  harmony: { device: true },
+};
+
 const zodSchema = z
   .object({
-    udid: z.string().describe("Target device id from `list-devices` (iOS UDID or Android serial)."),
-    fromX: z.number().describe("Start x: normalized 0.0–1.0 (not pixels; same as tap)"),
-    fromY: z.number().describe("Start y: normalized 0.0–1.0 (not pixels; same as tap)"),
-    toX: z.number().describe("End x: normalized 0.0–1.0 (not pixels; same as tap)"),
-    toY: z.number().describe("End y: normalized 0.0–1.0 (not pixels; same as tap)"),
+    udid: z.string().describe("Target device id from `list-devices`."),
+    fromX: z.number().min(0).max(1).describe("Start x [0,1]."),
+    fromY: z.number().min(0).max(1).describe("Start y [0,1]."),
+    toX: z.number().min(0).max(1).describe("End x [0,1]."),
+    toY: z.number().min(0).max(1).describe("End y [0,1]."),
     durationMs: z
       .number()
       .max(MAX_DURATION_MS, {
         message: `durationMs must be at most ${MAX_DURATION_MS} (10s): every frame is a real 16ms sleep with the finger held down, so a larger value is that many milliseconds of wall clock spent holding a touch the device cannot shake off.`,
       })
       .optional()
-      .describe(
-        `Total gesture duration in milliseconds (default 300, at most ${MAX_DURATION_MS} - the gesture holds a finger down for exactly this long)`
-      ),
+      .describe("Swipe duration in ms (default 300)."),
     momentum: z
       .boolean()
       .optional()
       .describe(
-        `Whether the swipe releases with momentum; default true (a natural flinging swipe). Pass false for a momentum-free swipe at the default durationMs: the finger decelerates into the end point (ease-out) so the OS reads ~0 release velocity and applies little to no fling. Use false for scroll-to-element loops. momentum: false needs durationMs >= ${MOMENTUM_FREE_MIN_DURATION_MS} and is rejected below it: a shorter ease-out gives the OS velocity fit too little wall clock to read the deceleration as a stop, and it flings harder than a plain swipe instead (on Android, backwards). At ${MOMENTUM_FREE_MIN_DURATION_MS} itself the swipe lands short of where the finger stopped, and 2 of 47 runs still flung backwards.`
+        `Default true (flinging swipe). Set false to ease out with no fling for deterministic scroll distance (requires durationMs >= ${MOMENTUM_FREE_MIN_DURATION_MS}).`
       ),
     // `momentum`'s shipped spelling, with the opposite polarity. Declared so this
     // non-strict object refuses it instead of stripping it and flinging - the exact
@@ -76,21 +112,19 @@ const zodSchema = z
 
 type Params = z.infer<typeof zodSchema>;
 
-interface Result {
-  swiped: boolean;
-  timestampMs: number;
-}
-
-// Touch platforms only: on a desktop renderer a mouse drag selects text instead
-// of scrolling, so Chromium callers use `gesture-scroll` (wheel-based) instead.
-const capability: ToolCapability = {
-  apple: { simulator: true, device: true },
-  appleRemote: { simulator: true },
-  android: { emulator: true, device: true, unknown: true },
-};
-
 export const gestureSwipeTool: ToolDefinition<Params, Result> = {
   id: "gesture-swipe",
+  // Never interpolate into this description: extract-tools scans it statically,
+  // so a `${}` in it drops the tool out of the scan.
+  description: `Execute a swipe/drag between two normalized [0,1] points on touch devices (swipe up, fromY > toY, to scroll down).
+Use when scrolling a list, dismissing a modal, or swiping between pages (not Chromium<flag:macos-apps>/Mac</flag:macos-apps>: use \`gesture-scroll\` / \`gesture-drag\`). Returns { swiped: true, timestampMs, reactivated?, warning? }. Fails if the touch backend is unreachable.
+Physical iOS: an edge gesture (back-swipe) needs \`fromX: 0\` exactly; \`durationMs\` sets drag speed, not time; \`momentum: false\` only rests 300ms at the end and does not damp.<flag:harmonyos> HarmonyOS: \`durationMs\` sets drag speed, clamped to 200–40000 px/s.</flag:harmonyos>`,
+  zodSchema,
+  alwaysLoad: true,
+  // A physical iPhone's first call waits out the runner build, past the MCP fetch timeout,
+  // whose abort replays the call: the gesture would land once per replay.
+  longRunning: true,
+  searchHint: "swipe scroll drag pan gesture device simulator emulator touch move",
   interaction: {
     startedMsg: ({ params }) =>
       `Swiping from (${Math.round(params.fromX * 100)}%, ${Math.round(params.fromY * 100)}%) to (${Math.round(params.toX * 100)}%, ${Math.round(params.toY * 100)}%)`,
@@ -98,24 +132,81 @@ export const gestureSwipeTool: ToolDefinition<Params, Result> = {
       `Swiped from (${Math.round(params.fromX * 100)}%, ${Math.round(params.fromY * 100)}%) to (${Math.round(params.toX * 100)}%, ${Math.round(params.toY * 100)}%)`,
     failedMsg: ({ failureSignal }) => `Failed to swipe: ${failureSignal.error_code}`,
   },
-  // The bounds are spelled out rather than interpolated: extract-tools scans this
-  // description statically, so a `${}` in it drops the tool out of the scan.
-  description: `Execute a smooth swipe / drag touch gesture between two points on the device (iOS simulator or Android emulator). All from/to positions are normalized 0.0–1.0 (fractions of screen width/height, not pixels), same as gesture-tap.
-Generates interpolated Move events for a natural feel (~60fps).
-Swipe up (fromY > toY) to scroll content down.
-Use when you need to scroll a list, dismiss a modal, drag an element, or navigate between pages. Not supported on Chromium — use gesture-scroll there instead.
-Pass momentum:false for a momentum-free swipe that lands where the finger lifts (little to no fling at the 300 default), when you need a deterministic scroll distance; it needs durationMs >= 150 and is rejected below that, a shorter ease-out leaving the OS too little wall clock to read the deceleration as a stop. At 150 it lands short of the lift point instead, and 2 of 47 runs still flung backwards. A plain swipe takes any duration up to 10000ms and is delivered as close to the speed it was authored as a 16ms frame allows: below ~32ms the whole travel lands in one or two frames, which the OS flings as hard as it flings anything. Returns { swiped: true, timestampMs }. Fails if the simulator-server / emulator backend is not reachable for the given device.`,
-  alwaysLoad: true,
-  searchHint: "swipe scroll drag pan gesture device simulator emulator touch move",
-  zodSchema,
   capability,
-  services: (params) => ({
-    simulatorServer: simulatorServerRef(resolveDevice(params.udid)),
-  }),
+  services: (params): Record<string, ServiceRef> => {
+    const device = resolveDevice(params.udid);
+    // No simulator-server controller exists for HarmonyOS.
+    if (device.platform === "harmony") return {};
+
+    if (isIosPhysicalDevice(device)) {
+      return { iosDeviceRunner: iosDeviceRunnerRef(device) };
+    }
+
+    return { simulatorServer: simulatorServerRef(device) };
+  },
   async execute(services, params, ctx?: ToolContext) {
     const duration = params.durationMs ?? DEFAULT_DURATION_MS;
     const momentumFree = params.momentum === false;
     const timestampMs = Date.now();
+    const device = resolveDevice(params.udid);
+
+    // HarmonyOS: one `uitest uiInput` call interpolates on-device.
+    if (device.platform === "harmony") {
+      await ensureDep("hdc");
+      const connectKey = harmonyConnectKey(device.id);
+      const deadline = Date.now() + HARMONY_INTERACTION_TIMEOUT_MS;
+      // Prefilter without queueing; the trusted check is inside the hold.
+      const display = await harmonyDisplay(connectKey);
+      assertHarmonyDisplayReady(display, "swipe");
+      await holdUitestQueue(
+        connectKey,
+        deadline,
+        async (ui) => {
+          // Re-read: the geometry of a foldable may have changed while queued.
+          const live = await harmonyDisplay(
+            connectKey,
+            Math.min(
+              HARMONY_DISPLAY_TIMEOUT_MS,
+              remainingBudget(connectKey, deadline, "the display re-read")
+            )
+          );
+          assertHarmonyDisplayReady(live, "swipe");
+          const fromPx = toDevicePoint(params.fromX, params.fromY, live);
+          const toPx = toDevicePoint(params.toX, params.toY, live);
+          const distance = Math.hypot(toPx.x - fromPx.x, toPx.y - fromPx.y);
+          const seconds = Math.max(duration, 1) / 1000;
+          await ui.swipe(momentumFree ? "swipe" : "fling", fromPx, toPx, distance / seconds);
+        },
+        ctx?.signal
+      );
+      return { swiped: true, timestampMs };
+    }
+
+    if (isIosPhysicalDevice(device)) {
+      // XCTest is one planned drag. momentum: false holds at the destination,
+      // so the release velocity is then zero.
+      const runner = services.iosDeviceRunner as IosDeviceRunnerApi;
+      const bundleId = requireCurrentIosDeviceApp(device.id);
+      const viewport = await getViewport(runner, bundleId);
+
+      const drag = await dragBetween(
+        runner,
+        bundleId,
+        toPoints(viewport, params.fromX, params.fromY),
+        toPoints(viewport, params.toX, params.toY),
+        { durationMs: duration, settle: momentumFree }
+      );
+      // Either leg can be the one that re-fronted a backgrounded target: the
+      // viewport read fronts it first, so the drag then finds it foreground.
+      const reactivated = viewport.reactivated === true || drag.reactivated;
+
+      return {
+        swiped: true,
+        timestampMs,
+        ...(reactivated ? { reactivated: true as const } : {}),
+      };
+    }
+
     const api = services.simulatorServer as SimulatorServerApi;
     // No sample floor on this ramp, unlike `momentum: false` above: a fast swipe
     // is delivered as fast as it was authored. At durationMs 16 the whole travel
@@ -124,6 +215,7 @@ Pass momentum:false for a momentum-free swipe that lands where the finger lifts 
     // here. Flooring the count would only turn durationMs into a lie.
     const steps = Math.max(1, Math.round(duration / 16));
     // Last dispatched sample, so an abort can lift from where the finger is.
+    let warning: string | undefined;
     let lastX = 0;
     let lastY = 0;
     // Neither touch backend delivers the Up's coordinates: on both, the finger
@@ -182,7 +274,7 @@ Pass momentum:false for a momentum-free swipe that lands where the finger lifts 
           second_y: null,
         });
       }
-      await sendCommand(api, {
+      const sent = await sendCommand(api, {
         cmd: "touch",
         type,
         x,
@@ -190,11 +282,13 @@ Pass momentum:false for a momentum-free swipe that lands where the finger lifts 
         second_x: null,
         second_y: null,
       });
+      // Only the Down resolves the panel; the rest of the sequence keeps it.
+      if (type === "Down") warning = sent.warning;
       lastX = x;
       lastY = y;
       if (i < steps) await sleep(16);
     }
 
-    return { swiped: true, timestampMs };
+    return { swiped: true, timestampMs, ...(warning !== undefined ? { warning } : {}) };
   },
 };

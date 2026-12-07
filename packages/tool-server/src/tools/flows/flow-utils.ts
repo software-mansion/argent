@@ -1,13 +1,34 @@
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
-import { FAILURE_CODES, FailureError } from "@argent/registry";
+import { constants as fsConstants, type Stats } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { MIN_SCRIPT_TIMEOUT_MS } from "@argent/configuration-core";
+import {
+  canonicalToolArgs,
+  canonicalToolId,
+  E2E_DIRS,
+  FAILURE_CODES,
+  FailureError,
+  isUnexpandedPath,
+  LEGACY_E2E_DIRS,
+  e2eDirFor,
+} from "@argent/registry";
 import { stringify as yamlStringify, parse as yamlParse } from "yaml";
+import { z } from "zod";
 import {
   CLIENT_FILE_MARKER,
   FLOW_NAME_PATTERN,
   FLOW_FILE_NAME_PATTERN,
+  LAUNCH_PLATFORMS,
+  SCRIPT_FILE_EXTENSIONS,
+  SCRIPT_FILE_NAME_PATTERN,
+  completeRunExtension,
+  flowYamlSource,
   type ClientFileDirective,
+  type FileInputSpec,
+  type OnDiskSpelling,
+  type ToolContext,
+  type ToolDefinition,
 } from "@argent/registry";
 import {
   hasVisibleText,
@@ -19,20 +40,74 @@ import {
   type WaitCondition,
   type TextMatchMode,
 } from "../../utils/ui-tree-match";
+import { settingsSchema } from "../system-settings/schema";
 
 // Re-exported so the flow layer reads the relation list from the same place the
 // match engine defines it.
 export { SELECTOR_RELATIONS };
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
+import { MACOS_APPS_FLAG, isFlagOffered } from "../../utils/capability";
+import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
+import { withKeyedLock } from "../../utils/keyed-lock";
 import { MAX_ROTATE_BY_DEG } from "./flow-rotate-geometry";
+import {
+  holdsOutputMarker,
+  OUTPUT_CHECK_TESTS,
+  StepReferenceError,
+  outputPathProblem,
+  outputReferenceProblem,
+  resolveOutputText,
+  resolveOutputValue,
+  type FlowOutput,
+  type OutputCheck,
+} from "./flow-output";
+import {
+  holdsVarMarker,
+  missingVarReason,
+  requiredVarNames,
+  resolveVarText,
+  resolveVarValue,
+  namesOfVar,
+  secretVarNames,
+  VAR_NAME_RE,
+  VarReferenceError,
+  varIsSet,
+  varReferenceProblem,
+  varValueProblem,
+  type FlowVars,
+} from "./flow-vars";
 
-const FLOWS_DIR_NAME = path.join(".argent", "flows");
+/**
+ * The refusal for a Windows client path on a macOS or Linux tool-server, which
+ * reads `C:\work` as relative: the path is absolute where it was written, so
+ * "must be absolute" would blame its author for a mistake they did not make.
+ * Undefined for every other path.
+ */
+export function windowsPathRefusal(label: string, value: string): string | undefined {
+  if (process.platform === "win32" || path.isAbsolute(value) || !path.win32.isAbsolute(value)) {
+    return undefined;
+  }
+  return (
+    `${label} "${value}" is a Windows path. A tool-server on macOS or Linux cannot open ` +
+    `Windows paths. Use argent on the computer that runs the tool-server, or start the ` +
+    `tool-server on the Windows computer.`
+  );
+}
 
 /**
  * Validate a caller-supplied `project_root`. Absolute and no ".." are what keep
  * a recording's files inside the project the agent named.
  */
 export function assertValidProjectRoot(root: string): void {
+  const windows = windowsPathRefusal("project_root", root);
+  if (windows) {
+    throw new FailureError(windows, {
+      error_code: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+      failure_stage: "flow_project_root_set",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  }
   if (!path.isAbsolute(root)) {
     throw new FailureError(
       `project_root must be an absolute path (got "${root}"). ` +
@@ -59,13 +134,30 @@ export function assertValidProjectRoot(root: string): void {
 }
 
 /**
- * The flows dir under an explicit root, as pure path math. Validates nothing, so
- * a caller with its own root rejection (see flow-add-step) raises only that
- * message rather than a second, differently-worded one from here.
+ * The dir new e2e tests are recorded into under an explicit root
+ * (`.argent/e2e`), as pure path math. Validates nothing, so a caller with its
+ * own root rejection (see flow-add-step) raises only that message rather than
+ * a second, differently-worded one from here.
  */
 export function flowsDirFor(root: string): string {
-  return path.join(root, FLOWS_DIR_NAME);
+  return e2eDirFor(root);
 }
+
+/**
+ * The `fileInputs` path templates of a saved test addressed by `name`, one per
+ * e2e test dir, in lookup order (`FileInputSpec.paths`).
+ */
+export const E2E_FILE_TEMPLATES: string[] = E2E_DIRS.map(
+  (dir) => `\${project_root}/${dir.split(path.sep).join("/")}/\${name}.yaml`
+);
+
+/**
+ * `project_root` of an e2e tool that names a test by it. The client resolves a
+ * relative root, so every e2e tool names the same project.
+ */
+export const PROJECT_ROOT_INPUT: FileInputSpec[] = [
+  { target: "project_root", path: "${project_root}", kind: "probe" },
+];
 
 /** The flows dir under a root that has not been validated yet. */
 function getFlowsDir(projectRoot: string): string {
@@ -76,7 +168,7 @@ function getFlowsDir(projectRoot: string): string {
 export function assertSafeFlowName(name: string): void {
   if (!FLOW_NAME_PATTERN.test(name)) {
     throw new FailureError(
-      `Invalid flow name "${name}". Flow names must match ${FLOW_NAME_PATTERN} ` +
+      `Invalid e2e test name "${name}". E2E test names must match ${FLOW_NAME_PATTERN} ` +
         `(letters, digits, underscore, hyphen — no path separators, no "..", no spaces).`,
       {
         error_code: FAILURE_CODES.FLOW_NAME_INVALID,
@@ -89,7 +181,7 @@ export function assertSafeFlowName(name: string): void {
 }
 
 /**
- * The flow file `<project_root>/.argent/flows/<name>.yaml`, as the CALLER
+ * The recording file `<project_root>/.argent/e2e/<name>.yaml`, as the CALLER
  * spelled it — the path reported back to the agent, not the recording-session
  * key (that is {@link resolveFlowKey}, which asks the filesystem instead).
  *
@@ -101,18 +193,33 @@ export function assertSafeFlowName(name: string): void {
  * file.
  */
 export function getFlowPath(projectRoot: string, name: string): string {
-  const flowsDir = getFlowsDir(projectRoot);
+  return flowPathIn(getFlowsDir(projectRoot), name);
+}
+
+/**
+ * The legacy recording file `<project_root>/.argent/flows/<name>.yaml`, for a
+ * client released before the rename, which writes client files only there.
+ */
+export function getLegacyFlowPath(projectRoot: string, name: string): string {
+  assertValidProjectRoot(projectRoot);
+  return flowPathIn(path.join(projectRoot, LEGACY_E2E_DIRS[0]), name);
+}
+
+function flowPathIn(flowsDir: string, name: string): string {
   assertSafeFlowName(name);
   const filePath = path.join(flowsDir, `${name}.yaml`);
   // Defense-in-depth, in case FLOW_NAME_PATTERN is ever weakened.
   const rel = path.relative(flowsDir, filePath);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
-    throw new FailureError(`Invalid flow name "${name}": resolves outside the flows directory.`, {
-      error_code: FAILURE_CODES.FLOW_NAME_INVALID,
-      failure_stage: "flow_name_traversal",
-      failure_area: "tool_server",
-      error_kind: "validation",
-    });
+    throw new FailureError(
+      `Invalid e2e test name "${name}": resolves outside the e2e test directory.`,
+      {
+        error_code: FAILURE_CODES.FLOW_NAME_INVALID,
+        failure_stage: "flow_name_traversal",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
   }
   return filePath;
 }
@@ -135,9 +242,11 @@ export function getFlowPath(projectRoot: string, name: string): string {
  * A case-SENSITIVE volume (ext4) keeps `Login` and `login` apart on its own:
  * `realpath` there simply fails to find the variant spelling.
  *
- * "client" mode needs no special case: the caller's root does not exist on this
- * host, so both `realpath` calls fail and the fallback returns
- * {@link getFlowPath} unchanged.
+ * "client" mode needs no special case. When the caller's root does not exist
+ * on this host, both `realpath` calls fail and the fallback returns
+ * {@link getFlowPath} unchanged. When it does (a link to 127.0.0.1, or a
+ * client path this host also has), the key is this host's real path, which is
+ * harmless: the key is only an identity.
  */
 // `async`, so `getFlowPath`'s validation throws land as a rejection like every
 // other failure here rather than synchronously out of a promise-returning call.
@@ -171,57 +280,128 @@ async function resolveFlowKey(projectRoot: string, name: string): Promise<string
 const keyResolutions = new Map<string, Promise<string>>();
 
 /**
- * How the flow file a caller addressed is spelled in its own directory.
- * `listed`: the directory carries that basename byte-for-byte — or its listing
- * could not be read at all (an execute-only parent lets stat through while
- * refusing readdir), which vouches for nothing and so must refuse nothing.
- * `case_folded`: no entry carries it, but one differs only by case — what a
- * case-insensitive filesystem (APFS, NTFS) opens for a spelling nothing on disk
- * has. `absent`: nothing matches even case-insensitively. `addressable` says
- * whether the on-disk spelling is one the flow layer's own ladders accept, so a
- * caller can be pointed at it instead of at a rename.
+ * Where a recording's YAML is persisted:
+ * - `"host"`   — this process writes `<project_root>/.argent/e2e/<name>.yaml`
+ *                directly; the caller's project root is on this machine and
+ *                the recording did not start over a link.
+ * - `"client"` — the recording started over a link (`argent link` or
+ *                `ARGENT_TOOLS_URL`, a link to 127.0.0.1 included), or the
+ *                caller's project root is NOT on this machine. The flow lives
+ *                in memory here and every mutating tool returns a
+ *                {@link ClientFileDirective} so the *client* writes the YAML
+ *                into the agent's project.
  */
-type OnDiskSpelling =
-  | { state: "listed" }
-  | { state: "case_folded"; actual: string; addressable: boolean }
-  | { state: "absent" };
+type FlowPersistMode = "host" | "client";
 
 /**
- * Classify the supplied basename against `dir`'s listing. One classifier serves
- * every route that turns a caller's spelling into a flow identity — replay's
- * `flow_path` and `name` (flow-run.ts) and the recorder's two nested
- * flow-execute targets (flow-add-step.ts) — so they can never drift apart in
- * which spellings they accept.
- *
- * readdir, not realpath: realpath rewrites a symlinked flow to its target's
- * name, and a flow deliberately runs — and composes — under the link's own
- * name. Every call site hands a pure-ASCII basename (flow-name charset +
- * ".yaml"), so Unicode-normalizing filesystems cannot make the comparison lie.
- *
- * What an `absent` verdict means is the caller's to decide, and they differ:
- * `flow_path` arrives with the boundary's stat already vouching for the file,
- * so a listing that lacks it is itself the phantom-spelling bug, while a `name`
- * may simply not name a saved flow — an ordinary missing-flow error the later
- * read reports far better than a casing complaint could.
+ * The refusal of a flow passed by `name` whose file a case-insensitive
+ * filesystem matched under another spelling: the name keys the report and
+ * `__baselines__/`, and no directory entry carries it.
  */
-export async function classifyOnDiskSpelling(dir: string, base: string): Promise<OnDiskSpelling> {
-  const entries = await fs.readdir(dir).catch(() => null);
-  if (entries === null || entries.includes(base)) return { state: "listed" };
-  const actual = entries.find((entry) => entry.toLowerCase() === base.toLowerCase());
-  if (actual === undefined) return { state: "absent" };
-  return { state: "case_folded", actual, addressable: FLOW_FILE_NAME_PATTERN.test(actual) };
+export function flowNameCasingError(
+  flowName: string,
+  spelling: Extract<OnDiskSpelling, { state: "case_folded" }>
+): FailureError {
+  // Hand back a name only when one can reach the file: an on-disk .YAML is
+  // addressable by no name at all (the name route always builds
+  // "<name>.yaml"), it is omitted from `argent flow list`, and e2e_test_path
+  // refuses it too.
+  const recovery = spelling.addressable
+    ? `Pass name "${path.basename(spelling.actual, ".yaml")}".`
+    : `Rename "${spelling.actual}" to "${flowName}.yaml" to run it — e2e test files must be ` +
+      `lowercase .yaml.`;
+  return new FailureError(
+    `Invalid e2e test name "${flowName}": no saved e2e test is named "${flowName}.yaml" — this ` +
+      `filesystem matched it case-insensitively to "${spelling.actual}", so the e2e test name ` +
+      `(which keys the report and __baselines__/) would be one no directory entry carries. ` +
+      recovery,
+    {
+      error_code: FAILURE_CODES.FLOW_NAME_INVALID,
+      failure_stage: "flow_name_casing",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
 }
 
 /**
- * Where a recording's YAML is persisted:
- * - `"host"`   — this process writes `<project_root>/.argent/flows/<name>.yaml`
- *                directly; the caller's project root is on this machine.
- * - `"client"` — the caller's project root is NOT on this machine (remote
- *                tool-server). The flow lives in memory here and every mutating
- *                tool returns a {@link ClientFileDirective} so the *client*
- *                writes the YAML into the agent's project.
+ * The refusal of an `e2e_test_path` whose basename is not in its directory's listing
+ * as spelled. Thrown for the listing on this host (`resolveFlowSource` in flow-run.ts)
+ * and for the one on the client, which a linked run that composes reads from
+ * the root's wire (`clientRootCanonical` in flow-run.ts), so one call fails alike on
+ * both routes.
  */
-export type FlowPersistMode = "host" | "client";
+export function flowPathCasingError(
+  clientPath: string,
+  spelling: Exclude<OnDiskSpelling, { state: "listed" }>
+): FailureError {
+  const suppliedBase = path.basename(clientPath);
+  // Hint the real spelling only when this same ladder would accept it (a
+  // stem-case slip like Checkout.yaml); an invalid real name (Upper.YAML)
+  // needs a rename.
+  const recovery =
+    spelling.state === "absent"
+      ? `Pass the basename exactly as it appears on disk.`
+      : spelling.addressable
+        ? `Pass e2e_test_path with the on-disk basename "${spelling.actual}".`
+        : `Rename "${spelling.actual}" to "${suppliedBase}" to run it — e2e test files must be lowercase .yaml.`;
+  return new FailureError(
+    `Invalid e2e_test_path "${clientPath}": the file must be named as it appears on disk — this ` +
+      `filesystem matched "${suppliedBase}" case-insensitively` +
+      (spelling.state === "case_folded" ? ` to "${spelling.actual}"` : "") +
+      `, so the e2e test name (which keys the report and __baselines__/) would be one no ` +
+      `directory entry carries. ${recovery}`,
+    {
+      error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+      failure_stage: "flow_path_casing",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
+/**
+ * The stats of a `tool:` step's file argument `target` on this host, or why it
+ * is not a readable file there.
+ */
+export async function hostFileArgumentStat(
+  toolId: string,
+  target: string,
+  filePath: string
+): Promise<{ stats: Stats } | { refusal: string }> {
+  const where = `"${escapeInline(filePath)}" (argument ${target} of ${toolId})`;
+  let st: Stats;
+  try {
+    st = await fs.stat(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      return { refusal: `cannot read ${where}: ${escapeInline(String(code ?? err))}` };
+    }
+    const relative =
+      path.isAbsolute(filePath) || path.win32.isAbsolute(filePath)
+        ? ""
+        : isUnexpandedPath(filePath)
+          ? `; nothing expands "~", variables, commands or URLs in a file argument, so pass the file's absolute path`
+          : `; a relative path is looked up in the tool server's working directory, not the e2e test's, so pass the file's absolute path`;
+    return { refusal: `there is no file at ${where}${relative}` };
+  }
+  if (!st.isFile()) return { refusal: `${where} is not a file` };
+  return { stats: st };
+}
+
+/**
+ * Whether a recorder call is over a link, for every recorder check that asks.
+ * A `client` take is (also one an older client started), and so is a call
+ * that carries the link header, also into a take that started in `host` mode.
+ * Over a link the recorder accepts only what a replay over the same link runs.
+ */
+export function isLinkedRecorderCall(
+  session: RecordingSession,
+  ctx: Pick<ToolContext, "linked"> | undefined
+): boolean {
+  return session.persist === "client" || ctx?.linked === true;
+}
 
 /**
  * One recorded step's warning, plus the anchor saying WHICH step it judged.
@@ -267,7 +447,8 @@ export interface RecordingSession {
   /**
    * Absolute path of the flow file as the CALLER knows it. A real host path in
    * "host" mode; in "client" mode it names a file on the client's machine and
-   * is only echoed back inside the directive.
+   * is echoed back inside the directive. Over a link it also anchors what the
+   * recorder asks the client to resolve beside the recording.
    */
   filePath: string;
   /** In-memory flow content — authoritative in "client" mode. */
@@ -282,6 +463,12 @@ export interface RecordingSession {
    */
   stepWarnings?: Map<number, RecordedStepWarning>;
   /**
+   * The same verdicts for the steps recorded into `shutdown:`, by their 1-based
+   * number in that list. The finish attaches one only to the shutdown step it
+   * still anchors to.
+   */
+  shutdownStepWarnings?: Map<number, RecordedStepWarning>;
+  /**
    * How many verdicts this recording raised and then DROPPED, because a hand
    * edit moved the step each one judged (see {@link dropMovedWarnings}).
    *
@@ -290,6 +477,30 @@ export interface RecordingSession {
    * because the verdicts themselves are gone by then.
    */
   discardedWarnings?: number;
+  /**
+   * What the recorded script steps returned, in recording order: the document
+   * a replay holds at the same point. `e2e-add-script` hands it to the script
+   * and `e2e-add-step` resolves references against it. A hand edit to the file
+   * does not change it.
+   */
+  output?: FlowOutput;
+  /**
+   * The top-level keys the recorded `shutdown:` steps set, or removed
+   * ({@link REMOVED_OUTPUT_KEY}). A replay runs them after every step, so what
+   * they return never reaches a step, and each one starts from {@link output},
+   * as the later steps leave it, with these changes on top. A key a shutdown
+   * step wrote back unchanged is not kept. Like {@link output}, it keeps what a
+   * step hand-deleted from the file set.
+   */
+  shutdownChanges?: Map<string, unknown>;
+  /**
+   * The `shutdown:` of each fragment recorded as a `run:` step in `steps:`, in
+   * recording order, not yet run. A replay runs them after the steps, newest
+   * first, before the test's own shutdown steps, so the recording runs them
+   * before its first shutdown call, or at the finish
+   * ({@link runDeferredShutdown}).
+   */
+  deferredShutdown?: NonNullable<NonNullable<ToolContext["flowOutput"]>["deferredShutdown"]>[];
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
 }
@@ -337,18 +548,7 @@ const recordings = new Map<string, RecordingSession>();
 const flowFileLocks = new Map<string, Promise<unknown>>();
 
 async function withFlowLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const previous = flowFileLocks.get(key) ?? Promise.resolve();
-  // `previous` is always an already-swallowed promise, so a failed holder can
-  // never wedge or reject the chain.
-  const run = previous.then(() => fn());
-  const held = run.catch(() => {});
-  flowFileLocks.set(key, held);
-  // Drop the entry once this holder is the last one, so the map does not grow
-  // by one permanent entry per flow ever recorded.
-  void held.then(() => {
-    if (flowFileLocks.get(key) === held) flowFileLocks.delete(key);
-  });
-  return run;
+  return withKeyedLock(flowFileLocks, key, fn);
 }
 
 /**
@@ -475,8 +675,8 @@ export async function requireRecordingSession(
     // case destroys the others. Same doctrine as
     // {@link assertSessionStillLive}, which faces the identical ambiguity.
     throw new FailureError(
-      `No active recording for flow "${name}" in ${projectRoot}. ` +
-        `If you have not started it yet, call flow-start-recording — but note it ` +
+      `No active recording for e2e test "${name}" in ${projectRoot}. ` +
+        `If you have not started it yet, call e2e-start-recording — but note it ` +
         `truncates, so if ${getFlowPath(projectRoot, name)} already holds a take you ` +
         `want (finished, or interrupted by a restart), copy it aside or record under ` +
         `a fresh name instead. Active recordings: ${activeList}.`,
@@ -510,8 +710,8 @@ export async function requireRecordingSession(
         `and ${asked} are the same file on this filesystem (a symlink, or a case-insensitive ` +
         `volume), and the live take on it is registered as "${session.name}" in ` +
         `${session.projectRoot}. If that is your own recording spelled another way, re-address ` +
-        `it exactly as you passed it to flow-start-recording — the take is intact and still ` +
-        `recording. If it is another caller's, their flow-start-recording truncated yours; ` +
+        `it exactly as you passed it to e2e-start-recording — the take is intact and still ` +
+        `recording. If it is another caller's, their e2e-start-recording truncated yours; ` +
         `record under a name that resolves to its own file rather than restarting here, which ` +
         `would destroy their take in turn.`,
       {
@@ -561,23 +761,32 @@ export function __flowFileLockCountForTesting(): number {
  * so it must exist on the tool-server host; a relative path resolves against
  * the ROOT flow file's canonical (symlink-resolved) directory.
  */
-export type ChromiumLaunch = string | { path: string; args?: string[] };
+type ChromiumLaunch = string | { path: string; args?: string[] };
+
+/**
+ * An ios or macos `launch` target: a bundle id (bare string) or a bundle id
+ * plus the arguments passed to the app process at launch, on a simulator, a
+ * physical iPhone or a Mac.
+ */
+type AppLaunch = string | { app: string; args?: string[] };
 
 /**
  * The app a `launch` step starts from scratch. A bare string applies to every
  * platform; the map targets a specific id per platform (chromium takes a path —
- * see {@link ChromiumLaunch}). `native` is a shared id for the installed-app
- * platforms (ios/android/vega), overridden by a specific `ios`/`android`/`vega`
- * key. A flow that BEGINS with a `launch` step is an e2e flow; one that doesn't
- * is a fragment.
+ * see {@link ChromiumLaunch}), and `ios` and `macos` may carry launch args
+ * ({@link AppLaunch}).
+ * `native` is a shared id for the installed-app platforms (ios/android/vega/macos),
+ * overridden by a specific `ios`/`android`/`vega`/`macos` key. A flow that BEGINS
+ * with a `launch` step is standalone; one that doesn't is a fragment.
  */
 export type Launch =
   | string
   | {
       native?: string;
-      ios?: string;
+      ios?: AppLaunch;
       android?: string;
       vega?: string;
+      macos?: AppLaunch;
       chromium?: ChromiumLaunch;
     };
 
@@ -650,9 +859,10 @@ function selectorTree(sel: FlowSelector): FlowSelector[] {
 /**
  * The platforms a `when: { platform: … }` condition can name — derived from
  * {@link LAUNCH_PLATFORMS} so the parser's runtime check and this type cannot
- * drift (flow-device's `FlowPlatform` aliases it).
+ * drift. Narrower than `SelectablePlatform`, which a RUN is selected
+ * with: a guard is authored text, and `ios-remote` is not writable.
  */
-export type WhenPlatform = (typeof LAUNCH_PLATFORMS)[number];
+type WhenPlatform = (typeof LAUNCH_PLATFORMS)[number];
 
 /**
  * The guard of a `when:` block: either a UI condition — the await/assert
@@ -668,7 +878,8 @@ export type WhenCondition =
       expectedText?: string;
       textMatch?: TextMatchMode;
     }
-  | { kind: "platform"; platform: WhenPlatform };
+  | { kind: "platform"; platform: WhenPlatform }
+  | { kind: "output"; check: OutputCheck };
 
 export type FlowStep =
   | { kind: "tool"; name: string; args: Record<string, unknown>; delayMs?: number }
@@ -677,7 +888,18 @@ export type FlowStep =
   // `flow` is the as-written YAML path, resolved against the containing file's directory.
   | { kind: "run"; flow: string }
   | { kind: "when"; condition: WhenCondition; steps: FlowStep[] }
-  | { kind: "tap"; selector?: FlowSelector; x?: number; y?: number; times?: number }
+  | {
+      kind: "tap";
+      selector?: FlowSelector;
+      x?: number;
+      y?: number;
+      times?: number;
+      // Only the non-default right button is ever stored: absent is the left
+      // one, so parse/serialize stay exact inverses (as `times: 1` is absent).
+      button?: "right";
+      // Nonempty, unique modifier keys in MACOS_MODIFIERS order.
+      modifiers?: MacosModifier[];
+    }
   | { kind: "long-press"; selector?: FlowSelector; x?: number; y?: number; duration?: number }
   | {
       kind: "swipe";
@@ -717,12 +939,54 @@ export type FlowStep =
   | { kind: "scroll-to"; target: FlowSelector; direction: ScrollDirection; within?: FlowSelector }
   | { kind: "pinch"; selector?: FlowSelector; scale: number }
   | { kind: "rotate"; selector?: FlowSelector; by: number }
-  | { kind: "snapshot"; name: string; maxMismatch?: number; cropOn?: FlowSelector };
+  /**
+   * Fold or unfold a foldable simulator: exactly one of `posture` and `angle`.
+   * The `fold` tool's own contract; the runner dispatches it to that tool.
+   */
+  | { kind: "fold"; posture?: FoldPosture; angle?: number }
+  /**
+   * Change device-wide settings with the `system-settings` tool: at least one
+   * setting, each value valid for its key (`settingsSchema`), in the order
+   * written.
+   */
+  | { kind: "system-settings"; settings: Record<string, unknown> }
+  | { kind: "snapshot"; name: string; maxMismatch?: number; cropOn?: FlowSelector }
+  | { kind: "script"; path: string; timeout?: number; env?: FlowEnv }
+  /** `assert: { output: PATH, … }`: a check on a script's output, with no device. */
+  | { kind: "output-check"; check: OutputCheck };
+
+/** Environment values a `script` step's process receives, by variable name. */
+export type FlowEnv = Record<string, string>;
+
+const FOLD_POSTURES = ["closed", "half-open", "open"] as const;
+type FoldPosture = (typeof FOLD_POSTURES)[number];
+
+function isFoldPosture(value: unknown): value is FoldPosture {
+  return typeof value === "string" && (FOLD_POSTURES as readonly string[]).includes(value);
+}
+
+export const RUNTIME_KINDS = ["mobile", "tv"] as const;
+export type FlowRuntimeKind = (typeof RUNTIME_KINDS)[number];
+
+/** The targets a flow supports. The keys are ANDed; `ios` covers a remote simulator. */
+export type FlowRequires = {
+  platform?: WhenPlatform[];
+  runtimeKind?: FlowRuntimeKind;
+};
 
 export type FlowFile = {
   /** Fragments only: documented entry-state contract. "" when unset. */
   executionPrerequisite: string;
+  /** Absent when the flow runs on any target. */
+  requires?: FlowRequires;
+  /** Default values of the test's vars. Absent when the file sets none. */
+  vars?: FlowVars;
   steps: FlowStep[];
+  /**
+   * Steps that run after {@link steps} whatever their outcome, unless the run
+   * was cancelled. Absent when the file sets none.
+   */
+  shutdown?: FlowStep[];
 };
 
 /**
@@ -733,7 +997,7 @@ export type FlowFile = {
  * line per authored step no matter where the run ended: `execSteps`' hard-stop,
  * device-free and cancellation gates, plus `reportBlockSkipped` recursing into a
  * nested block. The fifth is the upload preflight's walk, where a block it
- * cannot see hides a nested `run:`/`snapshot` from validation. The last two,
+ * cannot see hides a nested `run:`, `script:` or `snapshot` from validation. The last two,
  * `flowRequiresDevice` and `flowScopesDevice` (flow-device.ts), read children to
  * resolve the flow's device decisions from a block's body — dead while `when`
  * is the only block kind, and the guard against a later one.
@@ -760,22 +1024,63 @@ export function isBlockStep(step: FlowStep): step is BlockStep {
   return isBlockDirectiveKey(step.kind);
 }
 
+export function precedesLeadingLaunch(step: FlowStep): boolean {
+  switch (step.kind) {
+    // Settings such as `language` reach an app only when it starts, so
+    // `system-settings` belongs before the launch.
+    case "echo":
+    case "script":
+    case "output-check":
+    case "system-settings":
+      return true;
+    // A guard that does not read the screen, around steps that all precede the
+    // launch, so a cross-platform test can set a platform-only setting first.
+    case "when":
+      return step.condition.kind !== "ui" && step.steps.every(precedesLeadingLaunch);
+    case "launch":
+    case "run":
+    case "tool":
+    case "tap":
+    case "long-press":
+    case "swipe":
+    case "type":
+    case "await":
+    case "assert":
+    case "idle":
+    case "wait":
+    case "scroll-to":
+    case "pinch":
+    case "rotate":
+    case "fold":
+    case "snapshot":
+      return false;
+    default: {
+      const unclassified: never = step;
+      void unclassified;
+      return false;
+    }
+  }
+}
+
 /**
- * A flow is end-to-end iff it BEGINS by launching an app — its first step
- * (ignoring `echo` narration) is a `launch`. Such a flow controls its own start
- * state, so it must not declare an `executionPrerequisite`. Everything else is a
- * fragment.
+ * A flow is standalone iff it BEGINS by launching an app — the first step a
+ * launch cannot sit behind ({@link precedesLeadingLaunch}) is a `launch`. Such
+ * a flow controls its own start state, so it must not declare an
+ * `executionPrerequisite`. Everything else is a fragment.
  */
 function isE2eFlow(flow: FlowFile): boolean {
-  const first = flow.steps.find((s) => s.kind !== "echo");
+  const first = flow.steps.find((s) => !precedesLeadingLaunch(s));
   return first?.kind === "launch";
 }
 
 /**
  * Resolve the launch app id for a platform, or null when none is declared. For
- * ios/android/vega a specific key wins, else the shared `native` id. For
+ * ios/android/vega/macos a specific key wins, else the shared `native` id. For
  * chromium this returns the app *path* (never `native`) — chromium booters want
  * {@link chromiumLaunchSpec}, which also carries the CLI args.
+ *
+ * The platform is read as an authoring key ({@link authoringPlatform}), so a
+ * remote simulator uses the flow's `ios` entry.
  */
 export function appIdForPlatform(launch: Launch | undefined, platform: string): string | null {
   if (launch === undefined) return null;
@@ -785,8 +1090,27 @@ export function appIdForPlatform(launch: Launch | undefined, platform: string): 
     if (c === undefined) return null;
     return typeof c === "string" ? c : c.path;
   }
-  const v = (launch as Record<string, string | undefined>)[platform];
+  const key = authoringPlatform(platform);
+  if (key === "ios" || key === "macos") {
+    const entry = launch[key];
+    if (entry !== undefined) return typeof entry === "string" ? entry : entry.app;
+    return launch.native ?? null;
+  }
+  const v = (launch as Record<string, string | undefined>)[key];
   return v ?? launch.native ?? null;
+}
+
+/**
+ * The launch args an ios or macos `{ app, args }` entry declares, or undefined
+ * when it declares none (a bare-string launch, a bare id, or no such key).
+ */
+export function appLaunchArgs(
+  launch: Launch | undefined,
+  key: "ios" | "macos"
+): string[] | undefined {
+  if (launch === undefined || typeof launch === "string") return undefined;
+  const entry = launch[key];
+  return entry !== undefined && typeof entry !== "string" ? entry.args : undefined;
 }
 
 /**
@@ -854,9 +1178,11 @@ type YamlTarget = YamlSelector | { x: number; y: number };
 /**
  * A tap targets an element or a raw point. The options form nests the target
  * under `on` so option keys never mix with target fields:
- * `{ on: <target>, times: 2 }` is a double-tap.
+ * `{ on: <target>, times: 2 }` is a double-tap, `{ on: <target>, button: right }`
+ * a right-click, `{ on: <target>, modifiers: [command] }` a Command-click.
  */
-type TapBody = YamlTarget | { on: YamlTarget; times?: number };
+type TapBody =
+  YamlTarget | { on: YamlTarget; times?: number; button?: "right"; modifiers?: MacosModifier[] };
 
 /**
  * A `swipe` body: a bare direction (`swipe: left`) or the options form. The
@@ -912,8 +1238,7 @@ type YamlIdleCondition = { idle: true; stableFor?: number; timeout?: number };
 
 /** `scroll-to` body: a bare target (scrolls down), or a map with options. */
 type YamlScrollBody =
-  | YamlSelector
-  | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector };
+  YamlSelector | { target: YamlSelector; direction?: ScrollDirection; within?: YamlSelector };
 
 /**
  * A `when:` guard body: exactly one UI condition key (the await/assert shapes,
@@ -923,7 +1248,10 @@ type YamlScrollBody =
  * `timeout` stays out by construction — the await step type adds it as a
  * sibling key, not here.
  */
-type YamlWhenBody = YamlWaitCondition | { platform: WhenPlatform };
+type YamlWhenBody = YamlWaitCondition | { platform: WhenPlatform } | YamlOutputCheck;
+
+/** `{ output: PATH, <test>: <expected> }`. */
+type YamlOutputCheck = { output: string } & Record<string, unknown>;
 
 type YamlStep =
   | { echo: string }
@@ -936,16 +1264,25 @@ type YamlStep =
   | { swipe: SwipeBody }
   | { type: { into: YamlSelector; text: string; submit?: boolean } }
   | { await: (YamlWaitCondition & { timeout?: number }) | YamlIdleCondition }
-  | { assert: YamlWaitCondition }
+  | { assert: YamlWaitCondition | YamlOutputCheck }
   | { wait: number }
   | { "scroll-to": YamlScrollBody }
   | { pinch: { on?: YamlSelector; scale: number } }
   | { rotate: { on?: YamlSelector; by: number } }
-  | { snapshot: string | { name: string; maxMismatch?: number; cropOn?: YamlSelector } };
+  | { fold: YamlFoldBody }
+  | { "system-settings": Record<string, unknown> }
+  | { snapshot: string | { name: string; maxMismatch?: number; cropOn?: YamlSelector } }
+  | { script: { path: string; timeout?: number; env?: FlowEnv } };
+
+type YamlFoldBody = FoldPosture | number | { posture?: FoldPosture; angle?: number };
 
 type YamlFlowFile = {
+  version?: number;
+  requires?: { platform?: WhenPlatform | WhenPlatform[]; runtimeKind?: FlowRuntimeKind };
   executionPrerequisite?: string;
+  vars?: FlowVars;
   steps: YamlStep[];
+  shutdown?: YamlStep[];
 };
 
 /**
@@ -964,7 +1301,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   const unknown = Object.keys(sel).filter((key) => !WRITABLE_SELECTOR_KEYS.includes(key));
   if (unknown.length > 0) {
     throw new Error(
-      `Cannot serialize flow selector: ${describeUnknownKeys(unknown, WRITABLE_SELECTOR_KEYS)} - ` +
+      `Cannot serialize e2e test selector: ${describeUnknownKeys(unknown, WRITABLE_SELECTOR_KEYS)} - ` +
         `allowed keys: ${WRITABLE_SELECTOR_KEYS.join(", ")}.`
     );
   }
@@ -975,8 +1312,8 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // quietly weakening the selector.
   if (sel.text !== undefined && sel.textMatches !== undefined) {
     throw new Error(
-      "Cannot serialize flow selector without losing constraints: both `text` and " +
-        "`textMatches` are set, but flow YAML can represent only one `text` constraint " +
+      "Cannot serialize e2e test selector without losing constraints: both `text` and " +
+        "`textMatches` are set, but e2e test YAML can represent only one `text` constraint " +
         '(a literal string or `{ matches: "<regex>" }`). Use either literal or regex text matching.'
     );
   }
@@ -990,7 +1327,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // selector fails loudly instead of writing a flow no one can read or replay.
   if (sel.text !== undefined && (typeof sel.text !== "string" || !hasVisibleText(sel.text))) {
     throw new Error(
-      "Cannot serialize flow selector: `text` must contain at least one visible character " +
+      "Cannot serialize e2e test selector: `text` must contain at least one visible character " +
         "(icon-font/private-use and zero-width characters render as nothing). Select by " +
         "identifier or role, or use a coordinate tap."
     );
@@ -1005,19 +1342,19 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   if (sel.any !== undefined) {
     if (sel.any !== true) {
       throw new Error(
-        "Cannot serialize flow selector: `any` is the universal selector and takes only `true` — " +
+        "Cannot serialize e2e test selector: `any` is the universal selector and takes only `true` — " +
           "omit it to select by text/id/role."
       );
     }
     if (sel.text !== undefined || sel.textMatches !== undefined || sel.identifier || sel.role) {
       throw new Error(
-        "Cannot serialize flow selector: `any` already matches every element, so it cannot be " +
+        "Cannot serialize e2e test selector: `any` already matches every element, so it cannot be " +
           "combined with text/id/role — keep one or the other."
       );
     }
     if (scopeCount === 0) {
       throw new Error(
-        "Cannot serialize flow selector: `any` matches every element on screen, so it needs a " +
+        "Cannot serialize e2e test selector: `any` matches every element on screen, so it needs a " +
           `scope (${SELECTOR_RELATIONS.join("/")}) to narrow what it selects.`
       );
     }
@@ -1029,7 +1366,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     !sel.role
   ) {
     throw new Error(
-      `Cannot serialize flow selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
+      `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
         "there, or `any: true` for any element."
     );
@@ -1055,7 +1392,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       ...SELECTOR_RELATIONS.map((relation) => (sel[relation] !== undefined ? relation : undefined)),
     ].filter((field): field is string => field !== undefined);
     throw new Error(
-      "Cannot serialize loose flow selector without changing its meaning: bare-string YAML " +
+      "Cannot serialize loose e2e test selector without changing its meaning: bare-string YAML " +
         "can represent only a loose text-only selector" +
         (incompatible.length > 0 ? `; incompatible fields: ${incompatible.join(", ")}` : "") +
         "."
@@ -1086,6 +1423,32 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   return out;
 }
 
+// C0, DEL and C1.
+// eslint-disable-next-line no-control-regex
+const INLINE_UNSAFE = /[\u0000-\u001f\u007f-\u009f]/g;
+const INLINE_SHORT: Record<string, string> = {
+  "\b": "\\b",
+  "\t": "\\t",
+  "\n": "\\n",
+  "\f": "\\f",
+  "\r": "\\r",
+};
+
+/**
+ * A value going inline into a one-line label, with its control characters
+ * spelled the way JSON spells them: a raw newline in a selector field splits a
+ * report step across two lines, and a raw escape byte repaints the reader's
+ * terminal. ONLY the control characters — a backslash in a regex source or an
+ * identifier is content, and doubling it would print a pattern nobody could
+ * copy back into the .yaml.
+ */
+export function escapeInline(value: string): string {
+  return value.replace(
+    INLINE_UNSAFE,
+    (c) => INLINE_SHORT[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
 /**
  * Render a selector for a human-readable message (failure reasons, recording
  * warnings). The internal `loose` flag is dropped.
@@ -1100,7 +1463,9 @@ export function describeSelector(s: FlowSelector): string {
     // file uses. A regex matcher prints in /slashes/ so it can't be misread as
     // a literal.
     .map(([k, v]) =>
-      k === "textMatches" ? `text=/${v}/` : `${k === "identifier" ? "id" : k}="${v}"`
+      k === "textMatches"
+        ? `text=/${escapeInline(String(v))}/`
+        : `${k === "identifier" ? "id" : k}=${escapeInline(JSON.stringify(String(v)))}`
     )
     .join(" ");
   // The universal selector prints as CSS spells it, so a relation-only target
@@ -1117,11 +1482,11 @@ export function describeSelector(s: FlowSelector): string {
 
 /**
  * Render a text condition's comparator and expectation for reports. Literal
- * expectations use JSON quoting so embedded quotes, backslashes and control
- * characters stay unambiguous; regex patterns use slash delimiters so they
- * cannot be mistaken for literals. Failure prose asks for the infinitive verb
- * form (`wanted to contain/equal/match`), step targets for the YAML mode names
- * (`contains/equals/matches`).
+ * expectations use JSON quoting plus `escapeInline` so embedded quotes,
+ * backslashes and control characters stay unambiguous; regex patterns use
+ * slash delimiters so they cannot be mistaken for literals. Failure prose asks
+ * for the infinitive verb form (`wanted to contain/equal/match`), step targets
+ * for the YAML mode names (`contains/equals/matches`).
  */
 export function describeTextExpectation(
   expectedText: string | undefined,
@@ -1132,11 +1497,11 @@ export function describeTextExpectation(
   const mode = textMatch ?? "contains";
   switch (mode) {
     case "contains":
-      return `${verbForm === "infinitive" ? "contain" : mode} ${JSON.stringify(expected)}`;
+      return `${verbForm === "infinitive" ? "contain" : mode} ${escapeInline(JSON.stringify(expected))}`;
     case "equals":
-      return `${verbForm === "infinitive" ? "equal" : mode} ${JSON.stringify(expected)}`;
+      return `${verbForm === "infinitive" ? "equal" : mode} ${escapeInline(JSON.stringify(expected))}`;
     case "matches":
-      return `${verbForm === "infinitive" ? "match" : mode} /${expected}/`;
+      return `${verbForm === "infinitive" ? "match" : mode} /${escapeInline(expected)}/`;
   }
 }
 
@@ -1173,19 +1538,19 @@ function targetToYaml(step: { selector?: FlowSelector; x?: number; y?: number })
   if (step.selector !== undefined) {
     if (hasPointField) {
       throw new Error(
-        "Cannot serialize flow gesture target: use a selector or x/y coordinates, not both"
+        "Cannot serialize e2e test gesture target: use a selector or x/y coordinates, not both"
       );
     }
     return selectorToYaml(step.selector);
   }
   if (typeof step.x !== "number" || typeof step.y !== "number") {
     throw new Error(
-      "Cannot serialize flow gesture target: a coordinate target needs numeric x and y"
+      "Cannot serialize e2e test gesture target: a coordinate target needs numeric x and y"
     );
   }
   if (!(step.x >= 0 && step.x <= 1) || !(step.y >= 0 && step.y <= 1)) {
     throw new Error(
-      "Cannot serialize flow gesture target: coordinates are normalized 0–1 fractions of the screen, not pixels"
+      "Cannot serialize e2e test gesture target: coordinates are normalized 0–1 fractions of the screen, not pixels"
     );
   }
   return { x: step.x, y: step.y };
@@ -1204,7 +1569,7 @@ function swipeTargetToYaml(target: GestureTarget, label: string): YamlTarget {
     "x" in yaml &&
     !Object.keys(target).every((key) => key === "x" || key === "y")
   ) {
-    throw new Error(`Cannot serialize flow ${label}: a coordinate target takes only { x, y }`);
+    throw new Error(`Cannot serialize e2e test ${label}: a coordinate target takes only { x, y }`);
   }
   return yaml;
 }
@@ -1257,12 +1622,12 @@ const LONG_PRESS_MAX_DURATION_MS = SWIPE_MAX_DURATION_MS;
 function swipeByToYaml(by: { x?: number; y?: number }): { x?: number; y?: number } {
   const keys = Object.keys(by);
   if (keys.some((key) => key !== "x" && key !== "y")) {
-    throw new Error("Cannot serialize flow swipe.by: accepts only x and y");
+    throw new Error("Cannot serialize e2e test swipe.by: accepts only x and y");
   }
 
   const axes = (["x", "y"] as const).filter((axis) => by[axis] !== undefined);
   if (axes.length === 0) {
-    throw new Error("Cannot serialize flow swipe.by: needs at least one of x or y");
+    throw new Error("Cannot serialize e2e test swipe.by: needs at least one of x or y");
   }
 
   const result: { x?: number; y?: number } = {};
@@ -1270,7 +1635,7 @@ function swipeByToYaml(by: { x?: number; y?: number }): { x?: number; y?: number
     const value = by[axis]!;
     if (!Number.isFinite(value) || value === 0 || value < -1 || value > 1) {
       throw new Error(
-        `Cannot serialize flow swipe.by.${axis}: must be a non-zero fraction of the screen between -1 and 1`
+        `Cannot serialize e2e test swipe.by.${axis}: must be a non-zero fraction of the screen between -1 and 1`
       );
     }
     result[axis] = value;
@@ -1280,7 +1645,7 @@ function swipeByToYaml(by: { x?: number; y?: number }): { x?: number; y?: number
   const magnitude = Math.hypot(result.x ?? 0, result.y ?? 0);
   if (magnitude < SWIPE_MIN_TRAVEL) {
     throw new Error(
-      `Cannot serialize flow swipe.by: travels only ${magnitude} — below the minimum swipe travel of ${SWIPE_MIN_TRAVEL} — a travel that small is a tap, not a swipe`
+      `Cannot serialize e2e test swipe.by: travels only ${magnitude} — below the minimum swipe travel of ${SWIPE_MIN_TRAVEL} — a travel that small is a tap, not a swipe`
     );
   }
   return result;
@@ -1304,7 +1669,7 @@ function isPositiveMs(raw: unknown): raw is number {
  * corresponding parser rejects when a FlowStep is constructed in code. */
 function positiveMsToYaml(value: number, label: string): number {
   if (!isPositiveMs(value)) {
-    throw new Error(`Cannot serialize flow ${label}: needs a positive number of milliseconds`);
+    throw new Error(`Cannot serialize e2e test ${label}: needs a positive number of milliseconds`);
   }
   return value;
 }
@@ -1315,12 +1680,12 @@ function swipeDurationToYaml(value: number): number {
   const duration = positiveMsToYaml(value, "swipe.duration");
   if (duration < SWIPE_MIN_DURATION_MS) {
     throw new Error(
-      `Cannot serialize flow swipe.duration: only ${duration}ms — below the minimum swipe duration of ${SWIPE_MIN_DURATION_MS}ms — that leaves too few 16ms frames for the content to track the travel it was given, so it overshoots instead of landing on it`
+      `Cannot serialize e2e test swipe.duration: only ${duration}ms — below the minimum swipe duration of ${SWIPE_MIN_DURATION_MS}ms — that leaves too few 16ms frames for the content to track the travel it was given, so it overshoots instead of landing on it`
     );
   }
   if (duration > SWIPE_MAX_DURATION_MS) {
     throw new Error(
-      `Cannot serialize flow swipe.duration: ${duration}ms - above the maximum swipe duration of ${SWIPE_MAX_DURATION_MS}ms - the step would hold a finger on the screen for exactly that long, one dispatched frame per 16ms`
+      `Cannot serialize e2e test swipe.duration: ${duration}ms - above the maximum swipe duration of ${SWIPE_MAX_DURATION_MS}ms - the step would hold a finger on the screen for exactly that long, one dispatched frame per 16ms`
     );
   }
   return duration;
@@ -1332,7 +1697,7 @@ function longPressDurationToYaml(value: number): number {
   const duration = positiveMsToYaml(value, "long-press.duration");
   if (duration > LONG_PRESS_MAX_DURATION_MS) {
     throw new Error(
-      `Cannot serialize flow long-press.duration: ${duration}ms - above the maximum long-press duration of ${LONG_PRESS_MAX_DURATION_MS}ms - the step would hold a finger down for exactly that long`
+      `Cannot serialize e2e test long-press.duration: ${duration}ms - above the maximum long-press duration of ${LONG_PRESS_MAX_DURATION_MS}ms - the step would hold a finger down for exactly that long`
     );
   }
   return duration;
@@ -1391,21 +1756,31 @@ function toYamlStep(step: FlowStep): YamlStep {
       const when: YamlWhenBody =
         step.condition.kind === "platform"
           ? { platform: step.condition.platform }
-          : waitToYaml(
-              step.condition.condition,
-              step.condition.selector,
-              step.condition.expectedText,
-              step.condition.textMatch,
-              undefined
-            );
+          : step.condition.kind === "output"
+            ? outputCheckToYaml(step.condition.check)
+            : waitToYaml(
+                step.condition.condition,
+                step.condition.selector,
+                step.condition.expectedText,
+                step.condition.textMatch,
+                undefined
+              );
       return { when, steps: step.steps.map(toYamlStep) };
     }
     case "tap": {
-      // The options form appears only when an option is present (`times` is
-      // never stored as 1 — see parseTapTimes), so a plain tap round-trips to
-      // the plain selector/point body.
+      // Parsing strips default options, so a plain tap serializes as just its target.
       const target = targetToYaml(step);
-      return { tap: step.times !== undefined ? { on: target, times: step.times } : target };
+      if (step.times === undefined && step.button === undefined && step.modifiers === undefined) {
+        return { tap: target };
+      }
+      return {
+        tap: {
+          on: target,
+          ...(step.times !== undefined ? { times: step.times } : {}),
+          ...(step.button !== undefined ? { button: step.button } : {}),
+          ...(step.modifiers !== undefined ? { modifiers: [...step.modifiers] } : {}),
+        },
+      };
     }
     case "long-press": {
       const target = targetToYaml(step);
@@ -1421,14 +1796,16 @@ function toYamlStep(step: FlowStep): YamlStep {
       // travel invariant before the direction sugar below drops the other fields.
       const travels = (["direction", "to", "by"] as const).filter((key) => step[key] !== undefined);
       if (travels.length !== 1) {
-        throw new Error("Cannot serialize flow swipe: needs exactly one of direction, to, or by");
+        throw new Error(
+          "Cannot serialize e2e test swipe: needs exactly one of direction, to, or by"
+        );
       }
 
       // Same reason, and before the sugar below: that sugar and the body builder
       // both test against `false` only, so `momentum: 0` would serialize to the
       // momentum the author asked to turn off.
       if (step.momentum !== undefined && typeof step.momentum !== "boolean") {
-        throw new Error("Cannot serialize flow swipe.momentum: must be true or false");
+        throw new Error("Cannot serialize e2e test swipe.momentum: must be true or false");
       }
 
       // A direction with no other field round-trips to the bare sugar
@@ -1482,6 +1859,8 @@ function toYamlStep(step: FlowStep): YamlStep {
           undefined
         ),
       };
+    case "output-check":
+      return { assert: outputCheckToYaml(step.check) };
     case "wait":
       return { wait: step.ms };
     case "scroll-to": {
@@ -1512,6 +1891,19 @@ function toYamlStep(step: FlowStep): YamlStep {
           ? { on: selectorToYaml(step.selector), by: step.by }
           : { by: step.by },
       };
+    case "fold": {
+      // The bare form: parseFold takes exactly one of posture and angle (and
+      // accepts the map spelling), so every parsed step comes back bare; the
+      // map is only for a step that breaks that invariant.
+      if (step.posture !== undefined && step.angle === undefined) return { fold: step.posture };
+      if (step.angle !== undefined && step.posture === undefined) return { fold: step.angle };
+      const body: Exclude<YamlFoldBody, FoldPosture | number> = {};
+      if (step.posture !== undefined) body.posture = step.posture;
+      if (step.angle !== undefined) body.angle = step.angle;
+      return { fold: body };
+    }
+    case "system-settings":
+      return { "system-settings": { ...step.settings } };
     case "snapshot": {
       // A name-only snapshot sugars to a bare string.
       if (step.maxMismatch === undefined && step.cropOn === undefined) {
@@ -1524,14 +1916,26 @@ function toYamlStep(step: FlowStep): YamlStep {
       if (step.cropOn !== undefined) body.cropOn = selectorToYaml(step.cropOn);
       return { snapshot: body };
     }
-    case "tool":
-    default: {
+    case "script": {
+      const body: { path: string; timeout?: number; env?: FlowEnv } = { path: step.path };
+      if (step.timeout !== undefined) body.timeout = step.timeout;
+      if (step.env) body.env = step.env;
+      return { script: body };
+    }
+    case "tool": {
       const y: { tool: string; args?: Record<string, unknown>; delayMs?: number } = {
         tool: step.name,
       };
       if (Object.keys(step.args).length > 0) y.args = step.args;
       if (step.delayMs !== undefined) y.delayMs = step.delayMs;
       return y;
+    }
+    default: {
+      const unserialized: never = step;
+      void unserialized;
+      throw new Error(
+        `internal: no YAML spelling for step kind "${(unserialized as FlowStep).kind}"`
+      );
     }
   }
 }
@@ -1545,25 +1949,38 @@ function toYamlStep(step: FlowStep): YamlStep {
 // 200 chars still shows a genuine flow entry in full.
 const MAX_ENTRY_RENDER_CHARS = 200;
 
-function badEntry(raw: unknown, detail: string): never {
+// One character of an escaped render: an escape sequence or a code point. The
+// cap counts these, so a cut halves neither.
+const RENDERED_CHAR = /\\u[0-9a-f]{4}|\\?[\s\S]/gu;
+
+function renderEntry(raw: unknown): string {
   // A cyclic YAML alias materializes as a cyclic object — JSON.stringify would
-  // throw and mask the validation message.
+  // throw and mask the validation message. It also returns the *value*
+  // `undefined` for an omitted key (an absent `in:`/`into:`), a case its
+  // declared `string` return type hides, and renders `.inf`/`.nan` as `null`.
   let rendered: string;
   try {
-    rendered = JSON.stringify(raw);
+    rendered = typeof raw === "number" ? String(raw) : (JSON.stringify(raw) ?? String(raw));
   } catch {
     rendered = "[cyclic entry]";
   }
-  if (rendered.length > MAX_ENTRY_RENDER_CHARS) {
-    const elided = rendered.length - MAX_ENTRY_RENDER_CHARS;
-    rendered = `${rendered.slice(0, MAX_ENTRY_RENDER_CHARS)}…(+${elided} chars)`;
-  }
-  throw new FailureError(`Unrecognized flow entry (${detail}): ${rendered}`, {
+  const chars = escapeInline(rendered).match(RENDERED_CHAR) ?? [];
+  if (chars.length <= MAX_ENTRY_RENDER_CHARS) return chars.join("");
+  const elided = chars.length - MAX_ENTRY_RENDER_CHARS;
+  return `${chars.slice(0, MAX_ENTRY_RENDER_CHARS).join("")}…(+${elided} chars)`;
+}
+
+function entryError(raw: unknown, detail: string): FailureError {
+  return new FailureError(`Unrecognized e2e test entry (${detail}): ${renderEntry(raw)}`, {
     error_code: FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED,
     failure_stage: "flow_file_parse_step",
     failure_area: "tool_server",
     error_kind: "validation",
   });
+}
+
+function badEntry(raw: unknown, detail: string): never {
+  throw entryError(raw, detail);
 }
 
 /**
@@ -1585,7 +2002,7 @@ function validatePattern(raw: unknown, pattern: string, where: string): void {
   } catch (err) {
     badEntry(
       raw,
-      `${where} \`matches\` is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`
+      `${where} \`matches\` is not a valid regular expression: ${escapeInline(err instanceof Error ? err.message : String(err))}`
     );
   }
 }
@@ -1645,13 +2062,14 @@ function rejectUnknownKeys(
   raw: unknown,
   body: Record<string, unknown>,
   allowed: readonly string[],
-  where: string
+  where: string,
+  named: readonly string[] = allowed
 ): void {
   const unknown = Object.keys(body).filter((k) => !allowed.includes(k));
   if (unknown.length === 0) return;
   badEntry(
     raw,
-    `${where} has ${describeUnknownKeys(unknown, allowed)} — allowed keys: ${allowed.join(", ")}`
+    `${where} has ${describeUnknownKeys(unknown, named)} — allowed keys: ${named.join(", ")}`
   );
 }
 
@@ -1863,7 +2281,12 @@ function parseWaitFields(raw: unknown, kind: "await" | "assert" | "when"): WaitF
   // condition, or more than one — and omitting `idle` left the one condition
   // they may have been reaching for out of the answer. Only `await` gains it;
   // `assert` and `when:` have no readiness form.
-  const legalKeys = kind === "await" ? [...WAIT_CONDITIONS, IDLE_CONDITION] : WAIT_CONDITIONS;
+  const legalKeys =
+    kind === "await"
+      ? [...WAIT_CONDITIONS, IDLE_CONDITION]
+      : kind === "assert"
+        ? [...WAIT_CONDITIONS, "output"]
+        : WAIT_CONDITIONS;
   if (raw === null || typeof raw !== "object") {
     badEntry({ [kind]: raw }, `${kind} needs a condition (${legalKeys.join(", ")})`);
   }
@@ -2121,14 +2544,88 @@ function isIdleCondition(raw: unknown, kind: "await" | "assert"): boolean {
 }
 
 /**
- * The platform set, spelled once: launch maps, `when: { platform }` guards
- * ({@link WhenPlatform}), flow-device's `FlowPlatform`, and flow-run's
- * `platform` param enum all derive from this tuple.
+ * {@link LAUNCH_PLATFORMS} as an error names them: `macos` only where this
+ * host can drive a Mac app (the flag is on and the host is macOS). This is
+ * text only. The parser accepts `macos` on every host, checked against
+ * {@link LAUNCH_PLATFORMS}, because e2e files are shared between hosts.
  */
-export const LAUNCH_PLATFORMS = ["ios", "android", "chromium", "vega"] as const;
+function namedLaunchPlatforms(): string[] {
+  return LAUNCH_PLATFORMS.filter((p) => p !== "macos" || isFlagOffered(MACOS_APPS_FLAG));
+}
+
+/**
+ * The platform a flow AUTHOR names, for a device the runner resolved.
+ *
+ * `ios-remote` is an iOS simulator reached over the sim-remote tunnel: same OS,
+ * same app, same UI. Only the host differs, and a flow file names neither host
+ * nor device — so every surface that reads what the author wrote folds it to
+ * `ios`, which is why `ios-remote` stays out of {@link LAUNCH_PLATFORMS}.
+ *
+ * Deliberately NOT applied where the question is "which machine am I driving?":
+ * device selection (`SELECTABLE_PLATFORMS`, `resolveFlowDevice`, the
+ * `platform` run param) and service refs / transports all keep the real
+ * platform.
+ */
+export function authoringPlatform(platform: string): string {
+  return platform === "ios-remote" ? "ios" : platform;
+}
 
 // Keys a launch map accepts: the platforms plus the `native` shared-id shorthand.
 const LAUNCH_MAP_KEYS = ["native", ...LAUNCH_PLATFORMS] as const;
+
+const REQUIRES_KEYS = ["platform", "runtimeKind"] as const;
+
+export function parseRequires(raw: unknown): FlowRequires {
+  const bad = (detail: string): never => badEntry({ requires: raw }, detail);
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    bad(`requires must be a map of ${REQUIRES_KEYS.join(" / ")}`);
+  }
+  const b = raw as Record<string, unknown>;
+  rejectUnknownKeys({ requires: raw }, b, REQUIRES_KEYS, "requires");
+
+  const out: FlowRequires = {};
+  if (b.platform !== undefined) {
+    const list: unknown[] = Array.isArray(b.platform) ? b.platform : [b.platform];
+    const oneOf = `one of ${namedLaunchPlatforms().join(", ")}`;
+    if (list.length === 0) bad(`requires.platform must name at least ${oneOf}`);
+    const platforms: WhenPlatform[] = [];
+    for (const p of list) {
+      if (typeof p !== "string" || !(LAUNCH_PLATFORMS as readonly string[]).includes(p)) {
+        bad(`requires.platform must be ${oneOf} (or a list of them)`);
+      }
+      platforms.push(p as WhenPlatform);
+    }
+    out.platform = platforms;
+  }
+  if (b.runtimeKind !== undefined) {
+    const kind = b.runtimeKind;
+    if (typeof kind !== "string" || !(RUNTIME_KINDS as readonly string[]).includes(kind)) {
+      bad(`requires.runtimeKind must be one of ${RUNTIME_KINDS.join(", ")}`);
+    }
+    out.runtimeKind = kind as FlowRuntimeKind;
+  }
+  if (out.platform === undefined && out.runtimeKind === undefined) {
+    bad(
+      `requires must declare at least one of ${REQUIRES_KEYS.join(", ")} ` +
+        `(omit the block for a flow that runs on any target)`
+    );
+  }
+  return out;
+}
+
+/**
+ * YAML reads an unquoted `5` or `true` as a number or boolean, not a string.
+ * Name that launch arg and say to quote it instead of the generic launch error.
+ */
+function rejectUnquotedLaunchArg(raw: unknown, args: unknown[], where: string): void {
+  const i = args.findIndex((a) => typeof a === "number" || typeof a === "boolean");
+  if (i === -1) return;
+  const v = String(args[i]);
+  badEntry(
+    raw,
+    `${where}.args[${i}] is a ${typeof args[i]} (${v}); quote it so it stays a string: "${v}"`
+  );
+}
 
 /**
  * Parse a chromium launch value: an app path (bare string) or `{ path, args? }`.
@@ -2141,8 +2638,29 @@ function parseChromiumLaunch(raw: unknown): ChromiumLaunch | null {
     rejectUnknownKeys({ launch: { chromium: raw } }, b, ["path", "args"], "launch.chromium");
     if (typeof b.path !== "string" || b.path.length === 0) return null;
     if (b.args === undefined) return { path: b.path };
+    if (Array.isArray(b.args))
+      rejectUnquotedLaunchArg({ launch: { chromium: raw } }, b.args, "launch.chromium");
     if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
     return { path: b.path, args: b.args as string[] };
+  }
+  return null;
+}
+
+/**
+ * Parse an ios or macos launch value: a bundle id (bare string) or `{ app, args? }`.
+ * Returns null when the shape is invalid (caller reports the launch error).
+ */
+function parseAppLaunch(raw: unknown, key: "ios" | "macos"): AppLaunch | null {
+  if (typeof raw === "string" && raw.length > 0) return raw;
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    const b = raw as Record<string, unknown>;
+    rejectUnknownKeys({ launch: { [key]: raw } }, b, ["app", "args"], `launch.${key}`);
+    if (typeof b.app !== "string" || b.app.length === 0) return null;
+    if (b.args === undefined) return { app: b.app };
+    if (Array.isArray(b.args))
+      rejectUnquotedLaunchArg({ launch: { [key]: raw } }, b.args, `launch.${key}`);
+    if (!Array.isArray(b.args) || !b.args.every((a) => typeof a === "string")) return null;
+    return { app: b.app, args: b.args as string[] };
   }
   return null;
 }
@@ -2154,14 +2672,18 @@ function parseLaunch(raw: unknown): Launch {
     const b = raw as Record<string, unknown>;
     // Name a misspelled platform key (`amdroid:`) instead of falling through
     // to the generic shape error below.
-    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch");
+    rejectUnknownKeys({ launch: raw }, b, LAUNCH_MAP_KEYS, "launch", [
+      "native",
+      ...namedLaunchPlatforms(),
+    ]);
     const keys = Object.keys(b);
     if (keys.length > 0) {
       const out: {
         native?: string;
-        ios?: string;
+        ios?: AppLaunch;
         android?: string;
         vega?: string;
+        macos?: AppLaunch;
         chromium?: ChromiumLaunch;
       } = {};
       let valid = true;
@@ -2173,6 +2695,13 @@ function parseLaunch(raw: unknown): Launch {
             break;
           }
           out.chromium = c;
+        } else if (k === "ios" || k === "macos") {
+          const entry = parseAppLaunch(b[k], k);
+          if (entry === null) {
+            valid = false;
+            break;
+          }
+          out[k] = entry;
         } else if (typeof b[k] === "string" && (b[k] as string).length > 0) {
           (out as Record<string, string>)[k] = b[k] as string;
         } else {
@@ -2186,7 +2715,10 @@ function parseLaunch(raw: unknown): Launch {
   return badEntry(
     { launch: raw },
     `launch needs an app id (bare string) or a per-platform map ` +
-      `({ native | ${LAUNCH_PLATFORMS.filter((p) => p !== "chromium").join(" | ")}: <app id>, ` +
+      `({ native | ${namedLaunchPlatforms()
+        .filter((p) => p !== "chromium")
+        .join(" | ")}: <app id>, ` +
+      `ios${isFlagOffered(MACOS_APPS_FLAG) ? " | macos" : ""}: { app, args }, ` +
       `chromium: <app path> | { path, args } })`
   );
 }
@@ -2209,7 +2741,10 @@ export const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "scroll-to",
   "pinch",
   "rotate",
+  "fold",
+  "system-settings",
   "snapshot",
+  "script",
 ];
 
 /**
@@ -2234,6 +2769,20 @@ type BlockDirectiveKind = (typeof BLOCK_DIRECTIVE_KEYS)[number];
 
 /** The step union those kinds select — what {@link isBlockStep} narrows to. */
 export type BlockStep = Extract<FlowStep, { kind: BlockDirectiveKind }>;
+
+/**
+ * One level of a step's position: its 1-based number in its list, as written
+ * (`echo` included), whether that list is `shutdown:`, and what the step holds
+ * that the next level is in.
+ */
+export type StepLevel = { step: number; shutdown?: true; run?: string; e2e?: string } & Partial<
+  Record<BlockDirectiveKind, true>
+>;
+
+/** `at` with its last level marked as holding `holds`. */
+export function intoStep(at: StepLevel[], holds: Omit<StepLevel, "step">): StepLevel[] {
+  return [...at.slice(0, -1), { ...at[at.length - 1]!, ...holds }];
+}
 
 /**
  * Every step kind whose type carries a `steps` property, whatever its spelling:
@@ -2288,6 +2837,27 @@ function parseTapTimes(raw: unknown, entry: unknown): number | undefined {
     badEntry(entry, "tap.times must be an integer between 1 and 10 (2 = double-tap)");
   }
   return raw === 1 ? undefined : raw;
+}
+
+/**
+ * Parse `button` on a tap body: `right` is a right-click, which the runner sends
+ * only to a Mac app. `left` is the default and normalizes to
+ * absent, keeping parse/serialize exact inverses.
+ */
+function parseTapButton(raw: unknown, entry: unknown): "right" | undefined {
+  if (raw === undefined || raw === "left") return undefined;
+  if (raw !== "right") badEntry(entry, "tap.button must be left or right");
+  return "right";
+}
+
+function parseTapModifiers(raw: unknown, entry: unknown): MacosModifier[] | undefined {
+  if (raw === undefined) return undefined;
+  const names: readonly string[] = MACOS_MODIFIERS;
+  if (!Array.isArray(raw) || !raw.every((m) => typeof m === "string" && names.includes(m))) {
+    badEntry(entry, `tap.modifiers must be a list of ${MACOS_MODIFIERS.join(", ")}`);
+  }
+  const held = MACOS_MODIFIERS.filter((m) => (raw as unknown[]).includes(m));
+  return held.length > 0 ? held : undefined;
 }
 
 /**
@@ -2352,7 +2922,12 @@ function parseTarget(raw: unknown, where: string): GestureTarget {
 function parseTap(body: unknown, entry: unknown): FlowStep {
   const obj = body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
 
-  if (obj.on !== undefined || obj.times !== undefined) {
+  if (
+    obj.on !== undefined ||
+    obj.times !== undefined ||
+    obj.button !== undefined ||
+    obj.modifiers !== undefined
+  ) {
     if (hasSelectorField(obj)) {
       badEntry(
         entry,
@@ -2365,15 +2940,26 @@ function parseTap(body: unknown, entry: unknown): FlowStep {
         "the tap options form takes a nested point — e.g. tap: { on: { x: 0.5, y: 0.5 }, times: 2 }"
       );
     }
-    if (!Object.keys(obj).every((k) => k === "on" || k === "times")) {
-      badEntry(entry, "the tap options form accepts only { on, times }");
+    if (
+      !Object.keys(obj).every(
+        (k) => k === "on" || k === "times" || k === "button" || k === "modifiers"
+      )
+    ) {
+      badEntry(entry, "the tap options form accepts only { on, times, button, modifiers }");
     }
     if (obj.on === undefined) {
-      badEntry(entry, 'tap with times needs a target — e.g. tap: { on: "Photo", times: 2 }');
+      badEntry(
+        entry,
+        'tap with times, button or modifiers needs a target - e.g. tap: { on: "Photo", times: 2 }'
+      );
     }
     const step: FlowStep = { kind: "tap", ...parseTarget(obj.on, "tap.on") };
     const times = parseTapTimes(obj.times, entry);
     if (times !== undefined) step.times = times;
+    const button = parseTapButton(obj.button, entry);
+    if (button !== undefined) step.button = button;
+    const modifiers = parseTapModifiers(obj.modifiers, entry);
+    if (modifiers !== undefined) step.modifiers = modifiers;
     return step;
   }
 
@@ -2502,6 +3088,158 @@ function parseRotate(body: unknown, entry: unknown): FlowStep {
   return step;
 }
 
+const FOLD_SHAPE_HINT =
+  `fold takes a posture (${FOLD_POSTURES.join(", ")}), an angle in degrees (0-180), or an ` +
+  `options map — e.g. fold: open, fold: 120, fold: { angle: 120 }`;
+
+function parseFoldAngle(value: unknown, entry: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 180) {
+    badEntry(entry, `${what} must be a number of degrees between 0 (closed) and 180 (open)`);
+  }
+  return value;
+}
+
+/**
+ * Parse a `fold` body: a bare posture (`fold: open`), a bare angle
+ * (`fold: 120`), or an options map with exactly one of `posture` and `angle`.
+ * The same contract as the `fold` tool the step dispatches to.
+ */
+function parseFold(body: unknown, entry: unknown): FlowStep {
+  if (typeof body === "string") {
+    if (!isFoldPosture(body)) badEntry(entry, FOLD_SHAPE_HINT);
+    return { kind: "fold", posture: body };
+  }
+  if (typeof body === "number") {
+    return { kind: "fold", angle: parseFoldAngle(body, entry, "fold") };
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    badEntry(entry, FOLD_SHAPE_HINT);
+  }
+  const obj = body as Record<string, unknown>;
+  rejectUnknownKeys(entry, obj, ["posture", "angle"], "fold");
+  const hasPosture = obj.posture !== undefined;
+  const hasAngle = obj.angle !== undefined;
+  if (hasPosture === hasAngle) {
+    badEntry(entry, "fold takes exactly one of posture and angle");
+  }
+  const step: FlowStep = { kind: "fold" };
+  if (hasPosture) {
+    if (!isFoldPosture(obj.posture)) {
+      badEntry(entry, `fold.posture must be one of ${FOLD_POSTURES.join(", ")}`);
+    }
+    step.posture = obj.posture;
+  }
+  if (hasAngle) step.angle = parseFoldAngle(obj.angle, entry, "fold.angle");
+  return step;
+}
+
+/**
+ * The `fold:` step a recorded `fold` tool call becomes, or undefined when the
+ * call's args are not the directive's (the recorder then keeps a raw
+ * `tool: fold` step, as it does for any call it cannot rewrite).
+ */
+export function foldStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
+  try {
+    return parseFold(args, { fold: args });
+  } catch {
+    return undefined;
+  }
+}
+
+const SYSTEM_SETTING_KEYS: readonly string[] = Object.keys(settingsSchema.shape);
+
+const SYSTEM_SETTINGS_SHAPE_HINT =
+  "system-settings takes a map of settings to change, e.g. system-settings: { appearance: dark }";
+
+/**
+ * Parse a `system-settings` body: a map naming at least one setting, each
+ * value checked against the `system-settings` tool's own schema so a bad key
+ * or value fails at load time with its name. Keys keep the order written.
+ */
+function parseSystemSettings(body: unknown, entry: unknown): FlowStep {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    badEntry(entry, SYSTEM_SETTINGS_SHAPE_HINT);
+  }
+  const obj = body as Record<string, unknown>;
+  if (Object.keys(obj).length === 0) {
+    badEntry(
+      entry,
+      `system-settings must name at least one setting: ${SYSTEM_SETTING_KEYS.join(", ")}`
+    );
+  }
+  rejectUnknownKeys(entry, obj, SYSTEM_SETTING_KEYS, "system-settings");
+  const parsed = settingsSchema.safeParse(obj);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => {
+      const where = ["system-settings", ...issue.path.map(String)].join(".");
+      return `${where}: ${issue.message}`;
+    });
+    badEntry(entry, problems.join("; "));
+  }
+  const data = parsed.data as Record<string, unknown>;
+  return {
+    kind: "system-settings",
+    settings: Object.fromEntries(Object.keys(obj).map((key) => [key, data[key]])),
+  };
+}
+
+/**
+ * The `system-settings:` step a recorded `system-settings` tool call becomes,
+ * or undefined when the call changed nothing (a read) or its `settings` are
+ * not a valid body.
+ */
+export function systemSettingsStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
+  if (args.settings === undefined) return undefined;
+  try {
+    return parseSystemSettings(args.settings, { "system-settings": args.settings });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `{ output: PATH, exists|equals|contains|matches: … }`, the body of an
+ * `assert:` or a `when:` guard. The value to compare with is quoted text, as
+ * an env value is: YAML would read `1.10` as 1.1.
+ */
+function parseOutputCheck(b: Record<string, unknown>, kind: "assert" | "when"): OutputCheck {
+  const entry = { [kind]: b };
+  const pathProblem = outputPathProblem(b.output);
+  if (pathProblem) badEntry(entry, `${kind} ${pathProblem}`);
+  rejectUnknownKeys(entry, b, ["output", ...OUTPUT_CHECK_TESTS], `${kind}.output`);
+  const tests = OUTPUT_CHECK_TESTS.filter((test) => test in b);
+  if (tests.length !== 1) {
+    badEntry(
+      entry,
+      `${kind} output needs exactly one of \`exists\`, \`equals\`, \`contains\` or \`matches\`, e.g. \`${kind}: { output: user.role, equals: admin }\``
+    );
+  }
+  const test = tests[0]!;
+  const path = b.output as string;
+  const value = b[test];
+  if (test === "exists") {
+    if (typeof value !== "boolean")
+      badEntry(entry, `${kind} output \`exists\` takes true or false`);
+    return { path, test, expected: value };
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    badEntry(
+      entry,
+      `${kind} output \`${test}\` compares text: quote the value, e.g. \`${test}: "${value}"\``
+    );
+  }
+  const expected = value;
+  if (typeof expected !== "string" || (expected === "" && test !== "equals")) {
+    badEntry(entry, `${kind} output \`${test}\` needs a non-empty string`);
+  }
+  if (test === "matches") validatePattern(entry, expected, `${kind} output`);
+  return { path, test, expected };
+}
+
+function outputCheckToYaml(check: OutputCheck): YamlOutputCheck {
+  return { output: check.path, [check.test]: check.expected };
+}
+
 /**
  * Parse a `when:` guard — exactly one condition key: a UI condition
  * (exists|visible|hidden|text, the await/assert shapes) or `platform` (a static
@@ -2509,7 +3247,7 @@ function parseRotate(body: unknown, entry: unknown): FlowStep {
  * short assert grace, so a skipped block stays cheap on every clean run.
  */
 function parseWhenCondition(raw: unknown): WhenCondition {
-  const conditionKeys = `${WAIT_CONDITIONS.join(", ")}, platform`;
+  const conditionKeys = `${WAIT_CONDITIONS.join(", ")}, platform, output`;
   if (raw === null || typeof raw !== "object") {
     badEntry({ when: raw }, `when needs exactly one condition key (${conditionKeys})`);
   }
@@ -2524,6 +3262,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
         "Put `await: { idle: true }` before the block instead"
     );
   }
+  if ("output" in b) return { kind: "output", check: parseOutputCheck(b, "when") };
   const present = [...WAIT_CONDITIONS, "platform"].filter((c) => c in b);
   if (present.length !== 1) {
     badEntry({ when: raw }, `when needs exactly one condition key (${conditionKeys})`);
@@ -2540,7 +3279,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
     }
     const p = b.platform;
     if (typeof p !== "string" || !(LAUNCH_PLATFORMS as readonly string[]).includes(p)) {
-      badEntry({ when: raw }, `when.platform must be one of ${LAUNCH_PLATFORMS.join(", ")}`);
+      badEntry({ when: raw }, `when.platform must be one of ${namedLaunchPlatforms().join(", ")}`);
     }
     return { kind: "platform", platform: p as WhenPlatform };
   }
@@ -2595,11 +3334,61 @@ const MAX_BLOCK_DEPTH = 20;
 function assertBlockDepth(raw: unknown, depth: number): void {
   if (depth >= MAX_BLOCK_DEPTH) {
     const directives = BLOCK_DIRECTIVE_KEYS.map((key) => `\`${key}:\``).join("/");
-    badEntry(
+    const err = entryError(
       raw,
       `${directives} blocks nest deeper than ${MAX_BLOCK_DEPTH} levels — check for a cyclic YAML alias (\`steps: &s … steps: *s\`)`
     );
+    blockDepthErrors.add(err);
+    throw err;
   }
+}
+
+/** Depth cap errors, which stop a collecting parse: a cyclic alias would make it visit every path. */
+const blockDepthErrors = new WeakSet<object>();
+
+/** A step that {@link parseFlowCollecting} refused, at its authored position (see `walkSteps`). */
+interface StepParseError {
+  at: StepLevel[];
+  error: unknown;
+}
+
+/** Where a collecting parse puts the errors of one step list, and the levels above it. */
+interface StepErrorSink {
+  errors: StepParseError[];
+  within: StepLevel[];
+}
+
+/**
+ * Parse a step list at block depth `depth`. Without `sink` the first bad step
+ * throws; with it, each bad step goes into the sink and the rest still parse.
+ * A depth cap error goes up to the top-level step that holds it, and ends the parse.
+ * `shutdown` marks a file's `shutdown:` list.
+ */
+function parseStepList(
+  entries: unknown[],
+  depth: number,
+  sink?: StepErrorSink,
+  shutdown = false
+): FlowStep[] {
+  const steps: FlowStep[] = [];
+  for (const [i, entry] of entries.entries()) {
+    const at: StepLevel[] = [
+      ...(sink?.within ?? []),
+      shutdown ? { step: i + 1, shutdown: true } : { step: i + 1 },
+    ];
+    try {
+      if (entry === null || typeof entry !== "object") {
+        badEntry(entry, `${shutdown ? "shutdown step" : "step"} must be an object`);
+      }
+      steps.push(fromYamlStep(entry as YamlStep, depth, sink, at));
+    } catch (err) {
+      const tooDeep = blockDepthErrors.has(err as object);
+      if (!sink || (tooDeep && depth > 0)) throw err;
+      sink.errors.push({ at, error: err });
+      if (tooDeep) break;
+    }
+  }
+  return steps;
 }
 
 /**
@@ -2617,14 +3406,12 @@ function assertBlockDepth(raw: unknown, depth: number): void {
 function parseBlockSteps(
   raw: Record<string, unknown>,
   depth: number,
-  emptyDetail: string
+  emptyDetail: string,
+  sink?: StepErrorSink
 ): FlowStep[] {
   assertBlockDepth(raw, depth);
   if (!Array.isArray(raw.steps) || raw.steps.length === 0) badEntry(raw, emptyDetail);
-  return (raw.steps as unknown[]).map((s) => {
-    if (s !== null && typeof s === "object") return fromYamlStep(s as YamlStep, depth + 1);
-    return badEntry(s, "step must be an object");
-  });
+  return parseStepList(raw.steps as unknown[], depth + 1, sink);
 }
 
 /**
@@ -2633,19 +3420,29 @@ function parseBlockSteps(
  * a when block exists to restore determinism (dismiss the interstitial, get back
  * on the known path), so paths may only reconverge, never diverge.
  */
-function parseWhenStep(raw: Record<string, unknown>, depth: number): FlowStep {
+function parseWhenStep(
+  raw: Record<string, unknown>,
+  depth: number,
+  sink?: StepErrorSink,
+  at: StepLevel[] = []
+): FlowStep {
   assertBlockDepth(raw, depth);
   if ("else" in raw) {
     badEntry(
       raw,
-      "when has no else — paths may only reconverge, never diverge; two genuinely different paths are two flows"
+      "when has no else — paths may only reconverge, never diverge; two genuinely different paths are two e2e tests"
     );
   }
   if (!Object.keys(raw).every((k) => k === "when" || k === "steps")) {
     badEntry(raw, "a when step takes exactly { when: <condition>, steps: [...] }");
   }
   const condition = parseWhenCondition(raw.when);
-  const steps = parseBlockSteps(raw, depth, "when needs a non-empty steps list to guard");
+  const steps = parseBlockSteps(
+    raw,
+    depth,
+    "when needs a non-empty steps list to guard",
+    sink && { errors: sink.errors, within: intoStep(at, { when: true }) }
+  );
   return { kind: "when", condition, steps };
 }
 
@@ -2669,9 +3466,9 @@ export function runTargetName(target: string): string {
  * `../shared/login.yaml` is a documented layout. Only the SHAPE is checked here;
  * nothing about WHERE the path lands. At run time execRunStep joins it onto the
  * containing flow file's own directory and resolves the result with kernel
- * semantics (see canonicalFlowPath in flow-run.ts) — deliberately not a lexical
- * collapse, since a `..` after a symlinked component names the parent of the
- * link's target, not of the spelling. There is no path fence there: a target
+ * semantics (see canonicalFlowPath in flow-file-refs.ts) — deliberately not a
+ * lexical collapse, since a `..` after a symlinked component names the parent of
+ * the link's target, not of the spelling. There is no path fence there: a target
  * runs if the tool server can read it, and fails with that file's own ENOENT if
  * it cannot.
  */
@@ -2688,8 +3485,8 @@ function parseRunTarget(raw: unknown, value: unknown): string {
     badEntry(
       raw,
       value === null || value === undefined
-        ? "`run` has no target — give it a YAML path relative to this flow's file, e.g. `run: fragments/login.yaml`"
-        : "a `run` target must be a YAML path string relative to this flow's file, e.g. `run: fragments/login.yaml`"
+        ? "`run` has no target — give it a YAML path relative to this e2e test's file, e.g. `run: fragments/login.yaml`"
+        : "a `run` target must be a YAML path string relative to this e2e test's file, e.g. `run: fragments/login.yaml`"
     );
   }
   if (value.includes("\\")) {
@@ -2700,7 +3497,7 @@ function parseRunTarget(raw: unknown, value: unknown): string {
   // win32.isAbsolute passes but which resolves against the drive's cwd). No
   // `\`-separated absolute survives the backslash rejection above.
   if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) {
-    badEntry(raw, "a `run` path must be relative to the flow file that references it");
+    badEntry(raw, "a `run` path must be relative to the e2e test file that references it");
   }
   const target = completeRunExtension(value);
   if (!target.endsWith(".yaml")) {
@@ -2711,7 +3508,7 @@ function parseRunTarget(raw: unknown, value: unknown): string {
     // quoted too: "must end in .yaml" alone would contradict the documented rule
     // for an author who deliberately left the extension off and tripped the
     // charset (`run: my flow`) or a trailing slash (`run: shared/`).
-    badEntry(raw, "a `run` path must end in .yaml, or name a sibling flow (`run: login`)");
+    badEntry(raw, "a `run` path must end in .yaml, or name a sibling e2e test (`run: login`)");
   }
   if (!FLOW_FILE_NAME_PATTERN.test(path.posix.basename(target))) {
     badEntry(
@@ -2722,32 +3519,675 @@ function parseRunTarget(raw: unknown, value: unknown): string {
   return target;
 }
 
+function parseScriptStep(raw: unknown, body: unknown): FlowStep {
+  if (typeof body === "string") {
+    badEntry(
+      raw,
+      "a `script` step takes a map, not a bare path — write `script: { path: scripts/seed.mjs }`"
+    );
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    badEntry(
+      raw,
+      "script needs { path, timeout?, env? }, e.g. `script: { path: scripts/seed.mjs }`"
+    );
+  }
+  const b = body as Record<string, unknown>;
+  rejectUnknownKeys(raw, b, ["path", "timeout", "env"], "script");
+  const step: Extract<FlowStep, { kind: "script" }> = {
+    kind: "script",
+    path: parseScriptPath(raw, b.path),
+  };
+  if (b.timeout !== undefined) step.timeout = parseScriptTimeout(raw, b.timeout);
+  if (b.env !== undefined) {
+    const problem = scriptEnvProblem(b.env);
+    if (problem) badEntry(raw, `script.env ${problem}`);
+    step.env = b.env as FlowEnv;
+  }
+  return step;
+}
+
 /**
- * Complete a `run:` target's optional `.yaml` extension: `run: login` means
- * `login.yaml` beside the containing flow file, exactly as the spelled-out form
- * does. This is the compatibility path for flows written when a `run:` target
- * was a saved-flow NAME looked up in `.argent/flows` — a bare name resolves to
- * the same file it always did, since those flows sit in that one directory.
- *
- * Completed HERE rather than at resolution time so exactly one spelling reaches
- * everything downstream: canonicalFlowPath's read, the fragment's on-disk casing
- * check, the report's `target`, and runDisplayName — which slices a fixed
- * `".yaml".length` off the target and would truncate a real path segment given a
- * bare one (see flow-run.ts). Re-serializing a parsed flow therefore writes the
- * completed spelling back, which is the intended one-way migration.
- *
- * The test is the CANDIDATE's basename, not the supplied value's: basename()
- * strips a trailing slash, so testing `${basename(value)}.yaml` would complete
- * `shared/` to the unopenable `shared/.yaml`. Anything else the candidate cannot
- * name — a wrong extension (`login.yml`), a mis-cased one (`Login.YAML`), an
- * empty target — leaves the value untouched for the caller's extension
- * diagnostics, which name the real problem better than a silent completion to
- * `login.yml.yaml` could.
+ * Why `value` is not a map of names to strings, or undefined. Shared by the
+ * test file's `vars:`, a run's vars and a step's `env:`, so every channel
+ * refuses the same inputs. Values must be strings: YAML would turn an unquoted
+ * `0800` into the number 800 and `yes` into true, and a script would receive
+ * something other than what the file shows.
  */
-function completeRunExtension(value: string): string {
-  if (value.endsWith(".yaml")) return value;
-  const candidate = `${value}.yaml`;
-  return FLOW_FILE_NAME_PATTERN.test(path.posix.basename(candidate)) ? candidate : value;
+function nameMapProblem(value: unknown, example: string): string | undefined {
+  // A plain record only: a YAML `!!omap` or `!!set` parses to a Map or a Set,
+  // whose entries Object.entries would silently drop.
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+  ) {
+    return `must be a map of names to string values, e.g. ${example}`;
+  }
+  for (const [name, entry] of Object.entries(value)) {
+    if (!VAR_NAME_RE.test(name)) {
+      return `has an invalid name ${escapeInline(JSON.stringify(name))}: use letters, digits and _, not starting with a digit`;
+    }
+    if (name === "__proto__") return "cannot set __proto__";
+    if (typeof entry === "number" || typeof entry === "boolean") {
+      return `has a non-string value for ${name}: quote it, e.g. \`${name}: "${entry}"\``;
+    }
+    if (typeof entry !== "string") return `has a non-string value for ${name}`;
+    // A script gets every value as an environment variable, which the
+    // operating system ends at a NUL.
+    if (entry.includes("\0")) return `has a NUL character in the value of ${name}`;
+  }
+  return undefined;
+}
+
+/**
+ * Why `value` cannot be a set of vars (the file's `vars:` or a run's), or
+ * undefined. A var reaches every step and every script, the first included,
+ * which runs before any script returned a value, so a value takes no reference:
+ * only literal text and `{{secret:NAME}}` placeholders.
+ */
+export function flowVarsProblem(value: unknown): string | undefined {
+  const problem = nameMapProblem(value, "`vars: { USER_NAME: alice }`");
+  if (problem) return problem;
+  for (const [name, entry] of Object.entries(value as FlowVars)) {
+    const valueProblem = varValueProblem(entry);
+    if (valueProblem) return `${name} ${valueProblem}`;
+  }
+  return undefined;
+}
+
+/**
+ * Why `value` cannot be a script step's `env:`, or undefined. Its values may
+ * reference the run's vars and outputs, which resolve when the step runs.
+ */
+export function scriptEnvProblem(value: unknown): string | undefined {
+  const problem = nameMapProblem(value, '`env: { PORT: "8080" }`');
+  if (problem) return problem;
+  for (const [name, entry] of Object.entries(value as FlowEnv)) {
+    const referenceProblem = outputReferenceProblem(entry) ?? varReferenceProblem(entry);
+    if (referenceProblem) return `${name} ${escapeInline(referenceProblem)}`;
+  }
+  return undefined;
+}
+
+/**
+ * A tool's vars or env map, named `label` in the refusal. Zod drops an own
+ * `__proto__` key while it parses a record, so {@link flowVarsProblem} would
+ * never see it and the other names would be written as if the call were valid.
+ * The check runs on the input as sent instead.
+ */
+export function nameRecordSchema<T extends z.ZodType>(value: T, label: "vars" | "env") {
+  return z.preprocess(
+    (input, ctx) => {
+      if (input !== null && typeof input === "object" && Object.hasOwn(input, "__proto__")) {
+        ctx.addIssue({ code: "custom", message: `${label} cannot set __proto__` });
+      }
+      return input;
+    },
+    z.record(z.string(), value)
+  );
+}
+
+export function parseScriptPath(raw: unknown, value: unknown): string {
+  if (typeof value !== "string" || value.length === 0) {
+    badEntry(
+      raw,
+      `a \`script\` step needs a \`path\` — a ${SCRIPT_EXTENSIONS_FOR_MESSAGE} file path relative to this e2e test's file, e.g. \`script: { path: scripts/seed.mjs }\``
+    );
+  }
+  if (value.includes("\\")) {
+    badEntry(raw, "a `script` path uses forward slashes, e.g. `path: scripts/seed.mjs`");
+  }
+  // posix.isAbsolute catches `/...`; the drive-letter test catches the win32
+  // forms it does not — absolute ("C:/") and drive-RELATIVE ("C:foo", which
+  // resolves against that drive's own current directory).
+  if (path.posix.isAbsolute(value) || /^[A-Za-z]:/.test(value)) {
+    badEntry(raw, "a `script` path must be relative to the e2e test file that references it");
+  }
+  if (!SCRIPT_FILE_EXTENSIONS.some((extension) => value.endsWith(extension))) {
+    const lower = value.toLowerCase();
+    const miscased = SCRIPT_FILE_EXTENSIONS.find((extension) => lower.endsWith(extension));
+    if (miscased) {
+      badEntry(raw, `a \`script\` path must use the lowercase ${miscased} extension`);
+    }
+    // Node's own error for `require` in a `.js` file it read as an ES module
+    // ends by advising this rename, so a path that arrives here with it is
+    // usually following that advice and needs the way out, not the list again.
+    const commonJsOnly = COMMONJS_ONLY_EXTENSIONS.find((extension) => lower.endsWith(extension));
+    if (commonJsOnly) {
+      badEntry(
+        raw,
+        `a \`script\` path must end in ${SCRIPT_EXTENSIONS_FOR_MESSAGE}, and ${commonJsOnly} is not accepted — where the project's package.json sets "type": "module", use \`import\` in the script in place of \`require\``
+      );
+    }
+    badEntry(
+      raw,
+      `a \`script\` path must end in ${SCRIPT_EXTENSIONS_FOR_MESSAGE} — a JavaScript or TypeScript file`
+    );
+  }
+  if (!SCRIPT_FILE_NAME_PATTERN.test(path.posix.basename(value))) {
+    badEntry(
+      raw,
+      `a \`script\` path's filename must match ${SCRIPT_FILE_NAME_PATTERN} — letters, digits, underscore, hyphen before the extension`
+    );
+  }
+  return value;
+}
+
+/** The spellings that pin a file to CommonJS, which {@link SCRIPT_FILE_EXTENSIONS} leaves out. */
+const COMMONJS_ONLY_EXTENSIONS = [".cjs", ".cts"] as const;
+
+/** ".mjs, .mts, .js or .ts", for the messages that name every spelling a script may take. */
+const SCRIPT_EXTENSIONS_FOR_MESSAGE = `${SCRIPT_FILE_EXTENSIONS.slice(0, -1).join(", ")} or ${SCRIPT_FILE_EXTENSIONS.slice(-1)[0]}`;
+
+/**
+ * The `timeout` a `script` step may carry, in milliseconds. The finiteness
+ * check is not redundant: YAML `.inf` is typeof number and greater than 0. The
+ * executor clamps whatever survives to the host's configured maximum and says
+ * so in the step's report.
+ *
+ * The floor is {@link MIN_SCRIPT_TIMEOUT_MS} — the same constant the executor
+ * floors the host's `scripts.maxTimeoutMs` to, read from one place rather than
+ * spelled twice: a parse floor above the run-time one would refuse a limit the
+ * host would have honoured, and one below it would accept a limit the host
+ * silently raises. Its value is sized from the fixed cost of the step rather
+ * than from the script — a fork, a Node boot, the runner preload and the
+ * script's own import all run before the first line the limit is meant to
+ * bound.
+ *
+ * No other millisecond option shares that floor. Each draws its bound from the
+ * work it measures: `await`'s `timeout` takes 1
+ * and `wait` takes 0, `idle`'s `timeout` carries a 600ms floor derived from the
+ * settle reads it has to fit, and `idle.stableFor` a bounded integer range.
+ * What this one measures starts a PROCESS first, so a limit under the floor
+ * buys no short step — it buys one that ends at its time limit, or one whose
+ * verdict tracks how busy the host was, and either way an errored script step
+ * stops the flow. `timeout: 0.5` is the extreme of it:
+ * Node holds no timer under 1ms, so the report quotes back a limit that never
+ * ran. Refused here, deviceless and naming the key, rather than after the run
+ * has started.
+ */
+export function parseScriptTimeout(raw: unknown, value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    badEntry(raw, "script.timeout needs a positive number of milliseconds (e.g. `timeout: 30000`)");
+  }
+  if (value < MIN_SCRIPT_TIMEOUT_MS) {
+    badEntry(
+      raw,
+      `script.timeout is in milliseconds and needs at least ${MIN_SCRIPT_TIMEOUT_MS} — the step ` +
+        `spends its first tens of milliseconds starting the Node process, so ${value} leaves the ` +
+        `script too little to run in and errors the step (30 seconds is \`timeout: 30000\`)`
+    );
+  }
+  return value as number;
+}
+
+interface StepField {
+  where: string;
+  /**
+   * A second spelling of the same field, when the parse cannot tell which one
+   * the author wrote. Set only by the gesture targets — see
+   * {@link gestureTargetPath}.
+   */
+  altWhere?: string;
+  value: string;
+  /**
+   * Writes the resolved value back. Absent on a field that takes no output
+   * reference: a regex pattern, or what decides which test or file a step
+   * names.
+   */
+  set?: (value: unknown) => void;
+  /** A `tool:` argument: a whole-value reference keeps its JSON type. */
+  typed?: boolean;
+  /**
+   * What the parser asks of the field as written, asked again of the resolved
+   * value: `visible` for a selector, which an empty or blank value would let
+   * match any element, `nonEmpty` for text a check compares with or a step
+   * types.
+   */
+  required?: "visible" | "nonEmpty";
+  /**
+   * Takes a var that holds a `{{secret:NAME}}` placeholder: text a step types,
+   * and a tool's arguments, where the tool resolves the placeholder as it would
+   * one spelled in the file. Anywhere else the placeholder would be compared
+   * as literal text that is never on screen.
+   */
+  secretOk?: boolean;
+}
+
+/** A selector's own string leaves, addressed by their YAML spellings. */
+function* selectorFields(sel: FlowSelector, where: string): Generator<StepField> {
+  if (sel.text !== undefined) {
+    yield {
+      where: `${where}.text`,
+      value: sel.text,
+      set: (v) => (sel.text = v as string),
+      required: "visible",
+    };
+  }
+  // `textMatches` spells `text: { matches }` in the file (see selectorToYaml).
+  if (sel.textMatches !== undefined)
+    yield { where: `${where}.text.matches`, value: sel.textMatches };
+  if (sel.identifier !== undefined) {
+    yield {
+      where: `${where}.id`,
+      value: sel.identifier,
+      set: (v) => (sel.identifier = v as string),
+      required: "visible",
+    };
+  }
+  if (sel.role !== undefined) {
+    yield {
+      where: `${where}.role`,
+      value: sel.role,
+      set: (v) => (sel.role = v as string),
+      required: "visible",
+    };
+  }
+  for (const relation of SELECTOR_RELATIONS) {
+    const nested = sel[relation];
+    if (nested !== undefined) yield* selectorFields(nested, `${where}.${relation}`);
+  }
+}
+
+/**
+ * Every string leaf of a `tool` step's args, addressed by its own path.
+ *
+ * `args:` is the one step body the parser does not constrain, so a YAML anchor
+ * can make it cyclic (`args: &a { self: *a }`) and the walk has to survive one
+ * rather than blow the stack. `seen` holds the containers on the current path
+ * only: a node reached twice down two different branches is two real leaves and
+ * must be yielded twice, while a node that contains itself is dropped at the
+ * point it closes the loop.
+ *
+ * `set` is absent under the arguments of `e2e-execute` other than `vars`:
+ * which test a nested run starts, and from where, is checked before the run
+ * and must be spelled in the file.
+ */
+function* argFields(
+  value: unknown,
+  where: string,
+  set: ((value: unknown) => void) | undefined,
+  typed = true,
+  seen: Set<object> = new Set()
+): Generator<StepField> {
+  if (typeof value === "string") {
+    yield { where, value, ...(set ? { set, typed, secretOk: true } : {}) };
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  const settable = set !== undefined;
+  if (Array.isArray(value)) {
+    for (const [i, item] of value.entries()) {
+      yield* argFields(
+        item,
+        `${where}[${i}]`,
+        settable ? (v) => (value[i] = v) : undefined,
+        typed,
+        seen
+      );
+    }
+  } else if (value instanceof Map) {
+    // `%YAML 1.1` + `!!omap` materializes a real Map, whose entries
+    // Object.entries reports as none.
+    for (const [key, item] of value) {
+      yield* argFields(
+        item,
+        `${where}.${String(key)}`,
+        settable ? (v) => value.set(key, v) : undefined,
+        typed,
+        seen
+      );
+    }
+  } else if (value instanceof Set) {
+    // `!!set` members ARE the values, so they carry no key of their own and the
+    // path stays the container's.
+    for (const item of value) yield* argFields(item, where, undefined, typed, seen);
+  } else {
+    const record = value as Record<string, unknown>;
+    for (const [key, item] of Object.entries(record)) {
+      // A key is spelled in the file: only values resolve.
+      if (holdsReferenceMarker(key)) yield { where: `${where}.${key}`, value: key };
+      yield* argFields(
+        item,
+        `${where}.${key}`,
+        settable ? (v) => (record[key] = v) : undefined,
+        typed,
+        seen
+      );
+    }
+  }
+  seen.delete(value);
+}
+
+function* toolArgFields(step: Extract<FlowStep, { kind: "tool" }>): Generator<StepField> {
+  if (canonicalToolId(step.name) !== "e2e-execute") {
+    yield* argFields(step.args, "args", () => {});
+    return;
+  }
+  // A var value is text; `vars: "{{output:map}}"` names a whole map.
+  for (const [key, item] of Object.entries(step.args)) {
+    if (holdsReferenceMarker(key)) yield { where: `args.${key}`, value: key };
+    const settable = key === "vars" ? (v: unknown) => (step.args[key] = v) : undefined;
+    yield* argFields(item, `args.${key}`, settable, typeof item === "string");
+  }
+}
+
+/**
+ * Where a gesture step's target sits in the file: `tap.on` for the options
+ * form, `tap` for the bare one.
+ *
+ * `pinch` and `rotate` have only the options form, so those are certain. `tap`
+ * and `long-press` take both, and the parsed step keeps no record of which was
+ * written — `duration` is optional in long-press's options form and `times: 1`
+ * normalizes to `undefined`, so a step carrying neither could have been spelled
+ * either way (`button: left` and `modifiers: []` normalize away too). The
+ * refusal uses `alt` to offer both paths when the original spelling is unknown.
+ */
+function gestureTargetPath(
+  step: Extract<FlowStep, { kind: "tap" | "long-press" | "pinch" | "rotate" }>
+): { path: string; alt?: string } {
+  if (step.kind === "pinch" || step.kind === "rotate") return { path: `${step.kind}.on` };
+  const option =
+    step.kind === "tap" ? (step.times ?? step.button ?? step.modifiers) : step.duration;
+  if (option !== undefined) return { path: `${step.kind}.on` };
+  return { path: step.kind, alt: `${step.kind}.on` };
+}
+
+function* conditionFields(
+  kind: string,
+  cond: {
+    condition: WaitCondition;
+    selector: FlowSelector;
+    expectedText?: string;
+    textMatch?: TextMatchMode;
+  }
+): Generator<StepField> {
+  yield* selectorFields(
+    cond.selector,
+    cond.condition === "text" ? `${kind}.text.in` : `${kind}.${cond.condition}`
+  );
+  if (cond.expectedText !== undefined) {
+    yield {
+      where: cond.textMatch ? `${kind}.text.${cond.textMatch}` : `${kind}.text`,
+      value: cond.expectedText,
+      ...(cond.textMatch === "matches"
+        ? {}
+        : { set: (v) => (cond.expectedText = v as string), required: "nonEmpty" as const }),
+    };
+  }
+}
+
+function* outputCheckFields(kind: string, check: OutputCheck): Generator<StepField> {
+  if (typeof check.expected !== "string") return;
+  yield {
+    where: `${kind}.${check.test}`,
+    value: check.expected,
+    ...(check.test === "matches" ? {} : { set: (v) => (check.expected = v as string) }),
+    ...(check.test === "contains" ? { required: "nonEmpty" as const } : {}),
+  };
+}
+
+/** The string fields of a step's own body, not of the steps a block holds. */
+function* outputReferenceFields(step: FlowStep): Generator<StepField> {
+  switch (step.kind) {
+    // Narration: a run's verdict never counts an echo, so one that could not
+    // resolve a reference would stop the run and still read as a pass.
+    case "echo":
+      yield { where: "echo", value: step.message };
+      return;
+    case "tool":
+      yield* toolArgFields(step);
+      return;
+    case "type":
+      yield* selectorFields(step.into, "type.into");
+      yield {
+        where: "type.text",
+        value: step.text,
+        set: (v) => (step.text = v as string),
+        required: "nonEmpty",
+        secretOk: true,
+      };
+      return;
+    case "await":
+    case "assert":
+      yield* conditionFields(step.kind, step);
+      return;
+    case "output-check":
+      yield* outputCheckFields("assert", step.check);
+      return;
+    case "when":
+      if (step.condition.kind === "ui") yield* conditionFields("when", step.condition);
+      if (step.condition.kind === "output") yield* outputCheckFields("when", step.condition.check);
+      return;
+    case "tap":
+    case "long-press":
+    case "pinch":
+    case "rotate": {
+      if (!step.selector) return;
+      const { path, alt } = gestureTargetPath(step);
+      for (const field of selectorFields(step.selector, path)) {
+        // Every path this walk yields opens with `path`, so the alternative
+        // spelling is that prefix swapped for the other one.
+        yield alt ? { ...field, altWhere: `${alt}${field.where.slice(path.length)}` } : field;
+      }
+      return;
+    }
+    // Both ends are optional and either may be a bare point, so each is
+    // guarded on its own. Neither spelling is ambiguous the way a `tap`'s is:
+    // `from`/`to` exist only in the options form, so there is no `altWhere`.
+    case "swipe":
+      if (step.from && "selector" in step.from) {
+        yield* selectorFields(step.from.selector, "swipe.from");
+      }
+      if (step.to && "selector" in step.to) {
+        yield* selectorFields(step.to.selector, "swipe.to");
+      }
+      return;
+    case "scroll-to":
+      yield* selectorFields(step.target, "scroll-to.target");
+      if (step.within) yield* selectorFields(step.within, "scroll-to.within");
+      return;
+    case "snapshot":
+      // The baseline is keyed by the crop selector, so it is spelled in the file.
+      if (step.cropOn) {
+        for (const field of selectorFields(step.cropOn, "snapshot.cropOn")) {
+          yield { where: field.where, value: field.value };
+        }
+      }
+      return;
+    // Which app and which test a step starts are spelled in the file.
+    case "launch":
+      yield* argFields(step.app, "launch", undefined);
+      return;
+    case "run":
+      yield { where: "run", value: step.flow };
+      return;
+    // A script's env values resolve when the step runs, over the run's vars
+    // (`runFlowScriptStep`), and parse through `scriptEnvProblem`.
+    case "script":
+    case "idle":
+    case "wait":
+    case "fold":
+    case "system-settings":
+      return;
+    default: {
+      const unclassified: never = step;
+      void unclassified;
+      return;
+    }
+  }
+}
+
+/** Whether `text` opens an `{{output:...}}` or a `{{var:...}}` reference. */
+/** Whether `text` holds a `{{var:...}}` or `{{output:...}}` reference, resolved when the step runs. */
+export function holdsReferenceMarker(text: string): boolean {
+  return holdsOutputMarker(text) || holdsVarMarker(text);
+}
+
+/**
+ * Whether this step, or one nested in it, spells an output or var reference.
+ *
+ * {@link assertOutputReferences} judges a WHOLE flow, and a host-mode append
+ * re-parses the file before it pushes — so its refusal can name a step that was
+ * already there (a mid-recording hand edit) rather than the one being appended.
+ * A caller that reports the refusal asks this which of the two it is holding.
+ */
+export function holdsReference(step: FlowStep): boolean {
+  for (const field of outputReferenceFields(step)) {
+    if (holdsReferenceMarker(field.value)) return true;
+  }
+  if (step.kind === "script" && step.env) {
+    if (Object.values(step.env).some(holdsReferenceMarker)) return true;
+  }
+  return blockSteps(step)?.some(holdsReference) ?? false;
+}
+
+/**
+ * `step` with each var and output reference in its own fields resolved, as a
+ * copy; the steps a block holds resolve when they run. Vars resolve first: a
+ * var's value holds no reference, and an output's value is never read for one.
+ * Throws a {@link StepReferenceError}.
+ */
+export function resolveStepReferences<S extends FlowStep>(
+  step: S,
+  output: FlowOutput,
+  vars: FlowVars
+): S {
+  if (![...outputReferenceFields(step)].some((field) => holdsReferenceMarker(field.value))) {
+    return step;
+  }
+  const copy = structuredClone(step);
+  const fields = [...outputReferenceFields(copy)];
+  for (const field of fields) {
+    if (!field.set || !holdsReferenceMarker(field.value)) continue;
+    let value: unknown = field.value;
+    if (holdsVarMarker(field.value)) {
+      const secret = field.secretOk ? undefined : secretVarNames(field.value, vars)[0];
+      if (secret !== undefined) throw new VarReferenceError(secretVarReason(field.where, secret));
+      value = field.typed ? resolveVarValue(field.value, vars) : resolveVarText(field.value, vars);
+    }
+    if (typeof value === "string" && holdsOutputMarker(value)) {
+      value = field.typed ? resolveOutputValue(value, output) : resolveOutputText(value, output);
+    }
+    if (field.required === "visible" && !hasVisibleText(value as string)) {
+      throw new StepReferenceError(
+        `\`${field.where}\` resolved to ${JSON.stringify(value)}, which has no visible text and would match any element`
+      );
+    }
+    if (field.required === "nonEmpty" && value === "") {
+      throw new StepReferenceError(`\`${field.where}\` resolved to an empty value`);
+    }
+    field.set(value);
+  }
+  return copy;
+}
+
+function secretVarReason(where: string, name: string): string {
+  return (
+    `\`${where}\` takes {{var:${name}}}, whose value is a {{secret:...}} placeholder. ` +
+    "A secret resolves only in text a step types, a tool's arguments and a script's env; " +
+    "here it would be compared as literal text that is never on screen"
+  );
+}
+
+/**
+ * Why a field of the step's own body takes a var of `vars` whose value is a
+ * `{{secret:NAME}}` placeholder where a secret cannot go, or undefined: the
+ * refusal {@link resolveStepReferences} gives when the step runs.
+ */
+export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undefined {
+  for (const field of outputReferenceFields(step)) {
+    if (!field.set || field.secretOk) continue;
+    const secret = secretVarNames(field.value, vars)[0];
+    if (secret !== undefined) return secretVarReason(field.where, secret);
+  }
+  return undefined;
+}
+
+/**
+ * Why a field of the step's own body holds a reference it cannot, or
+ * undefined. A recorder asks it of a call before the call runs.
+ */
+export function stepReferenceProblem(step: FlowStep): string | undefined {
+  for (const field of outputReferenceFields(step)) {
+    if (!holdsReferenceMarker(field.value)) continue;
+    const locator = escapeInline(
+      field.altWhere
+        ? `\`${field.where}\` (spelled \`${field.altWhere}\` if the target sits under \`on:\`)`
+        : `\`${field.where}\``
+    );
+    if (field.set) {
+      const problem = outputReferenceProblem(field.value) ?? varReferenceProblem(field.value);
+      if (problem) return `${locator} ${escapeInline(problem)}`;
+      continue;
+    }
+    const rendered =
+      field.value.length > MAX_ENTRY_RENDER_CHARS
+        ? `${field.value.slice(0, MAX_ENTRY_RENDER_CHARS)}…`
+        : field.value;
+    return (
+      `${locator} takes no {{output:...}} or {{var:...}} reference. ` +
+      `Replace it with the literal value the step needs: ${escapeInline(JSON.stringify(rendered))}`
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Why a step of `steps` (blocks included) references a var that `vars` does
+ * not set and gives no fallback, or undefined. A run asks it before the first
+ * step, and of a `run:` fragment when it loads, since every var is known then.
+ */
+export function unsetVarProblem(
+  steps: FlowStep[],
+  vars: FlowVars,
+  label = "Step",
+  trail: number[] = []
+): string | undefined {
+  for (const [i, step] of steps.entries()) {
+    const at = [...trail, i + 1];
+    const fields: Array<{ where: string; value: string }> = [...outputReferenceFields(step)];
+    if (step.kind === "script" && step.env) {
+      for (const [name, value] of Object.entries(step.env)) {
+        fields.push({ where: `script.env.${name}`, value });
+      }
+    }
+    for (const field of fields) {
+      for (const name of requiredVarNames(field.value)) {
+        if (!varIsSet(vars, name)) {
+          return (
+            `${label} ${at.join(".")} (\`${step.kind}\`): \`${field.where}\` takes {{var:${name}}}, ` +
+            `but ${missingVarReason(name, vars)}. Set it in the e2e test's \`vars:\` or with ` +
+            `\`--var ${name}=...\`, or give the reference a fallback: \`{{var:${name} ?? ...}}\``
+          );
+        }
+      }
+    }
+    const inner = blockSteps(step);
+    const problem = inner ? unsetVarProblem(inner, vars, label, at) : undefined;
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+function assertOutputReferences(steps: FlowStep[], trail: number[] = [], label = "Step"): void {
+  steps.forEach((step, i) => {
+    const at = [...trail, i + 1];
+    const problem = stepReferenceProblem(step);
+    if (problem) {
+      throw new FailureError(`${label} ${at.join(".")} (\`${step.kind}\`): ${problem}`, {
+        error_code: FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED,
+        failure_stage: "flow_output_reference",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      });
+    }
+    const inner = blockSteps(step);
+    if (inner) assertOutputReferences(inner, at, label);
+  });
 }
 
 const SWIPE_DIRECTIONS: readonly SwipeDirection[] = ["up", "down", "left", "right"];
@@ -2895,7 +4335,13 @@ function parseSwipe(body: unknown, entry: unknown): FlowStep {
   return step;
 }
 
-function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
+/** `sink` and `at` are the collecting parse's sink for the list that holds this step, and its position. */
+function fromYamlStep(
+  raw: YamlStep,
+  blockDepth = 0,
+  sink?: StepErrorSink,
+  at: StepLevel[] = []
+): FlowStep {
   const entry = raw as Record<string, unknown>;
   // There is deliberately no per-step `optional:` — a `when:` block already
   // expresses it once for every action directive. Rejected, not ignored:
@@ -2951,7 +4397,7 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
   if ("echo" in raw) return { kind: "echo", message: String(raw.echo) };
   if ("launch" in raw) return { kind: "launch", app: parseLaunch(raw.launch) };
   if ("run" in raw) return { kind: "run", flow: parseRunTarget(raw, raw.run) };
-  if ("when" in raw) return parseWhenStep(entry, blockDepth);
+  if ("when" in raw) return parseWhenStep(entry, blockDepth, sink, at);
 
   if ("tap" in raw) return parseTap((raw as { tap: unknown }).tap, raw);
 
@@ -2985,6 +4431,12 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
   // takes no selector. The body's key decides which.
   if ("await" in raw) {
     const body = (raw as { await: unknown }).await;
+    if (body !== null && typeof body === "object" && "output" in body) {
+      badEntry(
+        raw,
+        "await has no output form — a script's output does not change while the step waits; use `assert: { output: … }`"
+      );
+    }
     if (isIdleCondition(body, "await")) {
       return parseIdleFields(body as Record<string, unknown>, "await");
     }
@@ -2993,6 +4445,12 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
 
   if ("assert" in raw) {
     const body = (raw as { assert: unknown }).assert;
+    if (body !== null && typeof body === "object" && "output" in body) {
+      return {
+        kind: "output-check",
+        check: parseOutputCheck(body as Record<string, unknown>, "assert"),
+      };
+    }
     if (isIdleCondition(body, "assert")) {
       return parseIdleFields(body as Record<string, unknown>, "assert");
     }
@@ -3059,6 +4517,12 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
 
   if ("rotate" in raw) return parseRotate((raw as { rotate: unknown }).rotate, raw);
 
+  if ("fold" in raw) return parseFold((raw as { fold: unknown }).fold, raw);
+
+  if ("system-settings" in raw) {
+    return parseSystemSettings((raw as { "system-settings": unknown })["system-settings"], raw);
+  }
+
   if ("snapshot" in raw) {
     const body = (raw as { snapshot: unknown }).snapshot;
     // A misspelled `maxMissmatch` would silently drop the tolerance.
@@ -3088,10 +4552,18 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
     }
     const step: FlowStep = { kind: "snapshot", name: b.name };
     if (b.maxMismatch !== undefined) {
-      // The runner compares `mismatchPercentage <= maxMismatch` — a NaN here
+      // The runner compares the diff against `maxMismatch` — a NaN here
       // (e.g. from "5%") would make every comparison false, failing the snapshot
       // even on byte-identical frames.
-      const m = Number(b.maxMismatch);
+      // Only real numbers and plain decimal strings count: `Number()` alone would
+      // turn null/false/[]/blank into 0, true into 1 and "0x10" into 16.
+      const rawMax: unknown = b.maxMismatch;
+      const m =
+        typeof rawMax === "number"
+          ? rawMax
+          : typeof rawMax === "string" && /^\s*[-+]?(\d+\.?\d*|\.\d+)\s*$/.test(rawMax)
+            ? Number(rawMax)
+            : NaN;
       if (!Number.isFinite(m) || m < 0 || m > 100) {
         badEntry(
           raw,
@@ -3109,9 +4581,17 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
     return step;
   }
 
+  if ("script" in raw) return parseScriptStep(raw, (raw as { script: unknown }).script);
+
   if ("tool" in raw) {
     const r = raw as { tool: string; args?: Record<string, unknown>; delayMs?: number };
-    const step: FlowStep = { kind: "tool", name: r.tool, args: r.args ?? {} };
+    let args = r.args ?? {};
+    try {
+      args = canonicalToolArgs(r.tool, args);
+    } catch (err) {
+      badEntry(raw, err instanceof Error ? err.message : String(err));
+    }
+    const step: FlowStep = { kind: "tool", name: r.tool, args };
     if (r.delayMs !== undefined) step.delayMs = r.delayMs;
     return step;
   }
@@ -3119,26 +4599,73 @@ function fromYamlStep(raw: YamlStep, blockDepth = 0): FlowStep {
   return badEntry(raw, "unrecognized step kind");
 }
 
-/** Serialize a full flow file to YAML, omitting empty/defaulted fields. */
+/**
+ * The e2e file format version this build writes and the newest it reads. A file
+ * without `version` is version 1.
+ *
+ * - 1: on an iOS simulator, the raw points (`tap: { x, y }`, a swipe's `from`
+ *   and `to` points, its `by`) and the coordinates of a raw `tool:` step are
+ *   in the screen's portrait-native space, which a landscape UI lies sideways
+ *   in.
+ * - 2: they are in the UI's upright space, as screenshots and describe frames
+ *   are, and as on every other platform.
+ *
+ * The two differ only for a landscape or upside-down UI on an iOS simulator.
+ * A version 1 file still runs as it was recorded: the runner turns its points
+ * (flow-legacy-points.ts).
+ */
+const FLOW_FILE_VERSION = 2;
+
+/**
+ * The format version of each flow {@link parseFlow} read from a file older
+ * than {@link FLOW_FILE_VERSION}. Kept beside the flow rather than in it, so a
+ * parsed flow compares equal to one built in memory and the version is never
+ * written back.
+ */
+const olderFormatVersions = new WeakMap<FlowFile, number>();
+
+/** The format version `flow` was read in: this build's own unless parseFlow read an older file. */
+export function flowFormatVersion(flow: FlowFile): number {
+  return olderFormatVersions.get(flow) ?? FLOW_FILE_VERSION;
+}
+
+function requiresToYaml({ platform, runtimeKind }: FlowRequires): YamlFlowFile["requires"] {
+  return {
+    ...(platform ? { platform: platform.length === 1 ? platform[0] : platform } : {}),
+    ...(runtimeKind ? { runtimeKind } : {}),
+  };
+}
+
+/** Serialize a full flow file to YAML: `version` always, other fields only when not empty or defaulted. */
 export function serializeFlow(flow: FlowFile): string {
-  const doc: YamlFlowFile = { steps: flow.steps.map(toYamlStep) };
+  const doc: YamlFlowFile = {
+    version: FLOW_FILE_VERSION,
+    ...(flow.requires ? { requires: requiresToYaml(flow.requires) } : {}),
+    ...(flow.vars ? { vars: flow.vars } : {}),
+    steps: flow.steps.map(toYamlStep),
+    ...(flow.shutdown?.length ? { shutdown: flow.shutdown.map(toYamlStep) } : {}),
+  };
   if (flow.executionPrerequisite) doc.executionPrerequisite = flow.executionPrerequisite;
   // blockQuote: false — a block scalar is not round-trip-safe for our free-text
   // fields: whitespace-only lines inside a multi-line value are silently
   // stripped on re-parse (" \n" comes back as "\n"), and a block scalar at the
-  // document tail exposes its raw last line to parseFlow's content.trim(), so
+  // document tail exposes its raw last line to parseFlow's trailing trim, so
   // parseFlow(serializeFlow(x)) was not the identity. Disabling it emits
   // multi-line values as double-quoted scalars (escape-exact both ways);
   // single-line values still serialize plain, and legacy files containing block
   // scalars still parse.
-  return yamlStringify(doc, { blockQuote: false });
+  // doubleQuotedMinMultiLineLength: Infinity — keep every newline as a `\n`
+  // escape. Otherwise yaml writes a long value's newlines as line breaks and
+  // escapes a line of exactly one space twice (`\\ `), so " " came back as "\".
+  return yamlStringify(doc, { blockQuote: false, doubleQuotedMinMultiLineLength: Infinity });
 }
 
-/** Validate cross-field invariants that are checkable without other files. */
 export function validateFlow(flow: FlowFile): void {
+  assertOutputReferences(flow.steps);
+  if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
     throw new FailureError(
-      "A flow that starts with a launch step must not declare executionPrerequisite — it launches its own app and controls its start state. Drop the leading launch to make it a fragment, or drop executionPrerequisite.",
+      "An e2e test whose first step other than `echo:`, `script:`, `system-settings:`, an output check, or a platform or output `when:` holding only those is a `launch` must not declare executionPrerequisite. It launches its own app and controls its start state. Drop that launch to make it a fragment, or drop executionPrerequisite.",
       {
         error_code: FAILURE_CODES.FLOW_E2E_HAS_PREREQUISITE,
         failure_stage: "flow_file_validate",
@@ -3151,6 +4678,24 @@ export function validateFlow(flow: FlowFile): void {
 
 /** Parse a YAML flow file into a FlowFile. */
 export function parseFlow(content: string): FlowFile {
+  return parseFlowContent(content)!;
+}
+
+/**
+ * {@link parseFlow}, but each bad step is collected instead of thrown. A file
+ * error still throws. With a bad step it stops before `requires` and
+ * {@link validateFlow}, which need every step.
+ */
+export function parseFlowCollecting(
+  content: string
+): { flow: FlowFile } | { stepErrors: StepParseError[] } {
+  const stepErrors: StepParseError[] = [];
+  const flow = parseFlowContent(content, stepErrors);
+  return flow ? { flow } : { stepErrors };
+}
+
+/** The flow in `content`, or null when `stepErrors` is given and a step went into it. */
+function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowFile | null {
   const trimmed = content.trim();
   if (trimmed.length === 0) {
     return { executionPrerequisite: "", steps: [] };
@@ -3160,10 +4705,10 @@ export function parseFlow(content: string): FlowFile {
   // abort a whole batch run instead of failing this file alone.
   let parsed: YamlFlowFile;
   try {
-    parsed = yamlParse(trimmed) as YamlFlowFile;
+    parsed = yamlParse(flowYamlSource(content)) as YamlFlowFile;
   } catch (err) {
     throw new FailureError(
-      `Invalid flow file: ${err instanceof Error ? err.message : String(err)}`,
+      `Invalid e2e test file: ${err instanceof Error ? err.message : String(err)}`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
@@ -3174,27 +4719,55 @@ export function parseFlow(content: string): FlowFile {
     );
   }
 
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("steps" in parsed) ||
-    !Array.isArray(parsed.steps)
-  ) {
-    throw new FailureError("Invalid flow file: expected an object with a steps array", {
+  const notAFlow = () =>
+    new FailureError("Invalid e2e test file: expected an object with a steps array", {
       error_code: FAILURE_CODES.FLOW_FILE_INVALID,
       failure_stage: "flow_file_parse",
       failure_area: "tool_server",
       error_kind: "validation",
     });
+  if (typeof parsed !== "object" || parsed === null) throw notAFlow();
+
+  // Before the shape checks: a newer version may change the shape.
+  const version: unknown = parsed.version ?? 1;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+    throw new FailureError(
+      `Invalid e2e test file: version must be a positive integer, got ${renderEntry(version)}`,
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  if (version > FLOW_FILE_VERSION) {
+    throw new FailureError(
+      `The e2e test file is version ${version}, but this Argent reads up to version ${FLOW_FILE_VERSION}. Update Argent to run it.`,
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_NEWER_VERSION,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
   }
 
-  // Same strictness as step bodies: the file has exactly two top-level keys, so
-  // a misspelled `executionPrerequisite` must not silently become "".
-  const topKeys: readonly string[] = ["executionPrerequisite", "steps"];
+  if (!("steps" in parsed) || !Array.isArray(parsed.steps)) throw notAFlow();
+
+  // Same strictness as step bodies: a misspelled top-level key must not be silently dropped.
+  const topKeys: readonly string[] = [
+    "version",
+    "executionPrerequisite",
+    "requires",
+    "vars",
+    "steps",
+    "shutdown",
+  ];
   const unknownTop = Object.keys(parsed).filter((k) => !topKeys.includes(k));
   if (unknownTop.length > 0) {
     throw new FailureError(
-      `Invalid flow file: ${describeUnknownKeys(unknownTop, topKeys)} — ` +
+      `Invalid e2e test file: ${describeUnknownKeys(unknownTop, topKeys)} — ` +
         `allowed top-level keys: ${topKeys.join(", ")}`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
@@ -3205,16 +4778,40 @@ export function parseFlow(content: string): FlowFile {
     );
   }
 
-  const steps = parsed.steps.map((raw) => {
-    if (raw !== null && typeof raw === "object") return fromYamlStep(raw as YamlStep);
-    return badEntry(raw, "step must be an object");
-  });
+  if (parsed.shutdown !== undefined && !Array.isArray(parsed.shutdown)) {
+    throw new FailureError("Invalid e2e test file: shutdown must be a list of steps", {
+      error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+      failure_stage: "flow_file_parse",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  }
+  const sink = stepErrors && { errors: stepErrors, within: [] };
+  const steps = parseStepList(parsed.steps, 0, sink);
+  const shutdown = parseStepList(parsed.shutdown ?? [], 0, sink, true);
+  if (stepErrors?.length) return null;
+
+  if (parsed.vars !== undefined) {
+    const problem = flowVarsProblem(parsed.vars);
+    if (problem) {
+      throw new FailureError(`Invalid e2e test file: vars ${problem}`, {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      });
+    }
+  }
 
   const flow: FlowFile = {
     executionPrerequisite: parsed.executionPrerequisite ?? "",
+    ...(parsed.requires === undefined ? {} : { requires: parseRequires(parsed.requires) }),
+    ...(parsed.vars === undefined ? {} : { vars: parsed.vars }),
     steps,
+    ...(shutdown.length > 0 ? { shutdown } : {}),
   };
   validateFlow(flow);
+  if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
   return flow;
 }
 
@@ -3263,13 +4860,13 @@ function writeFailureHint(
     case "EROFS":
       return (
         `an append replaces the file via a sibling temp file and rename, so ${dir} must be ` +
-        `writable — permission on the flow file itself is not enough${via}.`
+        `writable — permission on the e2e test file itself is not enough${via}.`
       );
     case "ENOSPC":
     case "EDQUOT":
       return `the filesystem holding ${dir} is out of space (or over quota)${via}.`;
     case "ENAMETOOLONG":
-      return `the flow name makes ${path.basename(target)} longer than this filesystem allows — use a shorter name.`;
+      return `the e2e test name makes ${path.basename(target)} longer than this filesystem allows — use a shorter name.`;
     case "ENOENT":
       return `${dir} does not exist${via}.`;
     default:
@@ -3426,10 +5023,10 @@ async function writeFlowFile(filePath: string, content: string): Promise<void> {
     // EACCES into a silent success that also relaxed the mode to the umask
     // default. Refuse instead.
     throw new FailureError(
-      `Failed to write flow file ${filePath} (EACCES) — ${target} is not writable ` +
+      `Failed to write e2e test file ${filePath} (EACCES) — ${target} is not writable ` +
         `(mode ${previousMode.toString(8).padStart(4, "0")}). An append replaces the file via a ` +
         `sibling temp file and rename, which needs permission on the directory rather than on ` +
-        `the file — so this is refused explicitly rather than quietly overwriting a flow you ` +
+        `the file — so this is refused explicitly rather than quietly overwriting an e2e test you ` +
         `made read-only. chmod it writable to record over it.`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_WRITE_FAILED,
@@ -3441,7 +5038,7 @@ async function writeFlowFile(filePath: string, content: string): Promise<void> {
   }
   const tmpPath = path.join(
     path.dirname(target),
-    `.argent-flow-${process.pid}-${++flowWriteSeq}.tmp`
+    `.argent-e2e-${process.pid}-${++flowWriteSeq}.tmp`
   );
   try {
     await fs.writeFile(tmpPath, content, "utf8");
@@ -3467,7 +5064,7 @@ async function writeFlowFile(filePath: string, content: string): Promise<void> {
     const errno = err instanceof Error ? (err as NodeJS.ErrnoException) : undefined;
     const code = typeof errno?.code === "string" ? errno.code : undefined;
     throw new FailureError(
-      `Failed to write flow file ${filePath}${code ? ` (${code})` : ""} — ${writeFailureHint(code, filePath, target, resolvedDir)}`,
+      `Failed to write e2e test file ${filePath}${code ? ` (${code})` : ""} — ${writeFailureHint(code, filePath, target, resolvedDir)}`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_WRITE_FAILED,
         failure_stage: "flow_file_write",
@@ -3526,7 +5123,7 @@ export async function writeNewFlowFile(filePath: string, content: string): Promi
   } catch (err) {
     const code = err instanceof Error ? (err as NodeJS.ErrnoException).code : undefined;
     throw new FailureError(
-      `Failed to create the flows directory ${dir}${typeof code === "string" ? ` (${code})` : ""} — ` +
+      `Failed to create the e2e test directory ${dir}${typeof code === "string" ? ` (${code})` : ""} — ` +
         mkdirFailureHint(typeof code === "string" ? code : undefined, dir),
       {
         error_code: FAILURE_CODES.FLOW_FILE_WRITE_FAILED,
@@ -3549,7 +5146,7 @@ export async function writeNewFlowFile(filePath: string, content: string): Promi
  * and this host cannot read it at all, so the in-memory copy is both the take
  * and the only thing countable — the guarantee below does not carry across that
  * boundary. The agent-facing statement of it lives in
- * `packages/skills/skills/argent-create-flow/references/live-authoring.md`.
+ * `packages/skills/skills/argent-create-e2e/references/live-authoring.md`.
  *
  * The file — not the session's in-memory `flow` — is the take in "host" mode:
  * {@link appendStep} re-reads it before every append and `flow-finish-recording`
@@ -3563,19 +5160,82 @@ export async function writeNewFlowFile(filePath: string, content: string): Promi
  * would understate the loss in exactly the case that caused it. The caller
  * reports no count instead.
  */
-export async function countStepsOnDisk(filePath: string): Promise<number | undefined> {
+export async function countStepsOnDisk(
+  filePath: string,
+  block: RecordedBlock | "both" = "steps"
+): Promise<number | undefined> {
   try {
-    return parseFlow(await fs.readFile(filePath, "utf8")).steps.length;
+    const flow = parseFlow(await fs.readFile(filePath, "utf8"));
+    const shutdown = flow.shutdown?.length ?? 0;
+    return block === "steps"
+      ? flow.steps.length
+      : block === "shutdown"
+        ? shutdown
+        : flow.steps.length + shutdown;
   } catch {
     return undefined;
   }
 }
 
+/** The step list of a flow file a recorder appends to. */
+export type RecordedBlock = "steps" | "shutdown";
+
+/**
+ * Set or remove names in a recording's top-level `vars:`, persisted the way
+ * {@link appendStepToFlow} persists a step: re-read and rewritten on the host,
+ * or carried back to the client in the directive. `null` removes a name; a map
+ * left empty removes the key.
+ */
+export async function setRecordingVars(
+  session: RecordingSession,
+  changes: Readonly<Record<string, string | null>>
+): Promise<{ vars: FlowVars; savedTo: FlowSavedTo }> {
+  const apply = (flow: FlowFile): FlowFile => {
+    const vars: FlowVars = { ...flow.vars };
+    for (const [name, value] of Object.entries(changes)) {
+      // On Windows a change replaces the var under any casing of its name, as lookups find it.
+      for (const existing of namesOfVar(vars, name)) delete vars[existing];
+      if (value !== null) vars[name] = value;
+    }
+    const next: FlowFile = { ...flow, vars };
+    if (Object.keys(vars).length === 0) delete next.vars;
+    return next;
+  };
+  return withFlowLock(session.key, async () => {
+    if (recordingSessionState(session) !== "live") {
+      throw new FailureError(
+        `The recording of e2e test "${session.name}" ended while vars were being set; nothing was changed.`,
+        {
+          error_code: FAILURE_CODES.FLOW_NO_ACTIVE_RECORDING,
+          failure_stage: "flow_set_vars",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        }
+      );
+    }
+    session.lastTouchedSeq = touch();
+    if (session.persist === "host") {
+      const flow = apply(parseFlow(await fs.readFile(session.filePath, "utf8")));
+      validateFlow(flow);
+      const updated = serializeFlow(flow);
+      await writeFlowFile(session.filePath, updated);
+      // The re-read may take in a hand edit, as an append's does.
+      adoptRecordedFile(session, parseFlow(updated));
+      return { vars: session.flow.vars ?? {}, savedTo: session.filePath };
+    }
+    const flow = apply(session.flow);
+    validateFlow(flow);
+    const savedTo = clientFileDirective(session.filePath, serializeFlow(flow));
+    session.flow = flow;
+    return { vars: flow.vars ?? {}, savedTo };
+  });
+}
+
 /** Read and parse the flow file, append a step, write it back. */
-async function appendStep(filePath: string, step: FlowStep): Promise<string> {
+async function appendStep(filePath: string, step: FlowStep, block: RecordedBlock): Promise<string> {
   const content = await fs.readFile(filePath, "utf8");
   const flow = parseFlow(content);
-  flow.steps.push(step);
+  (block === "shutdown" ? (flow.shutdown ??= []) : flow.steps).push(step);
   // Re-validate with the new step: a leading `launch` recorded into a
   // prerequisite-bearing recording must error here (nothing written), not
   // produce a file that fails to validate at replay.
@@ -3613,15 +5273,35 @@ export type FlowSavedTo = string | ClientFileDirective;
  * step still lands in the file it was recorded for, and only the NEXT call on
  * the key reports the recording gone.
  */
-function assertSessionStillLive(session: RecordingSession, step: FlowStep): void {
+/**
+ * Whether this session still holds its key, and if not, how it lost it.
+ *
+ * `restarted` means a DIFFERENT session occupies the key; `gone` means the key
+ * is empty, which is either a finish or the MAX_RECORDINGS backstop — the
+ * server cannot tell those apart after the fact. {@link assertSessionStillLive}
+ * asks this for a caller about to WRITE, and throws on anything but `live`. A
+ * caller whose step already ran and has nothing to write still has a report to
+ * make, and every claim in it about the flow file — that it is unchanged, and
+ * how many steps it holds — is about a file another take may already own.
+ * Outside the flow-file lock the answer can go stale the moment it returns, so
+ * such a caller reads it to qualify a sentence, never to decide a write.
+ */
+export function recordingSessionState(session: RecordingSession): "live" | "restarted" | "gone" {
   const current = recordings.get(session.key);
-  if (current === session) return;
+  if (current === session) return "live";
+  return current ? "restarted" : "gone";
+}
+
+function assertSessionStillLive(session: RecordingSession, step: FlowStep): void {
+  const state = recordingSessionState(session);
+  if (state === "live") return;
   // A key that is occupied by a DIFFERENT session was restarted; an empty key
   // was either finished or evicted by the MAX_RECORDINGS backstop, which the
   // server cannot tell apart after the fact — so name both rather than guess.
-  const why = current
-    ? "it was restarted while this step was running, so the step belongs to the discarded take"
-    : "it was finished (or dropped by the concurrent-recording cap) while this step was running";
+  const why =
+    state === "restarted"
+      ? "it was restarted while this step was running, so the step belongs to the discarded take"
+      : "it was finished (or dropped by the concurrent-recording cap) while this step was running";
   // Do NOT send the agent to flow-start-recording here. It truncates
   // unconditionally, and on every branch there is something to lose: the live
   // take that just claimed this key, or the finished flow sitting on disk.
@@ -3632,17 +5312,19 @@ function assertSessionStillLive(session: RecordingSession, step: FlowStep): void
   // because the key is empty, and `startRecordingSession` registers under this
   // key's lock — so naming a competing agent that does not exist would send the
   // reader after the wrong cause.
-  const whatIsAtStake = current
-    ? `This key now belongs to another take and flow-start-recording truncates, so re-record ` +
-      `under a fresh name rather than restarting this one.`
-    : `The key is now free, but the finished take is on disk and flow-start-recording truncates ` +
-      `it unconditionally, so re-record under a fresh name rather than restarting this one.`;
-  const recovery =
-    `Nothing was added to the flow file` +
-    (step.kind === "echo"
+  const whatIsAtStake =
+    state === "restarted"
+      ? `This key now belongs to another take and e2e-start-recording truncates, so re-record ` +
+        `under a fresh name rather than restarting this one.`
+      : `The key is now free, but the finished take is on disk and e2e-start-recording truncates ` +
+        `it unconditionally, so re-record under a fresh name rather than restarting this one.`;
+  const alreadySpent =
+    step.kind === "echo"
       ? ". "
-      : ", but the step itself already ran on the device — repeating it repeats that action. ") +
-    whatIsAtStake;
+      : step.kind === "script"
+        ? ", but the script already ran — repeating it repeats whatever it did. "
+        : ", but the step itself already ran on the device — repeating it repeats that action. ";
+  const recovery = `Nothing was added to the e2e test file` + alreadySpent + whatIsAtStake;
   throw new FailureError(
     `Recording of "${session.name}" in ${session.projectRoot} is no longer active — ${why}. ` +
       recovery,
@@ -3774,6 +5456,34 @@ function dropMovedWarnings(
 }
 
 /**
+ * Take a host-mode re-read of the file as the recorder's view, and drop the
+ * verdicts of both lists that a hand edit in it moved ({@link dropMovedWarnings}).
+ * `appended` names the list the re-read added one step to, which the previous
+ * view did not hold.
+ */
+export function adoptRecordedFile(
+  session: RecordingSession,
+  flow: FlowFile,
+  appended?: RecordedBlock
+): void {
+  const before = session.flow;
+  session.flow = flow;
+  const { steps, shutdown = [] } = flow;
+  session.discardedWarnings =
+    (session.discardedWarnings ?? 0) +
+    dropMovedWarnings(
+      session.stepWarnings,
+      appended === "steps" ? steps.slice(0, -1) : steps,
+      before.steps
+    ) +
+    dropMovedWarnings(
+      session.shutdownStepWarnings,
+      appended === "shutdown" ? shutdown.slice(0, -1) : shutdown,
+      before.shutdown ?? []
+    );
+}
+
+/**
  * Append a step to a recording and persist it. In "host" mode the file on disk
  * is re-read first, so a manual edit made mid-recording is honored; in "client"
  * mode this process never sees the client's disk, so the in-memory copy is
@@ -3785,7 +5495,8 @@ function dropMovedWarnings(
  */
 export async function appendStepToFlow(
   session: RecordingSession,
-  step: FlowStep
+  step: FlowStep,
+  block: RecordedBlock = "steps"
 ): Promise<{ savedTo: FlowSavedTo; stepCount: number }> {
   // The session's OWN key, not a fresh resolution of it: the lock this append
   // takes and the identity {@link assertSessionStillLive} checks must be the
@@ -3796,22 +5507,15 @@ export async function appendStepToFlow(
     assertSessionStillLive(session, step);
     session.lastTouchedSeq = touch();
     if (session.persist === "host") {
-      const before = session.flow.steps;
-      const flowFile = await appendStep(session.filePath, step);
-      session.flow = parseFlow(flowFile);
-      // `appendStep` adds exactly one step, so everything before the last one
-      // is what the file already held — the recorder's previous view, unless a
-      // hand edit landed in between.
-      session.discardedWarnings =
-        (session.discardedWarnings ?? 0) +
-        dropMovedWarnings(session.stepWarnings, session.flow.steps.slice(0, -1), before);
+      adoptRecordedFile(session, parseFlow(await appendStep(session.filePath, step, block)), block);
       // Count inside the lock, off the just-refreshed `session.flow`: a caller
       // reading `session.flow.steps.length` after this returns would be racing a
       // concurrent same-key append, which can reassign `session.flow` between
       // the release here and that read.
-      return { savedTo: session.filePath, stepCount: session.flow.steps.length };
+      return { savedTo: session.filePath, stepCount: recordedCount(session.flow, block) };
     }
-    session.flow.steps.push(step);
+    const list = block === "shutdown" ? (session.flow.shutdown ??= []) : session.flow.steps;
+    list.push(step);
     try {
       // Both can reject on a bad step — validateFlow on a cross-field
       // violation, serializeFlow on an unrepresentable one (e.g. a tap with
@@ -3822,11 +5526,173 @@ export async function appendStepToFlow(
       const flowFile = serializeFlow(session.flow);
       return {
         savedTo: clientFileDirective(session.filePath, flowFile),
-        stepCount: session.flow.steps.length,
+        stepCount: list.length,
       };
     } catch (err) {
-      session.flow.steps.pop(); // nothing was recorded
+      list.pop(); // nothing was recorded
+      if (session.flow.shutdown?.length === 0) delete session.flow.shutdown;
       throw err;
     }
   });
+}
+
+/** Marks a key a shutdown step removed, in {@link RecordingSession.shutdownChanges}. */
+const REMOVED_OUTPUT_KEY = Symbol("removed");
+
+/** The output document a call recorded into `block` runs against ({@link RecordingSession.shutdownChanges}). */
+export function recordingOutput(session: RecordingSession, block: RecordedBlock): FlowOutput {
+  const doc = session.output ?? {};
+  if (block !== "shutdown" || !session.shutdownChanges) return doc;
+  const merged = { ...doc };
+  for (const [key, value] of session.shutdownChanges) {
+    if (value === REMOVED_OUTPUT_KEY) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
+}
+
+/**
+ * Keep what a call recorded into `block` returned, for the calls recorded after
+ * it there. `ranAgainst` is the document the call started from: a shutdown call
+ * keeps only what it changed in it, since other calls may have moved the
+ * session's document while it ran.
+ */
+export function keepRecordingOutput(
+  session: RecordingSession,
+  block: RecordedBlock,
+  doc: FlowOutput,
+  ranAgainst: FlowOutput
+): void {
+  if (block === "steps") {
+    session.output = doc;
+    return;
+  }
+  const changes = (session.shutdownChanges ??= new Map());
+  for (const key of Object.keys(ranAgainst)) {
+    if (!Object.hasOwn(doc, key)) changes.set(key, REMOVED_OUTPUT_KEY);
+  }
+  for (const [key, value] of Object.entries(doc)) {
+    if (!Object.hasOwn(ranAgainst, key) || !isDeepStrictEqual(ranAgainst[key], value)) {
+      changes.set(key, value);
+    }
+  }
+}
+
+/** What the deferred fragment shutdown did when a recording call ran it. */
+export interface FragmentShutdownReport {
+  /** No step failed or errored. */
+  ok: boolean;
+  /** The step reports, each with `shutdown: true`, newest fragment first. */
+  steps: object[];
+}
+
+/**
+ * Run the deferred `shutdown:` of the fragments recorded as `run:` steps
+ * ({@link RecordingSession.deferredShutdown}), newest first, in the call `ctx`,
+ * as a replay runs them before the test's own shutdown steps. Each block runs
+ * after one before it failed. What they return goes to the later shutdown
+ * calls only ({@link keepRecordingOutput}). A block the call's cancel reached
+ * stays kept, for a later call to run, since the recording goes on. Undefined
+ * when no step ran.
+ */
+export async function runDeferredShutdown(
+  session: RecordingSession,
+  ctx: ToolContext | undefined
+): Promise<FragmentShutdownReport | undefined> {
+  const queued = session.deferredShutdown;
+  if (!queued?.length) return undefined;
+  // Taken before the first await, so a concurrent call cannot run it twice.
+  delete session.deferredShutdown;
+  const ranAgainst = recordingOutput(session, "shutdown");
+  const output = { doc: structuredClone(ranAgainst) };
+  const steps: object[] = [];
+  const kept: typeof queued = [];
+  let thrown: { error: unknown } | undefined;
+  for (const run of [...queued].reverse()) {
+    if (!ctx?.signal?.aborted) {
+      try {
+        await run(ctx, output, steps);
+      } catch (error) {
+        thrown ??= { error };
+      }
+    }
+    // Recording order, ahead of any block queued while this one ran.
+    if (ctx?.signal?.aborted) kept.unshift(run);
+  }
+  if (kept.length > 0) session.deferredShutdown = [...kept, ...(session.deferredShutdown ?? [])];
+  keepRecordingOutput(session, "shutdown", output.doc, ranAgainst);
+  if (thrown) throw thrown.error;
+  if (steps.length === 0) return undefined;
+  const failed = steps.some((s) => {
+    const status = (s as { status?: unknown }).status;
+    return status === "fail" || status === "error";
+  });
+  return { ok: !failed, steps };
+}
+
+/** The sentence a recording call's message or error gives a {@link FragmentShutdownReport}. */
+export function fragmentShutdownNote(report: FragmentShutdownReport): string {
+  const total = report.steps.length;
+  const count = (...statuses: string[]) =>
+    report.steps.filter((s) => statuses.includes((s as { status?: string }).status ?? "")).length;
+  const failed = count("fail", "error");
+  const skipped = count("skip");
+  return (
+    `Separately, the recording ran the kept shutdown: of the fragments recorded as run: ` +
+    `steps, as a replay does before the shutdown steps (${total} ${total === 1 ? "step" : "steps"}` +
+    (failed === 0 ? "" : `, ${failed} failed; see fragmentShutdown`) +
+    (skipped === 0
+      ? ""
+      : `, ${skipped} skipped as cancelled, which a later shutdown call or the finish runs again`) +
+    `).`
+  );
+}
+
+/**
+ * Run `call` after the deferred fragment shutdown ({@link runDeferredShutdown}),
+ * and say in its message, or in its error, that the shutdown ran: it has, also
+ * when the call is then refused.
+ */
+async function afterDeferredShutdown<R extends { message: string }>(
+  session: RecordingSession,
+  ctx: ToolContext | undefined,
+  call: () => Promise<R>
+): Promise<R & { fragmentShutdown?: FragmentShutdownReport }> {
+  const report = await runDeferredShutdown(session, ctx);
+  if (!report) return call();
+  const note = fragmentShutdownNote(report);
+  let result: R;
+  try {
+    result = await call();
+  } catch (err) {
+    if (err instanceof Error) err.message = `${err.message} ${note}`;
+    throw err;
+  }
+  const lead = /[.!?]$/.test(result.message) ? result.message : `${result.message}.`;
+  return { ...result, message: `${lead} ${note}`, fragmentShutdown: report };
+}
+
+/**
+ * A recorder whose `shutdown: true` calls first run the deferred fragment
+ * shutdown ({@link afterDeferredShutdown}): a replay runs it before the test's
+ * own shutdown steps, and what it returns reaches them.
+ */
+export function deferredShutdownFirst<
+  P extends { name: string; project_root: string; shutdown?: boolean | undefined },
+  R extends { message: string; fragmentShutdown?: FragmentShutdownReport },
+>(tool: ToolDefinition<P, R>): ToolDefinition<P, R> {
+  const record = tool.execute.bind(tool);
+  return {
+    ...tool,
+    async execute(services, params, ctx) {
+      if (!params.shutdown) return record(services, params, ctx);
+      const session = await requireRecordingSession(params.project_root, params.name);
+      return afterDeferredShutdown(session, ctx, () => record(services, params, ctx));
+    },
+  };
+}
+
+/** How many steps `block` of a flow holds. */
+export function recordedCount(flow: FlowFile, block: RecordedBlock): number {
+  return block === "shutdown" ? (flow.shutdown?.length ?? 0) : flow.steps.length;
 }

@@ -18,6 +18,33 @@
 
 _metro_ready() { curl -fsS -m 3 "http://127.0.0.1:${1}/status" 2>/dev/null | grep -q 'packager-status:running'; }
 
+# A fetch the harness sends itself must satisfy await-network-request, reach
+# view-network-logs and open in view-network-request-details.
+_assert_network_capture() { # phase device-args capture-args app-args
+  local P="$1" D="$2" CAP="$3" APP="$4"
+  # The network reads only read: capture starts here, before the request they list.
+  # status is "ok" also when no layer armed, so check the JS layer that
+  # view-network-logs reads.
+  assert_true "$P" network-capture-start capture-start "{$CAP}" 'any(.layers[]; .layer == "js" and .armed == true)'
+  run_tool debugger-evaluate "{$D,\"expression\":\"fetch('https://example.com').then(()=>0)\"}" >/dev/null 2>&1
+  local FETCH_RC=$RT_RC
+  assert_true "$P" await-network-request await-net \
+    "{$APP,\"url\":\"example.com\",\"outcome\":\"any\",\"timeoutMs\":15000}" '.success == true'
+  sleep 2
+  assert_ok "$P" view-network-logs netlogs "{$D,\"pageIndex\":\"latest\"}"
+  # Text, not JSON: one `{id: <requestId>} "<METHOD> <url>" ...` line per request.
+  local RID; RID="$(printf '%s' "$RT_JSON" | sed -n 's/^{id: \([^}]*\)}.*/\1/p' | tail -n 1)"
+  if [ -n "$RID" ]; then
+    assert_ok "$P" view-network-request-details netdetails "{$D,\"requestId\":\"$RID\"}"
+  elif [ "$FETCH_RC" -ne 0 ]; then
+    fail "$P" view-network-request-details netdetails "debugger-evaluate of the harness fetch failed (rc=$FETCH_RC), so nothing may have been sent"
+  else
+    # The fetch above is the harness's own, so a missing id is a capture regression.
+    fail "$P" view-network-request-details netdetails "no request id in view-network-logs: $(rt_detail 160)"
+  fi
+  assert_true "$P" network-capture-stop capture-stop "{$CAP}" 'all(.layers[]; .armed == false)'
+}
+
 run_phase() {
   local P=rn
   # HOME is sandboxed by run-e2e, so the checkout is found via HOME_REAL.
@@ -29,7 +56,7 @@ run_phase() {
   # Blanket-skipped with one reason whenever the tier is gated.
   local RN_TOOLS="debugger-connect debugger-status debugger-evaluate debugger-log-registry \
     debugger-component-tree debugger-inspect-element debugger-reload-metro \
-    view-network-logs view-network-request-details \
+    network-capture-start network-capture-stop await-network-request view-network-logs view-network-request-details \
     react-profiler-start react-profiler-stop react-profiler-status react-profiler-analyze \
     react-profiler-renders react-profiler-fiber-tree react-profiler-cpu-summary react-profiler-component-source \
     profiler-load profiler-cpu-query profiler-commit-query profiler-stack-query profiler-combined-report \
@@ -69,7 +96,7 @@ run_phase() {
     if [ "$STARTED_METRO" -ne 1 ]; then
       skip "$P" stop-metro stop "Metro was already running on :$MPORT; left as found"
     elif _metro_ready "$MPORT"; then
-      assert_ok "$P" stop-metro stop "{}"
+      assert_ok "$P" stop-metro stop "{\"port\":$MPORT}"
     else
       # The pid is still held in E2E_METRO_PID, which 90-cleanup kills.
       skip "$P" stop-metro stop "the Metro this tier started is not serving :$MPORT; pid reaped in cleanup"
@@ -111,15 +138,9 @@ run_phase() {
   assert_ok    "$P" debugger-reload-metro reload "{$D}"
   sleep 4  # reload drops the runtime; let it re-register
 
-  run_tool debugger-evaluate "{$D,\"expression\":\"fetch('https://example.com').then(()=>0)\"}" >/dev/null 2>&1
-  sleep 2
-  assert_ok "$P" view-network-logs netlogs "{$D,\"pageIndex\":\"latest\"}"
-  local RID; RID="$(printf '%s' "$RT_JSON" | jq -r '(.requests // .entries // [])[0].requestId // empty' 2>/dev/null)"
-  if [ -n "$RID" ]; then
-    assert_ok "$P" view-network-request-details netdetails "{$D,\"requestId\":\"$RID\"}"
-  else
-    skip "$P" view-network-request-details netdetails "no captured request id"
-  fi
+  local APP="\"udid\":\"$DEV\",\"bundleId\":\"$PKG\""
+  local CAP="$APP,\"port\":$MPORT"
+  _assert_network_capture "$P" "$D" "$CAP" "$APP"
 
   run_tool react-profiler-start "{$D}"
   if [ "$RT_RC" -eq 0 ]; then

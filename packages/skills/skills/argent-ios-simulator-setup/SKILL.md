@@ -1,19 +1,13 @@
 ---
 name: argent-ios-simulator-setup
-description: Set up and connect to an iOS simulator using argent MCP tools. Use when starting a new session, booting an iOS simulator, getting an iOS UDID, or before any iOS simulator interaction task.
+description: Boot an iOS simulator and find its UDID with Argent. Use when no simulator is booted yet or you need to pick and boot one.
 ---
 
 ## 1. Setup Steps
 
-If you delegate simulator tasks to sub-agents, make sure they have MCP permissions.
-
-1. **Find a booted simulator**
-   Use `list-devices`. Filter for entries with `platform: "ios"` — booted iPhones are listed first.
-   If none are booted, call `boot-device` with `udid: <chosen UDID>`.
-
-2. **Verify connection**
-   All interaction tools (`gesture-tap`, `gesture-swipe`, `gesture-custom`, etc.) auto-start the server if not already running.
+1. **Find a booted simulator.** Use `list-devices`. Filter for entries with `platform: "ios"` and skip `kind: "device"` (a physical iPhone): booted simulators are listed first. Through MCP, simulators that are shut down follow the JSON object, one line each, with the udid second. If no fitting simulator is booted, call `boot-device` with `udid: <chosen UDID>`.
+2. **No connect step.** Interaction tools (`gesture-tap`, `describe`, `screenshot`, …) auto-start the simulator server on first use.
 
 ## 2. Notes
 
-- UDIDs look like: `A1B2C3D4-E5F6-7890-ABCD-EF1234567890`
+- If you delegate simulator tasks to sub-agents, make sure they have MCP permissions.

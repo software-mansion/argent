@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { parse as parseDotenv } from "dotenv";
 
-export interface EnvFileInfo {
+interface EnvFileInfo {
   name: string;
   keys: string[];
 }
@@ -89,7 +89,8 @@ const COMMAND_TIMEOUT_MS = 3_000;
 
 function runVersionCommand(cmd: string, args: string[], cwd: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = execFile(cmd, args, { cwd, timeout: COMMAND_TIMEOUT_MS }, (err, stdout) => {
+    const options = { cwd, timeout: COMMAND_TIMEOUT_MS, windowsHide: true };
+    const child = execFile(cmd, args, options, (err, stdout) => {
       if (err) {
         resolve(null);
         return;

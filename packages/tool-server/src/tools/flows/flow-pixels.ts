@@ -1,13 +1,23 @@
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { PNG } from "pngjs";
 import { simulatorServerRef, type SimulatorServerApi } from "../../blueprints/simulator-server";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
+import { iosDeviceRunnerRef, type IosDeviceRunnerApi } from "../../blueprints/ios-device-runner";
 import { isAndroidTv } from "../../utils/adb";
+import { isIosPhysicalDevice } from "../../utils/device-info";
+import { macosScreenshotPng, resolveMacosApp } from "../../utils/macos-input";
+import { captureRunnerScreenshotPng } from "../../utils/ios-device/runner-commands";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { captureVegaScreenshotPng } from "../../utils/vega-screen";
-import { FIRST_FRAME_WAIT_MS, httpScreenshot } from "../../utils/simulator-client";
-import { settleWithin } from "../../utils/timing";
-import { tvScreenshot } from "../screenshot";
+import {
+  FIRST_FRAME_WAIT_MS,
+  httpScreenshot,
+  resolveCapturePanel,
+} from "../../utils/simulator-client";
+import { settleWithin, sleepOrAbort } from "../../utils/timing";
+import { downscalePngInPlace, tvScreenshot } from "../screenshot";
 import type { ActionEnv } from "./flow-actions";
 
 /**
@@ -18,6 +28,12 @@ export interface PixelFrame {
   width: number;
   height: number;
   data: Buffer;
+  /**
+   * Foldable iOS simulators only: the panel the device renders to could not
+   * be resolved, so this capture is of the cover panel. The idle wait reports
+   * it with its outcome.
+   */
+  warning?: string;
 }
 
 /** What {@link comparePixels} saw between two captures. */
@@ -34,6 +50,11 @@ type PixelChange = "still" | "localized" | "moving";
 // set to, on the shared tool-server's event loop.
 const CAPTURE_SCALE = 0.25;
 
+// A Mac capture's scale is in pixels per POINT. A Retina window is 2 px/pt, so
+// twice CAPTURE_SCALE is the same quarter of the backing pixels the Chromium
+// route captures at dpr 2; on a 1x display it is half the linear size.
+const MACOS_CAPTURE_SCALE = CAPTURE_SCALE * 2;
+
 // Per-pixel RGB tolerance, owned by this comparison and deliberately NOT
 // screenshot-diff's 0.1: the two have different noise floors. That one holds a
 // baseline PNG stored across sessions, machines and OS versions against a live
@@ -49,7 +70,7 @@ const CAPTURE_SCALE = 0.25;
 // it moves less than that per 200ms sample. For a full-contrast cross-fade that
 // is ~6.7s here, but only ~2s at the borrowed tolerance, which would call any
 // slower cross-fade settled mid-animation.
-export const PIXEL_THRESHOLD = 0.03;
+const PIXEL_THRESHOLD = 0.03;
 const MAX_RGB_DISTANCE_SQUARED = 255 * 255 * 3;
 const PIXEL_THRESHOLD_SQUARED = PIXEL_THRESHOLD * PIXEL_THRESHOLD * MAX_RGB_DISTANCE_SQUARED;
 
@@ -150,6 +171,8 @@ export async function statusBarMaskFraction(device: ActionEnv["device"]): Promis
   }
   if (device.platform === "ios-remote") return STATUS_BAR_MASK_FRACTION;
   if (device.platform !== "ios") return 0;
+  // Physical devices always have a status bar. Do not ask simctl. The UDID is not a simulator UUID.
+  if (device.kind === "device") return STATUS_BAR_MASK_FRACTION;
   return (await isTvOsSimulator(device.id)) ? 0 : STATUS_BAR_MASK_FRACTION;
 }
 
@@ -162,6 +185,17 @@ export const FIRST_PIXEL_CAPTURE_TIMEOUT_MS =
 export const PIXEL_CAPTURE_TIMEOUT_MS = 2_000;
 
 /**
+ * Ceiling for a physical-iOS settle capture. The runner PNG path is slower than the other routes.
+ */
+const IOS_DEVICE_PIXEL_CAPTURE_TIMEOUT_MS = 4_000;
+
+/**
+ * Ceiling for a warm capture on a remote simulator. Every capture is a MoQ
+ * round trip to another machine, where a local one reads a stream on this one.
+ */
+const REMOTE_PIXEL_CAPTURE_TIMEOUT_MS = 4_000;
+
+/**
  * Per-capture bound — a ceiling, not a wait, so granting more than a route needs
  * costs nothing until it is actually spent.
  *
@@ -172,7 +206,21 @@ export const PIXEL_CAPTURE_TIMEOUT_MS = 2_000;
  * an async runtime probe, so it keeps the wider ceiling it will not use.
  */
 export function pixelCaptureTimeoutMs(device: ActionEnv["device"], firstCapture: boolean): number {
-  const warmFromTheStart = device.platform === "chromium" || device.platform === "vega";
+  if (isIosPhysicalDevice(device)) {
+    return IOS_DEVICE_PIXEL_CAPTURE_TIMEOUT_MS;
+  }
+  // Every remote capture is a MoQ round trip to another machine, which the
+  // localhost warm bound does not allow for. `waitForIdle` needs two
+  // comparable captures per interval, so one timed-out read costs a whole
+  // settle round. The first capture keeps the wider first-capture ceiling as
+  // unused headroom, like a tvOS simulator: the MoQ request never enters the
+  // first-frame poll that ceiling is sized for.
+  if (device.platform === "ios-remote" && !firstCapture) {
+    return REMOTE_PIXEL_CAPTURE_TIMEOUT_MS;
+  }
+  // A Mac app captures on request, so it has no stream to warm up either.
+  const warmFromTheStart =
+    device.platform === "chromium" || device.platform === "vega" || device.platform === "macos";
   return firstCapture && !warmFromTheStart
     ? FIRST_PIXEL_CAPTURE_TIMEOUT_MS
     : PIXEL_CAPTURE_TIMEOUT_MS;
@@ -260,15 +308,23 @@ async function chromiumScrollOffset(api: ChromiumCdpApi): Promise<{ x: number; y
  * Capture one downscaled screenshot to a temp file, routed exactly as the
  * `screenshot` tool routes it: tvOS and Vega through their own shells (neither
  * has a simulator-server backend), everything else through the simulator-server
- * both iOS and Android share. Chromium does not appear here — it answers with
- * bytes, never a file (see captureChromiumPng).
+ * both iOS and Android share. Chromium and macOS do not appear here - they
+ * answer with bytes, never a file (see captureChromiumPng, capturePng). Nor
+ * does HarmonyOS, which a `snapshot` step captures through the `screenshot` tool
+ * (flow-visual.ts).
  *
  * The `screenshot` tool itself is deliberately not reused: it registers every
  * capture as an artifact, and a settle takes tens of them per step.
  */
-async function captureFile(env: ActionEnv, budgetMs: number): Promise<string> {
+async function captureFile(
+  env: ActionEnv,
+  budgetMs: number
+): Promise<{ path: string; warning?: string }> {
   if (env.device.platform === "vega") {
-    return captureVegaScreenshotPng({ scale: CAPTURE_SCALE });
+    return { path: await captureVegaScreenshotPng({ scale: CAPTURE_SCALE }) };
+  }
+  if (isIosPhysicalDevice(env.device)) {
+    return { path: await captureIosDeviceFile(env, budgetMs) };
   }
   // Shape alone cannot tell tvOS from iOS — both are 8-4-4-4-12 UUIDs tagged
   // `platform: "ios"` — so ask the runtime, which is memoized per UDID.
@@ -279,10 +335,15 @@ async function captureFile(env: ActionEnv, budgetMs: number): Promise<string> {
     // promise and the next poll 200ms later spawns another, so a stuck
     // subprocess becomes a growing pile of them. The cost is a temp file left
     // behind when a severed capture never returns its path.
-    return tvScreenshot(env.device.id, CAPTURE_SCALE, captureAbortSignal(env, budgetMs));
+    return {
+      path: await tvScreenshot(env.device.id, CAPTURE_SCALE, captureAbortSignal(env, budgetMs)),
+    };
   }
   const ref = simulatorServerRef(env.device);
   const api = (await env.registry.resolveService(ref.urn, ref.options)) as SimulatorServerApi;
+  // On a foldable the capture is of the panel resolved now, and says so when
+  // nothing resolved it (see `resolveCapturePanel`).
+  const panel = await resolveCapturePanel(api);
   // Deliberately NOT threading env.signal into this capture: the
   // simulator-server writes its temp PNG to disk before replying, and the reply
   // is the only place the path is learned — severing the fetch on abort would
@@ -290,20 +351,49 @@ async function captureFile(env: ActionEnv, budgetMs: number): Promise<string> {
   // abandon this promise via settleWithin; the capture runs to completion on its
   // own bounds, learns the path, and the `finally` in capturePixels removes the
   // file.
-  const { path } = await httpScreenshot(api, undefined, undefined, CAPTURE_SCALE);
-  return path;
+  const { path } = await httpScreenshot(api, undefined, undefined, CAPTURE_SCALE, panel?.screen);
+  return { path, ...(panel?.warning !== undefined ? { warning: panel.warning } : {}) };
 }
 
 /**
- * One capture as PNG bytes. Every route but Chromium's writes a temp file, which
- * is scratch and never an artifact — it is removed as soon as it has been read,
- * whether or not the read worked.
+ * Physical-iOS settle capture through the on-device runner.
  */
-async function capturePng(env: ActionEnv, budgetMs: number): Promise<Buffer> {
-  if (env.device.platform === "chromium") return captureChromiumPng(env);
-  const file = await captureFile(env, budgetMs);
+async function captureIosDeviceFile(env: ActionEnv, budgetMs: number): Promise<string> {
+  // The runner is already up mid-flow.
+  const ref = iosDeviceRunnerRef(env.device);
+  const runner = (await env.registry.resolveService(ref.urn, ref.options)) as IosDeviceRunnerApi;
+  const png = await captureRunnerScreenshotPng(runner, budgetMs);
+  const file = path.join(
+    os.tmpdir(),
+    `argent-ios-device-settle-${env.device.id.slice(0, 8)}-${process.hrtime.bigint()}.png`
+  );
+  await fs.writeFile(file, png);
+  // Same best-effort sips path as the screenshot tool.
+  await downscalePngInPlace(file, CAPTURE_SCALE, captureAbortSignal(env, budgetMs));
+  return file;
+}
+
+/**
+ * One capture as PNG bytes. Every route but Chromium's and macOS's writes a temp
+ * file, which is scratch and never an artifact — it is removed as soon as it has
+ * been read, whether or not the read worked.
+ */
+async function capturePng(
+  env: ActionEnv,
+  budgetMs: number
+): Promise<{ png: Buffer; warning?: string }> {
+  if (env.device.platform === "chromium") return { png: await captureChromiumPng(env) };
+  if (env.device.platform === "macos") {
+    // The app window, which has no status bar to mask. A refusal (the flag is
+    // off) throws, which the soft capture turns into "no pixels".
+    const app = await resolveMacosApp(env.registry, env.device, "flow-execute");
+    return {
+      png: await macosScreenshotPng(app, { scale: MACOS_CAPTURE_SCALE, timeoutMs: budgetMs }),
+    };
+  }
+  const { path: file, warning } = await captureFile(env, budgetMs);
   try {
-    return await fs.readFile(file);
+    return { png: await fs.readFile(file), ...(warning !== undefined ? { warning } : {}) };
   } finally {
     await fs.rm(file, { force: true }).catch(() => {});
   }
@@ -316,8 +406,14 @@ async function capturePng(env: ActionEnv, budgetMs: number): Promise<Buffer> {
  */
 async function capturePixels(env: ActionEnv, budgetMs: number): Promise<PixelFrame | undefined> {
   try {
-    const png = PNG.sync.read(await capturePng(env, budgetMs));
-    return { width: png.width, height: png.height, data: png.data };
+    const captured = await capturePng(env, budgetMs);
+    const png = PNG.sync.read(captured.png);
+    return {
+      width: png.width,
+      height: png.height,
+      data: png.data,
+      ...(captured.warning !== undefined ? { warning: captured.warning } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -373,14 +469,19 @@ function captureAbortSignal(env: ActionEnv, budgetMs: number): AbortSignal {
  * effectively unreachable — the clip is built from the cached viewport, so a
  * resize does not change the captured dimensions until something refreshes it.
  */
-export function comparePixels(a: PixelFrame, b: PixelFrame, maskTopFraction = 0): PixelChange {
+export function comparePixels(
+  a: PixelFrame,
+  b: PixelFrame,
+  maskTopFraction = 0,
+  maskBottomFraction = 0
+): PixelChange {
   if (a.width !== b.width || a.height !== b.height) return "moving";
-  const maskedRows = Math.min(a.height, Math.floor(a.height * maskTopFraction));
-  const total = a.width * (a.height - maskedRows);
+  const { start, end } = unmaskedBytes(a, maskTopFraction, maskBottomFraction);
+  const total = (end - start) / 4;
   if (total <= 0) return "still";
-  const limit = Math.min(a.data.length, b.data.length);
+  const limit = Math.min(a.data.length, b.data.length, end);
   let changed = 0;
-  for (let o = maskedRows * a.width * 4; o + 2 < limit; o += 4) {
+  for (let o = start; o + 2 < limit; o += 4) {
     const dr = a.data[o] - b.data[o];
     const dg = a.data[o + 1] - b.data[o + 1];
     const db = a.data[o + 2] - b.data[o + 2];
@@ -392,4 +493,128 @@ export function comparePixels(a: PixelFrame, b: PixelFrame, maskTopFraction = 0)
   );
   if (changed > motionThreshold) return "moving";
   return changed >= LOCALIZED_MOTION_MIN_PIXELS ? "localized" : "still";
+}
+
+function unmaskedBytes(
+  frame: PixelFrame,
+  maskTopFraction: number,
+  maskBottomFraction: number
+): { start: number; end: number } {
+  const maskedRows = Math.min(frame.height, Math.floor(frame.height * maskTopFraction));
+  const maskedBottomRows = Math.min(
+    frame.height - maskedRows,
+    Math.floor(frame.height * maskBottomFraction)
+  );
+  return {
+    start: maskedRows * frame.width * 4,
+    end: (frame.height - maskedBottomRows) * frame.width * 4,
+  };
+}
+
+function identicalPixels(
+  a: PixelFrame,
+  b: PixelFrame,
+  maskTopFraction: number,
+  maskBottomFraction: number
+): boolean {
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const { start, end } = unmaskedBytes(a, maskTopFraction, maskBottomFraction);
+  return a.data.subarray(start, end).equals(b.data.subarray(start, end));
+}
+
+const SNAPSHOT_SETTLE_POLL_MS = 100;
+const SNAPSHOT_SETTLE_TIMEOUT_MS = 3_000;
+
+// An app can take a few hundred milliseconds to start reacting to a step that
+// can change the screen (a tap, a launch), and longer on an Android emulator,
+// so two identical frames inside this window after one prove nothing.
+const SNAPSHOT_QUIET_AFTER_ACTION_MS = 300;
+const ANDROID_SNAPSHOT_QUIET_AFTER_ACTION_MS = 400;
+
+// A caret- or spinner-sized change ends the settle once it has lasted this many
+// polls: a small control animating (a switch, a checkmark) finishes first, and a
+// caret or a spinner that never stops still lets the snapshot go ahead.
+const SNAPSHOT_LOCALIZED_POLLS = 3;
+
+// An eased or low-contrast fade can change less than PIXEL_THRESHOLD per poll.
+// For this long after the last action, a frame that is not byte-identical to the
+// one before must also not be moving against the one SNAPSHOT_SLOW_START_POLLS
+// polls earlier, so such a frame settles only after that many captures in a row
+// (a failed capture starts the count again). The steps between the action and
+// the snapshot (an await, slow captures) use up part of it.
+const SNAPSHOT_SLOW_START_WINDOW_MS = 2_000;
+const SNAPSHOT_SLOW_START_POLLS = 3;
+
+// The home indicator (iOS) or gesture bar (Android) at the bottom of a phone
+// capture, which the system fades after an app comes to the front.
+const HOME_INDICATOR_MASK_FRACTION = 0.02;
+
+/**
+ * Whether a snapshot settles on captures rather than on the UI tree: on a local
+ * iOS simulator or an Android emulator, where a capture comes from the
+ * simulator-server stream and costs a few milliseconds. Everything else keeps
+ * the tree settle, physical phones included: a slow phone can deliver a touch
+ * to the app after the quiet window has ended.
+ */
+export async function settlesOnPixels(device: ActionEnv["device"]): Promise<boolean> {
+  if (device.platform === "android") return device.kind === "emulator";
+  if (device.platform !== "ios" || isIosPhysicalDevice(device)) return false;
+  return !(await isTvOsSimulator(device.id));
+}
+
+/**
+ * Wait until two captures one poll apart show the same screen, and a quiet
+ * window ({@link SNAPSHOT_QUIET_AFTER_ACTION_MS}) has passed since the run's
+ * last action, for at most {@link SNAPSHOT_SETTLE_TIMEOUT_MS}. Soon after an
+ * action, two captures that differ slightly also have to hold against a capture
+ * from {@link SNAPSHOT_SLOW_START_POLLS} polls earlier. `blind` means no two
+ * captures could be compared.
+ */
+export async function settleOnPixels(
+  env: ActionEnv
+): Promise<"still" | "moving" | "aborted" | "blind"> {
+  const deadline = Date.now() + SNAPSHOT_SETTLE_TIMEOUT_MS;
+  const lastActionAt = env.lastActionAt ?? 0;
+  const quietAfter =
+    lastActionAt +
+    (env.device.platform === "android"
+      ? ANDROID_SNAPSHOT_QUIET_AFTER_ACTION_MS
+      : SNAPSHOT_QUIET_AFTER_ACTION_MS);
+  const maskTopFraction = await statusBarMaskFraction(env.device);
+  const maskBottomFraction = maskTopFraction > 0 ? HOME_INDICATOR_MASK_FRACTION : 0;
+  const compare = (a: PixelFrame, b: PixelFrame) =>
+    comparePixels(a, b, maskTopFraction, maskBottomFraction);
+  const identical = (a: PixelFrame, b: PixelFrame) =>
+    identicalPixels(a, b, maskTopFraction, maskBottomFraction);
+  const mayStillBeChanging = (recent: PixelFrame[], frame: PixelFrame) => {
+    if (Date.now() - lastActionAt >= SNAPSHOT_SLOW_START_WINDOW_MS) return false;
+    if (recent.length < SNAPSHOT_SLOW_START_POLLS) return true;
+    return compare(recent[0], frame) === "moving";
+  };
+
+  const first = await capturePixelsWithin(env, deadline, true);
+  let recent = first ? [first] : [];
+  let compared = false;
+  let localizedPolls = 0;
+  while (Date.now() < deadline) {
+    if (!(await sleepOrAbort(SNAPSHOT_SETTLE_POLL_MS, env.signal))) return "aborted";
+    const frame = await capturePixelsWithin(env, deadline, false);
+    if (env.signal?.aborted) return "aborted";
+    if (!frame) {
+      recent = [];
+      continue;
+    }
+    const previous = recent.at(-1);
+    if (previous) {
+      compared = true;
+      const change = compare(previous, frame);
+      localizedPolls = change === "localized" ? localizedPolls + 1 : 0;
+      const settled =
+        (change === "still" || localizedPolls >= SNAPSHOT_LOCALIZED_POLLS) &&
+        (identical(previous, frame) || !mayStillBeChanging(recent, frame));
+      if (settled && Date.now() >= quietAfter) return "still";
+    }
+    recent = [...recent, frame].slice(-SNAPSHOT_SLOW_START_POLLS);
+  }
+  return compared ? "moving" : "blind";
 }
