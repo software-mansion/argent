@@ -31,8 +31,9 @@ export const androidImpl: PlatformImpl<
     const out = await adbShell(udid, start, {
       timeoutMs: 30_000,
     });
+    let note: string | undefined;
     try {
-      assertAmStartOk(out);
+      note = assertAmStartOk(out);
     } catch (err) {
       throw new FailureError(
         `relaunch failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -46,6 +47,6 @@ export const androidImpl: PlatformImpl<
       );
     }
     const capture = await followNativeNetworkCapture(udid, bundleId);
-    return { restarted: true, bundleId, ...capture };
+    return { restarted: true, bundleId, ...(note && { note }), ...capture };
   },
 };

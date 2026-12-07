@@ -146,6 +146,7 @@ import { openUrlTool } from "../src/tools/open-url";
 import { createRestartAppTool } from "../src/tools/restart-app";
 import { reinstallAppTool } from "../src/tools/reinstall-app";
 import { settingsPermissionsTool } from "../src/tools/settings-permissions";
+import { systemSettingsTool } from "../src/tools/system-settings";
 import { ensureAutomationEnabled, prepareLocalAxPrefs } from "../src/utils/ax-prefs";
 import { pinStatusBar, restoreStatusBar } from "../src/utils/status-bar";
 import { processScopedUdid } from "./helpers/process-scoped-udid";
@@ -307,6 +308,7 @@ describe("a tool that runs simctl while Xcode's install is pending", () => {
     registry.registerTool(createRestartAppTool(registry) as never);
     registry.registerTool(reinstallAppTool as never);
     registry.registerTool(settingsPermissionsTool as never);
+    registry.registerTool(systemSettingsTool as never);
     return registry;
   }
 
@@ -364,6 +366,7 @@ describe("a tool that runs simctl while Xcode's install is pending", () => {
       "settings-permissions",
       () => ({ action: "grant", permission: "contacts", bundleId: BUNDLE_ID }),
     ],
+    ["system-settings", () => ({ settings: { appearance: "dark" } })],
   ] as const)("%s answers the refusal and spawns no xcrun", async (id, params) => {
     const res = await request(app())
       .post(`/tools/${id}`)

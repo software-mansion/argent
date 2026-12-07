@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import pc from "picocolors";
-import type { ToolsServerPaths } from "@argent/tools-client";
+import { argentHomeRefusal, type ToolsServerPaths } from "@argent/tools-client";
 import {
   ALL_ADAPTERS,
   detectAdapters,
@@ -123,6 +123,9 @@ function installSection(ctx: DoctorContext): DoctorSection {
       })
     );
   }
+
+  const homeRefusal = argentHomeRefusal();
+  if (homeRefusal) checks.push(check("error", "Argent refuses its home", { fix: homeRefusal }));
 
   if (mode === "local") {
     const local = probeLocalInstall(ctx.projectRoot);

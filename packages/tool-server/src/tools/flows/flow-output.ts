@@ -13,7 +13,7 @@ import { SECRET_PLACEHOLDER_RE } from "@argent/configuration-core";
  * refused, so the syntax cannot grow into an expression language by accident.
  */
 
-const OUTPUT_REFERENCE_MARKER = "{{output:";
+export const OUTPUT_REFERENCE_MARKER = "{{output:";
 
 /** The values the script steps of one run returned. */
 export type FlowOutput = Record<string, unknown>;
@@ -23,22 +23,46 @@ const PATH_RE = new RegExp(`^${SEGMENT}(?:\\.${SEGMENT})*$`);
 const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const MAX_LISTED_KEYS = 20;
 
-const GRAMMAR =
-  "write `{{output:PATH}}` or `{{output:PATH ?? FALLBACK}}`, where PATH is keys and array " +
-  "indexes joined by dots, e.g. `{{output:user.id}}` or `{{output:items.0.name ?? none}}`";
+/**
+ * One kind of `{{<kind>:NAME ?? FALLBACK}}` reference: what opens it, what NAME
+ * may be, and the advice a malformed one gets. `{{var:...}}` shares the rest of
+ * the grammar (see flow-vars.ts).
+ */
+export interface ReferenceSyntax {
+  marker: string;
+  name: RegExp;
+  grammar: string;
+}
 
-/** A reference that cannot resolve, or a value that cannot go where it was put. */
-export class OutputReferenceError extends Error {}
+const OUTPUT_SYNTAX: ReferenceSyntax = {
+  marker: OUTPUT_REFERENCE_MARKER,
+  name: PATH_RE,
+  grammar:
+    "write `{{output:PATH}}` or `{{output:PATH ?? FALLBACK}}`, where PATH is keys and array " +
+    "indexes joined by dots, e.g. `{{output:user.id}}` or `{{output:items.0.name ?? none}}`",
+};
 
-interface OutputReference {
+/**
+ * A reference of a step that cannot resolve, or a value that cannot go where
+ * it was put: the step errors and the run stops.
+ */
+export class StepReferenceError extends Error {}
+
+/** An `{{output:...}}` reference that cannot resolve, or a value that cannot go where it was put. */
+class OutputReferenceError extends StepReferenceError {}
+
+export interface Reference {
   start: number;
   end: number;
   /** As written, for messages. */
   source: string;
+  /** The output PATH, or the var NAME. */
   path: string;
   /** `text` is what the fallback puts in text: a string, or the literal as written. */
   fallback?: { value: unknown; text: string };
 }
+
+type OutputReference = Reference;
 
 /** Why `text` holds a malformed reference, or undefined. */
 export function outputReferenceProblem(text: string): string | undefined {
@@ -55,21 +79,27 @@ export function holdsOutputMarker(text: string): boolean {
 }
 
 function scan(text: string): OutputReference[] {
-  const refs: OutputReference[] = [];
-  let at = text.indexOf(OUTPUT_REFERENCE_MARKER);
+  return scanReferences(text, OUTPUT_SYNTAX);
+}
+
+/** Every reference of `syntax` in `text`, in order. Throws on a malformed one. */
+export function scanReferences(text: string, syntax: ReferenceSyntax): Reference[] {
+  const { marker, grammar } = syntax;
+  const refs: Reference[] = [];
+  let at = text.indexOf(marker);
   while (at !== -1) {
-    const close = text.indexOf("}}", at + OUTPUT_REFERENCE_MARKER.length);
+    const close = text.indexOf("}}", at + marker.length);
     if (close === -1) {
-      throw new Error(`has a reference with no closing \`}}\`: ${GRAMMAR}`);
+      throw new Error(`has a reference with no closing \`}}\`: ${grammar}`);
     }
     const source = text.slice(at, close + 2);
-    const body = text.slice(at + OUTPUT_REFERENCE_MARKER.length, close);
+    const body = text.slice(at + marker.length, close);
     const split = body.indexOf("??");
     const path = (split === -1 ? body : body.slice(0, split)).trim();
-    if (!PATH_RE.test(path)) {
-      throw new Error(`has an invalid reference ${JSON.stringify(source)}: ${GRAMMAR}`);
+    if (!syntax.name.test(path)) {
+      throw new Error(`has an invalid reference ${JSON.stringify(source)}: ${grammar}`);
     }
-    const ref: OutputReference = { start: at, end: close + 2, source, path };
+    const ref: Reference = { start: at, end: close + 2, source, path };
     if (split !== -1) {
       const literal = body.slice(split + 2).trim();
       if (!literal.startsWith('"') && literal.includes("??")) {
@@ -86,7 +116,7 @@ function scan(text: string): OutputReference[] {
       ref.fallback = { value, text: typeof value === "string" ? value : literal };
     }
     refs.push(ref);
-    at = text.indexOf(OUTPUT_REFERENCE_MARKER, close + 2);
+    at = text.indexOf(marker, close + 2);
   }
   return refs;
 }
@@ -130,12 +160,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-type Lookup = { found: true; value: unknown } | { found: false; why: string };
+export type Lookup = { found: true; value: unknown } | { found: false; why: string };
 
 /** The value at `path`. Missing and null are both "not found". */
 function lookupOutput(output: FlowOutput, path: string): Lookup {
-  let node: unknown = output;
-  let walked = "output";
+  return lookupPath(output, path, "output");
+}
+
+/**
+ * The value at `path` (keys and array indexes joined by dots) in `root`, which
+ * a reason calls `rootName`. Missing and null are both "not found".
+ */
+export function lookupPath(root: unknown, path: string, rootName: string): Lookup {
+  let node: unknown = root;
+  let walked = rootName;
   for (const segment of path.split(".")) {
     if (Array.isArray(node)) {
       const index = /^\d+$/.test(segment) ? Number(segment) : -1;
@@ -257,9 +295,14 @@ export interface OutputCheck {
 
 export const OUTPUT_CHECK_TESTS = ["exists", "equals", "contains", "matches"] as const;
 
+/** Whether `path` is keys and array indexes joined by dots, as an `output:` path is. */
+export function isValuePath(path: unknown): path is string {
+  return typeof path === "string" && PATH_RE.test(path);
+}
+
 /** Why `path` cannot be an `output:` check path, or undefined. */
 export function outputPathProblem(path: unknown): string | undefined {
-  if (typeof path === "string" && PATH_RE.test(path)) return undefined;
+  if (isValuePath(path)) return undefined;
   return (
     "output needs a path of keys and array indexes joined by dots, without braces, " +
     "e.g. `output: user.id`"
@@ -275,10 +318,26 @@ export function evaluateOutputCheck(
   check: OutputCheck,
   output: FlowOutput
 ): { ok: boolean; reason: string } {
-  const expected = check.expected;
-  const hit = lookupOutput(output, check.path);
-  const at = `output.${check.path}`;
-  if (check.test === "exists") {
+  return evaluateValueCheck(
+    check.test,
+    check.expected,
+    lookupOutput(output, check.path),
+    `output.${check.path}`
+  );
+}
+
+/**
+ * Whether a looked-up value passes `test`, and a reason that names it as `at`.
+ * The `output:` checks and the network matcher compare alike: strings, numbers
+ * and booleans as exact, case-sensitive text.
+ */
+export function evaluateValueCheck(
+  test: OutputCheck["test"],
+  expected: boolean | string,
+  hit: Lookup,
+  at: string
+): { ok: boolean; reason: string } {
+  if (test === "exists") {
     const ok = hit.found === expected;
     return { ok, reason: hit.found ? `${at} is set` : hit.why };
   }
@@ -293,9 +352,9 @@ export function evaluateOutputCheck(
   const actual = String(value);
   const want = String(expected);
   const ok =
-    check.test === "equals"
+    test === "equals"
       ? actual === want
-      : check.test === "contains"
+      : test === "contains"
         ? actual.includes(want)
         : new RegExp(want).test(actual);
   return { ok, reason: `${at} is ${JSON.stringify(actual)}` };

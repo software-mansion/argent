@@ -1,10 +1,13 @@
 ---
 sidebar_position: 4
 sidebar_label: Test driver shims
-title: Test driver shims
+title: Argent Cloud test driver shims
+description: sim-remote install-shims writes the stand-ins for the Apple tools that Maestro and Appium call, so the test drivers run on a hosted iOS simulator.
 sidebar_custom_props:
   icon: flask-conical
 ---
+
+# Test driver shims
 
 ```
 sim-remote install-shims [--shell posix|fish] [--dir <DIR>]
@@ -33,23 +36,21 @@ In fish, `eval` applies nothing and prints no error. Use `source`.
 
 ## Files and exports
 
-The command writes these files: `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, `open`, `appium-host.cjs` and a stand-in `Xcode.app`.
+The command writes these files: `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, `open`, `appium-host.cjs`, and a stand-in `Xcode.app`.
 
 The printed code:
 
 - exports `SIM_REMOTE_SHIM_DIR` and `SIM_REMOTE_BIN`,
-- adds the directory to the front of `PATH` one time,
+- adds the directory to the front of `PATH` once,
 - on Linux, adds `--require <DIR>/appium-host.cjs` to `NODE_OPTIONS`. This preload tells the Appium driver that it runs on macOS. It applies to Appium entry points only.
-
-The shims call the binary in `SIM_REMOTE_BIN`, so they cannot drift from the binary that wrote them.
 
 ## What each shim does
 
-| Shim            | Behaviour                                                                                                                                                                                    |
+| Shim            | Behavior                                                                                                                                                                                     |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `xcrun`         | Sends `simctl ...` to `sim-remote simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the machine                      |
+| `xcrun`         | Sends `simctl ...` to `sim-remote simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the dedicated simulator host     |
 | `xcodebuild`    | Installs the XCTest runner on the simulator, launches it, finds its port, and opens a forward tunnel to the local port that the driver polls. Build and inspect calls succeed and do nothing |
-| `plutil`        | Uses `plistutil` from libplist. Falls back to `/usr/bin/plutil` on a Mac                                                                                                                     |
+| `plutil`        | Uses `plistutil` from libplist. Falls back to `/usr/bin/plutil` on macOS                                                                                                                     |
 | `applesimutils` | Maps `--setPermissions` to `simctl privacy`                                                                                                                                                  |
 | `xcode-select`  | Points at the stand-in `Xcode.app`                                                                                                                                                           |
 | `open`          | Does nothing. `simctl boot` boots the simulator                                                                                                                                              |
@@ -66,6 +67,6 @@ The shims call the binary in `SIM_REMOTE_BIN`, so they cannot drift from the bin
 ## Known limits
 
 - The `xcodebuild` shim reads the runner port from a log line. If the runner never logs a port, the shim reports it.
-- The runner install, the launch, the port discovery and the tunnel must fit in the driver timeout.
-- The `xcodebuild` shim installs the runner one time per session. A Maestro upgrade in the middle of a session keeps the old runner. Pin the Maestro version.
+- The driver timeout covers test runner installation, launch, port discovery, and tunnel setup.
+- The `xcodebuild` shim installs the runner on a simulator once and keeps it until you release the session. A Maestro upgrade before the release keeps the old runner. Pin the Maestro version.
 - Each `log stream` that the shim starts leaves a `log` process in the simulator until the simulator shuts down.

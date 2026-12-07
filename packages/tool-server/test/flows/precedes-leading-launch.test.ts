@@ -13,6 +13,7 @@ describe("precedesLeadingLaunch", () => {
     "echo": true,
     "script": true,
     "output-check": true,
+    "system-settings": true,
     "launch": false,
     "run": false,
     "when": false,
@@ -37,7 +38,11 @@ describe("precedesLeadingLaunch", () => {
     "script": { kind: "script", path: "seed.mjs" },
     "launch": { kind: "launch", app: { ios: "com.example" } },
     "run": { kind: "run", flow: "other" },
-    "when": { kind: "when", condition: { kind: "platform", platform: "ios" }, steps: [] },
+    "when": {
+      kind: "when",
+      condition: { kind: "platform", platform: "ios" },
+      steps: [{ kind: "tap", x: 0, y: 0 }],
+    },
     "tool": { kind: "tool", name: "screenshot", args: {} },
     "tap": { kind: "tap", x: 0, y: 0 },
     "long-press": { kind: "long-press", x: 0, y: 0 },
@@ -51,6 +56,7 @@ describe("precedesLeadingLaunch", () => {
     "pinch": { kind: "pinch", scale: 2 },
     "rotate": { kind: "rotate", by: 90 },
     "fold": { kind: "fold", posture: "open" },
+    "system-settings": { kind: "system-settings", settings: { appearance: "dark" } },
     "snapshot": { kind: "snapshot", name: "s" },
     "output-check": { kind: "output-check", check: { path: "a", test: "exists", expected: true } },
   };

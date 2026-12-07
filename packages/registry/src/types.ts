@@ -20,6 +20,14 @@ export enum ServiceState {
 export const LINKED_CALL_HEADER = "x-argent-linked";
 
 /**
+ * The request header the argent clients set on every tool call: the
+ * milliseconds the caller waits for the next byte of the answer, the first
+ * included, before it hangs up. The tool-server reads a hang-up at that point
+ * as the caller's timeout, not as a cancel.
+ */
+export const CALLER_DEADLINE_HEADER = "x-argent-deadline-ms";
+
+/**
  * The request header the argent tools client sets to `1` on every call, to say
  * it writes client files under `.argent/e2e/`. The tool-server reads its absence
  * as {@link InvokeToolOptions.legacyE2eDir}. Remove one release after the rename,
@@ -33,6 +41,49 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
  * it as {@link InvokeToolOptions.clientSecrets}.
  */
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
+
+/**
+ * The request header that names the caller's session: one per MCP connection,
+ * or `ARGENT_SESSION` for the CLI and the SDK. The tool-server reads it as
+ * {@link InvokeToolOptions.session}.
+ */
+export const SESSION_HEADER = "x-argent-session";
+
+/** A usable session id: 1 to 128 printable ASCII characters without spaces. */
+export function isValidSession(session: string): boolean {
+  return /^[\x21-\x7e]{1,128}$/.test(session);
+}
+
+/**
+ * The request header in which an argent client on this machine describes the
+ * secret sources it looked names up in: base64 of a JSON array of
+ * `{ label, kind, present, names, needsPrefix? }`, names only, never values.
+ * An unknown-name error lists them in place of the tool-server's own.
+ */
+export const CLIENT_SECRET_SOURCES_HEADER = "x-argent-client-secret-sources";
+
+/** One secret source of a client, as {@link CLIENT_SECRET_SOURCES_HEADER} carries it. */
+export interface ClientSecretSourceSummary {
+  label: string;
+  kind: "env" | "file" | "client";
+  present: boolean;
+  names: string[];
+  needsPrefix?: boolean;
+}
+
+/**
+ * The secrets an argent client sent with one call: values by name, from
+ * {@link CLIENT_SECRETS_HEADER}. `exclusive` is set on a call that did not come
+ * over a link: the client runs on this machine, in the project and environment
+ * the call belongs to, so its values are the only ones a placeholder resolves
+ * against. The tool-server's own sources are wherever it happened to start,
+ * which belongs to no call. `sources` are the client's sources, for the error
+ * an unknown name gets.
+ */
+export interface ClientSecrets extends ReadonlyMap<string, string> {
+  readonly exclusive?: boolean;
+  readonly sources?: readonly ClientSecretSourceSummary[];
+}
 
 /**
  * True when a node holds (or is acquiring) a real process to tear down. ERROR
@@ -62,10 +113,21 @@ export interface ServiceBlueprint<T = unknown, C = unknown> {
   namespace: string;
   getURN(context: C): URN;
   getDependencies?(context: C): Record<string, string>;
+  /**
+   * `signal` aborts when the service is torn down before the factory resolves,
+   * e.g. on tool-server shutdown. A factory that waits on something outside the
+   * process should stop waiting then and release what it holds, because the
+   * registry has no instance to dispose yet. The signal is never already
+   * aborted when the factory is called: a service torn down while its
+   * dependencies resolve rejects with the terminating error instead, without
+   * calling the factory. It can abort during any `await` in the factory, so a
+   * factory that subscribes after one should check `signal.aborted` too.
+   */
   factory(
     deps: Record<string, unknown>,
     context: C,
-    options?: Record<string, unknown>
+    options?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<ServiceInstance<T>>;
   /**
    * Whether an error thrown by a tool that used this instance means the instance
@@ -85,6 +147,8 @@ export interface ServiceNode<T = unknown> {
   blueprint: ServiceBlueprint<T, unknown>;
   state: ServiceState;
   instance: ServiceInstance<T> | null;
+  /** Aborts the factory in flight; set only while the node is STARTING. */
+  initAbort: AbortController | null;
   initPromise: Promise<T> | null;
   dependents: Set<string>;
 }
@@ -138,10 +202,11 @@ export interface InvokeToolOptions {
   legacyE2eDir?: boolean;
   /**
    * Secret values by name from the header `x-argent-client-secrets`, which
-   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources.
-   * Forwarded to every sub-tool call.
+   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
+   * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
+   * as the same object, so a sub-tool keeps the call's mode.
    */
-  clientSecrets?: ReadonlyMap<string, string>;
+  clientSecrets?: ClientSecrets;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
@@ -154,6 +219,8 @@ export interface InvokeToolOptions {
    * passes it on as it does {@link flowStack}. The HTTP route never sets it.
    */
   flowSecret?: { typed?: boolean };
+  /** The caller's session from the header `x-argent-session`. Absent for a caller without one. */
+  session?: string;
   /**
    * Internal: the output document of a recording, which the recorder shares
    * with an e2e test it runs to record as a `run:` step, so the scripts of
@@ -338,6 +405,19 @@ export interface ToolDefinition<TParams = void, TResult = unknown> {
    * Claude Code runs them without a prompt in plan mode.
    */
   readOnly?: boolean;
+  /**
+   * Sets the MCP `destructiveHint` annotation. For tools that, with any of their
+   * params, can delete or overwrite data, quit or reload an app, close a tab, shut
+   * down a device, or stop a server or another session, and for tools that run
+   * recorded steps or scripts. It shouldn't be used together with `readOnly`.
+   */
+  destructive?: boolean;
+  /**
+   * Sets the MCP `openWorldHint` annotation. For tools that can reach any
+   * destination outside the user's devices and apps, such as any URL, or run
+   * code that can.
+   */
+  openWorld?: boolean;
   /**
    * Gates this tool behind a flag name in @argent/configuration-core's
    * FLAG_REGISTRY. Enforced in TWO places, both re-checked per request so

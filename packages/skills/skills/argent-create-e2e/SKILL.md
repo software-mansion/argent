@@ -14,6 +14,7 @@ For a saved QA test case, ticket, or acceptance criterion, load `argent-qa-e2e` 
 - Before creating or changing an e2e test, read [Live authoring](references/live-authoring.md) completely.
 - When polishing, composing, or manually reviewing YAML, read [E2E YAML](references/e2e-yaml.md). For Vega, read its platform limits before recording remote or keyboard tools.
 - Before you change an e2e test that does not have `version: 2`, read [E2E YAML: Old e2e tests](references/e2e-yaml.md#old-e2e-tests).
+- After you edit the YAML by hand, run `argent e2e check <file>`, with the `--var` options the run gets. It finds the problems that make `argent e2e run` refuse the test before the first step, without a device.
 - E2E tests run on physical iPhones (an iOS `list-devices` entry with kind `"device"`), but replay never auto-binds one, even when no simulator is booted: pass the phone's udid as `device` (CLI `--device`), and only a `connected` phone can run. `pinch`/`rotate` steps need the app drawn in portrait. On iOS, the runner tree is the `describe` tree. See `argent-ios-device-interact` for the hardware contract.
 - On capture warnings, raw coordinates, unavailable trees, mistimed transitions, overlays, or replay failures, read [Reliability and recovery](references/reliability-and-recovery.md).
 
@@ -38,7 +39,7 @@ The recorder adds `within` or `next` to a non-unique tap. Add `within`, `after`,
 ## Workflow
 
 1. Choose the e2e test type:
-   - **standalone:** the first step that is not `echo:` or `script:` is `launch:`. The test controls process start.
+   - **standalone:** the test starts its own app with a leading `launch:`. See [which setup steps can precede launch](references/e2e-yaml.md#file-shape-and-test-type).
    - **fragment:** there is no leading launch. Declare a precise `executionPrerequisite`.
 
    When a test needs the state that an earlier test leaves, put both in a [suite](references/e2e-yaml.md#suites).

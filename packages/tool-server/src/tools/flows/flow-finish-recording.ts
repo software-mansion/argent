@@ -153,6 +153,8 @@ export const flowFinishRecordingTool: ToolDefinition<
 Use when all steps have been recorded and you are ready to polish or replay the YAML (check any \`warning:\` lines in \`summary\` for recorded waits).
 Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2eTestFile, savedTo }\`. Fails if no recording is open for \`name\` + \`project_root\`.`,
   zodSchema,
+  destructive: true,
+  openWorld: true,
   fileInputs: PROJECT_ROOT_INPUT,
   aliases: ["flow-finish-recording"],
   // It may run the fragments' shutdown, on the device.

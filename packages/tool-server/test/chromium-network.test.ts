@@ -1,7 +1,11 @@
 import type { ToolContext } from "@argent/registry";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TypedEventEmitter } from "@argent/registry";
-import { createNetworkManager, type NetworkManager } from "../src/chromium-server/network";
+import {
+  createNetworkManager,
+  initiatorSummary,
+  type NetworkManager,
+} from "../src/chromium-server/network";
 import { toCdpNetworkConditions } from "../src/utils/network-conditions";
 
 // A fake CDP client: a real event bus (so the manager's `event` listener fires)
@@ -217,13 +221,17 @@ describe("NetworkManager (recording)", () => {
 
   it("drops an evicted record's number, so requestsAfter never lists it", () => {
     // The store keeps 1000 records.
-    for (let i = 1; i <= 1001; i++) {
+    for (let i = 1; i <= 1000; i++) {
       emitRequest(f.events, { id: `r${i}`, url: `https://x.test/${i}` });
     }
+    expect(net.evictedThrough()).toBe(0);
+    emitRequest(f.events, { id: "r1001", url: "https://x.test/1001" });
 
     const kept = net.requestsAfter(0);
     expect(kept).toHaveLength(1000);
     expect(kept[0]).toMatchObject({ seq: 2, record: { requestId: "r2" } });
+    // A capture that began before r1 lost it; one that began after it lost nothing.
+    expect(net.evictedThrough()).toBe(1);
   });
 });
 
@@ -496,6 +504,64 @@ describe("view-network-request-details (chromium branch)", () => {
   });
 });
 
+describe("initiatorSummary", () => {
+  it("records a request's initiator with the stack cut to ten frames, across async parents", () => {
+    const f = fakeCdp();
+    const net = createNetworkManager({ cdp: f.cdp });
+    const frame = { functionName: "layer", scriptId: "1", url: "http://x/app.js", columnNumber: 2 };
+    f.events.emit("event", "Network.requestWillBeSent", {
+      requestId: "1",
+      request: { method: "GET", url: "http://x/data" },
+      timestamp: 1,
+      initiator: {
+        type: "script",
+        stack: {
+          callFrames: [{ ...frame, lineNumber: 0 }],
+          parent: {
+            callFrames: Array.from({ length: 150 }, (_, i) => ({ ...frame, lineNumber: i + 1 })),
+          },
+        },
+      },
+    });
+    const initiator = net.get("1")?.initiator;
+    expect(initiator?.type).toBe("script");
+    expect(initiator?.stack).toHaveLength(10);
+    expect(initiator?.stack?.[9]).toBe("layer http://x/app.js:10:3");
+  });
+
+  it("shows the app frame that called a fetch wrapper", () => {
+    expect(
+      initiatorSummary({
+        type: "script",
+        stack: {
+          callFrames: [
+            { functionName: "get", url: "http://x/lib.js", lineNumber: 3, columnNumber: 11 },
+            { functionName: "", url: "", lineNumber: 0, columnNumber: 0 },
+            { functionName: "", url: "http://x/app.js", lineNumber: 7, columnNumber: 0 },
+          ],
+        },
+      })
+    ).toEqual({
+      type: "script",
+      stack: ["get http://x/lib.js:4:12", "(anonymous) http://x/app.js:8:1"],
+    });
+  });
+
+  it("keeps a parser initiator's own url and line", () => {
+    expect(
+      initiatorSummary({ type: "parser", url: "http://x/", lineNumber: 3, columnNumber: 10 })
+    ).toEqual({ type: "parser", url: "http://x/", lineNumber: 4 });
+  });
+
+  it("keeps the request a preflight was sent for", () => {
+    expect(initiatorSummary({ type: "preflight", url: "http://x/", requestId: "7.1" })).toEqual({
+      type: "preflight",
+      url: "http://x/",
+      requestId: "7.1",
+    });
+  });
+});
+
 describe("secret values on the Chromium branch", () => {
   const clientSecrets = new Map([
     ["TOKEN", "stored-token-0123456789"],
@@ -608,7 +674,11 @@ describe("secret values on the Chromium branch", () => {
       status: 200,
       mimeType: "application/json",
       postData: '{"pin":"4821","count":14821}',
-      initiator: { type: "script", url: "https://x.test/app.js?t=stored-token-0123456789" },
+      initiator: {
+        type: "preflight",
+        url: "https://x.test/app.js?t=stored-token-0123456789",
+        requestId: "4821.7",
+      },
     });
     const send = vi.fn(async () => ({ body: '{"pin":"4821"}', base64Encoded: false }));
     const services = {
@@ -621,7 +691,7 @@ describe("secret values on the Chromium branch", () => {
       { artifacts: {}, clientSecrets } as unknown as ToolContext
     )) as {
       requestId: string;
-      initiator: { url: string };
+      initiator: { url: string; requestId: string };
       request: { url: string; postData: string };
       response: { body: string };
     };
@@ -631,6 +701,7 @@ describe("secret values on the Chromium branch", () => {
     expect(details.request.postData).toBe('{"pin":"{{secret:PIN}}","count":14821}');
     expect(details.response.body).toBe('{"pin":"{{secret:PIN}}"}');
     expect(details.initiator.url).toBe("https://x.test/app.js?t={{secret:TOKEN}}");
+    expect(details.initiator.requestId).toBe("4821.7");
     expect(record.initiator?.url).toBe("https://x.test/app.js?t=stored-token-0123456789");
   });
 });

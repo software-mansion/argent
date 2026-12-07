@@ -133,13 +133,6 @@
         // in react-profiler/pipeline/.../ast-index.ts, behind a one-shot flag.
         "tree-sitter",
         "tree-sitter-typescript",
-        // Optional peers of @swmansion/argent-cloud-sdk, which leaves them to
-        // the host to declare. utils/moq-client.ts calls the SDK's
-        // `installNodeWebTransport()`, but the dynamic import of the polyfill
-        // sits inside the SDK's own /node entry, so no first-party file names
-        // it; the transport is a second hop, imported by the polyfill itself.
-        "@fails-components/webtransport",
-        "@fails-components/webtransport-transport-http3-quiche",
 
         // --- Imported here but deliberately absent from this package.json.
         //     Without these: "unlisted dependencies". ---

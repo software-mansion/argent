@@ -48,6 +48,10 @@ function fmtFrame(f: DescribeFrame): string {
   return `(${fmtCoord(f.x)},${fmtCoord(f.y)},${fmtCoord(f.width)},${fmtCoord(f.height)})`;
 }
 
+function fmtTapPoint(n: DescribeNode): string {
+  return n.tapPoint ? ` tap=(${fmtCoord(n.tapPoint.x)},${fmtCoord(n.tapPoint.y)})` : "";
+}
+
 function escapeForLine(s: string): string {
   // Escape rather than strip: a raw newline/tab breaks the one-line-per-node
   // shape callers grep, and escaping keeps the original character recoverable.
@@ -129,7 +133,7 @@ function formatLine(n: DescribeNode, indent: number, source: DescribeSource): st
   const flagPart = formatFlags(n, source);
   const annotations = `${labelPart}${valuePart}${idPart}${hintPart}${flagPart}`.trim();
   const annotated = annotations ? ` ${annotations}` : "";
-  return `${pad}${n.role}${annotated} ${fmtFrame(n.frame)}`;
+  return `${pad}${n.role}${annotated} ${fmtFrame(n.frame)}${fmtTapPoint(n)}`;
 }
 
 // Small normalized tolerance (~2pt on a phone) for iOS cells whose inner
@@ -417,7 +421,9 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.
     header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`);
-    header.push("Mouse only (gesture-tap / gesture-drag / gesture-scroll); menu bar via menu-bar.");
+    header.push(
+      "Mouse only (gesture-tap / gesture-drag / gesture-scroll / gesture-hover); menu bar via menu-bar."
+    );
   } else {
     header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
   }

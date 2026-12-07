@@ -17,6 +17,10 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function withTrailingSlash(href: string): string {
+  return href.endsWith("/") ? href : `${href}/`;
+}
+
 /*
  * The product switcher at the top of the docs sidebar. Each product is one docs plugin
  * instance (see products.js); the switch links to the first page of that product's sidebar.
@@ -42,7 +46,9 @@ export default function useProductSwitcherItem(): PropSidebarItemHtml {
         return "";
       }
       // `path` is already prefixed with the site's baseUrl.
-      const href = mainDoc.path.startsWith(baseUrl) ? mainDoc.path : `${baseUrl}${mainDoc.path}`;
+      const href = withTrailingSlash(
+        mainDoc.path.startsWith(baseUrl) ? mainDoc.path : `${baseUrl}${mainDoc.path}`
+      );
       // "true" and not "page": the link points at the main page of the product, and the
       // reader may be on another page of the same product.
       const current = product.id === active.id ? ' aria-current="true"' : "";
