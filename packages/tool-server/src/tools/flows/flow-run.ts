@@ -1,6 +1,7 @@
 import { z } from "zod";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   baselineKeyFor,
   canonicalFlowPath,
@@ -90,7 +91,7 @@ import {
   type RunStackEntry,
   type ToolSchemaLookup,
 } from "./flow-preflight";
-import { describeWhenCondition, stepTarget } from "./flow-step-definitions";
+import { describeWhenCondition, settingValueLabel, stepTarget } from "./flow-step-definitions";
 import { evaluateOutputCheck, StepReferenceError, type FlowOutput } from "./flow-output";
 import type { FlowVars } from "./flow-vars";
 import { sleepOrAbort } from "../../utils/timing";
@@ -764,6 +765,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
   state.treeTarget = undefined;
+  state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
   // declared without args gets none, not the arguments of its last start.
   const key = authoringPlatform(device.platform);
@@ -804,7 +806,8 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // app just cold-started, so a re-pin has to re-arm `probeAnswered`.
   state.treeTarget = { bundleId, pinned: true, probeAnswered: false };
   // A Mac app's note: argent force-quit its own copy, or the new process
-  // showed no window in time. The launch worked either way.
+  // showed no window in time. An Android app's note: Android stopped waiting
+  // before the app drew its first frame. The launch worked either way.
   const warnings = [
     (restart as { note?: string } | null)?.note,
     networkCaptureWarning(state, bundleId, restart),
@@ -1229,6 +1232,13 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   shutdownQueue: { steps: FlowStep[]; scope: StepScope }[];
   /** Set while {@link execShutdown} runs: every report pushed then is tagged `shutdown`. */
   inShutdown: boolean;
+  /**
+   * True once an app may be running: after a launch step or a raw tool step
+   * that starts one, or from the start when a fragment's
+   * `executionPrerequisite` says one runs. A `system-settings:` step warns on
+   * it about settings a running app reads only at start.
+   */
+  appStarted: boolean;
 }
 
 /**
@@ -1540,6 +1550,8 @@ Returns a per-step report (\`ok: false\` on step failure). A main-step failure s
 Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the test, \`run:\` fragments, baselines, and absolute \`.png\`/\`.yaml\` args; steps needing other client files (e.g. \`script:\`, recording tools, directories) fail before step 1. Fails if the YAML is invalid, no unique matching device is booted, or pre-step link validation fails.`,
     zodSchema,
     aliases: ["flow-execute"],
+    destructive: true,
+    openWorld: true,
     interaction: {
       startedMsg: ({ params }) => `Running e2e test ${displayFlowName(params)}`,
       completedMsg: ({ params }) => `Ran e2e test ${displayFlowName(params)}`,
@@ -1776,6 +1788,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
         shutdownQueue: [],
         inShutdown: false,
+        appStarted: Boolean(flow.executionPrerequisite),
       };
 
       let aborted: boolean;
@@ -3025,6 +3038,56 @@ async function runFold(
   }
 }
 
+/**
+ * A `system-settings:` step runs the `system-settings` tool on the run device
+ * with the step's settings. The reason lists each change as the tool read it
+ * back. A changed setting that reaches an app only when it starts gets a
+ * warning once an app may be running (outside shutdown), since that app does
+ * not see it yet.
+ */
+async function runSystemSettings(
+  state: ExecState,
+  step: Extract<FlowStep, { kind: "system-settings" }>
+): Promise<DirectiveOutcome> {
+  const { registry, ctx, signal } = state;
+  const device = deviceEnv(state).device;
+  if (signal?.aborted) return ABORTED_OUTCOME;
+  const args = bindDeviceArgs(registry, "system-settings", device.id, {
+    settings: step.settings,
+  });
+  try {
+    const result = (await invokeSubTool(registry, ctx, "system-settings", args)) as {
+      settings?: Record<string, { value?: unknown; previous?: unknown; applies?: string }>;
+      notes?: string[];
+    };
+    const changes = Object.entries(result.settings ?? {});
+    const changed = changes
+      .map(
+        ([key, c]) => `${key}: ${settingValueLabel(c.previous)} -> ${settingValueLabel(c.value)}`
+      )
+      .join(", ");
+    const notes = result.notes?.length ? ` ${result.notes.join(" ")}` : "";
+    const onRestart = changes
+      .filter(([, c]) => c.applies !== "live" && !isDeepStrictEqual(c.previous, c.value))
+      .map(([key]) => key);
+    const warning =
+      // A shutdown step puts the device back for the next run, not for the
+      // app this run launched, so there is nothing to warn about.
+      onRestart.length > 0 && state.appStarted && !state.inShutdown
+        ? `${onRestart.join(", ")} take${onRestart.length === 1 ? "s" : ""} effect when the app ` +
+          `starts. Put this step before the launch, or restart the app after it.`
+        : undefined;
+    return {
+      ok: true,
+      reason: `${changed}${notes}`,
+      ...(warning !== undefined ? { warning } : {}),
+    };
+  } catch (err) {
+    if (signal?.aborted) return ABORTED_OUTCOME;
+    return { ok: false, reason: errMsg(err) };
+  }
+}
+
 async function execLeafStep(
   state: ExecState,
   step: LeafStep,
@@ -3125,6 +3188,17 @@ async function execLeafStep(
       };
     }
 
+    case "system-settings": {
+      const r = await runSystemSettings(state, step);
+      if (r.aborted) return { ...base, status: "skip", reason: r.reason };
+      return {
+        ...base,
+        status: r.ok ? "pass" : "fail",
+        reason: r.reason,
+        ...(r.warning !== undefined ? { warning: r.warning } : {}),
+      };
+    }
+
     case "snapshot": {
       try {
         const r = await runSnapshot(deviceEnv(state), {
@@ -3184,6 +3258,7 @@ async function execLeafStep(
       // have switched apps. The next `launch` step re-pins.
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
         state.treeTarget = undefined;
+        if (step.name !== "button") state.appStarted = true;
         // A relaunch is also the repair a proven tree outage asks for by name -
         // the same clear `runLaunch` makes for the directive spelling.
         if (state.treeOutage) state.treeOutage.proven = undefined;

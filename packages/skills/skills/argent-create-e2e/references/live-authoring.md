@@ -43,6 +43,8 @@ Pass `shutdown: true` to `e2e-add-step` or `e2e-add-script` for cleanup. Use the
 
 A fragment recorded as `run:` in the main list usually defers cleanup until the first shutdown action or script, or until `e2e-finish-recording`. Read `fragmentShutdown` and the call message before assuming cleanup passed. If the call was cancelled, finish the recording or retry the shutdown call to run queued cleanup.
 
+Save `toolResult.restore` from the recorded `system-settings` change. Check `toolResult.notes` for side effects and values the tool cannot restore. If the map has entries, record a `system-settings` call with `shutdown: true` after the last main step. In the JSON `args`, set `settings` to the saved map. If you abandon the recording, apply the map with a direct `system-settings` call.
+
 For an uploaded fragment or one that starts its own Chromium app, read the message for cleanup that ran immediately. If later steps need the state it removed, record the fragment's main steps individually and its cleanup with `shutdown: true`. Replace those steps after `e2e-finish-recording`. See [Shutdown](e2e-yaml.md#shutdown) for replay order.
 
 ## Start in the correct order
@@ -50,8 +52,9 @@ For an uploaded fragment or one that starts its own Chromium app, read the messa
 ### iOS, Android, and Vega standalone tests
 
 1. Call `e2e-start-recording` before launching or touching the app.
-2. Record a plain `restart-app` as the first action that is neither an echo nor a script. Pass only the device id and app id. The recorder converts it to `launch:`.
-3. Record `await-ui-element` for the real first screen immediately after restart.
+2. If the test needs a device setting, record a `system-settings` change with `e2e-add-step` before restart. Use a local iOS simulator or an Android emulator or device, excluding TVs. Omit `delayMs` so the recorder writes a `system-settings:` step. Read settings outside the recorder and [record cleanup after the main steps](#record-cleanup-after-the-main-steps).
+3. Record a plain `restart-app` with only the device id and app id. The recorder converts it to `launch:`. Follow the [rules for setup before launch](e2e-yaml.md#file-shape-and-test-type).
+4. Record `await-ui-element` for the real first screen immediately after restart.
 
 Extra restart arguments prevent `launch:` conversion. An Android `activity`, for example, leaves a raw tool step and therefore a fragment. On iOS, `launchArgs` is the exception: it records as `launch: { native: <app id>, ios: { app, args } }`.
 

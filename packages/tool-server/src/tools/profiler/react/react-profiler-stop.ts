@@ -172,6 +172,36 @@ export function flattenProfilingData(
  */
 const COLLECT_TIMEOUT_MS = 60_000;
 
+function noActiveRunError(port: number, deviceId: string): FailureError {
+  const lastRun = lastRunText(
+    getCachedProfilerPaths(port, deviceId),
+    getLostProfilerRun(port, deviceId)
+  );
+  if (lastRun) {
+    return new FailureError(
+      `No active profiling run to stop. ${lastRun} Call react-profiler-start to record a new one.`,
+      {
+        error_code: FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION,
+        failure_stage: "react_profiler_stop_inactive",
+        failure_area: "tool_server",
+        error_kind: "not_found",
+      }
+    );
+  }
+  return new FailureError(
+    "No active profiling run to stop. Either the run ended without its data (a JS reload ends it: Metro's `r`, a red-box Reload, debugger-reload-metro), or Hermes CPU sampling was never started — typically because react-profiler-start failed before reaching the sampler (often on release builds without React DevTools). " +
+      "After a reload, call react-profiler-start again. Otherwise check the error react-profiler-start returned, address the underlying cause (rebuild in dev mode, reconnect the debugger, etc.), then call react-profiler-start again.",
+    {
+      error_code: FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION,
+      failure_stage: "react_profiler_stop_inactive",
+      failure_area: "tool_server",
+      // Internal session-state, not caller input — matches the session-lookup
+      // site above and the native NATIVE_PROFILER_NO_ACTIVE_SESSION twin.
+      error_kind: "not_found",
+    }
+  );
+}
+
 function stopInProgressError(): FailureError {
   return new FailureError(STOP_IN_PROGRESS_NOTE, {
     error_code: FAILURE_CODES.REACT_PROFILER_STOP_IN_PROGRESS,
@@ -217,13 +247,12 @@ Returns \`{ duration_ms, sample_count, fiber_renders_captured, total_react_commi
       const snapshot = registry.getSnapshot();
       const entry = snapshot.services.get(psUrn);
 
-      // What this tool-server knows about its last run here: saved, or lost and why.
-      const lastRun = lastRunText(
-        getCachedProfilerPaths(port, deviceId),
-        getLostProfilerRun(port, deviceId)
-      );
-
       if (!entry || entry.state !== ServiceState.RUNNING) {
+        // What this tool-server knows about its last run here: saved, or lost and why.
+        const lastRun = lastRunText(
+          getCachedProfilerPaths(port, deviceId),
+          getLostProfilerRun(port, deviceId)
+        );
         throw new FailureError(
           lastRun
             ? `No active profiling session. ${lastRun} Call react-profiler-start to begin a new session.`
@@ -262,75 +291,67 @@ Returns \`{ duration_ms, sample_count, fiber_renders_captured, total_react_commi
       // `profilingActive` is set only once react-profiler-start's DevTools-hook
       // checks pass and the sampler is running; stopping a sampler that was never
       // started fails further down with a far less actionable message.
-      if (!api.profilingActive) {
-        if (lastRun) {
+      if (!api.profilingActive) throw noActiveRunError(port, deviceId);
+
+      // Claim the stop before reading the app so concurrent stops and starts
+      // wait on this one instead of racing across the awaited takeover check.
+      const run = {
+        sessionId: api.sessionId,
+        profileStartWallMs: api.profileStartWallMs,
+      };
+      api.stopping = true;
+      let collecting = false;
+      try {
+        // Another session may have started a run over this one (react-profiler-start
+        // with force, or once this run's heartbeat went stale). Stopping now would
+        // stop their recording and read their data as this run's.
+        const takeover = await readTakeover(cdp, run);
+
+        // A JS reload, teardown, or an already-in-flight forced start can end
+        // or replace the run while awaiting the app.
+        if (!api.profilingActive || api.sessionId !== run.sessionId) {
+          throw noActiveRunError(port, deviceId);
+        }
+
+        if (takeover) {
+          // This run is over: record why, and leave the app and the shared
+          // Hermes sampler to the session that owns them now. With no session to
+          // name, nothing else ends the sampler this run started: a DevTools
+          // client outside argent never sends Hermes `Profiler.stop`.
+          recordLostProfilerRun(api, "taken_over", takeover.by);
+          api.profilingActive = false;
+          api.sessionId = null;
+          api.ownerToolServerPid = null;
+          if (takeover.by === null) await cdp.send("Profiler.stop").catch(() => {});
+          const howTakeoversHappen =
+            "A takeover happens when another agent or tool-server calls react-profiler-start with " +
+            "force, or once a run's heartbeat is 5 minutes old.";
+          const replacedBy = takeover.by
+            ? `session ${takeover.by}`
+            : "a recording with no owner record (a DevTools client outside argent)";
           throw new FailureError(
-            `No active profiling run to stop. ${lastRun} Call react-profiler-start to record a new one.`,
+            takeover.stillRecording
+              ? `This profiling run was taken over by ${replacedBy}, which is still recording. Its ` +
+                  "data was discarded at the takeover, so there is nothing to collect, and the " +
+                  `other recording was left running. ${howTakeoversHappen} Ask the user before ` +
+                  "taking over with react-profiler-start { force: true }."
+              : "This profiling run was taken over by another session, which has since stopped. " +
+                  `Its data was discarded at the takeover, so there is nothing to collect. ${howTakeoversHappen} ` +
+                  "Nothing is recording now: call react-profiler-start to record again.",
             {
-              error_code: FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION,
-              failure_stage: "react_profiler_stop_inactive",
+              error_code: FAILURE_CODES.REACT_PROFILER_SESSION_TAKEN_OVER,
+              failure_stage: "react_profiler_stop_taken_over",
               failure_area: "tool_server",
               error_kind: "not_found",
             }
           );
         }
-        throw new FailureError(
-          "No active profiling run to stop. Either the run ended without its data (a JS reload ends it: Metro's `r`, a red-box Reload, debugger-reload-metro), or Hermes CPU sampling was never started — typically because react-profiler-start failed before reaching the sampler (often on release builds without React DevTools). " +
-            "After a reload, call react-profiler-start again. Otherwise check the error react-profiler-start returned, address the underlying cause (rebuild in dev mode, reconnect the debugger, etc.), then call react-profiler-start again.",
-          {
-            error_code: FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION,
-            failure_stage: "react_profiler_stop_inactive",
-            failure_area: "tool_server",
-            // Internal session-state, not caller input — matches the session-lookup
-            // site above and the native NATIVE_PROFILER_NO_ACTIVE_SESSION twin.
-            error_kind: "not_found",
-          }
-        );
+
+        api.profilingActive = false; // reset before the CDP call so state is clean if it throws
+        collecting = true;
+      } finally {
+        if (!collecting) api.stopping = false;
       }
-
-      // Another session may have started a run over this one (react-profiler-start
-      // with force, or once this run's heartbeat went stale). Stopping now would
-      // stop their recording and read their data as this run's.
-      const takeover = await readTakeover(cdp, api);
-      if (takeover) {
-        // This run is over: record why, and leave the app and the shared
-        // Hermes sampler to the session that owns them now. With no session to
-        // name, nothing else ends the sampler this run started: a DevTools
-        // client outside argent never sends Hermes `Profiler.stop`.
-        recordLostProfilerRun(api, "taken_over", takeover.by);
-        if (takeover.by === null) await cdp.send("Profiler.stop").catch(() => {});
-        api.profilingActive = false;
-        api.sessionId = null;
-        api.ownerToolServerPid = null;
-        const howTakeoversHappen =
-          "A takeover happens when another agent or tool-server calls react-profiler-start with " +
-          "force, or once a run's heartbeat is 5 minutes old.";
-        const replacedBy = takeover.by
-          ? `session ${takeover.by}`
-          : "a recording with no owner record (a DevTools client outside argent)";
-        throw new FailureError(
-          takeover.stillRecording
-            ? `This profiling run was taken over by ${replacedBy}, which is still recording. Its ` +
-                "data was discarded at the takeover, so there is nothing to collect, and the " +
-                `other recording was left running. ${howTakeoversHappen} Ask the user before ` +
-                "taking over with react-profiler-start { force: true }."
-            : "This profiling run was taken over by another session, which has since stopped. " +
-                `Its data was discarded at the takeover, so there is nothing to collect. ${howTakeoversHappen} ` +
-                "Nothing is recording now: call react-profiler-start to record again.",
-          {
-            error_code: FAILURE_CODES.REACT_PROFILER_SESSION_TAKEN_OVER,
-            failure_stage: "react_profiler_stop_taken_over",
-            failure_area: "tool_server",
-            error_kind: "not_found",
-          }
-        );
-      }
-
-      // A parallel stop can get here first: the read above awaited the app.
-      if (api.stopping) throw stopInProgressError();
-
-      api.profilingActive = false; // reset before the CDP call so state is clean if it throws
-      api.stopping = true;
 
       try {
         const cpuResult = (await cdp.send("Profiler.stop", undefined, COLLECT_TIMEOUT_MS)) as {

@@ -71,6 +71,26 @@ function foldLabel(step: Extract<FlowStep, { kind: "fold" }>): string {
   return step.posture ?? `${step.angle}°`;
 }
 
+/**
+ * A system setting's value on one line: `[de-DE, en-US]`, `dark`, `true`, or
+ * the raw device reading of an `{ other }` value. Escaped, since `other` is
+ * device output and the rest come from the flow file.
+ */
+export function settingValueLabel(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(settingValueLabel).join(", ")}]`;
+  if (value !== null && typeof value === "object" && "other" in value) {
+    return escapeInline(String((value as { other: unknown }).other));
+  }
+  return escapeInline(String(value));
+}
+
+/** `appearance=dark, language=[de-DE, en-US]`, in the order written. */
+function systemSettingsLabel(step: Extract<FlowStep, { kind: "system-settings" }>): string {
+  return Object.entries(step.settings)
+    .map(([key, v]) => `${key}=${settingValueLabel(v)}`)
+    .join(", ");
+}
+
 /** A UI condition in the summary's spelling, for every step kind that carries one. */
 function yamlConditionLabel(cond: UiCondition): string {
   return cond.condition === "text"
@@ -432,6 +452,10 @@ const FLOW_STEP_DEFINITIONS: {
   "fold": {
     summary: foldLabel,
     target: foldLabel,
+  },
+  "system-settings": {
+    summary: systemSettingsLabel,
+    target: systemSettingsLabel,
   },
   "script": {
     // `path` is the as-written, flow-relative spelling (parseScriptPath rejects

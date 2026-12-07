@@ -728,6 +728,184 @@ describe("react-profiler-stop after another session took the run over", () => {
     expect(api.sessionId).toBeNull();
     expect(getLostProfilerRun(PORT, DEVICE)).toBeUndefined();
   });
+
+  it("refuses a second overlapping stop without stopping the other session's recording", async () => {
+    const { api, registry, evaluated, sent } = fakeSession({
+      app: { isRunning: true, owner: owner("uuid-other") },
+      sessionId: "uuid-mine",
+      profilingActive: true,
+    });
+
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const answer = api.cdp.evaluate.bind(api.cdp);
+    api.cdp.evaluate = async (expression: string) => {
+      if (expression.includes("__argent_readState")) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return answer(expression);
+    };
+
+    const firstStop = stop(registry);
+    await readStarted.promise;
+    const secondErr = await stop(registry).catch((e: unknown) => e);
+    releaseRead.resolve();
+    const firstErr = await firstStop.catch((e: unknown) => e);
+
+    expect(getFailureSignal(firstErr)?.error_code).toBe(
+      FAILURE_CODES.REACT_PROFILER_SESSION_TAKEN_OVER
+    );
+    expect(getFailureSignal(secondErr)?.error_code).toBe(
+      FAILURE_CODES.REACT_PROFILER_STOP_IN_PROGRESS
+    );
+    expect(evaluated.filter((e) => e.includes("__argent_readState"))).toHaveLength(1);
+    expect(sent).not.toContain("Profiler.stop");
+    expect(sent).not.toContain(`Runtime.evaluate:${STOP_AND_READ_SCRIPT}`);
+    expect(api.stopping).toBe(false);
+
+    // Once the first stop has cleared the run, a follow-up stop reports the takeover.
+    const thirdErr = await stop(registry).catch((e: unknown) => e);
+    expect(getFailureSignal(thirdErr)?.error_code).toBe(
+      FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION
+    );
+    expect((thirdErr as Error).message).toContain("session uuid-other");
+  });
+
+  it("stops the sampler only once when two stops overlap on an ownerless takeover", async () => {
+    const { api, registry, sent } = fakeSession({
+      app: { isRunning: true, owner: null },
+      sessionId: "uuid-mine",
+      profilingActive: true,
+    });
+
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const answer = api.cdp.evaluate.bind(api.cdp);
+    api.cdp.evaluate = async (expression: string) => {
+      if (expression.includes("__argent_readState")) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return answer(expression);
+    };
+
+    const firstStop = stop(registry);
+    await readStarted.promise;
+    const secondErr = await stop(registry).catch((e: unknown) => e);
+    releaseRead.resolve();
+    const firstErr = await firstStop.catch((e: unknown) => e);
+
+    expect(getFailureSignal(firstErr)?.error_code).toBe(
+      FAILURE_CODES.REACT_PROFILER_SESSION_TAKEN_OVER
+    );
+    expect(getFailureSignal(secondErr)?.error_code).toBe(
+      FAILURE_CODES.REACT_PROFILER_STOP_IN_PROGRESS
+    );
+    expect(sent.filter((m) => m === "Profiler.stop")).toHaveLength(1);
+    expect(api.stopping).toBe(false);
+  });
+
+  it("blocks a concurrent forced start while stop is checking for a takeover", async () => {
+    const { api, registry, sent } = fakeSession({
+      app: { isRunning: true, owner: owner("uuid-mine") },
+      sessionId: "uuid-mine",
+      profilingActive: true,
+    });
+
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const answer = api.cdp.evaluate.bind(api.cdp);
+    api.cdp.evaluate = async (expression: string) => {
+      if (expression.includes("__argent_readState")) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return answer(expression);
+    };
+
+    const stopping = stop(registry);
+    await readStarted.promise;
+    const startRes = await start(registry, true);
+    releaseRead.resolve();
+    await stopping;
+
+    expect(startRes).toEqual({
+      already_running: true,
+      mine: true,
+      note: STOP_IN_PROGRESS_NOTE,
+    });
+    expect(sent).not.toContain("Profiler.start");
+    expect(api.stopping).toBe(false);
+  });
+
+  it("does not clobber a replacement run that started while stop was reading the app", async () => {
+    const { api, registry, sent } = fakeSession({
+      app: { isRunning: true, owner: owner("uuid-other") },
+      sessionId: "uuid-mine",
+      profilingActive: true,
+    });
+
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const answer = api.cdp.evaluate.bind(api.cdp);
+    api.cdp.evaluate = async (expression: string) => {
+      if (expression.includes("__argent_readState")) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return answer(expression);
+    };
+
+    const stopping = stop(registry);
+    await readStarted.promise;
+    // Simulate an already-in-flight forced start replacing the run on the same session node.
+    api.sessionId = "uuid-new";
+    api.profilingActive = true;
+    releaseRead.resolve();
+
+    const err = await stopping.catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION);
+    expect(api.profilingActive).toBe(true);
+    expect(api.sessionId).toBe("uuid-new");
+    expect(api.stopping).toBe(false);
+    expect(getLostProfilerRun(PORT, DEVICE)).toBeUndefined();
+    expect(sent).not.toContain("Profiler.stop");
+    expect(sent).not.toContain(`Runtime.evaluate:${STOP_AND_READ_SCRIPT}`);
+  });
+
+  it("fails with the fresh loss reason when the run ends while stop is reading the app", async () => {
+    const { api, registry, sent } = fakeSession({
+      app: { isRunning: true, owner: owner("uuid-mine") },
+      sessionId: "uuid-mine",
+      profilingActive: true,
+    });
+
+    const readStarted = deferred();
+    const releaseRead = deferred();
+    const answer = api.cdp.evaluate.bind(api.cdp);
+    api.cdp.evaluate = async (expression: string) => {
+      if (expression.includes("__argent_readState")) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return answer(expression);
+    };
+
+    const stopping = stop(registry);
+    await readStarted.promise;
+    api.profilingActive = false;
+    recordLostProfilerRun(api, "js_reload");
+    releaseRead.resolve();
+
+    const err = await stopping.catch((e: unknown) => e);
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.REACT_PROFILER_NO_ACTIVE_SESSION);
+    expect((err as Error).message).toContain("session uuid-mine");
+    expect((err as Error).message).toContain("JS reload");
+    expect(api.stopping).toBe(false);
+    expect(sent).not.toContain("Profiler.stop");
+    expect(sent).not.toContain(`Runtime.evaluate:${STOP_AND_READ_SCRIPT}`);
+  });
 });
 
 describe("react-profiler-stop with no run to stop", () => {

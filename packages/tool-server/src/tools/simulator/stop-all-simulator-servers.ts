@@ -48,6 +48,7 @@ Use when cleaning up or ending a session, or when a skill asks to recycle servic
 Always pass \`devices\` with this session's device IDs (plus any \`logicalDeviceId\` used with \`debugger-connect\` on shared Metro) so other agents' devices aren't torn down; omit \`devices\` only for a machine-wide sweep. \`[]\` stops nothing.
 Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves out a simulator-server or native devtools agent that Argent did not start, which keeps running; \`left_running\` names unscoped debugger URNs; re-call with the id after \`<ns>:<port>:\` to reap them). Fails if unknown keys (e.g. \`udids\`) are passed.`,
     zodSchema,
+    destructive: true,
     interaction: {
       // "all" only holds for the unscoped sweep; a scoped call touches just the
       // ids it was given.

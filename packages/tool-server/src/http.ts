@@ -365,8 +365,8 @@ interface HttpAppOptions {
    * loopback. A routable bind host (`argent server start --host <ip>`) is added to
    * the Host-header allow-list so legitimate remote clients aren't mistaken for
    * DNS-rebinding. A wildcard bind (0.0.0.0 / ::) disables the guard for
-   * token-authenticated routes; /preview and the Chromium WebSocket still need a
-   * token or a local client (see checkTokenExemptAccess).
+   * token-authenticated routes; /preview still needs a token or a local client
+   * (see checkTokenExemptAccess), and the Chromium WebSocket always needs the token.
    */
   bindHost?: string;
   /** Max bytes accepted by a single `POST /upload` (tar-upload inputs). Defaults to 2 GiB. */
@@ -486,10 +486,11 @@ export interface TokenExemptRequest {
 export type TokenExemptDenial = { status: 401 | 403; error: string };
 
 /**
- * Gate for the routes a browser loads without a token: `/preview/*` and the
- * Chromium WebSocket. A cross-origin browser request is always refused. Past
- * that, a valid Bearer token is enough; without one, the request must come
- * from this machine (not through a proxy) and address us by an allowed Host.
+ * Gate for the routes a browser loads without a token: `/preview/*`. The
+ * Chromium WebSocket applies it too, then requires the token. A cross-origin
+ * browser request is always refused. Past that, a valid Bearer token is
+ * enough; without one, the request must come from this machine (not through a
+ * proxy) and address us by an allowed Host.
  * Returns null when the request may proceed.
  */
 export function checkTokenExemptAccess(
@@ -531,6 +532,29 @@ export function checkTokenExemptAccess(
       `and its WebSocket only to clients on its own machine. Send ` +
       "`Authorization: Bearer <token>`, or reach the server through an SSH tunnel to " +
       `127.0.0.1. \`argent server start\` prints the token and saves it to ${TOKEN_FILE_HINT}.`,
+  };
+}
+
+/**
+ * Gate for the Chromium control WebSocket. It drives the browser like the
+ * token-gated REST routes, and no browser page opens it (Lens streams only
+ * simulator-server), so it needs the token whenever auth is on. The Origin and
+ * Host checks of checkTokenExemptAccess still apply, since an upgrade never
+ * passes the Express middleware. Returns null when the upgrade may proceed.
+ */
+export function checkChromiumWebsocketAccess(
+  req: TokenExemptRequest,
+  policy: { allowedHostnames: ReadonlySet<string>; expectedToken: string }
+): TokenExemptDenial | null {
+  const denial = checkTokenExemptAccess(req, policy);
+  if (denial || !policy.expectedToken) return denial;
+  const provided = extractBearerToken(req.headers.authorization);
+  if (provided && constantTimeEqual(provided, policy.expectedToken)) return null;
+  return {
+    status: 401,
+    error:
+      "Missing or invalid Authorization header. The Chromium WebSocket requires " +
+      `\`Authorization: Bearer <token>\` where <token> matches the value in ${TOKEN_FILE_HINT}.`,
   };
 }
 
@@ -876,6 +900,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           longRunning?: boolean;
           hideFromMcp?: boolean;
           readOnly?: boolean;
+          destructive: boolean;
+          openWorld: boolean;
           aliasOf?: string;
         } = {
           name: def.id,
@@ -884,6 +910,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             def.inputSchema ?? { type: "object", properties: {} },
             isFlagOffered
           ),
+          // Always sent, so the MCP adapter can tell `false` from a tool-server
+          // that predates these fields.
+          destructive: def.destructive === true,
+          openWorld: def.openWorld === true,
         };
         if (def.outputHint) entry.outputHint = renderFlagGated(def.outputHint, isFlagOffered);
         if (def.fileInputs && def.fileInputs.length > 0) {
@@ -1555,7 +1585,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return api.server;
         },
         (req) =>
-          checkTokenExemptAccess(req, { allowedHostnames: tokenExemptHostnames(), expectedToken })
+          checkChromiumWebsocketAccess(req, {
+            allowedHostnames: tokenExemptHostnames(),
+            expectedToken,
+          })
       );
     },
   };

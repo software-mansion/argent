@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AUTO_DESCRIBE_HEADER, PROFILING_CAPTURE_SKIPPED_NOTE } from "@argent/tools-client";
 import { setFlag } from "@argent/configuration-core";
 import { run } from "../src/run.js";
 
@@ -79,32 +78,12 @@ describe("argent run after an interaction tool", () => {
 
   const tapArgs = ["gesture-tap", "--udid", "SIM-1", "--x", "0.5", "--y", "0.5"];
 
-  it("keeps stdout to the result and prints the settled screen on stderr", async () => {
+  it("returns the gesture result without requesting another device operation", async () => {
     await run(tapArgs, { paths: {} as never });
 
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs).toEqual([
-      "Screen after action: /tmp/after.png",
-      AUTO_DESCRIBE_HEADER,
-      "button Done (0.1,0.2,0.3,0.1)",
-    ]);
-  });
-
-  it("skips the capture when the result says a profiler is recording", async () => {
-    client.callTool.mockImplementation(async (name: string) =>
-      name === "gesture-tap"
-        ? { data: { tapped: true }, profiling: true }
-        : { data: { settled: true } }
-    );
-
-    await run(tapArgs, { paths: {} as never });
-
-    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs).toEqual([PROFILING_CAPTURE_SKIPPED_NOTE]);
-    expect(client.callTool.mock.calls.map((c) => c[0])).toEqual([
-      "gesture-tap",
-      "await-screen-idle",
-    ]);
+    expect(errs).toEqual([]);
+    expect(client.callTool.mock.calls.map(([name]) => name)).toEqual(["gesture-tap"]);
   });
 
   it("prints only the raw result with --json, without waiting", async () => {
@@ -113,6 +92,17 @@ describe("argent run after an interaction tool", () => {
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
     expect(client.callTool).toHaveBeenCalledTimes(1);
   });
+
+  it.each([{ flags: [] }, { flags: ["--json"] }])(
+    "captures on request with $flags",
+    async ({ flags }) => {
+      await run([...tapArgs, "--capture", ...flags], { paths: {} as never });
+
+      expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+      expect(errs).toContain("Screen after action: /tmp/after.png");
+      expect(errs).toContain("button Done (0.1,0.2,0.3,0.1)");
+    }
+  );
 
   it("saves the screen after the action to --out", async () => {
     const out = path.join(tmp, "shots", "after.png");
@@ -160,17 +150,157 @@ describe("argent run after an interaction tool", () => {
     expect(errs.at(-1)).toBe(`No screen was captured, so ${out} was not written.`);
   });
 
-  it("names the disable-auto-screenshot flag when --out gets no screen", async () => {
+  it("captures screenshot and tree with --capture even when disable-auto flags are on", async () => {
+    setFlag("disable-auto-screenshot", true, "global");
+    setFlag("disable-auto-describe", true, "project");
+
+    await run([...tapArgs, "--capture"], { paths: {} as never });
+
+    expect(client.callTool.mock.calls.map(([name]) => name)).toEqual([
+      "gesture-tap",
+      "await-screen-idle",
+      "screenshot",
+      "describe",
+    ]);
+    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+    expect(errs).toContain("Screen after action: /tmp/after.png");
+    expect(errs).toContain("button Done (0.1,0.2,0.3,0.1)");
+  });
+
+  it("writes --out even when disable-auto-screenshot is on", async () => {
     const out = path.join(tmp, "after.png");
     setFlag("disable-auto-screenshot", true, "global");
+
+    await run([...tapArgs, "--out", out], { paths: {} as never });
+
+    expect(fs.readFileSync(out)).toEqual(SHOT.data);
+    expect(errs.at(-1)).toBe(`Wrote: ${out}`);
+  });
+
+  it.each([{ flags: [] }, { flags: ["--json"] }])(
+    "refuses --out before calling a tool that neither returns an image nor captures ($flags)",
+    async ({ flags }) => {
+      const out = path.join(tmp, "unused.png");
+      client.fetchTool.mockResolvedValue({
+        name: "list-devices",
+        description: "",
+        inputSchema: { type: "object", properties: {} },
+      });
+      mockExit();
+
+      await expect(
+        run(["list-devices", "--out", out, ...flags], { paths: {} as never })
+      ).rejects.toThrow("process.exit:2");
+
+      expect(client.callTool).not.toHaveBeenCalled();
+      expect(fs.existsSync(out)).toBe(false);
+      expect(errs.join("\n")).toContain(
+        "--out only saves an image result or the screen after an action (`list-devices` does neither)"
+      );
+      if (flags.includes("--json")) {
+        expect(logs).toEqual([]);
+      }
+    }
+  );
+
+  it("refuses --out before calling menu-bar with action=list", async () => {
+    const out = path.join(tmp, "unused.png");
+    client.fetchTool.mockResolvedValue({
+      name: "menu-bar",
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: { udid: { type: "string" }, action: { type: "string" } },
+        required: ["udid", "action"],
+      },
+    });
     mockExit();
 
-    await expect(run([...tapArgs, "--out", out], { paths: {} as never })).rejects.toThrow(
-      "process.exit:1"
-    );
+    await expect(
+      run(["menu-bar", "--udid", "SIM-1", "--action", "list", "--out", out], {
+        paths: {} as never,
+      })
+    ).rejects.toThrow("process.exit:2");
 
+    expect(client.callTool).not.toHaveBeenCalled();
     expect(fs.existsSync(out)).toBe(false);
-    expect(errs.at(-1)).toBe(`The disable-auto-screenshot flag is on, so ${out} was not written.`);
+    expect(errs.join("\n")).toContain(
+      "--out only works when the call captures a screen (`menu-bar` with these arguments does not)"
+    );
+  });
+
+  it("prints a note on stderr when --capture is passed to a tool that does not capture", async () => {
+    client.fetchTool.mockResolvedValue({
+      name: "list-devices",
+      description: "",
+      inputSchema: { type: "object", properties: {} },
+    });
+    client.callTool.mockResolvedValue({ data: { devices: [] } });
+
+    await run(["list-devices", "--capture", "--json"], { paths: {} as never });
+
+    expect(logs).toEqual([JSON.stringify({ devices: [] }, null, 2)]);
+    expect(errs).toEqual(["Note: list-devices does not capture the screen after an action."]);
+  });
+
+  it("prints a note on stderr when --capture is passed to an image tool", async () => {
+    const out = path.join(tmp, "shot.png");
+    client.fetchTool.mockResolvedValue({
+      name: "screenshot",
+      description: "",
+      outputHint: "image",
+      inputSchema: { type: "object", properties: { udid: { type: "string" } } },
+    });
+    client.callTool.mockResolvedValue({ data: "shot-handle" });
+
+    await run(["screenshot", "--udid", "SIM-1", "--out", out, "--capture"], {
+      paths: {} as never,
+    });
+
+    expect(fs.readFileSync(out)).toEqual(SHOT.data);
+    expect(logs).toEqual(["Saved screenshot: /tmp/after.png", `Wrote: ${out}`]);
+    expect(errs).toEqual([
+      "Note: screenshot already returns an image; --capture applies after interaction tools.",
+    ]);
+  });
+
+  it("refuses --out before calling a non-capturing tool even when --capture is also set", async () => {
+    const out = path.join(tmp, "unused.png");
+    client.fetchTool.mockResolvedValue({
+      name: "list-devices",
+      description: "",
+      inputSchema: { type: "object", properties: {} },
+    });
+    mockExit();
+
+    await expect(
+      run(["list-devices", "--out", out, "--capture"], { paths: {} as never })
+    ).rejects.toThrow("process.exit:2");
+
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.join("\n")).not.toContain("Note:");
+  });
+
+  it("prints a note on stderr when --capture is passed to menu-bar with action=list", async () => {
+    client.fetchTool.mockResolvedValue({
+      name: "menu-bar",
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: { udid: { type: "string" }, action: { type: "string" } },
+      },
+    });
+    client.callTool.mockResolvedValue({ data: { items: [] } });
+
+    await run(["menu-bar", "--udid", "SIM-1", "--action", "list", "--capture"], {
+      paths: {} as never,
+    });
+
+    expect(logs).toEqual([JSON.stringify({ items: [] }, null, 2)]);
+    expect(errs).toEqual([
+      "Note: menu-bar with these arguments does not capture the screen after an action.",
+    ]);
   });
 
   it("names the profiler when describe --out gets no screen while it records", async () => {

@@ -303,7 +303,8 @@ Use when you need a baseline image or the screen state after a delay (interactio
     zodSchema,
     alwaysLoad: true,
     searchHint: "device simulator emulator chromium screen image capture baseline tvos apple tv",
-    // Not readOnly: plan mode would run a call whose `out` replaces a file without a prompt.
+    // `out` can replace a file. Not readOnly, so plan mode asks before a call.
+    destructive: true,
     interaction: {
       startedMsg: () => "Capturing screenshot",
       completedMsg: ({ result }) => `Captured screenshot ${result.image.filename}`,

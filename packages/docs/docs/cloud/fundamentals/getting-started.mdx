@@ -2,6 +2,7 @@
 sidebar_position: 1
 sidebar_label: Getting started
 title: Getting started with Argent Cloud
+description: Set up Argent Cloud with an API key and the argent-cloud CLI, then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
 sidebar_custom_props:
   icon: rocket
 ---
@@ -16,7 +17,7 @@ You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
 2. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
    ```bash
-   export SIM_REMOTE_API_KEY="paste-your-key-here"
+   export ARGENT_CLOUD_API_KEY="paste-your-key-here"
    ```
 
 3. Open a new terminal (or restart your IDE or desktop app) so the key loads. Start your agent and paste this prompt:
@@ -24,21 +25,21 @@ You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
 <Prompt label="Paste this prompt into your agent">
 {`
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
-Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation
+Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
-1. Install the latest sim-remote for this platform from
+1. Download the sim-remote asset for this platform from
    https://github.com/software-mansion/sim-remote-releases/releases/latest
-   and check it with sim-remote --help.
-2. If SIM_REMOTE_API_KEY is missing, stop and ask me to set it. I generate
-   the key at https://dashboard.argent.swmansion.com/. Never ask for, print, or store the key.
-   Then run \`sim-remote login\`.
-3. Run \`sim-remote simctl list devices available\`, pick an iPhone,
-   boot it, and wait with \`sim-remote simctl bootstatus <UDID> -b\`.
+   and save it as ~/.local/bin/argent-cloud, make it executable, then check it with argent-cloud --help.
+2. If neither ARGENT_CLOUD_API_KEY nor SIM_REMOTE_API_KEY is set, stop and ask me to set ARGENT_CLOUD_API_KEY.
+   I generate the key at https://dashboard.argent.swmansion.com/. Never ask for, print, or store the key.
+   Then run \`argent-cloud login\` and \`argent-cloud acquire --platform ios\`.
+3. Run \`argent-cloud simctl list devices available\`, pick an iPhone,
+   boot it, and wait with \`argent-cloud simctl bootstatus <UDID> -b\`.
 4. If you have Argent tools, confirm the simulator shows up in list-devices as a remote device.
    Reply in at most 5 lines: session ID, UDID, state, and one sentence
    suggesting a next step (for example, opening the app and profiling a screen). Do not include build steps or command lists.
 
-Do not run sim-remote logout or release. I want to keep the session.
+Do not run argent-cloud logout or release. I want to keep the session.
 `}
 
 </Prompt>
@@ -47,80 +48,83 @@ When the agent finishes, it replies with the session ID and the UDID of a booted
 
 ## Set up by hand
 
-### Step 1: Install `sim-remote`
+### Step 1: Install `argent-cloud`
 
 <InstallCommand />
 
 Check the installation:
 
 ```bash
-sim-remote --help
+argent-cloud --help
 ```
 
-If your shell does not find `sim-remote`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (`~/.bashrc` on Linux) and open a new terminal.
+If your shell does not find `argent-cloud`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (`~/.bashrc` on Linux) and open a new terminal.
 
-### Step 2: Log in
+### Step 2: Log in and reserve a session
 
 Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
-export SIM_REMOTE_API_KEY="paste-your-key-here"
+export ARGENT_CLOUD_API_KEY="paste-your-key-here"
 ```
 
 If you keep your dotfiles in a repository, do not commit the key.
 
-Open a new terminal so the key loads, and log in:
+Open a new terminal so the key loads, log in, and reserve a session:
 
 ```bash
-sim-remote login
+argent-cloud login
+argent-cloud acquire --platform ios
 ```
 
-`login` reserves a session for you and prints its ID:
+`acquire` reserves a session for you and prints its ID:
 
 ```
-Logged in. Acquired machine A1B2C3D4E5/sim2.
+Acquired iOS machine A1B2C3D4E5/sim2 (lease <LEASE_ID>).
 ```
 
-If all your team’s sessions are busy, `login` prints `Waiting for an available machine...` and waits for one.
+If all your team’s sessions are busy, `acquire` prints your position in the queue and waits for a free session.
 
 ### Step 3: Boot a simulator
 
 List the simulators in your session:
 
 ```bash
-sim-remote simctl list devices available
+argent-cloud simctl list devices available
 ```
 
 A new session usually has one iPhone that is already booted. The list marks it `(Booted)`. Copy the UDID of an iPhone, then boot it and wait for the boot to complete. The `-b` option boots the simulator if it is not booted yet, so the command is safe for a booted simulator:
 
 ```bash
-sim-remote simctl bootstatus <UDID> -b
+argent-cloud simctl bootstatus <UDID> -b
 ```
 
 ### Step 4: Install and launch your app
 
-You need a simulator build of your app (a `.app` bundle) on your computer. `sim-remote` uploads it. Use the bundle identifier of your app in place of `com.example.MyApp`.
+You need a simulator build of your app (a `.app` bundle) on your computer. `argent-cloud` uploads it. Use the bundle identifier of your app in place of `com.example.MyApp`.
 
 ```bash
-sim-remote simctl install <UDID> ./build/MyApp.app
-sim-remote simctl launch <UDID> com.example.MyApp
+argent-cloud simctl install <UDID> ./build/MyApp.app
+argent-cloud simctl launch <UDID> com.example.MyApp
 ```
 
 The hosted simulator has no window on your screen. Take a screenshot to see it:
 
 ```bash
-sim-remote simctl io <UDID> screenshot shot.png
+argent-cloud simctl io <UDID> screenshot shot.png
 ```
+
+To watch and control the simulator live, open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) and log in with the same API key. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
 ### Step 5: Log out
 
 Log out when you are done, so other users on your team can use the session:
 
 ```bash
-sim-remote logout
+argent-cloud logout
 ```
 
-If you forget, `sim-remote` releases the session after 15 minutes without a command.
+If you forget, `argent-cloud` releases the session after 15 minutes without a command.
 
 ## Next steps
 

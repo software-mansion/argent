@@ -55,6 +55,7 @@ Use when seeding an auth session or asserting cookie state (\`set\`/\`delete\` n
 Returns \`{ cookies, count }\` (\`get\`) or \`{ set }\` / \`{ deleted }\` / \`{ cleared }\`. Fails on non-Chromium targets or missing required params.`,
   zodSchema,
   searchHint: "cookies cookie get set delete clear httponly samesite session auth chromium",
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `${cookieAction[params.action].started} browser cookies`,
     completedMsg: ({ params }) => `${cookieAction[params.action].completed} browser cookies`,
