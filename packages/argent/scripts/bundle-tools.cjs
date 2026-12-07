@@ -35,6 +35,7 @@ const CONFIGURATION_ENTRY = path.resolve(
   WORKSPACE_ROOT,
   "packages/configuration-core/src/index.ts"
 );
+const UPDATE_CORE_ENTRY = path.resolve(WORKSPACE_ROOT, "packages/update-core/src/index.ts");
 const OUT_FILE = path.resolve(__dirname, "../dist/tool-server.cjs");
 const INSTALLER_OUT_FILE = path.resolve(__dirname, "../dist/installer.mjs");
 const MCP_OUT_FILE = path.resolve(__dirname, "../dist/mcp-server.mjs");
@@ -57,6 +58,7 @@ const ALIASES = {
   "@argent/mcp": MCP_ENTRY,
   "@argent/cli": CLI_ENTRY,
   "@argent/configuration-core": CONFIGURATION_ENTRY,
+  "@argent/update-core": UPDATE_CORE_ENTRY,
   "@argent/telemetry": TELEMETRY_ENTRY,
   "@argent/device-providers": DEVICE_PROVIDERS_ENTRY,
 };
@@ -567,6 +569,23 @@ export const PERFETTO_VERSION = "${version}";
   console.log(`✓ Generated bundled-meta.ts (perfetto=${version})`);
 }
 
+/** The tool-server CJS bundle, shared between full builds and `--tool-server-only`. */
+const TOOL_SERVER_BUNDLE = {
+  entry: TOOLS_ENTRY,
+  out: OUT_FILE,
+  format: /** @type {const} */ ("cjs"),
+  label: "tools server",
+  external: [
+    "tree-sitter",
+    "tree-sitter-typescript",
+    "electron",
+    "@fails-components/webtransport",
+    "@fails-components/webtransport-transport-http3-quiche",
+    "dtrace-provider",
+    "sharp",
+  ],
+};
+
 /** The bundles dist/cli.js lazy-imports for its subcommands. */
 const DISPATCHER_ESM_BUNDLES = [
   { entry: INSTALLER_ENTRY, out: INSTALLER_OUT_FILE, label: "installer" },
@@ -581,6 +600,12 @@ if (process.argv.includes("--esm-only")) {
   for (const b of DISPATCHER_ESM_BUNDLES) {
     buildBundle({ ...b, format: "esm" });
   }
+  process.exit(0);
+}
+
+if (process.argv.includes("--tool-server-only")) {
+  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+  buildBundle(TOOL_SERVER_BUNDLE);
   process.exit(0);
 }
 
@@ -639,21 +664,7 @@ fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
 // alone — but a developer with sharp in node_modules (e.g. installed to test
 // that path) would have the bundle inline its native addon and fail. External
 // keeps the runtime require resolving against whatever the user installed.
-buildBundle({
-  entry: TOOLS_ENTRY,
-  out: OUT_FILE,
-  format: "cjs",
-  label: "tools server",
-  external: [
-    "tree-sitter",
-    "tree-sitter-typescript",
-    "electron",
-    "@fails-components/webtransport",
-    "@fails-components/webtransport-transport-http3-quiche",
-    "dtrace-provider",
-    "sharp",
-  ],
-});
+buildBundle(TOOL_SERVER_BUNDLE);
 
 // The remaining bundles are ESM so that:
 //   - installer: import.meta.dirname works at runtime (the dispatcher
