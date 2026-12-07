@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import supertest from "supertest";
+import { REUSE_SETTLED_TREE_HEADER, Registry } from "@argent/registry";
 import type { DescribeTreeData } from "../src/tools/describe/contract";
 import {
   SETTLED_TREE_TTL_MS,
@@ -9,6 +11,34 @@ import {
   resetSettledTreeCache,
   shouldInvalidateSettledTree,
 } from "../src/utils/settled-tree-cache";
+
+const { describeIosMock } = vi.hoisted(() => ({
+  describeIosMock: vi.fn(),
+}));
+
+vi.mock("../src/tools/describe/platforms/ios", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/tools/describe/platforms/ios")>()),
+  describeIos: describeIosMock,
+}));
+
+vi.mock("../src/utils/ios-devices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/ios-devices")>()),
+  isTvOsSimulator: vi.fn(async () => false),
+}));
+
+vi.mock("../src/utils/check-deps", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/check-deps")>()),
+  ensureDeps: vi.fn(async () => {}),
+}));
+
+vi.mock("../src/utils/update-checker", () => ({
+  getUpdateState: vi.fn(() => ({ updateAvailable: false, currentVersion: "1.0.0" })),
+  isUpdateNoteSuppressed: vi.fn(() => false),
+  suppressUpdateNote: vi.fn(),
+}));
+
+import { createHttpApp } from "../src/http";
+import { createDescribeTool } from "../src/tools/describe";
 
 function sampleTree(overrides: Partial<DescribeTreeData> = {}): DescribeTreeData {
   return {
@@ -105,5 +135,102 @@ describe("settled-tree-cache", () => {
     expect(shouldInvalidateSettledTree("await-ui-element")).toBe(true);
     expect(shouldInvalidateSettledTree("gesture-tap")).toBe(true);
     expect(shouldInvalidateSettledTree("keyboard")).toBe(true);
+  });
+});
+
+const SIM_UDID = "809A848B-1671-4A72-B9C9-B1683D95973E";
+
+function makeLabeledTree(label: string): DescribeTreeData {
+  return {
+    source: "ax-service",
+    tree: {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "AXButton",
+          label,
+          frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 },
+          children: [],
+        },
+      ],
+    },
+  };
+}
+
+describe("settled-tree-cache HTTP wiring", () => {
+  beforeEach(() => {
+    resetSettledTreeCache();
+    describeIosMock.mockReset();
+    describeIosMock.mockResolvedValue(makeLabeledTree("LiveButton"));
+  });
+
+  function setupApp() {
+    const registry = new Registry();
+    registry.registerTool(createDescribeTool(registry));
+    registry.registerTool({
+      id: "gesture-tap",
+      description: "Stub tap",
+      inputSchema: { type: "object", properties: { udid: { type: "string" } } },
+      services: () => ({}),
+      execute: async () => ({ tapped: true }),
+    });
+    return createHttpApp(registry);
+  }
+
+  it("reuses the cached tree only with the header, skips raw/bundleId, and invalidates on mutation", async () => {
+    const handle = setupApp();
+    try {
+      // 1. Without the reuse header, describe reads live and leaves the cached entry untouched.
+      recordSettledTree(SIM_UDID, makeLabeledTree("CachedButton"), currentMutationToken(SIM_UDID));
+      const noHeader = await supertest(handle.app).post("/tools/describe").send({ udid: SIM_UDID });
+      expect(noHeader.status).toBe(200);
+      expect(noHeader.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(1);
+
+      // 2. With the reuse header, describe consumes the cached tree without calling describeIos.
+      const withHeader = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID });
+      expect(withHeader.status).toBe(200);
+      expect(withHeader.body.data.description).toContain("CachedButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(1);
+
+      // 3. `raw: true` and `bundleId` skip the cache even when the header is set.
+      recordSettledTree(SIM_UDID, makeLabeledTree("CachedButton"), currentMutationToken(SIM_UDID));
+      const rawRes = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID, raw: true });
+      expect(rawRes.status).toBe(200);
+      expect(rawRes.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(2);
+
+      const bundleRes = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID, bundleId: "com.example.app" });
+      expect(bundleRes.status).toBe(200);
+      expect(bundleRes.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(3);
+
+      // 4. A mutating HTTP call invalidates the cache before the next auto-describe arrives.
+      recordSettledTree(SIM_UDID, makeLabeledTree("CachedButton"), currentMutationToken(SIM_UDID));
+      const tapRes = await supertest(handle.app)
+        .post("/tools/gesture-tap")
+        .send({ udid: SIM_UDID });
+      expect(tapRes.status).toBe(200);
+
+      const afterTap = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID });
+      expect(afterTap.status).toBe(200);
+      expect(afterTap.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(4);
+    } finally {
+      handle.dispose();
+    }
   });
 });

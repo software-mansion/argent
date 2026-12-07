@@ -1,6 +1,6 @@
 ---
 name: argent-targets
-description: Set up or drive physical iPhones, Mac apps, TVs, HarmonyOS, foldables, or boot devices. Use when targeting specialized platforms or device setup.
+description: Set up or drive physical iPhones, Mac apps, TVs, HarmonyOS, foldables, or boot devices. Use when targeting specialized platforms, setting up devices, or troubleshooting driving issues.
 ---
 
 # Specialized targets and device setup

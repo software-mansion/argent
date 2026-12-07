@@ -318,4 +318,20 @@ describe("argent run after an interaction tool", () => {
     expect(fs.existsSync(out)).toBe(false);
     expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
   });
+
+  it("refuses --out with exit 2 before calling describe", async () => {
+    const out = path.join(tmp, "after.png");
+    client.fetchTool.mockResolvedValue({ ...gestureTap, name: "describe" });
+    mockExit();
+
+    await expect(
+      run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never })
+    ).rejects.toThrow("process.exit:2");
+
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.join("\n")).toContain(
+      "--out only saves an image result or the screen after an action (`describe` does neither)"
+    );
+  });
 });

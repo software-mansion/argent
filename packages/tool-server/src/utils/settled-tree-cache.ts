@@ -1,5 +1,4 @@
 import type { DescribeTreeData } from "../tools/describe/contract";
-import { resolveDevice } from "./device-info";
 
 /**
  * Short-lived hand-off of the tree `await-screen-idle` just settled on so the
@@ -94,12 +93,7 @@ export function deviceIdForInvalidation(args: unknown): string | undefined {
         : typeof rec.device === "string"
           ? rec.device
           : undefined;
-  if (!raw) return undefined;
-  try {
-    return resolveDevice(raw).id;
-  } catch {
-    return undefined;
-  }
+  return raw || undefined;
 }
 
 /**
