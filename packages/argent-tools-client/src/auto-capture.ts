@@ -288,12 +288,7 @@ export function isEffectivelyUnchangedTree(
     const roleA = ta.split(" ", 1)[0] ?? "";
     const roleB = tb.split(" ", 1)[0] ?? "";
     if (roleA !== roleB || !STATIC_TEXT_ROLES.has(roleA)) return false;
-    if (
-      ta.includes("value=") ||
-      tb.includes("value=") ||
-      INTERACTIVE_STATE_RE.test(ta) ||
-      INTERACTIVE_STATE_RE.test(tb)
-    ) {
+    if (INTERACTIVE_STATE_RE.test(ta) || INTERACTIVE_STATE_RE.test(tb)) {
       return false;
     }
 
@@ -376,7 +371,7 @@ function inspectTreeForVisualNeed(
       unlabeledControls++;
     }
 
-    if (el.role === "AXImage" || el.role === "Image" || el.role === "img") {
+    if (el.role === "AXImage" || el.role === "Image" || el.role === "img" || el.role === "image") {
       const m = BOUNDS_TAIL_RE.exec(el.trimmed);
       if (m) {
         const area = Number(m[3]) * Number(m[4]);

@@ -89,13 +89,25 @@ function crossesScreenEdge(f: DescribeFrame): boolean {
   return f.x < 0 || f.y < 0 || f.x + f.width > 1 || f.y + f.height > 1;
 }
 
+function isZeroArea(f: DescribeFrame): boolean {
+  return f.width <= 0 || f.height <= 0;
+}
+
+function isLargeImage(n: DescribeNode): boolean {
+  return (
+    (n.role === "AXImage" || n.role === "Image" || n.role === "img" || n.role === "image") &&
+    n.frame.width * n.frame.height >= 0.15
+  );
+}
+
 function needsBounds(n: DescribeNode): boolean {
   if (
     n.scrollable ||
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||
-    crossesScreenEdge(n.frame)
+    crossesScreenEdge(n.frame) ||
+    isZeroArea(n.frame)
   ) {
     return true;
   }
@@ -112,10 +124,7 @@ function needsBounds(n: DescribeNode): boolean {
   }
   // Large images keep bounds so agents and adaptive screenshot checks can
   // distinguish full-bleed photos/canvases from small icons.
-  if (
-    (n.role === "AXImage" || n.role === "Image" || n.role === "img") &&
-    n.frame.width * n.frame.height >= 0.15
-  ) {
+  if (isLargeImage(n)) {
     return true;
   }
   return false;
@@ -210,7 +219,10 @@ function shouldEmit(
   suppressBrowserSurface = false
 ): boolean {
   return (
-    hasContent(n) || contentRoles.has(n.role) || isVisibleOpaqueSurface(n, suppressBrowserSurface)
+    hasContent(n) ||
+    contentRoles.has(n.role) ||
+    isVisibleOpaqueSurface(n, suppressBrowserSurface) ||
+    isLargeImage(n)
   );
 }
 
@@ -466,15 +478,73 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
  * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
  */
 function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
+  const isCandidateBandKey = (n: DescribeNode): boolean =>
+    n.frame.y >= 0.42 &&
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    n.frame.height <= 0.14 &&
+    n.frame.width <= 0.6;
+
+  // Require >= 2 distinct system utility keys (e.g. shift + space/more/emoji)
+  // AND >= 1 action/delete key in the lower screen to avoid collapsing
+  // app-drawn QWERTY keyboards where HID `keyboard` input does not work.
+  const utilityMarkers = new Set<string>();
+  let utilityMaxY = -Infinity;
+  let hasActionKey = false;
+  for (const n of nodes) {
+    if (!isCandidateBandKey(n)) continue;
+    const util = matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS);
+    if (util) {
+      utilityMarkers.add(util);
+      if (n.frame.y > utilityMaxY) utilityMaxY = n.frame.y;
+    }
+    if (matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS)) {
+      hasActionKey = true;
+      if (n.frame.y > utilityMaxY) utilityMaxY = n.frame.y;
+    }
+  }
+  if (utilityMarkers.size < 2 || !hasActionKey) {
+    return nodes.map((n) => formatLine(n, 1, source, false));
+  }
+
+  // Group single-letter keys into horizontal rows (y within 0.025) and keep
+  // only contiguous QWERTY rows (>= 5 distinct letters per row) stacked above
+  // the verified UIKit utility/action keys so isolated single-letter app
+  // buttons (avatar initials, A-Z chips) above the keyboard are never swallowed.
   const letterKeys = nodes.filter(isKeyboardLetterKey);
-  const distinctLetters = new Set(letterKeys.map((n) => n.label!.toLowerCase()));
+  const rows: { y: number; keys: DescribeNode[]; letters: Set<string> }[] = [];
+  for (const k of letterKeys.slice().sort((a, b) => a.frame.y - b.frame.y)) {
+    const row = rows.find((r) => Math.abs(r.y - k.frame.y) <= 0.025);
+    if (row) {
+      row.keys.push(k);
+      row.letters.add(k.label!.toLowerCase());
+    } else {
+      rows.push({ y: k.frame.y, keys: [k], letters: new Set([k.label!.toLowerCase()]) });
+    }
+  }
+
+  const keyboardLetterNodes = new Set<DescribeNode>();
+  const distinctLetters = new Set<string>();
+  let anchorY = utilityMaxY;
+  let matchedFirstRow = false;
+  for (const row of rows.filter((r) => r.letters.size >= 5).sort((a, b) => b.y - a.y)) {
+    if (row.y > utilityMaxY + 0.05) continue;
+    const maxGap = matchedFirstRow ? 0.12 : 0.18;
+    if (anchorY - row.y > maxGap) break;
+    anchorY = row.y;
+    matchedFirstRow = true;
+    for (const k of row.keys) {
+      keyboardLetterNodes.add(k);
+      distinctLetters.add(k.label!.toLowerCase());
+    }
+  }
   if (distinctLetters.size < 18) {
     return nodes.map((n) => formatLine(n, 1, source, false));
   }
+
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
-  for (const k of letterKeys) {
+  for (const k of keyboardLetterNodes) {
     if (k.frame.x < minX) minX = k.frame.x;
     const right = k.frame.x + k.frame.width;
     if (right > maxX) maxX = right;
@@ -493,24 +563,8 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
     n.frame.height <= 0.14 &&
     n.frame.width <= 0.6;
 
-  // Require >= 2 distinct system utility keys (e.g. shift + space/more/emoji)
-  // AND >= 1 action/delete key in the keyboard band to avoid collapsing
-  // app-drawn QWERTY keyboards where HID `keyboard` input does not work.
-  const utilityMarkers = new Set<string>();
-  let hasActionKey = false;
-  for (const n of nodes) {
-    if (!isBandKey(n)) continue;
-    const util = matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS);
-    if (util) utilityMarkers.add(util);
-    if (matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS)) hasActionKey = true;
-  }
-  if (utilityMarkers.size < 2 || !hasActionKey) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
-  }
-
   const isCollapsedKey = (n: DescribeNode): boolean => {
-    if (n.frame.y < bandTop) return false;
-    if (isKeyboardLetterKey(n)) return true;
+    if (keyboardLetterNodes.has(n)) return true;
     return isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined;
   };
 

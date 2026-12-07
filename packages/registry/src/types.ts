@@ -65,12 +65,17 @@ export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
 export const OPAQUE_VISUAL_ROLES: ReadonlySet<string> = new Set([
   "Canvas",
   "canvas",
+  "iframe",
   "Map",
   "MKMapView",
   "MapView",
   "SurfaceView",
   "TextureView",
   "GLSurfaceView",
+  "VideoView",
+  "Video",
+  "video",
+  "XComponent",
 ]);
 
 /** A usable session id: 1 to 128 printable ASCII characters without spaces. */

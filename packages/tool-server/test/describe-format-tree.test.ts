@@ -1451,4 +1451,104 @@ describe("formatDescribeTree", () => {
     expect(compact).toHaveLength(26);
     expect(compact.some((l) => l.includes("software keyboard"))).toBe(false);
   });
+
+  it("keeps full (x,y,w,h) bounds for zero-area clipped or off-viewport nodes", () => {
+    const root: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "div",
+          value: "Row 5",
+          clickable: true,
+          frame: { x: 0.001, y: 0.247, width: 0.998, height: 0 },
+        }),
+        leaf({
+          role: "button",
+          value: "Buy",
+          identifier: "buy",
+          clickable: true,
+          frame: { x: 0, y: 1, width: 0.039, height: 0 },
+        }),
+      ],
+    };
+    const out = formatDescribeTree(root, { source: "cdp-dom" });
+    expect(out).toContain('div value="Row 5" [clickable] (0.001,0.247,0.998,0)');
+    expect(out).toContain('button value="Buy" id="buy" [clickable] (0,1,0.039,0)');
+  });
+
+  it("emits large unlabeled images, iframes, and video surfaces with bounds in nested mode", () => {
+    const webRoot: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "img", frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.5 } }),
+        leaf({ role: "iframe", frame: { x: 0.1, y: 0.65, width: 0.8, height: 0.3 } }),
+        leaf({ role: "video", frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.3 } }),
+      ],
+    };
+    const out = formatDescribeTree(webRoot, { source: "cdp-dom" });
+    expect(out).toContain("  img (0.1,0.1,0.8,0.5)");
+    expect(out).toContain("  iframe (0.1,0.65,0.8,0.3)");
+    expect(out).toContain("  video (0.1,0.1,0.5,0.3)");
+  });
+
+  it("does not swallow isolated single-letter app buttons above the iOS software keyboard", () => {
+    const qwerty = [
+      ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+      ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+      ["Z", "X", "C", "V", "B", "N", "M"],
+    ];
+    const keyNodes: DescribeNode[] = [];
+    qwerty.forEach((row, r) =>
+      row.forEach((letter, c) =>
+        keyNodes.push(
+          leaf({
+            role: "AXGroup",
+            label: letter,
+            frame: { x: 0.01 + c * 0.098, y: 0.675 + r * 0.062, width: 0.095, height: 0.06 },
+          })
+        )
+      )
+    );
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXButton",
+          label: "A",
+          frame: { x: 0.05, y: 0.5, width: 0.08, height: 0.05 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "B",
+          frame: { x: 0.05, y: 0.6, width: 0.08, height: 0.05 },
+        }),
+        ...keyNodes,
+        leaf({
+          role: "AXGroup",
+          label: "shift",
+          identifier: "shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.06 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: " ",
+          identifier: "space",
+          frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          identifier: "Return",
+          frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
+        }),
+      ],
+    };
+    const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+    expect(compact).toContain('  AXButton "A" @(0.09,0.525)');
+    expect(compact).toContain('  AXButton "B" @(0.09,0.625)');
+    expect(compact).toContain("  [software keyboard visible (y>=0.675) — use `keyboard` tool]");
+  });
 });

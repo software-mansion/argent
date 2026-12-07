@@ -878,4 +878,63 @@ describe("evaluateAdaptiveScreenshot", () => {
       })
     ).toEqual({ capture: true, reason: "unlabeled-controls" });
   });
+
+  it("treats iframe, video surfaces, Vega large unlabeled image, and Chromium value= clocks appropriately", () => {
+    const iframePage = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  button value="Red story" [clickable] @(0.1,0.05)',
+      '  h1 value="Story: blue" id="h" @(0.2,0.1)',
+      '  iframe id="preview" (0,0.15,0.7,0.8)',
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "cdp-dom" },
+        treeText: iframePage,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+
+    const videoPage = [
+      "Source: uiautomator | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  Button "Play" [clickable] @(0.5,0.9)',
+      '  TextView "Clip 1" @(0.5,0.1)',
+      "  VideoView (0,0.2,1,0.5)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "uiautomator" },
+        treeText: videoPage,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+
+    const vegaPhoto = [
+      "Source: vega-automation | Mode: nested | Coords: @(x,y) center, (x,y,w,h) bounds [0,1]",
+      '  text "Featured" @(0.1,0.05)',
+      '  button "Play" [focused] @(0.1,0.12)',
+      "  image (0.1,0.2,0.8,0.6)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "tv-remote",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "vega-automation" },
+        treeText: vegaPhoto,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+
+    const clock1 = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  div value="Toggle theme" [clickable] @(0.2,0.05)',
+      '  h1 value="Dashboard" @(0.2,0.12)',
+      '  span value="11:58:40" id="c" @(0.3,0.18)',
+    ].join("\n");
+    const clock2 = clock1.replace("11:58:40", "11:58:41");
+    expect(isEffectivelyUnchangedTree(clock1, clock2)).toBe(true);
+  });
 });

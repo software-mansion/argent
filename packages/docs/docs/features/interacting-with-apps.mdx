@@ -77,7 +77,7 @@ Ask the agent to test your app in dark mode or at a larger text size. The agent 
 
 ## Waiting and sequences
 
-The agent does not take screenshots in a loop. The agent waits for a condition on the UI, such as “this element is visible” or “the screen stopped changing.” When the wait for an element ends, Argent returns the screen: a screenshot and the element tree.
+The agent does not take screenshots in a loop. The agent waits for a condition on the UI, such as “this element is visible” or “the screen stopped changing.” When the wait for an element ends, Argent returns the element tree and attaches a screenshot when visual inspection is needed.
 
 On an iOS simulator, the app’s own element tree omits system dialogs. Argent waits for the system accessibility tree before it confirms that a missing dialog has closed.
 
