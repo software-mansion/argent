@@ -44,11 +44,11 @@ For implementation tasks that modify visible UI, this workflow also serves as a 
 
 ## Related Skills
 
-| Skill                                                             | When to use                                              |
-| ----------------------------------------------------------------- | -------------------------------------------------------- |
-| [Screenshot diff](screenshot-diff.md)                             | Visual regression and before/after screenshot comparison |
-| `argent-targets` (`references/ios-simulator-setup.md`)            | Booting and connecting an iOS simulator                  |
-| `argent-targets` (`references/android-emulator-setup.md`)         | Booting and connecting an Android emulator               |
+| Skill                                                               | When to use                                              |
+| ------------------------------------------------------------------- | -------------------------------------------------------- |
+| [Screenshot diff](screenshot-diff.md)                               | Visual regression and before/after screenshot comparison |
+| `argent-targets` (`references/ios-simulator-setup.md`)              | Booting and connecting an iOS simulator                  |
+| `argent-targets` (`references/android-emulator-setup.md`)           | Booting and connecting an Android emulator               |
 | `argent-metro-debugger` (`references/react-native-app-workflow.md`) | Starting the app, Metro, build issues                    |
-| `argent-metro-debugger`                                           | Console logs, JS evaluation, component inspection        |
-| `argent-create-e2e`                                               | Record a test sequence as a replayable e2e test          |
+| `argent-metro-debugger`                                             | Console logs, JS evaluation, component inspection        |
+| `argent-create-e2e`                                                 | Record a test sequence as a replayable e2e test          |

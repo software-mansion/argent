@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createRegistry } from "../src/utils/setup-registry";
 import { renderFlagGated } from "../src/utils/flag-gated-text";
-import { SERVER_INSTRUCTIONS } from "../../argent-mcp/src/instructions";
 import { definitionsById } from "./helpers/catalog";
 
 vi.mock("@argent/configuration-core", async (importOriginal) => {
@@ -32,9 +33,10 @@ describe("tool descriptions", () => {
   });
 
   it("lists only alwaysLoad tools on the Core tools line of SERVER_INSTRUCTIONS", () => {
-    const coreLine = SERVER_INSTRUCTIONS.split("\n").find((line) =>
-      line.startsWith("Core tools (call directly, no search needed):")
-    );
+    const src = readFileSync(resolve(__dirname, "../../argent-mcp/src/instructions.ts"), "utf8");
+    const coreLine = src
+      .split("\n")
+      .find((line) => line.includes("Core tools (call directly, no search needed):"));
     expect(coreLine).toBeDefined();
     const listed = [...coreLine!.matchAll(/`([a-z0-9-]+)\(/g)].map((m) => m[1]!);
     expect(listed.length).toBeGreaterThan(0);
