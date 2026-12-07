@@ -436,6 +436,58 @@ describe("a step line that runs a fragment", () => {
     });
   });
 
+  it("keeps the pin of a fragment shutdown that ran while a step line ran", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let entered!: () => void;
+    let relaunched!: () => void;
+    const inTap = new Promise<void>((resolve) => (entered = resolve));
+    const onB = new Promise<void>((resolve) => (relaunched = resolve));
+    // No tap before the one held here.
+    const reg = registry(async () => {
+      entered();
+      await gate;
+    });
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      const answer = await invoke(id, args);
+      if (args.bundleId === "com.example.b") relaunched();
+      return answer;
+    }) as Registry["invokeTool"];
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "mirror", project_root: tmpDir });
+    await fragment(
+      "relaunch",
+      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - launch: com.example.b\n"
+    );
+    await addStep("mirror", "launch: com.android.settings", {}, reg);
+    await addStep("mirror", "run: relaunch.yaml", {}, reg);
+    const tap = addStep("mirror", "tap: { text: Lock screen }", {}, reg);
+    await inTap;
+    const cleanup = addStep("mirror", "echo: last", { shutdown: true }, reg);
+    await onB;
+    // The fragment shutdown wrote its pin back before the tap line ends.
+    const session = await getRecordingSession(tmpDir, "mirror");
+    for (
+      let i = 0;
+      i < 200 && session?.runner?.state.treeTarget?.bundleId !== "com.example.b";
+      i++
+    ) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(session?.runner?.state.treeTarget?.bundleId).toBe("com.example.b");
+    open();
+    await Promise.all([tap, cleanup]);
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
+      bundleId: "com.example.b",
+      pinned: true,
+    });
+  });
+
   it("runs the fragment shutdown at finish on the app the later step lines pinned", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "frag-pin", project_root: tmpDir });

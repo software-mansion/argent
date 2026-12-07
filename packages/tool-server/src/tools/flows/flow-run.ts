@@ -1175,7 +1175,8 @@ function runStateFields(run: RecordingRunState) {
 
 /**
  * Writes what `state` changed back to `run`. With `since`, only the fields
- * that differ from it: a step line that ran meanwhile keeps its own changes.
+ * that differ from it: a fragment shutdown or step line that ran meanwhile
+ * keeps its own changes.
  */
 function keepRunState(
   run: RecordingRunState,
@@ -1243,6 +1244,7 @@ export async function runRecordingStep(
   input: RecordingStepInput
 ): Promise<RecordingStepResult> {
   const { run } = input;
+  const since = runStateFields(run);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
   const state: ExecState = {
     registry,
@@ -1304,7 +1306,7 @@ export async function runRecordingStep(
   } finally {
     // The device as the step left it, for the next step line.
     const launched = run.chromiumLaunched;
-    keepRunState(run, state);
+    keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
       !state.signal?.aborted &&
