@@ -14,6 +14,7 @@ import {
   secretSources,
   secretsFileSource,
   summarizeSecretSources,
+  getConsentState,
   type SecretSource,
   type SecretSourceSummary,
 } from "@argent/configuration-core";
@@ -35,7 +36,6 @@ import {
   flowYamlSource,
   toolParamAliases,
 } from "@argent/registry";
-import { getConsentState } from "@argent/telemetry";
 import {
   assertPrivateArgentHome,
   ensureToolsServer,

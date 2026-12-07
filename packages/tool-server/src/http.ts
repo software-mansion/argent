@@ -958,8 +958,9 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       // its failures and sub-tool calls included. Other callers keep this
       // tool-server's own consent. Node joins a repeated header with ", ", and
       // an "off" anywhere in it counts.
-      const telemetryOff = (firstHeader(req.headers[CLIENT_TELEMETRY_HEADER]) ?? "")
-        .split(",")
+      const telemetryOff = [req.headers[CLIENT_TELEMETRY_HEADER] ?? []]
+        .flat()
+        .flatMap((value) => value.split(","))
         .some((value) => value.trim().toLowerCase() === "off");
       // "close" fires once. A caller that hangs up during the awaits below
       // (file inputs, the device grant, the dependency preflight) is gone

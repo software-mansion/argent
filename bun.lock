@@ -135,7 +135,6 @@
         "@argent/archive": "file:../archive",
         "@argent/configuration-core": "file:../configuration-core",
         "@argent/registry": "file:../registry",
-        "@argent/telemetry": "file:../telemetry",
         "yaml": "^2.8.2",
       },
       "devDependencies": {
@@ -1416,8 +1415,6 @@
 
     "@argent/cli/@argent/installer": ["@argent/installer@file:packages/argent-installer", { "dependencies": { "@argent/configuration-core": "file:../configuration-core", "@argent/registry": "file:../registry", "@argent/telemetry": "file:../telemetry", "@argent/tools-client": "file:../argent-tools-client", "@argent/update-core": "file:../update-core", "@clack/prompts": "^1.8.1", "escape-string-regexp": "^5.0.0", "jsonc-parser": "^3.3.1", "picocolors": "^1.1.1", "semver": "^7.8.5", "smol-toml": "^1.9.0", "yaml": "^2.9.1" }, "devDependencies": { "@types/node": "^26.6.2", "@types/semver": "^7.8.0", "typescript": "^6.0.3", "vitest": "^5.0.5" } }],
 
-    "@argent/tools-client/@argent/telemetry": ["@argent/telemetry@file:packages/telemetry", { "dependencies": { "@argent/configuration-core": "file:../configuration-core", "@argent/native-devtools-ios": "file:../native-devtools-ios", "@argent/registry": "file:../registry", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.0", "@opentelemetry/exporter-logs-otlp-http": "0.223.0", "@opentelemetry/resources": "2.12.0", "@opentelemetry/sdk-logs": "0.223.0", "ci-info": "^4.4.0" }, "devDependencies": { "@types/node": "^26.6.2", "typescript": "^6.0.3", "vitest": "^5.0.5" } }],
-
     "@babel/core/semver": ["semver@6.3.1", "", { "bin": "bin/semver.js" }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
 
     "@babel/helper-compilation-targets/semver": ["semver@6.3.1", "", { "bin": "bin/semver.js" }, "sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA=="],
@@ -1470,17 +1467,11 @@
 
     "@argent/cli/@argent/installer/@argent/registry": ["@argent/registry@file:packages/registry", {}],
 
-    "@argent/cli/@argent/installer/@argent/telemetry": ["@argent/telemetry@file:packages/telemetry", { "dependencies": { "@argent/configuration-core": "file:../configuration-core", "@argent/native-devtools-ios": "file:../native-devtools-ios", "@argent/registry": "file:../registry", "@opentelemetry/api": "1.9.1", "@opentelemetry/api-logs": "0.223.0", "@opentelemetry/exporter-logs-otlp-http": "0.223.0", "@opentelemetry/resources": "2.12.0", "@opentelemetry/sdk-logs": "0.223.0", "ci-info": "^4.4.0" }, "devDependencies": { "@types/node": "^26.6.2", "typescript": "^6.0.3", "vitest": "^5.0.5" } }],
+    "@argent/cli/@argent/installer/@argent/telemetry": ["@argent/telemetry@file:packages/telemetry", {}],
 
     "@argent/cli/@argent/installer/@argent/tools-client": ["@argent/tools-client@file:packages/argent-tools-client", {}],
 
     "@argent/cli/@argent/installer/@argent/update-core": ["@argent/update-core@file:packages/update-core", {}],
-
-    "@argent/tools-client/@argent/telemetry/@argent/configuration-core": ["@argent/configuration-core@file:packages/configuration-core", {}],
-
-    "@argent/tools-client/@argent/telemetry/@argent/native-devtools-ios": ["@argent/native-devtools-ios@file:packages/native-devtools-ios", {}],
-
-    "@argent/tools-client/@argent/telemetry/@argent/registry": ["@argent/registry@file:packages/registry", {}],
 
     "@modelcontextprotocol/sdk/ajv/json-schema-traverse": ["json-schema-traverse@1.0.0", "", {}, ""],
 
@@ -1493,12 +1484,6 @@
     "form-data/mime-types/mime-db": ["mime-db@1.52.0", "", {}, ""],
 
     "glob/minimatch/brace-expansion": ["brace-expansion@1.1.15", "", { "dependencies": { "balanced-match": "^1.0.0", "concat-map": "0.0.1" } }, "sha512-EwOCDEex4quD37XhqM3omwtMoJjr//isUZz1JopUNWms+4Z2ViyM/k1YIRePpoVNnQhENnxtFjLaxNHrT7xIUg=="],
-
-    "@argent/cli/@argent/installer/@argent/telemetry/@argent/configuration-core": ["@argent/configuration-core@file:packages/configuration-core", {}],
-
-    "@argent/cli/@argent/installer/@argent/telemetry/@argent/native-devtools-ios": ["@argent/native-devtools-ios@file:packages/native-devtools-ios", {}],
-
-    "@argent/cli/@argent/installer/@argent/telemetry/@argent/registry": ["@argent/registry@file:packages/registry", {}],
 
     "glob/minimatch/brace-expansion/balanced-match": ["balanced-match@1.0.2", "", {}, "sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw=="],
   }

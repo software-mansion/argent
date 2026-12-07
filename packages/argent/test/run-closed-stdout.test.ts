@@ -16,9 +16,6 @@ const TELEMETRY_STUB = `
 import * as fs from "node:fs";
 const record = (line) => fs.appendFileSync(process.env.TELEMETRY_EVENTS_FILE, line + "\\n");
 export function init() {}
-export function getConsentState() {
-  return { enabled: true };
-}
 export function track(event, props) {
   record(event + " " + props.failure_stage);
 }

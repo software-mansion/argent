@@ -41,7 +41,7 @@ The environment variable `DO_NOT_TRACK=1` still turns telemetry off regardless o
 
 Every editor that uses the same Argent installation and [Argent home](/docs/reference/configuration#argent-home) shares one tool-server. A tool-server on another computer that you reach through `argent link` is also shared. The Argent client sends your opt-out with each tool call. The tool-server then records no telemetry for that call or for the tool calls it makes as part of it, such as the steps of an e2e test.
 
-Calls without the opt-out follow the tool-server's own setting. These include calls from other clients and calls from an older Argent client, which does not send the opt-out. A tool-server from an older Argent release ignores the opt-out. To turn telemetry off for it, change the setting on the computer that runs it.
+Calls without the opt-out follow the tool-server’s own setting. These include calls from other clients and calls from an older Argent client, which does not send the opt-out. A tool-server from an older Argent release ignores the opt-out. To turn telemetry off for it, change the setting on the computer that runs it.
 
 The tool-server also records events of its own, for example its start and stop and the events of an Argent Lens window. For these events, the tool-server uses the setting of its own machine and of the workspace that started it.
 

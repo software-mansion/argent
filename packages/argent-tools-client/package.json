@@ -10,7 +10,6 @@
     "@argent/archive": "file:../archive",
     "@argent/configuration-core": "file:../configuration-core",
     "@argent/registry": "file:../registry",
-    "@argent/telemetry": "file:../telemetry",
     "yaml": "^2.8.2"
   },
   "scripts": {

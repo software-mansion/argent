@@ -34,6 +34,18 @@ export { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } fr
 
 export { getWhatsNewSeenVersion, setWhatsNewSeenVersion } from "./whats-new.js";
 
+// Telemetry consent: read by @argent/telemetry before it records anything, and
+// by the Argent client, which sends a caller's opt-out with each tool call.
+export {
+  getConsentState,
+  isEnabled as isTelemetryEnabled,
+  writeConsentFlag,
+  setSessionConsentOverride,
+  _resetConsentCacheForTest,
+  type ConsentState,
+  type ConsentSource,
+} from "./telemetry-consent.js";
+
 // Ordered environment + dotenv-file chain that `{{secret:…}}` placeholders and
 // `argent secrets` resolve names through.
 export {
