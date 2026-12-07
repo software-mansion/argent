@@ -28,9 +28,6 @@ beforeEach(() => {
   project = mkdtempSync(join(TEST_HOME, "project-"));
   mkdirSync(join(project, ".argent"), { recursive: true });
   vi.spyOn(process, "cwd").mockReturnValue(project);
-  // The developer's own opt-out would otherwise decide the telemetry header.
-  vi.stubEnv("DO_NOT_TRACK", "");
-  vi.stubEnv("ARGENT_TELEMETRY", "");
 });
 
 afterEach(() => {

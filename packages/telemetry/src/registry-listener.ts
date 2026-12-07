@@ -1,6 +1,5 @@
 import { FAILURE_CODES, getFailureSignalOrFallback, type Registry } from "@argent/registry";
 import { track } from "./index.js";
-import { isTelemetrySuppressed } from "./call-scope.js";
 import type { Platform, TelemetryDeviceKind } from "./events.js";
 import { aiTelemetryFromMeta, type AiTelemetryProps } from "./ai-identity.js";
 
@@ -11,6 +10,8 @@ interface InvocationMeta extends AiTelemetryProps {
   device_provider?: string;
   platform?: Platform;
   device_kind?: TelemetryDeviceKind;
+  /** The caller opted out of telemetry: nothing is recorded or counted for the invocation. */
+  telemetryOff?: true;
 }
 
 interface AttachHandle {
@@ -37,10 +38,9 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     _msg: string,
     calledAs?: string
   ): void => {
-    // A call whose caller opted out is left out of the count too.
-    if (isTelemetrySuppressed()) return;
-    totalToolCalls += 1;
     const meta = activeMetaByInvocationId.get(toolInvocationId) ?? {};
+    if (meta.telemetryOff) return;
+    totalToolCalls += 1;
     track("tool:invoke", {
       tool: toolId,
       ...(calledAs ? { alias_used: true } : {}),
@@ -60,6 +60,7 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     calledAs?: string
   ): void => {
     const meta = consumeActiveMeta(toolInvocationId);
+    if (meta.telemetryOff) return;
     track("tool:complete", {
       tool: toolId,
       ...(calledAs ? { alias_used: true } : {}),
@@ -81,6 +82,7 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     calledAs?: string
   ): void => {
     const meta = consumeActiveMeta(toolInvocationId);
+    if (meta.telemetryOff) return;
     const signal = getFailureSignalOrFallback(error, {
       error_code: FAILURE_CODES.REGISTRY_TOOL_FAILURE_UNCLASSIFIED,
       failure_stage: "registry_tool_failed_event",

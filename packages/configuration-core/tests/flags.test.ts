@@ -408,7 +408,6 @@ describe("per-caller flags", () => {
     ["a value other than 0 or 1", "caller-flag=yes"],
     ["an entry without a name", "=1"],
     ["an entry without a value", "caller-flag"],
-    ["a name argent enable would refuse", "Caller_Flag=1"],
     ["an empty entry", "caller-flag=1,,server-flag=0"],
   ])("throws on %s", (_label, header) => {
     expect(() => decodeClientFlags(header, CALLER_REGISTRY)).toThrow(

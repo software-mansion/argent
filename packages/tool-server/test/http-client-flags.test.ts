@@ -7,7 +7,6 @@ import {
   Registry,
   type ToolDefinition,
 } from "@argent/registry";
-import { isTelemetrySuppressed } from "@argent/telemetry";
 import { createHttpApp, type HttpAppHandle } from "../src/http";
 import { createRunSequenceTool } from "../src/tools/run-sequence";
 
@@ -46,7 +45,7 @@ function stubRegistry(): Registry {
 /** A registry with run-sequence and a stub `keyboard` step that records what each call saw. */
 function probeRegistry() {
   const registry = new Registry();
-  const seen: Array<{ clientFlags: unknown; suppressed: boolean; suppressedLater: boolean }> = [];
+  const seen: Array<{ clientFlags: unknown; telemetryOff: unknown }> = [];
   registry.registerTool(createRunSequenceTool(registry));
   registry.registerTool({
     id: "keyboard",
@@ -54,15 +53,7 @@ function probeRegistry() {
     zodSchema: z.object({ udid: z.string() }),
     services: () => ({}),
     execute: async (_services, _params, ctx) => {
-      const suppressed = isTelemetrySuppressed();
-      // Past a timer, so the mark has to survive the async hop, as a tool's own
-      // track() calls after its first await do.
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      seen.push({
-        clientFlags: ctx?.clientFlags,
-        suppressed,
-        suppressedLater: isTelemetrySuppressed(),
-      });
+      seen.push({ clientFlags: ctx?.clientFlags, telemetryOff: ctx?.telemetryOff });
       return {};
     },
   } as ToolDefinition<{ udid: string }>);
@@ -133,22 +124,49 @@ describe(`HTTP ${CLIENT_TELEMETRY_HEADER} header`, () => {
     handle?.dispose();
   });
 
-  it("turns telemetry off for the call and its sub-tool calls, and only for that call", async () => {
+  /** Records the invocation meta the HTTP layer registers, as the telemetry listener would. */
+  function recorder() {
+    const recorded: Array<Record<string, unknown>> = [];
+    const recordInvocation = vi.fn((_id: string, meta: Record<string, unknown>) => {
+      recorded.push(meta);
+      return () => {};
+    });
+    return { recorded, recordInvocation };
+  }
+
+  it("marks the call and its sub-tool calls as opted out, and only that call", async () => {
     const { registry, seen } = probeRegistry();
-    handle = createHttpApp(registry);
+    const { recorded, recordInvocation } = recorder();
+    handle = createHttpApp(registry, { recordInvocation });
     const app = supertest(handle.app);
 
     const optedOut = await app
       .post("/tools/run-sequence")
       .set(CLIENT_TELEMETRY_HEADER, "off")
       .send(SEQUENCE);
-    const other = await app.post("/tools/run-sequence").send(SEQUENCE);
+    expect(optedOut.status).toBe(200);
+    // The run-sequence call itself and its keyboard step.
+    expect(recorded).toHaveLength(2);
+    expect(recorded.every((meta) => meta.telemetryOff === true)).toBe(true);
 
-    expect([optedOut.status, other.status]).toEqual([200, 200]);
-    expect(seen.map(({ suppressed, suppressedLater }) => [suppressed, suppressedLater])).toEqual([
-      [true, true],
-      [false, false],
-    ]);
+    recorded.length = 0;
+    const other = await app.post("/tools/run-sequence").send(SEQUENCE);
+    expect(other.status).toBe(200);
+    expect(recorded.some((meta) => "telemetryOff" in meta)).toBe(false);
+
+    expect(seen.map((s) => s.telemetryOff)).toEqual([true, undefined]);
+  });
+
+  it("records no HTTP failure for an opted-out caller", async () => {
+    const recordFailure = vi.fn();
+    handle = createHttpApp(new Registry(), { recordFailure });
+    const app = supertest(handle.app);
+
+    await app.post("/tools/no-such-tool").set(CLIENT_TELEMETRY_HEADER, "off").send({});
+    expect(recordFailure).not.toHaveBeenCalled();
+
+    await app.post("/tools/no-such-tool").send({});
+    expect(recordFailure).toHaveBeenCalledOnce();
   });
 
   it("keeps telemetry on for any value other than off", async () => {
@@ -158,6 +176,6 @@ describe(`HTTP ${CLIENT_TELEMETRY_HEADER} header`, () => {
       .post("/tools/run-sequence")
       .set(CLIENT_TELEMETRY_HEADER, "on")
       .send(SEQUENCE);
-    expect(seen.map((s) => s.suppressed)).toEqual([false]);
+    expect(seen.map((s) => s.telemetryOff)).toEqual([undefined]);
   });
 });

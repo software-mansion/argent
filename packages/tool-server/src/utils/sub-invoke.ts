@@ -19,8 +19,9 @@ import type { InvokeToolOptions, Registry, ResolvedFileInput, ToolContext } from
  * sub-tool that would otherwise poll on to its own timeout, and so are
  * `flowStack`, the chain of enclosing flow runs a nested `flow-execute` checks
  * itself against, `flowSecret`, the secret holder it shares with them,
- * `clientSecrets`, which a nested `type:` step resolves against, and
- * `clientFlags`, the caller's flag values a nested tool reads. `extra` is
+ * `clientSecrets`, which a nested `type:` step resolves against,
+ * `clientFlags`, the caller's flag values a nested tool reads, and
+ * `telemetryOff`, the caller's telemetry opt-out. `extra` is
  * what a dispatcher decided for this one call, and a key in it wins over the
  * same key of `ctx`: `fileInputs`, the outcome of the file boundary it applied
  * to `args` itself (a `tool:` step's file arguments, read from the client or,
@@ -53,6 +54,7 @@ export async function invokeSubTool<T = unknown>(
     ...(extra?.flowOutput ? { flowOutput: extra.flowOutput } : {}),
     ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
     ...(ctx?.clientFlags ? { clientFlags: ctx.clientFlags } : {}),
+    ...(ctx?.telemetryOff ? { telemetryOff: true } : {}),
     ...(ctx?.session ? { session: ctx.session } : {}),
   };
   if (!recordChildInvocation) {

@@ -10,7 +10,6 @@ import {
   warmTelemetryIdentity,
   warmTelemetryIdentitySync,
   resetLocalTelemetryState,
-  runWithoutTelemetry,
   init,
   isEnabled,
   status,
@@ -172,19 +171,6 @@ describe("telemetry public surface", () => {
     expect(otelMock.processors[0]!.opts).toEqual(
       expect.objectContaining({ maxExportBatchSize: 20, scheduledDelayMillis: 10_000 })
     );
-  });
-
-  it("records nothing inside runWithoutTelemetry, past an await too, and records outside it", async () => {
-    await runWithoutTelemetry(async () => {
-      track("toolserver:start", {});
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      track("toolserver:start", {});
-    });
-    // Nothing was built for the opted-out call, so no provider exists yet.
-    expect(otelMock.providers).toHaveLength(0);
-
-    track("toolserver:start", {});
-    expect(otelMock.providers[0]!.emit).toHaveBeenCalledTimes(1);
   });
 
   it("uses the host fingerprint verbatim as the distinctId", () => {

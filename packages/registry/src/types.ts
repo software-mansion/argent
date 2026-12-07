@@ -230,6 +230,12 @@ export interface InvokeToolOptions {
    */
   clientFlags?: Readonly<Record<string, boolean>>;
   /**
+   * True when the caller opted out of telemetry (header
+   * `x-argent-client-telemetry: off`): a tool records no telemetry of its own
+   * for the call. Forwarded to every sub-tool call.
+   */
+  telemetryOff?: boolean;
+  /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
    * `flow-execute`. The HTTP route never sets it.

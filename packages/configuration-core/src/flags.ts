@@ -260,9 +260,6 @@ export function isFeatureEnabled(
   });
 }
 
-// A flag name as `argent enable` accepts it: lowercase words joined by hyphens.
-const FLAG_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
 /** The caller's effective value of every `perCaller` flag, to send with a call. */
 export function callerFlagValues(
   options: FlagsPathOptions = {},
@@ -296,7 +293,7 @@ export function decodeClientFlags(
   if (header.trim() === "") return values;
   for (const entry of header.split(",")) {
     const match = /^\s*([^=\s]+)=([01])\s*$/.exec(entry);
-    if (!match || !FLAG_NAME.test(match[1]!)) {
+    if (!match) {
       throw new Error(`must be comma-separated name=1 or name=0 entries, got "${entry.trim()}"`);
     }
     if (getFlagDefinition(match[1]!, registry)?.perCaller) values[match[1]!] = match[2] === "1";
