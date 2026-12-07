@@ -42,7 +42,7 @@ const zodSchema = z.object({
     .optional()
     .describe(
       "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
-        "Supports `{{secret:NAME}}` (first match wins at MCP start: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
+        "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
     ),
   key: z
     .string()

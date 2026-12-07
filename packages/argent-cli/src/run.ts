@@ -14,6 +14,7 @@ import {
 import { init as telemetryInit, shutdown as telemetryShutdown, track } from "@argent/telemetry";
 import {
   FAILURE_CODES,
+  canonicalToolId,
   type FailureCode,
   type FailureKind,
 } from "@argent/registry";

@@ -9,7 +9,7 @@ A forgotten recording keeps capturing until its `timeLimitSeconds` cap fires, ho
 
 ## 2. Workflow
 
-1. Find the target with `list-devices` (load `argent-targets` to boot a device or read `references/macos.md` for Mac apps). Launch the app and navigate to the first screen you want to capture with the core interaction tools.
+1. Find the target with `list-devices` (load `argent-targets` to boot a device, or load `argent-targets` and read `references/macos.md` for Mac apps). Launch the app and navigate to the first screen you want to capture with the core interaction tools.
 2. Call `screen-recording-start` with `udid` and a `timeLimitSeconds` slightly above the expected interaction length.
 3. Set the end-of-recording reminder from §1; this step is not optional.
 4. Use `run-sequence` for known steps that need no inspection between actions. Use individual calls when the next action depends on what the app shows.

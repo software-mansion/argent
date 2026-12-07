@@ -45,7 +45,7 @@ Before starting, define lightweight success criteria with the user: which metric
 
 Start the profilers as described in §2. **Save `startedAtEpochMs` from the response** for annotations. Every later profiler and query call in this session must use the same `device_id`. Then:
 
-- If the user asked you to profile, drive the interaction yourself with the core interaction tools (`describe`, `gesture-tap`, `gesture-swipe`, `keyboard`, `run-sequence`; load `argent-targets` for Mac or physical iPhone).
+- If the user asked you to profile, drive the interaction yourself with the core interaction tools (`describe`, `gesture-tap`, `gesture-swipe`, `keyboard`, `run-sequence`; load `argent-targets` for Mac).
 - If the user wants to interact themselves, suggest what to do (e.g. "scroll the list", "switch tabs") and wait for their reply.
 
 While a profiler records, interaction tools return no automatic screenshot or element tree, so the capture does not load the app. Call `screenshot` or `describe` when you need to see the screen; interaction tools still wait for the screen to settle before they return, so add no wait of your own; on an Android emulator each screenshot during a profile takes one frame in about 100 ms and does not wake the screen capture; on a physical Android device it takes about 150–200 ms and briefly wakes the device screen capture, so take them sparingly there.

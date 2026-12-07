@@ -38,6 +38,7 @@ vi.mock("../src/utils/update-checker", () => ({
 }));
 
 import { createHttpApp } from "../src/http";
+import { createAwaitScreenIdleTool } from "../src/tools/await-screen-idle";
 import { createDescribeTool } from "../src/tools/describe";
 
 function sampleTree(overrides: Partial<DescribeTreeData> = {}): DescribeTreeData {
@@ -167,6 +168,7 @@ describe("settled-tree-cache HTTP wiring", () => {
 
   function setupApp() {
     const registry = new Registry();
+    registry.registerTool(createAwaitScreenIdleTool(registry));
     registry.registerTool(createDescribeTool(registry));
     registry.registerTool({
       id: "gesture-tap",
@@ -177,6 +179,84 @@ describe("settled-tree-cache HTTP wiring", () => {
     });
     return createHttpApp(registry);
   }
+
+  it("hands off await-screen-idle over HTTP, expires after TTL, and drops in-flight reads on mutation", async () => {
+    const handle = setupApp();
+    let nowMs = 10_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+    try {
+      // 1. await-screen-idle settles and populates the cache; describe with header reuses it.
+      describeIosMock.mockResolvedValueOnce(makeLabeledTree("SettledButton"));
+      const idleRes = await supertest(handle.app)
+        .post("/tools/await-screen-idle")
+        .send({ udid: SIM_UDID, minStableMs: 0 });
+      expect(idleRes.status).toBe(200);
+      expect(idleRes.body.data.settled).toBe(true);
+      expect(describeIosMock).toHaveBeenCalledTimes(1);
+
+      const reusedRes = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID });
+      expect(reusedRes.status).toBe(200);
+      expect(reusedRes.body.data.description).toContain("SettledButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(1);
+
+      // 2. Entry expires once Date.now() advances past SETTLED_TREE_TTL_MS.
+      describeIosMock.mockResolvedValueOnce(makeLabeledTree("ExpiredButton"));
+      await supertest(handle.app)
+        .post("/tools/await-screen-idle")
+        .send({ udid: SIM_UDID, minStableMs: 0 });
+      expect(describeIosMock).toHaveBeenCalledTimes(2);
+
+      nowMs += SETTLED_TREE_TTL_MS + 1;
+      const expiredRes = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID });
+      expect(expiredRes.status).toBe(200);
+      expect(expiredRes.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(3);
+
+      // 3. A concurrent HTTP mutation invalidates an in-flight await-screen-idle read via generation token.
+      let resolveInFlight!: (tree: DescribeTreeData) => void;
+      describeIosMock.mockImplementationOnce(
+        () =>
+          new Promise<DescribeTreeData>((resolve) => {
+            resolveInFlight = resolve;
+          })
+      );
+      // supertest requests are lazy thenables; attach `.then` so the request starts immediately.
+      const inFlightIdle = supertest(handle.app)
+        .post("/tools/await-screen-idle")
+        .send({ udid: SIM_UDID, minStableMs: 0 })
+        .then((res) => res);
+
+      // Wait until await-screen-idle has entered describeIos before firing the mutation.
+      await vi.waitFor(() => expect(resolveInFlight).toBeTypeOf("function"));
+
+      const tapRes = await supertest(handle.app)
+        .post("/tools/gesture-tap")
+        .send({ udid: SIM_UDID });
+      expect(tapRes.status).toBe(200);
+
+      resolveInFlight(makeLabeledTree("PreTapButton"));
+      const idleAfterTap = await inFlightIdle;
+      expect(idleAfterTap.status).toBe(200);
+      expect(idleAfterTap.body.data.settled).toBe(true);
+
+      const postTapDescribe = await supertest(handle.app)
+        .post("/tools/describe")
+        .set(REUSE_SETTLED_TREE_HEADER, "1")
+        .send({ udid: SIM_UDID });
+      expect(postTapDescribe.status).toBe(200);
+      expect(postTapDescribe.body.data.description).toContain("LiveButton");
+      expect(describeIosMock).toHaveBeenCalledTimes(5);
+    } finally {
+      nowSpy.mockRestore();
+      handle.dispose();
+    }
+  });
 
   it("reuses the cached tree only with the header, skips raw/bundleId, and invalidates on mutation", async () => {
     const handle = setupApp();

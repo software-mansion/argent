@@ -10,7 +10,7 @@ Routine iOS simulator, Android emulator, and Chromium driving needs no skill; fo
 ## Read the matching reference
 
 - **Boot an iOS simulator**: read [iOS simulator setup](references/ios-simulator-setup.md) when no simulator is booted or you need to pick and boot one.
-- **Boot an Android emulator**: read [Android emulator setup](references/android-emulator-setup.md) when no emulator is running or you need to pick and boot an AVD.
+- **Boot or troubleshoot an Android emulator**: read [Android emulator setup](references/android-emulator-setup.md) when no emulator is running, `list-devices` shows no Android entries, the Android SDK is not found, or you need to pick and boot an AVD.
 - **Physical iPhone (`kind: "device"`)**: read [iOS device setup](references/ios-device-setup.md) for USB/CoreDevice tunnel, trust, or signing, and [iOS device interact](references/ios-device-interact.md) before driving it. Never use these for a simulator.
 - **Native Mac app (`platform: "macos"`)**: read [Mac app interact](references/macos.md) (and [Mac e2e](references/macos-e2e.md) for e2e tests). Never use for iOS or Electron/Chromium.
 - **TV (`runtimeKind: "tv"` or `platform: "vega"`)**: read [TV interact](references/tv.md) for Apple TV, Android TV, and Fire TV (Vega), plus [Vega](references/vega.md) for Fire TV specifics.
