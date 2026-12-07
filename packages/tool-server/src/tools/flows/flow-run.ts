@@ -1125,12 +1125,16 @@ export interface RecordingRunState {
 export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): RecordingRunState {
   const launch = flow.steps.findLast((step) => step.kind === "launch");
   const pin = flow.steps.findLast((step) => step.kind === "launch" || toolLaunchedApp(step));
+  const launched = pin && toolLaunchedApp(pin);
   const bundleId =
     pin?.kind === "launch"
       ? device.platform !== "chromium"
         ? appIdForPlatform(pin.app, device.platform)
         : undefined
-      : pin && toolLaunchedApp(pin);
+      : // A reference resolves only in a replay: no pin, rather than a wrong one.
+        launched && !launched.includes("{{")
+        ? launched
+        : undefined;
   return {
     device,
     ...(bundleId ? { treeTarget: { bundleId, pinned: true } } : {}),
@@ -1139,7 +1143,13 @@ export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): Record
     snapshotApps: new Map(),
     networkCaptureNoted: new Map(),
     chromiumLaunched: launch !== undefined && device.platform === "chromium",
-    appStarted: pin !== undefined || Boolean(flow.executionPrerequisite),
+    appStarted:
+      launch !== undefined ||
+      flow.steps.some(
+        (step) =>
+          step.kind === "tool" && step.name !== "button" && FOREGROUND_CHANGING_TOOLS.has(step.name)
+      ) ||
+      Boolean(flow.executionPrerequisite),
   };
 }
 
@@ -1163,12 +1173,25 @@ function runStateFields(run: RecordingRunState) {
   };
 }
 
-function keepRunState(run: RecordingRunState, state: ExecState): void {
-  run.device = state.device ?? run.device;
-  run.treeTarget = state.treeTarget;
-  run.chromiumLaunched = state.chromiumLaunched;
-  run.attachedAppPath = state.attachedAppPath;
-  run.appStarted = state.appStarted;
+/**
+ * Writes what `state` changed back to `run`. With `since`, only the fields
+ * that differ from it: a step line that ran meanwhile keeps its own changes.
+ */
+function keepRunState(
+  run: RecordingRunState,
+  state: ExecState,
+  since?: ReturnType<typeof runStateFields>
+): void {
+  const now: ReturnType<typeof runStateFields> = {
+    device: state.device ?? run.device,
+    treeTarget: state.treeTarget,
+    chromiumLaunched: state.chromiumLaunched,
+    attachedAppPath: state.attachedAppPath,
+    appStarted: state.appStarted,
+  };
+  for (const key of Object.keys(now) as (keyof typeof now)[]) {
+    if (!since || now[key] !== since[key]) Object.assign(run, { [key]: now[key] });
+  }
 }
 
 /** Where a step line runs: the recording's file and what its steps read. */
@@ -2674,10 +2697,11 @@ function deferShutdown(
   const queue = state.shutdownQueue;
   return async (ctx, output, reports) => {
     const { onStepReport: _, onResolve: _resolve, ...rest } = state;
+    const since = run ? runStateFields(run) : undefined;
     const later: ExecState = {
       ...rest,
       // A step line's fragment: on the device as the later step lines left it.
-      ...(run ? runStateFields(run) : {}),
+      ...since,
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
@@ -2694,7 +2718,7 @@ function deferShutdown(
     try {
       await execShutdown(later);
     } finally {
-      if (run) keepRunState(run, later);
+      if (run) keepRunState(run, later, since);
       // A launch in shutdown may boot an instance of its own.
       await teardownOwned(later);
     }

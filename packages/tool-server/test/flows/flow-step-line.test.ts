@@ -18,6 +18,7 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
+import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
 import { createFlowTreeTool } from "../../src/tools/flows/flow-tree-tool";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
@@ -401,6 +402,40 @@ describe("a step line that runs a fragment", () => {
     expect(result.resolved).toEqual([{ selector: 'text="Missing"' }]);
   });
 
+  it("keeps the pin of a step line that ran while a fragment shutdown ran", async () => {
+    let gate: Promise<void> | undefined;
+    let open!: () => void;
+    let entered!: () => void;
+    const inTap = new Promise<void>((resolve) => (entered = resolve));
+    const reg = registry(async () => {
+      if (!gate) return;
+      entered();
+      await gate;
+    });
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "race", project_root: tmpDir });
+    await fragment(
+      "echo",
+      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
+    );
+    await addStep("race", "run: echo.yaml", {}, reg);
+    gate = new Promise<void>((resolve) => (open = resolve));
+    const cleanup = addStep("race", "echo: last", { shutdown: true }, reg);
+    await inTap;
+    gate = undefined;
+    await addStep("race", "launch: com.android.settings", {}, reg);
+    open();
+    await cleanup;
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
+      bundleId: "com.android.settings",
+      pinned: true,
+    });
+  });
+
   it("runs the fragment shutdown at finish on the app the later step lines pinned", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "frag-pin", project_root: tmpDir });
@@ -454,6 +489,31 @@ describe("e2e-tree during a recording", () => {
       bundleId: "com.android.settings",
       pinned: true,
     });
+  });
+
+  it("reads unpinned after a recorded launch-app whose app is a reference", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "var-pin", project_root: tmpDir });
+    await flowSetVarsTool.execute({}, {
+      name: "var-pin",
+      project_root: tmpDir,
+      vars: { APP: "com.android.settings" },
+    } as never);
+    await createFlowAddStepTool(registry()).execute(
+      {},
+      {
+        name: "var-pin",
+        project_root: tmpDir,
+        command: "launch-app",
+        args: JSON.stringify({ udid: DEVICE, bundleId: "{{var:APP}}" }),
+      }
+    );
+    await addStep("var-pin", "tap: { text: Lock screen }");
+    vi.mocked(fetchFlowTree).mockClear();
+
+    await createFlowTreeTool(registry()).execute({}, { udid: DEVICE });
+
+    expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toBeUndefined();
   });
 
   it("reads unpinned on a device with no recording", async () => {
