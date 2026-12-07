@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 
@@ -422,12 +423,36 @@ export interface MoqInfo {
   token: string;
 }
 
+/** Whether the CLI refused `args` because it has no such subcommand under the name it runs as. */
+function isUnknownSubcommand(err: unknown): boolean {
+  const { stderr } = simRemoteExecError(err) as { stderr?: string };
+  return /unrecognized subcommand/.test(stderr ?? "");
+}
+
+/**
+ * Where a simulator's MoQ stream answers. The CLI names the command by the name
+ * it runs as: `stream-info` as `argent-cloud` (1.3.0 and later), `moq-info` as
+ * `sim-remote` and in older releases under either name. The likelier one runs
+ * first, and the other when the CLI does not know it.
+ */
 export async function moqInfo(udid: string): Promise<MoqInfo> {
-  const { stdout } = await run(["moq-info", stripRemotePrefix(udid)]);
+  const id = stripRemotePrefix(udid);
+  const commands = [
+    ["stream-info", id, "--json"],
+    ["moq-info", id],
+  ];
+  if (!basename(await argentCloudBin()).startsWith("argent-cloud")) commands.reverse();
+  let stdout: string;
+  try {
+    ({ stdout } = await run(commands[0]));
+  } catch (err) {
+    if (!isUnknownSubcommand(err)) throw err;
+    ({ stdout } = await run(commands[1]));
+  }
   try {
     return JSON.parse(stdout) as MoqInfo;
   } catch (err) {
-    throw new Error(`sim-remote moq-info returned non-JSON output: ${(err as Error).message}`, {
+    throw new Error(`the Argent Cloud CLI printed no stream JSON: ${(err as Error).message}`, {
       cause: err,
     });
   }

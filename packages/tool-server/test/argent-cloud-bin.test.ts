@@ -14,7 +14,7 @@ import {
   isArgentCloudTooOldForAndroid,
   parseArgentCloudVersion,
 } from "../src/utils/argent-cloud-bin";
-import { simctlListDevices } from "../src/utils/sim-remote";
+import { moqInfo, simctlListDevices } from "../src/utils/sim-remote";
 
 const ENV_KEYS = ["PATH", "HOME", "ARGENT_CLOUD_BIN"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -106,6 +106,26 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
 
     await expect(simctlListDevices()).resolves.toEqual({ devices: {} });
     expect(argentCloudCommand()).toBe("argent-cloud");
+  });
+
+  const STREAM = { url: "https://r.example/moq", fingerprint: "ab", token: "t" };
+  const unknown = (cmd: string) => `echo "error: unrecognized subcommand '${cmd}'" >&2; exit 2`;
+  const only = (cmd: string, other: string) =>
+    `case "$1" in ${cmd}) echo '${JSON.stringify(STREAM)}';; *) ${unknown(other)};; esac`;
+
+  it("reads a stream through stream-info when the CLI runs as argent-cloud", async () => {
+    await stub(pathDir, "argent-cloud", only("stream-info", "moq-info"));
+    await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
+  });
+
+  it("reads a stream through moq-info from an argent-cloud without stream-info", async () => {
+    await stub(pathDir, "argent-cloud", only("moq-info", "stream-info"));
+    await expect(moqInfo("U")).resolves.toEqual(STREAM);
+  });
+
+  it("reads a stream through moq-info when the CLI runs as sim-remote", async () => {
+    await stub(pathDir, "sim-remote", only("moq-info", "stream-info"));
+    await expect(moqInfo("U")).resolves.toEqual(STREAM);
   });
 
   it("reads no version from a CLI without --version", async () => {
