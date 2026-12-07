@@ -373,7 +373,7 @@ function preflightFailure(refusal: PreflightRefusal): FailureError {
  * the stem of the temp copy is the sanitized basename of the client's
  * spelling, which a symlinked root flow does not share with its real file.
  */
-function runBaselineDir(root: RootTest, clientCanonical: string, flowName: string): string {
+export function runBaselineDir(root: RootTest, clientCanonical: string, flowName: string): string {
   if (root.client) {
     const key = baselineKeyFor(clientCanonical, flowName);
     return clientBaselineDir(clientCanonical, key, root.client.input.baselineDir);

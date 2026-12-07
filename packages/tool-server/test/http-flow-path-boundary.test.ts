@@ -1129,6 +1129,43 @@ describe("flow-execute over a link, from the real argent client", () => {
     }
   );
 
+  it("writes no baseline over a link through a link in the e2e.baselinesDirectory to outside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(".argent/config.json", JSON.stringify({ e2e: { baselinesDirectory: "../shots" } }));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "http-flow-outside-"));
+    await fs.mkdir(path.join(tmpDir, "shots"));
+    await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
+    const root = await write(".argent/e2e/auth/sub/root.yaml", "steps:\n  - snapshot: title\n");
+
+    try {
+      await callFlow(true, root, undefined, { updateBaselines: true });
+
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the first baselines over a link into an e2e.baselinesDirectory that is a link inside the repository", async () => {
+    const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
+    await fs.writeFile(path.join(tmpDir, "capture.png"), capture);
+    await fs.mkdir(path.join(tmpDir, ".git"));
+    await write(
+      ".argent/config.json",
+      JSON.stringify({ e2e: { baselinesDirectory: "../shots-link" } })
+    );
+    await fs.mkdir(path.join(tmpDir, "real-shots"));
+    await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
+    const root = await write(".argent/e2e/auth/root.yaml", "steps:\n  - snapshot: title\n");
+
+    await callFlow(true, root, undefined, { updateBaselines: true });
+
+    const title = path.join(tmpDir, "real-shots", "auth", "root", "title__ios-30x60.png");
+    expect(await fs.readFile(title)).toEqual(capture);
+  });
+
   it("records a nested flow over a link from the files of that one step: its flow, fragment and baselines", async () => {
     const capture = PNG.sync.write(new PNG({ width: 30, height: 60 }));
     await fs.writeFile(path.join(tmpDir, "capture.png"), capture);

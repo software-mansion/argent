@@ -18,6 +18,7 @@ import { parse as parseYaml } from "yaml";
 import { getE2eBaselinesDirectory } from "@argent/configuration-core";
 
 import {
+  FAILURE_CODES,
   FLOW_FILE_NAME_PATTERN,
   FLOW_NAME_PATTERN,
   MAX_RUN_DEPTH,
@@ -45,6 +46,7 @@ import {
   type NestedFlowTarget,
 } from "@argent/registry";
 
+import { ToolInvocationError } from "./errors.js";
 import {
   callerPath,
   readFileInputWire,
@@ -286,6 +288,18 @@ function callPlatform(args: Record<string, unknown>): string | undefined {
   return args.platform === "ios-remote" ? "ios" : args.platform;
 }
 
+/** The project's `e2e.baselinesDirectory`, refused as a validation failure when it leaves the repository. */
+function configuredBaselinesDirectory(projectRoot: string): string | null {
+  try {
+    return getE2eBaselinesDirectory(projectRoot);
+  } catch (err) {
+    throw new ToolInvocationError(err instanceof Error ? err.message : String(err), {
+      errorCode: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+      errorKind: "validation",
+    });
+  }
+}
+
 /**
  * What a baseline at `file` (an entry of a baseline directory) is to this
  * client: `ok` (`real` is its real path), `missing` (a link to nothing), or
@@ -424,7 +438,8 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
    */
   function runBaselineDir(canonical: string, flowName: string): string {
     return baselineDirFor(canonical, flowName, (project) => {
-      const dir = getE2eBaselinesDirectory(project);
+      if (opts.scanOnly) return null;
+      const dir = configuredBaselinesDirectory(project);
       if (dir !== null) configuredDirs.add(dir);
       return dir;
     });
@@ -635,11 +650,11 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   async function sendBaselines(): Promise<void> {
     if (opts.scanOnly) return;
     const configured = await Promise.all(
-      [...configuredDirs].map(async (d) => (await landing(d)).canonical)
+      [...configuredDirs].map(async (d) => (await landing(d)).fence)
     );
     const fence = [...roots, ...configured];
     for (const [dir, { prefixes, updates }] of baselineDirs) {
-      const real = (await landing(dir)).canonical;
+      const real = (await landing(dir)).fence;
       if (!fence.some((root) => isWithin(real, root))) continue;
       if (updates) opts.baselineDirs?.push(dir);
       const names = await readdir(dir).catch(() => [] as string[]);

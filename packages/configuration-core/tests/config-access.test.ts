@@ -381,6 +381,8 @@ describe("e2e.baselinesDirectory, a directory inside the Git repository of the p
   it("refuses a directory whose real path is outside the repository", () => {
     writeProjectConfig(projectDir, "../outside");
     expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);
+    writeProjectConfig(projectDir, "..shots");
+    expect(getE2eBaselinesDirectory(projectDir)).toBe(path.join(projectDir, "..shots"));
     fs.symlinkSync(homeDir, path.join(projectDir, "link"));
     writeProjectConfig(projectDir, "link/shots");
     expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);

@@ -293,7 +293,7 @@ export function getE2eBaselinesDirectory(projectRoot: string): string | null {
   const dir = path.resolve(projectRoot, value);
   const boundary = canonicalPath(gitWorkTree(projectRoot) ?? projectRoot);
   const inside = path.relative(boundary, realPathOfNearest(dir));
-  if (inside.startsWith("..") || path.isAbsolute(inside)) {
+  if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
     throw new Error(
       `The ${E2E_BASELINES_DIRECTORY_KEY} "${value}" of ${projectRoot} leads to a directory ` +
         `outside ${boundary}. Use a directory inside the Git repository of the project.`

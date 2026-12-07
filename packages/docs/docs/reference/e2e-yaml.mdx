@@ -1296,6 +1296,7 @@ When Argent finds no e2e test and no invalid `suite.config.yaml` file, the array
 - The e2e test sets `executionPrerequisite`, and its leading `run:` chain reaches a `launch` step.
 - A step or a `shutdown` step references a var that the e2e test and the `--var` options do not set, and the reference has no fallback. See [Vars](#vars).
 - The tool-server is remote, and the e2e test is not self-contained. For example, the e2e test has a `script:` step.
+- The project sets an `e2e.baselinesDirectory` outside its Git repository, or outside the project when there is no Git repository.
 
 When a file has steps that are not valid, the command reports each of these steps, also in `when:` blocks and in the `shutdown` list. Then the command does no other check of that file. For example, the command does not check the `requires` block, the other steps, or the files that the steps reach. A problem with the full file (for example, a YAML syntax error or an unknown top-level key) is one problem.
 
