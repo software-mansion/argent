@@ -84,6 +84,17 @@ async function serverEnv(url: string) {
 }
 
 describe("ensureToolsServer with Argent Cloud Android credentials", () => {
+  it("keeps named logins separate and resolves the legacy session alias to the same server", async () => {
+    const a = await launcher.ensureToolsServer(paths(), { ARGENT_CLOUD_SESSION: "team" });
+    const alias = await launcher.ensureToolsServer(paths(), { SIM_REMOTE_SESSION: "team" });
+    const b = await launcher.ensureToolsServer(paths(), { ARGENT_CLOUD_SESSION: "other" });
+    expect(a.url).toBe(alias.url);
+    expect(a.url).not.toBe(b.url);
+    expect(launcher.clientCloudProfile({ ARGENT_CLOUD_API_KEY: "incomplete" })).not.toBe(
+      launcher.clientCloudProfile({})
+    );
+  }, 30_000);
+
   it(
     "starts a server of their own and keeps them from the shared one",
     { timeout: 30_000 },

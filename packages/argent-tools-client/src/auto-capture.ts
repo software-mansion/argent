@@ -25,7 +25,6 @@ export const AUTO_SCREENSHOT_TOOLS = new Set([
   "launch-app",
   "restart-app",
   "open-url",
-  "describe",
   "run-sequence",
   // A wait is almost always followed by a look at the screen it waited for.
   "await-ui-element",
@@ -60,7 +59,6 @@ export const AUTO_SCREENSHOT_DELAY_MS_BY_TOOL: Record<string, number> = {
   "fold": 1500,
   "keyboard": 300,
   "paste": 300,
-  "describe": 100,
   // The wait returns on the first match, often mid-transition; the cap must
   // leave `await-screen-idle` room to see two identical reads.
   "await-ui-element": 1500,
@@ -239,12 +237,16 @@ export type CaptureToolCall = (
   signal: AbortSignal
 ) => Promise<unknown>;
 
+const deadlines = new WeakMap<AbortSignal, number>();
+
 /**
- * Runs `work` with a signal that aborts at `signal` or after `ms`. Node 20 and
+ * Runs `work` with a signal that aborts at `signal` or after `ms`, a deadline
+ * {@link signalDeadline} reads back for the caller to declare to the
+ * tool-server, so a hang-up at it counts as a timeout, not a cancel. Node 20 and
  * 22 can collect an `AbortSignal.timeout()` that only `AbortSignal.any()`
  * references, which then never fires; the timer here keeps its controller alive.
  */
-async function withDeadline<T>(
+export async function withDeadline<T>(
   signal: AbortSignal,
   ms: number,
   work: (signal: AbortSignal) => Promise<T>
@@ -255,11 +257,18 @@ async function withDeadline<T>(
       deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
     ms
   );
+  const bounded = AbortSignal.any([signal, deadline.signal]);
+  deadlines.set(bounded, performance.now() + ms);
   try {
-    return await work(AbortSignal.any([signal, deadline.signal]));
+    return await work(bounded);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The `performance.now()` time a {@link withDeadline} signal times out at. */
+export function signalDeadline(signal: AbortSignal): number | undefined {
+  return deadlines.get(signal);
 }
 
 export interface ScreenSettledResult {
@@ -293,7 +302,7 @@ export async function awaitScreenSettled(
     )) as Record<string, unknown> | null;
   try {
     let idle = await awaitIdle(maxWaitMs);
-    if (idle?.launching === true && normalizeToolName(toolName) !== "describe") {
+    if (idle?.launching === true) {
       idle = await awaitIdle(LAUNCH_SETTLE_MS);
     }
     return {

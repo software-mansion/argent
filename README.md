@@ -1,4 +1,4 @@
-[![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
+[![Argent: npx @swmansion/argent@latest init](assets/banner.png)](https://argent.swmansion.com)
 
 <p align="center"><b>English</b> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
@@ -8,7 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** is an MCP server, a CLI, and a set of skills that let AI coding agents control apps and devices. Agents such as Claude Code, Codex, and Cursor can control iOS simulators and devices, Android emulators and devices, HarmonyOS devices, and TVs (Apple TV, Android TV, and Fire TV). They can also control Electron and Chromium apps and native Mac apps. Ask your agent to tap a button, profile a screen, or reproduce a bug.
+**[Argent](https://argent.swmansion.com)** is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile and web apps. It gives your coding agent fingers to tap through the app and efficient tools to inspect and profile it. Use it to check if a change works or to track down a bug, with faster actions and less context spent along the way.
+
+Argent works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV. It also supports Electron, Chromium, and native Mac apps.
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -27,9 +29,13 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 
 For a list of tools, ask your agent: “What can Argent do?”
 
+## Use it from any agent
+
+Your agent can use Argent through the MCP server, the CLI, or the skills. The `init` command sets it up for Claude Code, Codex, Cursor, and [other editors](https://docs.swmansion.com/argent/docs/reference/editors/).
+
 ## Documentation
 
-[Installation](https://docs.swmansion.com/argent/docs/fundamentals/installation) · [Platforms](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli) · [Editors](https://docs.swmansion.com/argent/docs/reference/editors)
+[Installation](https://docs.swmansion.com/argent/docs/fundamentals/installation/) · [Platforms](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli/) · [Editors](https://docs.swmansion.com/argent/docs/reference/editors/)
 
 ## Privacy
 

@@ -11,9 +11,10 @@ import {
   findArgentCloudBin,
   forgetArgentCloudBin,
   isArgentCloudOutdated,
+  isArgentCloudTooOldForAndroid,
   parseArgentCloudVersion,
 } from "../src/utils/argent-cloud-bin";
-import { simctlListDevices } from "../src/utils/sim-remote";
+import { moqInfo, simctlListDevices } from "../src/utils/sim-remote";
 
 const ENV_KEYS = ["PATH", "HOME", "ARGENT_CLOUD_BIN"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -107,6 +108,88 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     expect(argentCloudCommand()).toBe("argent-cloud");
   });
 
+  const STREAM = { url: "https://r.example/moq", fingerprint: "ab", token: "t" };
+  const unknown = (cmd: string) => `echo "error: unrecognized subcommand '${cmd}'" >&2; exit 2`;
+  const only = (cmd: string, other: string) =>
+    `case "$1" in ${cmd}) echo '${JSON.stringify(STREAM)}';; *) ${unknown(other)};; esac`;
+
+  it("reads a stream through stream-info when the CLI runs as argent-cloud", async () => {
+    await stub(pathDir, "argent-cloud", only("stream-info", "moq-info"));
+    await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
+  });
+
+  it("reads a stream through moq-info from an argent-cloud without stream-info", async () => {
+    await stub(pathDir, "argent-cloud", only("moq-info", "stream-info"));
+    await expect(moqInfo("U")).resolves.toEqual(STREAM);
+  });
+
+  it("reads a stream through moq-info when the CLI runs as sim-remote", async () => {
+    await stub(pathDir, "sim-remote", only("moq-info", "stream-info"));
+    await expect(moqInfo("U")).resolves.toEqual(STREAM);
+  });
+
+  it("keeps websocket_url from stream-info JSON", async () => {
+    const withWs = { ...STREAM, websocket_url: "wss://r.example/moq/ws/tok" };
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in stream-info) echo '${JSON.stringify(withWs)}';; *) ${unknown("moq-info")};; esac`
+    );
+    await expect(moqInfo("remote:U")).resolves.toEqual(withWs);
+  });
+
+  it("falls back to moq-info when the router lacks the lease API", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
+        moq-info) echo '${JSON.stringify(STREAM)}';;
+        *) exit 2;;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
+  });
+
+  it("rethrows the original error when fallback also reports an unsupported command", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
+        *) ${unknown("moq-info")};;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/has no lease API/);
+
+    forgetArgentCloudBin();
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) ${unknown("stream-info")};;
+        moq-info) echo 'error: not logged in' >&2; exit 1;;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/not logged in/);
+  });
+
+  it("does not fall back on ordinary stream-info errors and rejects malformed JSON", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) echo 'error: this login holds no iOS machine' >&2; exit 1;;
+        *) echo '${JSON.stringify(STREAM)}';;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/this login holds no iOS machine/);
+
+    forgetArgentCloudBin();
+    await stub(pathDir, "argent-cloud", `echo '{}'`);
+    await expect(moqInfo("remote:U")).rejects.toThrow(/invalid stream JSON/);
+  });
+
   it("reads no version from a CLI without --version", async () => {
     await stub(
       pathDir,
@@ -149,5 +232,12 @@ describe("Argent Cloud CLI version", () => {
     expect(isArgentCloudOutdated("1.1.0")).toBe(false);
     expect(isArgentCloudOutdated("1.1.0-rc.1")).toBe(false);
     expect(isArgentCloudOutdated("2.0.0")).toBe(false);
+  });
+
+  it("flags only versions without the Android lease verbs as too old for Android", () => {
+    expect(isArgentCloudTooOldForAndroid("1.2.0")).toBe(true);
+    expect(isArgentCloudTooOldForAndroid("1.3.0")).toBe(false);
+    expect(isArgentCloudTooOldForAndroid("1.3.0-rc.1")).toBe(false);
+    expect(isArgentCloudTooOldForAndroid("2.0.0")).toBe(false);
   });
 });

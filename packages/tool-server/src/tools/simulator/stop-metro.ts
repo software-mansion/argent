@@ -193,6 +193,7 @@ export const stopMetroTool: ToolDefinition<
   id: "stop-metro",
   description: `Stop the Metro bundler process listening on \`port\`. Use when the user asks to stop Metro or when Metro must be restarted - do not offer it when a task wraps up, since the next task would wait on a cold Metro start. Returns { stopped, port, pids }: stopped=true when it sent SIGTERM to every listening pid it found (or the pid had already exited), stopped=false when it found none. Fails if the port lookup cannot run or times out, if it finds a listener but not the process that owns it, or if it cannot signal a listener it found (e.g. EPERM). On macOS another user's listener is detected only when no other listener on the port is visible, so it can survive stopped=true. This is DESTRUCTIVE: always ask the user for confirmation before calling this tool.`,
   zodSchema,
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `Stopping Metro on port ${params.port}`,
     completedMsg: ({ params }) => `Stopped Metro on port ${params.port}`,

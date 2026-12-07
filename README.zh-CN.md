@@ -1,4 +1,4 @@
-[![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
+[![Argent: npx @swmansion/argent@latest init](assets/banner.png)](https://argent.swmansion.com)
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <b>简体中文</b></p>
 
@@ -8,7 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** 是一款让 AI 编程智能体操控应用和设备的 MCP 服务器，同时提供 CLI 和一组技能。Claude Code、Codex、Cursor 等智能体可以操控 iOS 和 Android 的模拟器及真机、HarmonyOS 设备和电视（Apple TV、Android TV 和 Fire TV），也可以操控 Electron 应用、Chromium 应用和原生 Mac 应用。你可以让智能体点按按钮、分析页面性能或复现问题。
+**[Argent](https://argent.swmansion.com)** 是一套为智能体优化的工具集，用于验证、检查和诊断移动应用和 Web 应用。它为你的编程智能体提供在应用中点按操作的手指，以及检查应用和分析性能的高效工具。你可以用它确认改动是否生效或追查问题，操作更快，消耗的上下文也更少。
+
+Argent 支持用 React Native、Expo、Flutter 开发的应用和原生应用，可运行在 iOS、Android、HarmonyOS、Apple TV、Android TV 和 Fire TV 上。它还支持 Electron 应用、Chromium 应用和原生 Mac 应用。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -27,9 +29,13 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 
 想查看工具列表，可以问智能体：“Argent 能做什么？”
 
+## 在任何智能体中使用
+
+你的智能体可以通过 MCP 服务器、CLI 或技能来使用 Argent。`init` 命令会为 Claude Code、Codex、Cursor 和[其他编辑器](https://docs.swmansion.com/argent/docs/reference/editors/)完成配置。
+
 ## 文档（英文）
 
-[安装](https://docs.swmansion.com/argent/docs/fundamentals/installation) · [支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli) · [编辑器](https://docs.swmansion.com/argent/docs/reference/editors)
+[安装](https://docs.swmansion.com/argent/docs/fundamentals/installation/) · [支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli/) · [编辑器](https://docs.swmansion.com/argent/docs/reference/editors/)
 
 ## 隐私
 

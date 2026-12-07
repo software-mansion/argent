@@ -1,38 +1,51 @@
 ---
 sidebar_position: 1
 sidebar_label: Argent
-title: Argent
+title: Use Argent with Argent Cloud iOS simulators
+description: Argent drives Argent Cloud iOS simulators through argent-cloud. The AI agent sees the hosted simulators next to your local devices.
 sidebar_custom_props:
   icon: brand-argent
 ---
 
-Argent, the toolkit for AI agents, drives the hosted simulators through `sim-remote`. The agent sees the hosted simulators next to your local devices.
+# Argent
+
+Argent, the toolkit for AI agents, drives the hosted simulators through `argent-cloud`. The agent sees the hosted simulators next to your local devices.
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation) and [sim-remote](/docs/cloud/fundamentals/installation).
-2. Run `sim-remote login`.
-3. Ask the agent to list the devices.
+1. Install [Argent](/docs/fundamentals/installation) (0.36.0 or newer) and [`argent-cloud`](/docs/cloud/fundamentals/installation) (1.3.2 or newer).
+2. Run `argent-cloud login` and `argent-cloud acquire --platform ios`.
+3. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
 
-Argent reuses your `sim-remote` login and your session. Argent finds the binary in this order:
+Argent reuses your `argent-cloud` login and your session. If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
 
-1. The path in the `ARGENT_CLOUD_BIN` environment variable. If this file is missing or not executable, Argent finds no binary and does not look further.
-2. `argent-cloud` on your `PATH`, then in `~/.local/bin`.
-3. `sim-remote` on your `PATH`, then in `~/.local/bin`.
+## The QUIC module
 
-Argent checks `~/.local/bin` because an editor can start Argent with a shorter `PATH` than your terminal. Argent looks again when the binary disappears, so a new installation works without a restart.
+Argent talks to a hosted simulator over QUIC. For that it uses the package `@fails-components/webtransport-transport-http3-quiche`, which Argent installs as a dependency. The package has a native module, and its install script downloads the module for your platform.
 
-If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
+Some package managers do not run the install scripts of dependencies. The module is then missing, and the agent cannot see the screen of a hosted simulator or control it. The device list still shows the hosted simulators. Local devices are not affected.
 
-`list-devices` gives the agent a note in these cases:
+Allow the install script for this package, then run it. A second installation is not enough with every package manager: npm, Yarn 1, and bun do not run the script of a package that is already installed. The commands below do both steps.
 
-- On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. The agent can then tell you about it when your task needs iOS.
-- When `sim-remote` is installed but you are not logged in, the note tells the agent to ask you to run `sim-remote login`.
-- When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. `sim-remote` 1.0 does not report a version and gets no note.
+The commands are for a project install, which `argent init --local` makes. `argent init` installs Argent globally by default, and the global form follows each command.
+
+- **pnpm**: run `pnpm approve-builds @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`. A pnpm version that takes no package name asks you to select the package: run `pnpm approve-builds` or `pnpm approve-builds -g`. You can also allow the package in `pnpm-workspace.yaml` yourself, under `allowBuilds` in pnpm 11 and later or in the `onlyBuiltDependencies` list in pnpm 10. Then run `pnpm rebuild @fails-components/webtransport-transport-http3-quiche`.
+- **bun**: run `bun pm trust @fails-components/webtransport-transport-http3-quiche`. The command adds the package to `trustedDependencies` in your `package.json` and runs the script. For a global install, run `bun pm -g trust @fails-components/webtransport-transport-http3-quiche`.
+- **npm**: the commands depend on the npm version.
+  - npm 12 and later, project install: run `npm install-scripts approve @fails-components/webtransport-transport-http3-quiche`, then `npm rebuild @fails-components/webtransport-transport-http3-quiche`.
+  - npm 12 and later, global install: run `npm rebuild -g @fails-components/webtransport-transport-http3-quiche --allow-scripts=@fails-components/webtransport-transport-http3-quiche`.
+  - npm 11 and earlier: run `npm rebuild @fails-components/webtransport-transport-http3-quiche`. For a global install, add `-g`.
+
+  If your `.npmrc` has `ignore-scripts=true`, add `--ignore-scripts=false` to the `npm rebuild` command.
+
+- **Yarn 1**: run `yarn install --force` without `--ignore-scripts`.
+- **Yarn 2 and later**: if `enableScripts` is `false` in `.yarnrc.yml`, set `built: true` for the package under `dependenciesMeta` in your `package.json`. Then run `yarn rebuild @fails-components/webtransport-transport-http3-quiche`.
+
+A running tool server does not load the module after the installation. Run `argent server stop`; Argent starts the tool server again on the next tool call. With a local install, run the command in the project through your package manager: `npx argent server stop`, `pnpm exec argent server stop`, or `bunx argent server stop`.
 
 ## What the agent does on a hosted simulator
 
-In the device list, each hosted simulator’s UDID starts with `remote:`. On a hosted simulator, the agent can:
+On a hosted simulator, the agent can:
 
 - boot the simulator,
 - launch, restart, and reinstall the app,
@@ -44,6 +57,22 @@ In the device list, each hosted simulator’s UDID starts with `remote:`. On a h
 - inspect the native view hierarchy and the native network log,
 - record and replay e2e tests.
 
+## How Argent finds `argent-cloud`
+
+Argent finds the binary in this order:
+
+1. The path in the `ARGENT_CLOUD_BIN` environment variable. If this file is missing or not executable, Argent finds no binary and does not look further.
+2. `argent-cloud` on your `PATH`, then in `~/.local/bin`.
+3. `sim-remote` on your `PATH`, then in `~/.local/bin` (for backward compatibility).
+
+Argent checks `~/.local/bin` because an editor can start Argent with a shorter `PATH` than your terminal. Argent looks again when the binary disappears, so a new installation works without a restart.
+
+`list-devices` gives the agent a note in these cases:
+
+- On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. The agent can then tell you about it when your task needs iOS.
+- When `argent-cloud` is installed but you are not logged in, the note tells the agent to ask you to run `argent-cloud login` and `argent-cloud acquire --platform ios`.
+- When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. CLI 1.0 does not report a version and gets no note.
+
 ## Metro and the debugger
 
 When the agent connects the debugger or starts Metro, Argent automatically opens a reverse tunnel for the port. The hosted simulator loads the bundle from the Metro server on your computer. See [Connect to local servers](/docs/cloud/guides/local-servers).
@@ -54,4 +83,4 @@ When the agent connects the debugger or starts Metro, Argent automatically opens
 - The idle release of the session also applies to the agent. See [Manage sessions](/docs/cloud/guides/sessions).
 - Argent mocks the microphone of hosted simulators with `audio-input`. A helper process in the simulator feeds the input. After the tool server stops, an app hears silence for a few seconds, until that helper gives the input back. The helper decodes audio files in the simulator, so a tool server on Linux can also play files. The dedicated simulator host has no microphone, so `source: "microphone"` gives silence.
 
-The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `sim-remote` commands.
+The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `argent-cloud` commands.

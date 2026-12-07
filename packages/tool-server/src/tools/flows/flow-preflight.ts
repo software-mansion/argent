@@ -326,8 +326,9 @@ export async function guardRunHop(
   rootDisplay: string,
   target: string
 ): Promise<RunRefusal | { hop: ResolvedFlowFile; display: string }> {
-  // Reasons quote the target escaped. A YAML error stays raw (its code frame
-  // is multi-line); a file system error quotes the path, so it is escaped.
+  // Reasons quote the target escaped. A YAML error keeps its line breaks (its
+  // code frame is multi-line); a file system error quotes the path, so it is
+  // escaped.
   const shown = escapeInline(target);
   const display = runDisplayFor(target, rootDisplay);
 

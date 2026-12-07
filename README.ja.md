@@ -1,4 +1,4 @@
-[![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
+[![Argent: npx @swmansion/argent@latest init](assets/banner.png)](https://argent.swmansion.com)
 
 <p align="center"><a href="README.md">English</a> | <b>日本語</b> | <a href="README.zh-CN.md">简体中文</a></p>
 
@@ -8,7 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** は、AI コーディングエージェントがアプリや端末を操作するための MCP サーバーで、CLI と一連のスキルも備えています。Claude Code、Codex、Cursor などのエージェントは iOS シミュレーターと実機、Android エミュレーターと実機、HarmonyOS 端末、テレビ（Apple TV、Android TV、Fire TV）を操作できます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。ボタンのタップや画面のプロファイリング、バグの再現をエージェントに依頼できます。
+**[Argent](https://argent.swmansion.com)** は、モバイルアプリや Web アプリの検証、調査、診断のための、エージェント向けに最適化されたツールセットです。コーディングエージェントに、アプリをタップして操作するための指と、アプリを調べてプロファイリングするための効率的なツールを与えます。変更が正しく動くかを確かめたり、バグの原因を突き止めたりするのに使えます。操作はより速く、消費するコンテキストもより少なく済みます。
+
+Argent は React Native、Expo、Flutter で作られたアプリやネイティブアプリを、iOS、Android、HarmonyOS、Apple TV、Android TV、Fire TV で扱えます。Electron アプリ、Chromium アプリ、Mac のネイティブアプリにも対応しています。
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -27,9 +29,13 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 
 ツールの一覧を確認するには、エージェントに「Argent で何ができる？」と聞いてください。
 
+## どのエージェントからでも使える
+
+エージェントは MCP サーバー、CLI、スキルのいずれからでも Argent を使えます。`init` コマンドを実行すると、Claude Code、Codex、Cursor、[その他のエディター](https://docs.swmansion.com/argent/docs/reference/editors/)向けに設定されます。
+
 ## ドキュメント（英語）
 
-[インストール](https://docs.swmansion.com/argent/docs/fundamentals/installation) · [対応プラットフォーム](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli) · [エディター](https://docs.swmansion.com/argent/docs/reference/editors)
+[インストール](https://docs.swmansion.com/argent/docs/fundamentals/installation/) · [対応プラットフォーム](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/) · [CLI](https://docs.swmansion.com/argent/docs/reference/cli/) · [エディター](https://docs.swmansion.com/argent/docs/reference/editors/)
 
 ## プライバシー
 

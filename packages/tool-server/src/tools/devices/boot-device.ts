@@ -2932,32 +2932,28 @@ const zodSchema = z.object({
     .max(900_000)
     .optional()
     .describe(
-      "Overall boot budget in ms (Android default 480000, Vega 120000<flag:harmonyos>, HarmonyOS 180000</flag:harmonyos>).<flag:harmonyos> On HarmonyOS with `force`, this spans shutdown too.</flag:harmonyos>"
+      "Boot timeout in ms (Android default 480000, Vega 120000<flag:harmonyos>, HarmonyOS 180000</flag:harmonyos>)."
     ),
   force: z
     .boolean()
     .optional()
     .describe(
-      "Shut down and reboot even if already running.<flag:harmonyos> On HarmonyOS, also ties a running instance to its `hdc` connect key.</flag:harmonyos><flag:macos-apps> On a Mac app, quits and restarts the same .app build, including a copy running without the argent library (losing its unsaved changes); fails if the app shows a save prompt.</flag:macos-apps> Ignored for Electron."
+      "Reboot even if running.<flag:harmonyos> HarmonyOS: also binds running instance to its `hdc` key.</flag:harmonyos><flag:macos-apps> Mac app: quits and restarts the .app (loses unsaved changes).</flag:macos-apps> Ignored for Electron."
     ),
   sound: z
     .boolean()
     .optional()
-    .describe(
-      "Android only: enable emulator audio (default false, or `boot-sound` flag). Pair with `force: true` to toggle a running emulator."
-    ),
+    .describe("Android: enable audio (default false; pair with `force` to toggle)."),
   guestVulkan: z
     .boolean()
     .optional()
     .describe(
-      "Android on a macOS host only: enable guest Vulkan (default false; true needed for WebGPU/Vulkan renderers, may crash Chrome GPU). Pair with `force: true` to toggle."
+      "Android on a macOS host: enable guest Vulkan (default false; needed for WebGPU, may crash Chrome GPU; pair with `force` to toggle)."
     ),
   readOnly: z
     .boolean()
     .optional()
-    .describe(
-      "Android only: boot `-read-only` (default false) to run multiple concurrent instances of one AVD without saving snapshot changes."
-    ),
+    .describe("Android: boot `-read-only` for concurrent instances of one AVD (default false)."),
   // The range is checked on the Android path only (`androidPortError`): off
   // Android the key is ignored, so an agent echoing a Chromium `port` such as
   // 9222 must not fail validation.
@@ -2965,49 +2961,38 @@ const zodSchema = z.object({
     .number()
     .int()
     .optional()
-    .describe(
-      "Android only: emulator console port (even, 5554–5584; serial `emulator-<port>`, gRPC on port+3000). Defaults to first free port."
-    ),
+    .describe("Android: even console port 5554–5584 (default: first free)."),
   prepareOnly: z
     .boolean()
     .optional()
     .describe(
-      "Local iOS simulator only: apply accessibility prefs to a Shutdown simulator without booting. Cannot combine with `force: true`."
+      "Local iOS sim: apply accessibility prefs to a Shutdown sim without booting (cannot combine with `force`)."
     ),
   headless: z
     .boolean()
     .optional()
-    .describe(
-      "iOS only: boot simulator core without opening Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide)."
-    ),
+    .describe("iOS: boot without Simulator.app (`ARGENT_SIMULATOR_NO_WINDOW=1` forces host-wide)."),
   electronAppPath: z
     .string()
     .optional()
-    .describe(
-      "Electron: path to `.app` bundle, executable, or project directory with `package.json`."
-    ),
+    .describe("Electron: path to `.app`, binary, or project dir."),
   electronPort: z
     .number()
     .int()
     .min(1024)
     .max(65535)
     .optional()
-    .describe(
-      "Electron only: CDP remote-debugging port (default: free port; id `chromium-cdp-<port>`)."
-    ),
-  electronArgs: z
-    .array(z.string())
-    .optional()
-    .describe("Electron only: extra CLI args forwarded to the Electron binary."),
+    .describe("Electron: CDP port (default: free port)."),
+  electronArgs: z.array(z.string()).optional().describe("Electron: extra CLI args."),
   macosAppPath: z
     .string()
     .optional()
-    .describe("Mac app: path to `.app` bundle (id `macos-app-<bundle id>`).")
+    .describe("Mac app: path to `.app` bundle.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
   macosAppArgs: z
     .array(z.string())
     .optional()
-    .describe("Mac app only: launch arguments (omitted = none).")
+    .describe("Mac app: launch arguments.")
     .meta({ [FLAG_META_KEY]: MACOS_APPS_FLAG }),
 });
 
@@ -3027,6 +3012,7 @@ Returns a platform-tagged payload with the target id (\`udid\` / \`serial\` / \`
     alwaysLoad: true,
     searchHint:
       "boot start launch simulator emulator avd device session ios android vega vvd firetv <flag:harmonyos>harmony harmonyos deveco </flag:harmonyos>cold hot",
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) =>
         `${params.prepareOnly ? "Preparing" : "Starting"} ${bootTarget(params)}`,

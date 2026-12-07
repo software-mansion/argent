@@ -77,6 +77,15 @@ import { targetSimulators, watcherRegistry } from "./helpers/watcher-registry";
 
 const registry = watcherRegistry();
 
+/** A simulator a tool has targeted, so the watcher's interval ticks call simctl. */
+const TARGETED_UDID = "AAAAAAAA-0000-4000-8000-000000000000";
+
+function startTargetedWatcher(): ReturnType<typeof startSimulatorWatcher> {
+  const watcher = startSimulatorWatcher(registry);
+  targetSimulators(registry, TARGETED_UDID);
+  return watcher;
+}
+
 const FAKE_APP = "/Applications/Xcode-beta.app";
 const realDeveloperDir = process.env.DEVELOPER_DIR;
 const timeout = new SimctlTimeoutError(["simctl", "list", "devices", "--json"], 10_000);
@@ -116,7 +125,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   it("keeps polling while only devicectl would start the install", async () => {
     pending.devicectl = true;
     try {
-      const { ready, stop } = startSimulatorWatcher(registry);
+      const { ready, stop } = startTargetedWatcher();
       await ready;
       stop();
 
@@ -129,7 +138,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
 
   it("starts without calling simctl, so the server binds at once, and says why once", async () => {
     pending.value = true;
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     stop();
@@ -143,7 +152,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
 
   it("polls again on the first tick after the install, and says why again on a new wait", async () => {
     pending.value = true;
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(execSimctlMock).not.toHaveBeenCalled();
@@ -160,7 +169,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   });
 
   it("stops polling once the wrapper starts asking for the install, mid-session", async () => {
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(execSimctlMock).toHaveBeenCalledTimes(3);
@@ -183,7 +192,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
     let answers = false;
 
     const start = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     // Timeouts at 0, 20 s and 60 s, so the next attempt is due only at 140 s.
     await vi.advanceTimersByTimeAsync(60_000);
@@ -207,7 +216,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
     });
 
     const start = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(timeoutLines()).toHaveLength(1);
@@ -231,7 +240,7 @@ describe("simulator-watcher while Xcode's component install is pending", () => {
   // gets the same fix: a bare `sudo xcodebuild` would install another Xcode's components.
   it("names the same Xcode when simctl hangs though no install was seen pending", async () => {
     execSimctlMock.mockRejectedValue(timeout);
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     stop();
 
