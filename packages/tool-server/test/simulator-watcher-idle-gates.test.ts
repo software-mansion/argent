@@ -1,223 +1,198 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+const simctlMock = vi.fn();
 const execFileMock = vi.fn();
+/** The scripted host: what `simctl list` reports booted, and whether `pgrep` finds a `launchd_sim`. */
+const host = { booted: [] as string[], simulatorProcess: true };
 
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  return {
-    ...actual,
-    execFile: (
-      cmd: string,
-      args: readonly string[],
-      opts: unknown,
-      cb?: (err: Error | null, out: { stdout: string; stderr: string }) => void
-    ) => {
-      const callback = typeof opts === "function" ? opts : cb!;
-      const result = execFileMock(cmd, args);
-      if (result instanceof Error) {
-        const e = result as Error & { stderr?: string; stdout?: string };
-        callback(e, { stdout: e.stdout ?? "", stderr: e.stderr ?? "" });
-      } else {
-        callback(null, result ?? { stdout: "", stderr: "" });
-      }
-    },
-  };
-});
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: (...args: unknown[]) => {
+    const done = args.at(-1) as (err: Error | null, out?: unknown) => void;
+    const result = execFileMock(args[0], args[1]);
+    if (result instanceof Error) done(result);
+    else done(null, { stdout: "", stderr: "" });
+  },
+}));
 
-import type { Registry } from "@argent/registry";
+vi.mock("../src/utils/simctl-exec", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/simctl-exec")>()),
+  execSimctl: async (args: readonly string[]) => simctlMock("xcrun", args),
+}));
+
+vi.mock("../src/utils/simulator-processes", () => ({
+  anySimulatorProcessRunning: async () => host.simulatorProcess,
+}));
+
+import { ServiceState, type Registry } from "@argent/registry";
 import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { startSimulatorWatcher } from "../src/utils/simulator-watcher";
+import { targetSimulators, untargetSimulators, watcherRegistry } from "./helpers/watcher-registry";
+
+/** The real probe, which this file's mock of the module hides from the watcher. */
+async function anySimulatorProcessRunning(): Promise<boolean> {
+  const actual = await vi.importActual<typeof import("../src/utils/simulator-processes")>(
+    "../src/utils/simulator-processes"
+  );
+  return actual.anySimulatorProcessRunning();
+}
 
 const UDID = "11111111-1111-1111-1111-111111111111";
+const URN = `NativeDevtools:${UDID}`;
 const TICK_MS = 10_000;
 
-function bootedListResponse(udids: string[]): { stdout: string; stderr: string } {
-  return {
-    stdout: JSON.stringify({
+function scriptHost(): void {
+  simctlMock.mockImplementation(() =>
+    JSON.stringify({
       devices: {
-        "com.apple.CoreSimulator.SimRuntime.iOS-17-0": udids.map((udid) => ({
+        "com.apple.CoreSimulator.SimRuntime.iOS-18-5": host.booted.map((udid) => ({
           udid,
           state: "Booted",
         })),
       },
-    }),
-    stderr: "",
-  };
+    })
+  );
 }
 
-/** pgrep's "no process matched" exit. */
-function pgrepNoMatch(): Error {
-  return Object.assign(new Error("pgrep exited 1"), { code: 1 });
+/** Polls of the default device set, so a configured additional set does not change the count. */
+function polls(): number {
+  return simctlMock.mock.calls.filter(([, args]) => !(args as string[]).includes("--set")).length;
 }
 
-function makeHealthyApi(): NativeDevtoolsApi {
-  return {
-    isEnvSetup: () => true,
-    socketPath: "/tmp/mock.sock",
-    ensureEnvReady: async () => {},
-    reverifyEnv: async () => {},
-    getInitFailure: () => null,
-    isConnected: () => false,
-    isAppRunning: async () => false,
-    listConnectedBundleIds: () => [],
-    appConnectionState: async () => "stale_process",
-    activateNetworkInspection: () => {},
-    getNetworkLog: () => [],
-    clearNetworkLog: () => {},
-    getAppState: async () => {
-      throw new Error("not implemented");
-    },
-    detectFrontmostBundleId: async () => null,
-    queryViewHierarchy: async () => ({}),
-  };
-}
-
-function makeRegistry(api: NativeDevtoolsApi): {
+/** A registry whose native-devtools service runs from resolve until dispose. */
+function makeRegistry(): {
   registry: Registry;
   resolveService: ReturnType<typeof vi.fn>;
   disposeService: ReturnType<typeof vi.fn>;
 } {
-  const resolveService = vi.fn(async () => api);
-  const disposeService = vi.fn(async () => {});
-  return {
-    registry: { resolveService, disposeService } as unknown as Registry,
+  const api = {
+    isEnvSetup: () => true,
+    ensureEnvReady: async () => {},
+    reverifyEnv: async () => {},
+  } as unknown as NativeDevtoolsApi;
+  let state = ServiceState.IDLE;
+  const resolveService = vi.fn(async () => {
+    state = ServiceState.RUNNING;
+    return api;
+  });
+  const disposeService = vi.fn(async () => {
+    state = ServiceState.IDLE;
+  });
+  const registry = watcherRegistry({
     resolveService,
     disposeService,
-  };
-}
-
-/** The scripted host: which processes pgrep sees and what simctl reports. */
-function scriptHost(state: { launchdSim: boolean; booted: string[]; pgrepError?: Error }) {
-  execFileMock.mockImplementation((cmd: string) => {
-    if (cmd === "pgrep") {
-      if (state.pgrepError) return state.pgrepError;
-      return state.launchdSim ? { stdout: "123\n", stderr: "" } : pgrepNoMatch();
-    }
-    if (cmd === "xcrun") return bootedListResponse(state.booted);
-    return { stdout: "", stderr: "" };
+    getServiceState: () => state,
   });
+  return { registry, resolveService, disposeService };
 }
 
-function xcrunCalls(): number {
-  return execFileMock.mock.calls.filter(([cmd]) => cmd === "xcrun").length;
-}
-
-beforeEach(() => {
-  execFileMock.mockReset();
-  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  vi.useFakeTimers();
-});
+let stop: (() => void) | undefined;
 
 afterEach(() => {
+  stop?.();
+  stop = undefined;
   vi.useRealTimers();
-  vi.restoreAllMocks();
+  simctlMock.mockReset();
+  execFileMock.mockReset();
+  host.booted = [];
+  host.simulatorProcess = true;
 });
 
-describe("simulator-watcher · launchd_sim gate", () => {
-  it("does not ask simctl while no simulator process is running and nothing is tracked", async () => {
-    const host = { launchdSim: false, booted: [] as string[] };
-    scriptHost(host);
-    const { registry, resolveService } = makeRegistry(makeHealthyApi());
+describe("simulator watcher, with no simulator targeted", () => {
+  it("polls only at startup, then from the tick after a tool targets one", async () => {
+    vi.useFakeTimers();
+    host.booted = [UDID];
+    scriptHost();
+    const { registry, resolveService } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
 
-    const { ready, stop } = startSimulatorWatcher(registry);
-    await ready;
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-
-    expect(xcrunCalls()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5 * TICK_MS);
+    expect(polls()).toBe(1);
     expect(resolveService).not.toHaveBeenCalled();
 
-    // A simulator boots: launchd_sim appears, the next tick goes to simctl.
-    host.launchdSim = true;
+    targetSimulators(registry, UDID);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(polls()).toBe(2);
+    expect(resolveService).toHaveBeenCalledWith(URN, expect.anything());
+  });
+
+  it("stops polling once a tool stops the only targeted simulator's service", async () => {
+    vi.useFakeTimers();
     host.booted = [UDID];
-    await vi.advanceTimersByTimeAsync(TICK_MS);
+    scriptHost();
+    const { registry } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
+    targetSimulators(registry, UDID);
+    await vi.advanceTimersByTimeAsync(2 * TICK_MS);
+    const before = polls();
 
-    expect(xcrunCalls()).toBe(1);
-    expect(resolveService).toHaveBeenCalledTimes(1);
-    stop();
-  });
-
-  it("keeps asking simctl for a tracked simulator so its shutdown is disposed", async () => {
-    const host = { launchdSim: true, booted: [UDID] };
-    scriptHost(host);
-    const { registry, disposeService } = makeRegistry(makeHealthyApi());
-
-    const { ready, stop } = startSimulatorWatcher(registry);
-    await ready;
-    expect(xcrunCalls()).toBe(1);
-
-    // Simulator shut down: launchd_sim is gone, but the UDID is still tracked,
-    // so the gate must not short-circuit the tick that disposes it.
-    host.launchdSim = false;
-    host.booted = [];
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-
-    expect(xcrunCalls()).toBe(2);
-    expect(disposeService).toHaveBeenCalledWith(`NativeDevtools:${UDID}`);
-
-    // Now nothing is tracked and nothing runs: back to skipping simctl.
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(xcrunCalls()).toBe(2);
-    stop();
-  });
-
-  it("falls back to simctl when pgrep fails for a reason other than 'no match'", async () => {
-    scriptHost({
-      launchdSim: false,
-      booted: [UDID],
-      pgrepError: Object.assign(new Error("spawn pgrep ENOENT"), { code: "ENOENT" }),
-    });
-    const { registry, resolveService } = makeRegistry(makeHealthyApi());
-
-    const { ready, stop } = startSimulatorWatcher(registry);
-    await ready;
-
-    expect(xcrunCalls()).toBe(1);
-    expect(resolveService).toHaveBeenCalledTimes(1);
-    stop();
+    untargetSimulators(registry, UDID);
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+    expect(polls()).toBe(before);
   });
 });
 
-describe("simulator-watcher · client activity gate", () => {
-  it("pauses interval polls once client activity is stale and resumes when it is fresh", async () => {
-    scriptHost({ launchdSim: true, booted: [UDID] });
-    const { registry } = makeRegistry(makeHealthyApi());
+describe("simulator watcher, with no simulator process on the host", () => {
+  it("keeps polling a tracked simulator, so its shutdown is seen and disposed", async () => {
+    vi.useFakeTimers();
+    host.booted = [UDID];
+    scriptHost();
+    const { registry, disposeService } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
+    targetSimulators(registry, UDID);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    const before = polls();
 
-    let lastActivityAt = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry, {
-      lastActivityAt: () => lastActivityAt,
-    });
-    await ready;
-    expect(xcrunCalls()).toBe(1);
-
-    // Fresh activity: ticks poll.
+    host.booted = [];
+    host.simulatorProcess = false;
     await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(xcrunCalls()).toBe(2);
-
-    // Three minutes without a request (an orphaned autospawn): ticks skip.
-    lastActivityAt = Date.now() - 3 * 60_000;
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(xcrunCalls()).toBe(2);
-
-    // A request arrives: the next tick polls again.
-    lastActivityAt = Date.now();
-    await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(xcrunCalls()).toBe(3);
-    stop();
+    expect(polls()).toBe(before + 1);
+    expect(disposeService).toHaveBeenCalledWith(URN);
   });
 
-  it("polls unconditionally when no activity source is given", async () => {
-    scriptHost({ launchdSim: true, booted: [UDID] });
-    const { registry } = makeRegistry(makeHealthyApi());
-
-    const { ready, stop } = startSimulatorWatcher(registry);
-    await ready;
+  it("skips polls while the targeted simulator is shut down, and arms it again when it boots", async () => {
+    vi.useFakeTimers();
+    host.booted = [UDID];
+    scriptHost();
+    const { registry, resolveService } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
+    targetSimulators(registry, UDID);
     await vi.advanceTimersByTimeAsync(TICK_MS);
+    host.booted = [];
+    host.simulatorProcess = false;
     await vi.advanceTimersByTimeAsync(TICK_MS);
+    const afterShutdown = polls();
+    const armsBefore = resolveService.mock.calls.length;
 
-    expect(xcrunCalls()).toBe(3);
-    stop();
+    await vi.advanceTimersByTimeAsync(4 * TICK_MS);
+    expect(polls()).toBe(afterShutdown);
+
+    host.booted = [UDID];
+    host.simulatorProcess = true;
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(polls()).toBe(afterShutdown + 1);
+    expect(resolveService.mock.calls.length).toBe(armsBefore + 1);
+  });
+});
+
+describe("anySimulatorProcessRunning", () => {
+  it("asks pgrep for launchd_sim and reads a match as running", async () => {
+    execFileMock.mockReturnValue(undefined);
+    expect(await anySimulatorProcessRunning()).toBe(true);
+    expect(execFileMock).toHaveBeenCalledWith("pgrep", ["-x", "launchd_sim"]);
+  });
+
+  it("reads pgrep's exit 1 as no simulator", async () => {
+    execFileMock.mockReturnValue(Object.assign(new Error("exit 1"), { code: 1 }));
+    expect(await anySimulatorProcessRunning()).toBe(false);
+  });
+
+  it.each([
+    ["a missing pgrep", Object.assign(new Error("spawn pgrep ENOENT"), { code: "ENOENT" })],
+    ["a timeout", Object.assign(new Error("killed"), { code: null, killed: true })],
+    ["pgrep's exit 2", Object.assign(new Error("exit 2"), { code: 2 })],
+  ])("reads %s as a simulator that may run", async (_name, err) => {
+    execFileMock.mockReturnValue(err);
+    expect(await anySimulatorProcessRunning()).toBe(true);
   });
 });
