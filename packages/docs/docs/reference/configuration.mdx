@@ -149,7 +149,9 @@ A tool that a flag controls is available to the agent only while the flag is on.
 
 ### Flags over a link
 
-The tool-server reads most flags from the flag files on its own machine. The `video-watermark` flag is different: The Argent client reads the flag on its own machine and sends the value with each tool call. The tool-server applies the value to that call only.
+Flags that change what the tool-server does, such as `boot-sound`, are read from the flag files on the computer that runs the tool-server. To change one of them for a linked tool-server, run `argent enable` or `argent disable` on that computer.
+
+The `video-watermark` flag is different: The tool-server uses it, but the Argent client reads it on its own machine and sends the value with each tool call. The tool-server applies the value to that call only.
 
 Thus, when you use a tool-server on another computer through `argent link`:
 
@@ -157,8 +159,6 @@ Thus, when you use a tool-server on another computer through `argent link`:
 - Other clients of the same tool-server keep their own values.
 - An older Argent client sends no value. The tool-server then uses its own flag files.
 - A tool-server from an older Argent release ignores the value and uses its own flag files.
-
-Flags that change what the tool-server does, such as `boot-sound`, are read on the computer that runs the tool-server. To change one of them for a linked tool-server, run `argent enable` or `argent disable` on that computer.
 
 ### Removed flags
 

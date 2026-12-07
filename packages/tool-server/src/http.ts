@@ -956,8 +956,11 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const aiMeta = extractAiTelemetryMeta(req);
       // A caller that opted out of telemetry has nothing recorded for its call,
       // its failures and sub-tool calls included. Other callers keep this
-      // tool-server's own consent.
-      const telemetryOff = firstHeader(req.headers[CLIENT_TELEMETRY_HEADER]) === "off";
+      // tool-server's own consent. Node joins a repeated header with ", ", and
+      // an "off" anywhere in it counts.
+      const telemetryOff = (firstHeader(req.headers[CLIENT_TELEMETRY_HEADER]) ?? "")
+        .split(",")
+        .some((value) => value.trim().toLowerCase() === "off");
       // "close" fires once. A caller that hangs up during the awaits below
       // (file inputs, the device grant, the dependency preflight) is gone
       // before the listeners further down exist, so it is noted from here.

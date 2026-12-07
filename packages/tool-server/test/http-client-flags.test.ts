@@ -169,6 +169,21 @@ describe(`HTTP ${CLIENT_TELEMETRY_HEADER} header`, () => {
     expect(recordFailure).toHaveBeenCalledOnce();
   });
 
+  it("honors an off that a proxy repeated or recased", async () => {
+    const { registry, seen } = probeRegistry();
+    handle = createHttpApp(registry);
+    // What Node hands over for a header sent twice.
+    await supertest(handle.app)
+      .post("/tools/run-sequence")
+      .set(CLIENT_TELEMETRY_HEADER, "off, off")
+      .send(SEQUENCE);
+    await supertest(handle.app)
+      .post("/tools/run-sequence")
+      .set(CLIENT_TELEMETRY_HEADER, "OFF")
+      .send(SEQUENCE);
+    expect(seen.map((s) => s.telemetryOff)).toEqual([true, true]);
+  });
+
   it("keeps telemetry on for any value other than off", async () => {
     const { registry, seen } = probeRegistry();
     handle = createHttpApp(registry);
