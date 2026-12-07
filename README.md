@@ -8,9 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile and web apps. It gives your coding agent fingers to tap through the app and efficient tools to inspect and profile it. Use it to check if a change works or to track down a bug, with faster actions and less context spent along the way.
+**[Argent](https://argent.swmansion.com)** is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile, web, and desktop apps. It gives your coding agent fingers to tap through the app and efficient tools to inspect and profile it. Use it to check if a change works or to track down a bug, with faster actions and less context spent along the way.
 
-Argent works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV. It also supports Electron, Chromium, and native Mac apps.
+Argent works across mobile, web, desktop, and TV ([see supported platforms](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)). It supports native apps and frameworks like React Native, Expo, and Flutter. Connect it to agents like Claude Code, Codex, and Cursor via MCP or CLI:
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -28,10 +28,6 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 - **React Native:** Build, launch, and iterate on your app without extra setup.
 
 For a list of tools, ask your agent: “What can Argent do?”
-
-## Use it from any agent
-
-Your agent can use Argent through the MCP server, the CLI, or the skills. The `init` command sets it up for Claude Code, Codex, Cursor, and [other editors](https://docs.swmansion.com/argent/docs/reference/editors/).
 
 ## Documentation
 
