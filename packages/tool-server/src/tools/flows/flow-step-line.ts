@@ -37,7 +37,7 @@ import { toolStepUploadIssue } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
 
 /** What a step line matched for one selector: `matched` is absent when nothing did. */
-export interface ResolvedSelector {
+interface ResolvedSelector {
   /** The selector as `describeSelector` writes it. */
   selector: string;
   /** The element line of `e2e-tree`, with its frame. */

@@ -12,7 +12,7 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-tree")>()),
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
     tree: currentTree(),
-    source: "android-uiautomator",
+    source: "android-devtools",
   })),
 }));
 
@@ -147,7 +147,7 @@ describe("a step line", () => {
     expect(result).not.toHaveProperty("recorded");
     expect(result).not.toHaveProperty("savedTo");
     expect(result).toMatchObject({ resolved: [{ selector: 'text="Wi-Fi"' }] });
-    expect(result.resolved[0]).not.toHaveProperty("matched");
+    expect(result.resolved?.[0]).not.toHaveProperty("matched");
     expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
     expect(await fs.readFile(filePath("miss"), "utf8")).toBe(before);
   });
@@ -158,11 +158,9 @@ describe("a step line", () => {
 
     const result = await addStep(
       "guard",
-      [
-        "when: { visible: { text: Lock screen } }",
-        "steps:",
-        "  - tap: { text: Lock screen }",
-      ].join("\n")
+      ["when: { visible: { text: Lock screen } }", "steps:", "  - tap: { text: Lock screen }"].join(
+        "\n"
+      )
     );
 
     expect(result.message).toBe("Recorded step 1.");

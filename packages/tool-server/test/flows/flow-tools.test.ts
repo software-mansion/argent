@@ -679,7 +679,7 @@ describe("flow-add-step", () => {
       { name: "running-total", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
-    const counts: number[] = [];
+    const counts: (number | undefined)[] = [];
     for (const y of [0.1, 0.2, 0.3]) {
       const result = await tool.execute(
         {},

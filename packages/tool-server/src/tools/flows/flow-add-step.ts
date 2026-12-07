@@ -1718,8 +1718,8 @@ interface CommandResult {
   baselineWrites?: ClientFileDirective[];
 }
 
-type AddStepResult =
-  CommandResult | (StepLineResult & { fragmentShutdown?: FragmentShutdownReport });
+/** The answer of either form: `toolResult` comes with `command`, `resolved` and `tree` with `step`. */
+type AddStepResult = Partial<CommandResult> & Partial<StepLineResult> & { message: string };
 
 /** The input rules of the two forms and the parse of a step line, checked before anything runs. */
 function checkAddStepInput(params: Params): void {
