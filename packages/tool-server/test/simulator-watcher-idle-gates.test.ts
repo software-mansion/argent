@@ -4,6 +4,8 @@ const simctlMock = vi.fn();
 const execFileMock = vi.fn();
 /** The scripted host: what `simctl list` reports booted, and whether `pgrep` finds a `launchd_sim`. */
 const host = { booted: [] as string[], simulatorProcess: true };
+const pgrepMock = vi.fn(async () => host.simulatorProcess);
+const firstLaunchMock = vi.fn(() => false);
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -21,11 +23,16 @@ vi.mock("../src/utils/simctl-exec", async (importOriginal) => ({
 }));
 
 vi.mock("../src/utils/simulator-processes", () => ({
-  anySimulatorProcessRunning: async () => host.simulatorProcess,
+  anySimulatorProcessRunning: () => pgrepMock(),
+}));
+
+vi.mock("../src/utils/xcode-first-launch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/xcode-first-launch")>()),
+  xcodeFirstLaunchPending: () => firstLaunchMock(),
 }));
 
 import { ServiceState, type Registry } from "@argent/registry";
-import type { NativeDevtoolsApi } from "../src/blueprints/native-devtools";
+import { nativeDevtoolsRef, type NativeDevtoolsApi } from "../src/blueprints/native-devtools";
 import { startSimulatorWatcher } from "../src/utils/simulator-watcher";
 import { targetSimulators, untargetSimulators, watcherRegistry } from "./helpers/watcher-registry";
 
@@ -92,8 +99,12 @@ afterEach(() => {
   stop?.();
   stop = undefined;
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   simctlMock.mockReset();
   execFileMock.mockReset();
+  pgrepMock.mockClear();
+  pgrepMock.mockImplementation(async () => host.simulatorProcess);
+  firstLaunchMock.mockClear();
   host.booted = [];
   host.simulatorProcess = true;
 });
@@ -129,6 +140,51 @@ describe("simulator watcher, with no simulator targeted", () => {
     untargetSimulators(registry, UDID);
     await vi.advanceTimersByTimeAsync(3 * TICK_MS);
     expect(polls()).toBe(before);
+  });
+
+  it("does not read Xcode's install state on its idle ticks", async () => {
+    vi.useFakeTimers();
+    scriptHost();
+    ({ stop } = startSimulatorWatcher(makeRegistry().registry));
+    const atStartup = firstLaunchMock.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(5 * TICK_MS);
+    expect(firstLaunchMock.mock.calls.length).toBe(atStartup);
+  });
+
+  it.each([
+    ["a cloud simulator", { id: `remote:${UDID}`, platform: "ios-remote", kind: "simulator" }],
+    ["a physical iPhone", { id: "00008110-000978540290401E", platform: "ios", kind: "device" }],
+  ] as const)("ignores the native-devtools service of %s", async (_name, device) => {
+    vi.useFakeTimers();
+    host.booted = [UDID];
+    scriptHost();
+    const { registry } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
+    registry.events.emit(
+      "serviceStateChange",
+      nativeDevtoolsRef(device).urn,
+      ServiceState.STARTING,
+      ServiceState.RUNNING
+    );
+
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+    expect(pgrepMock).not.toHaveBeenCalled();
+    expect(polls()).toBe(1);
+  });
+
+  it("ignores a simulator ARGENT_SIMULATOR_WATCH_UDIDS leaves out", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("ARGENT_SIMULATOR_WATCH_UDIDS", "");
+    host.booted = [UDID];
+    scriptHost();
+    const { registry } = makeRegistry();
+    ({ stop } = startSimulatorWatcher(registry));
+    targetSimulators(registry, UDID);
+
+    await vi.advanceTimersByTimeAsync(3 * TICK_MS);
+    expect(pgrepMock).not.toHaveBeenCalled();
+    expect(polls()).toBe(1);
   });
 });
 
@@ -172,6 +228,29 @@ describe("simulator watcher, with no simulator process on the host", () => {
     await vi.advanceTimersByTimeAsync(TICK_MS);
     expect(polls()).toBe(afterShutdown + 1);
     expect(resolveService.mock.calls.length).toBe(armsBefore + 1);
+  });
+});
+
+describe("simulator watcher, stopped while pgrep runs", () => {
+  it("calls no simctl once pgrep answers", async () => {
+    vi.useFakeTimers();
+    host.booted = [UDID];
+    scriptHost();
+    let answer: (running: boolean) => void = () => {};
+    pgrepMock.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    const { registry } = makeRegistry();
+    const watcher = startSimulatorWatcher(registry);
+    await watcher.ready;
+    host.booted = [];
+    targetSimulators(registry, UDID);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(pgrepMock).toHaveBeenCalledOnce();
+    const before = polls();
+
+    watcher.stop();
+    answer(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(polls()).toBe(before);
   });
 });
 
