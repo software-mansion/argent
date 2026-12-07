@@ -54,6 +54,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     Object.getPrototypeOf(docProto.createElementNS.call(document, ns, tag)).constructor;
   const HTMLInputElement = made("http://www.w3.org/1999/xhtml", "input");
   const HTMLTextAreaElement = made("http://www.w3.org/1999/xhtml", "textarea");
+  const HTMLSelectElement = made("http://www.w3.org/1999/xhtml", "select");
   const HTMLImageElement = made("http://www.w3.org/1999/xhtml", "img");
   const SVGSVGElement = made("http://www.w3.org/2000/svg", "svg");
   const HTMLSlotElement = made("http://www.w3.org/1999/xhtml", "slot");
@@ -102,6 +103,10 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   const getOffsetLeft = protoGetter(HTMLElement.prototype, "offsetLeft");
   const getOffsetTop = protoGetter(HTMLElement.prototype, "offsetTop");
   const getOffsetParent = protoGetter(HTMLElement.prototype, "offsetParent");
+  const getInputLabels = protoGetter(HTMLInputElement.prototype, "labels");
+  const getTextAreaLabels = protoGetter(HTMLTextAreaElement.prototype, "labels");
+  const getSelectLabels = protoGetter(HTMLSelectElement.prototype, "labels");
+  const getIsContentEditable = protoGetter(HTMLElement.prototype, "isContentEditable");
   const getAttr = Element.prototype.getAttribute;
   const hasAttr = Element.prototype.hasAttribute;
   const getBCR = Element.prototype.getBoundingClientRect;
@@ -170,6 +175,23 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     }
     const aria = (getAttr.call(el, "aria-label") || "").trim();
     if (aria) return aria.slice(0, NAME_MAX);
+    const associatedLabels =
+      el instanceof HTMLInputElement
+        ? getInputLabels.call(el)
+        : el instanceof HTMLTextAreaElement
+          ? getTextAreaLabels.call(el)
+          : el instanceof HTMLSelectElement
+            ? getSelectLabels.call(el)
+            : null;
+    if (associatedLabels && associatedLabels.length) {
+      const parts = [];
+      for (const lbl of associatedLabels) {
+        const text = labelText(lbl, null, el).trim();
+        if (text) parts.push(text);
+      }
+      const combined = parts.join(" ");
+      if (combined) return combined.slice(0, NAME_MAX);
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.placeholder) return el.placeholder.slice(0, NAME_MAX);
       // Chrome never names a text field by its value; describe does, so a filled one reads.
@@ -287,7 +309,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
   // control and reads as selfText says.
   // Iterative: the target's depth has no MAX_DEPTH bound. The walk stops once more than
   // NAME_MAX non-whitespace characters are in, which settles the name accessibleName cuts.
-  function labelText(root, self) {
+  function labelText(root, self, skipNode) {
     const rootStyle = window.getComputedStyle(root);
     let shown = rootStyle.visibility === "visible";
     let ariaHidden = false;
@@ -495,6 +517,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
         continue;
       }
       if (type !== 1) continue;
+      if (skipNode && node === skipNode) continue;
       const style = window.getComputedStyle(node);
       const ns = getNamespaceURI.call(node);
       const tag = getLocalName.call(node);
@@ -2375,8 +2398,9 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     }
 
     const scrollable = isScrollable(el, style);
+    const disabled = isDisabled(el);
     // Prune structural wrappers with no info that just add a layer. Keep them
-    // if they're roots/clickable/named/identified/have text — or scroll their
+    // if they're roots/clickable/disabled/named/identified/have text — or scroll their
     // content: an RN-web ScrollView renders as exactly this shape (a scroller
     // div wrapping a single content-container div), and pruning it would drop
     // the node scroll gestures and flow 'within' selectors anchor to.
@@ -2384,6 +2408,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
       depth > 0 &&
       childResults.length === 1 &&
       !clickable &&
+      !disabled &&
       !name &&
       !text &&
       !id &&
@@ -2409,10 +2434,35 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     if (value && value !== name) node.value = value.slice(0, 200);
     if (id) node.identifier = id;
     if (clickable) node.clickable = true;
-    if (isDisabled(el)) node.disabled = true;
+    if (disabled) node.disabled = true;
     if (isChecked(el)) node.checked = true;
     if (isPassword(el)) node.password = true;
-    if (getLocalName.call(el) === "input" && el.type === "range") node.adjustable = true;
+    const localTag = getLocalName.call(el);
+    if (localTag === "input") {
+      const inputType = String(el.type || "").toLowerCase();
+      if (inputType === "range") node.adjustable = true;
+      if (
+        inputType === "button" ||
+        inputType === "submit" ||
+        inputType === "reset" ||
+        inputType === "image" ||
+        inputType === "checkbox" ||
+        inputType === "radio" ||
+        inputType === "range" ||
+        inputType === "file" ||
+        inputType === "color" ||
+        inputType === "hidden"
+      ) {
+        node.editable = false;
+      }
+    } else if (el instanceof HTMLElement && getIsContentEditable.call(el) === true) {
+      node.editable = true;
+    } else if (
+      role.toLowerCase() === "combobox" &&
+      !(el instanceof HTMLTextAreaElement)
+    ) {
+      node.editable = false;
+    }
     if (scrollable) {
       node.scrollable = true;
       if (inner.flow) node.clipFrame = normRect(inner.flow);

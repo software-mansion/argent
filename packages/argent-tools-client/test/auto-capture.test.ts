@@ -15,6 +15,7 @@ import {
   isVisualActionTool,
   isEffectivelyUnchangedTree,
   evaluateAdaptiveScreenshot,
+  secretCaptureSkippedNote,
   captureSettledScreen,
   containsSecretPlaceholder,
   getUdidFromArgs,
@@ -1004,5 +1005,23 @@ describe("evaluateAdaptiveScreenshot", () => {
         treeText: [...base, "  canvas (0.4,0.2,0.1,0.5)"].join("\n"),
       })
     ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+  });
+
+  it("tailors the secret capture-skipped note when keyboard already submitted", () => {
+    const plain = secretCaptureSkippedNote("keyboard", { text: "{{secret:PW}}" });
+    expect(plain).toContain("Submit or navigate away");
+    const submitted = secretCaptureSkippedNote("keyboard", {
+      text: "{{secret:PW}}",
+      submit: true,
+    });
+    expect(submitted).toContain("already included a submit step");
+    expect(submitted).not.toContain("Submit or navigate away");
+    const seqSubmitted = secretCaptureSkippedNote("run-sequence", {
+      steps: [
+        { tool: "keyboard", args: { text: "{{secret:PW}}" } },
+        { tool: "keyboard", args: { key: "enter" } },
+      ],
+    });
+    expect(seqSubmitted).toContain("already included a submit step");
   });
 });

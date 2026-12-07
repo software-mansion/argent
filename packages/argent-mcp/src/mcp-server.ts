@@ -27,7 +27,7 @@ import {
   AUTO_DESCRIBE_HEADER,
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
-  SECRET_CAPTURE_SKIPPED_NOTE,
+  secretCaptureSkippedNote,
   type AdaptiveScreenshotDecision,
   type AdaptiveScreenshotReason,
   type CaptureToolCall,
@@ -463,7 +463,10 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         // The tool-server typed the *resolved* secret; a screenshot of a
         // non-secure-entry field would hand the plaintext back to the model as
         // pixels, and the element tree would hand it back as text.
-        content = [...content, { type: "text" as const, text: SECRET_CAPTURE_SKIPPED_NOTE }];
+        content = [
+          ...content,
+          { type: "text" as const, text: secretCaptureSkippedNote(params.name, params.arguments) },
+        ];
       } else if (udid && (wantScreenshot || wantTree) && profiling) {
         // The screenshot and describe load the app a profiler is recording on
         // this device, distorting the profile. Keep the idle wait so any

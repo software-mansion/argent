@@ -5,14 +5,17 @@ import { InvalidToolInputError } from "./capability";
 import { ensureDeps } from "./check-deps";
 import { harmonyConnectKey } from "./device-info";
 import { isTvOsSimulator } from "./ios-devices";
+import { isRemoteTvOsSimulator } from "./sim-remote";
 import { isAndroidTv } from "./adb";
 import { sleepOrAbort } from "./timing";
 import { redactTypedSecrets } from "./typed-secrets";
 import {
+  equalsCI,
   findAll,
   frameWithin,
   frontmost,
   identifierMatches,
+  includesCI,
   isVisible,
   selectorFieldsSchema,
   type Selector,
@@ -150,21 +153,33 @@ function frameArea(f: DescribeFrame): number {
   return Math.max(0, f.width) * Math.max(0, f.height);
 }
 
-function equalsCI(a: string | undefined, b: string): boolean {
-  return (a ?? "").toLowerCase() === b.toLowerCase();
+function isSwitchStateNode(node: DescribeNode): boolean {
+  return (
+    (node.value === "0" || node.value === "1") &&
+    (node.role === "AXButton" ||
+      node.role === "AXAdjustable" ||
+      SWITCH_ROLE_RE.test(node.role) ||
+      Boolean(node.checkable || node.checked))
+  );
 }
 
-function includesCI(haystack: string | undefined, needle: string): boolean {
-  return Boolean(haystack) && haystack!.toLowerCase().includes(needle.toLowerCase());
-}
-
-function exactFieldCount(node: DescribeNode, selector: Selector): number {
+function exactFieldCount(
+  node: DescribeNode,
+  selector: Selector,
+  mode: TargetResolutionMode
+): number {
   let count = 0;
-  if (
-    selector.text !== undefined &&
-    (equalsCI(node.label, selector.text) || equalsCI(node.value, selector.text))
-  ) {
-    count++;
+  if (selector.text !== undefined) {
+    // In tap mode, an editable field's typed value (e.g., "Alpha" typed into a
+    // search box) should not outrank a button's label, and a switch's boolean
+    // state ("0"/"1") is never display text.
+    const countValue = !isSwitchStateNode(node) && !(mode === "tap" && isEditableNode(node));
+    if (
+      equalsCI(node.label, selector.text) ||
+      (countValue && equalsCI(node.value, selector.text))
+    ) {
+      count++;
+    }
   }
   if (
     selector.identifier !== undefined &&
@@ -190,7 +205,9 @@ function nodeTapPoint(node: DescribeNode): { x: number; y: number } {
 }
 
 function isEditableNode(node: DescribeNode): boolean {
-  if (node.password) return true;
+  if (node.editable === false) return false;
+  if (node.editable === true || node.password) return true;
+  if (node.adjustable) return false;
   const role = node.role.toLowerCase();
   if (!EDITABLE_ROLES.has(role)) return false;
   // Exclude HTML checkbox/radio `<input>` nodes that carry checkable/checked state.
@@ -207,6 +224,11 @@ function explicitBoundsReasonForTap(
   node: DescribeNode
 ): "wide-switch" | "bounds-control" | undefined {
   if (node.tapPoint) return undefined;
+  // Physical-iPhone XCTest maps Switch/Toggle to `AXAdjustable` with value "0"/"1":
+  // compact switches toggle on center tap; wide switch rows need trailing-edge coordinates.
+  if (node.role === "AXAdjustable" && (node.value === "0" || node.value === "1")) {
+    return node.frame.width >= 0.35 ? "wide-switch" : undefined;
+  }
   if (
     node.scrollable ||
     node.adjustable ||
@@ -217,10 +239,11 @@ function explicitBoundsReasonForTap(
     return "bounds-control";
   }
   // Wide switch/toggle rows without a resolved `tapPoint` (center misses the switch).
+  // Deliberately excludes generic `checkable` rows (e.g. Android AlertDialog
+  // `CheckedTextView` / radio rows and Chromium checkboxes) whose center selects them.
   if (
     node.frame.width >= 0.35 &&
-    (Boolean(node.checkable || node.checked) ||
-      SWITCH_ROLE_RE.test(node.role) ||
+    (SWITCH_ROLE_RE.test(node.role) ||
       (node.role === "AXButton" && (node.value === "0" || node.value === "1")))
   ) {
     return "wide-switch";
@@ -544,6 +567,18 @@ function findCoveringNode(
   return undefined;
 }
 
+function isEffectivelyDisabled(
+  node: DescribeNode,
+  parentMap: ReadonlyMap<DescribeNode, DescribeNode>
+): boolean {
+  let cur: DescribeNode | undefined = node;
+  while (cur) {
+    if (cur.disabled) return true;
+    cur = parentMap.get(cur);
+  }
+  return false;
+}
+
 function sameControlDuplicates(a: DescribeNode, b: DescribeNode): boolean {
   return (
     a.role === b.role &&
@@ -605,9 +640,20 @@ export function resolveTargetInTree(
   };
 
   const keyboardInfo = collectKeyboardOverlayInfo(root);
-  const rawVisible = frontmost(findAll(root, selector).filter(isVisible)).filter(
-    (node) => !keyboardInfo.excluded.has(node)
-  );
+  const treeOrder = buildTreeOrderIndex(root);
+  const rawVisible = frontmost(findAll(root, selector).filter(isVisible)).filter((node) => {
+    if (keyboardInfo.excluded.has(node)) return false;
+    // Never match a switch's boolean state value ("0"/"1") as visible text
+    // (e.g., `target: { text: "0" }` must not toggle an unrelated UISwitch).
+    if (
+      selector.text !== undefined &&
+      isSwitchStateNode(node) &&
+      !includesCI(node.label, selector.text)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const modeFiltered = mode === "editable" ? rawVisible.filter(isEditableNode) : rawVisible;
   if (modeFiltered.length === 0) {
@@ -621,20 +667,34 @@ export function resolveTargetInTree(
     );
   }
 
-  // Prefer enabled elements; refuse if every matching control is disabled.
-  const enabled = modeFiltered.filter((n) => !n.disabled);
+  // Prefer enabled elements (propagating `disabled` from enclosing controls such
+  // as `<button disabled><span>Continue</span></button>`); refuse if all are disabled.
+  const enabled = modeFiltered.filter((n) => !isEffectivelyDisabled(n, treeOrder.parent));
   if (enabled.length === 0) {
     throw new TargetNotFoundError(
       `Target ${formatTargetSummary(target)} matched only disabled element(s). Call \`describe\` to inspect the current screen.`
     );
   }
 
+  // In tap mode, when a text selector matches both a non-editable control (e.g.
+  // a search result row "Alpha Settings") and an editable input purely via its
+  // typed `value` ("Alpha"), prefer the non-editable control(s) over the input.
+  let rankBase = enabled;
+  if (mode === "tap" && selector.text !== undefined) {
+    const nonValueOnlyEditable = enabled.filter(
+      (n) => !(isEditableNode(n) && !includesCI(n.label, selector.text!))
+    );
+    if (nonValueOnlyEditable.length > 0) {
+      rankBase = nonValueOnlyEditable;
+    }
+  }
+
   // Rank exact field matches FIRST so an exact static-text tappable (e.g., an RN
   // Pressable without a role) beats a substring-matching button ("Delete" over
   // "Delete account"). Within the exact tier, prefer interactive controls.
   let maxExact = -1;
-  const scored = enabled.map((node) => {
-    const exact = exactFieldCount(node, selector);
+  const scored = rankBase.map((node) => {
+    const exact = exactFieldCount(node, selector, mode);
     if (exact > maxExact) maxExact = exact;
     return { node, exact };
   });
@@ -675,7 +735,6 @@ export function resolveTargetInTree(
   // Strict, transitive reading-order sort by top-left frame (matching `describe`).
   clusters.sort((a, b) => a.rep.frame.y - b.rep.frame.y || a.rep.frame.x - b.rep.frame.x);
 
-  const treeOrder = buildTreeOrderIndex(root);
   const unoccluded: Cluster[] = [];
   let keyboardOccluded: { rep: DescribeNode; pt: { x: number; y: number } } | undefined;
   let nodeOccluded:
@@ -777,7 +836,10 @@ function abortError(): Error {
 
 function isTransientTreeError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
-  return err.message.includes("in the middle of an update");
+  return (
+    err.message.includes("in the middle of an update") ||
+    err.message.includes("could not read the web content of ")
+  );
 }
 
 /**
@@ -871,6 +933,17 @@ async function prepareDeviceTreeReader(
       }
     } else {
       await ensureDeps(["sim-remote"]);
+      if (await isRemoteTvOsSimulator(device.id)) {
+        throw new FailureError(
+          "Semantic `target` resolution is not supported on Apple TV (use `tv-remote`).",
+          {
+            error_code: FAILURE_CODES.TOOL_CAPABILITY_UNSUPPORTED_OPERATION,
+            failure_stage: "target_resolution",
+            failure_area: "tool_server",
+            error_kind: "unsupported",
+          }
+        );
+      }
     }
     return () => describeIos(registry, device, {}, { isTvOs: false });
   }
@@ -939,7 +1012,10 @@ export async function resolveTargetOnDevice(
   if (options.signal?.aborted) throw abortError();
   const readTree = await prepareDeviceTreeReader(registry, device, options.services);
   const timeoutMs = options.timeoutMs ?? DEFAULT_RESOLVE_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  // Anchor the retry deadline after the first read completes so one slow initial
+  // snapshot (e.g. a physical iPhone root-only retry) never consumes the whole
+  // retry budget without giving a second attempt.
+  let deadline: number | undefined;
   const treeOpts: ResolveTargetTreeOptions = { mode: options.mode, deviceId: device.id };
   let lastData: DescribeTreeData | undefined;
   let attempt = 0;
@@ -951,6 +1027,7 @@ export async function resolveTargetOnDevice(
     try {
       data = await readTree();
     } catch (err) {
+      deadline ??= Date.now() + timeoutMs;
       if (isTransientTreeError(err) && Date.now() < deadline && !options.signal?.aborted) {
         if (
           !(await sleepOrAbort(Math.min(RESOLVE_POLL_MS, deadline - Date.now()), options.signal))
@@ -961,6 +1038,7 @@ export async function resolveTargetOnDevice(
       }
       throw err;
     }
+    deadline ??= Date.now() + timeoutMs;
     if (options.signal?.aborted) throw abortError();
     if (data.stale) {
       throw new FailureError(
@@ -995,7 +1073,7 @@ export async function resolveTargetOnDevice(
             source: settledData.source,
           });
         } catch (err) {
-          if (err instanceof TargetNotFoundError) return resolved;
+          if (err instanceof TargetNotFoundError || isTransientTreeError(err)) return resolved;
           throw err;
         }
       }

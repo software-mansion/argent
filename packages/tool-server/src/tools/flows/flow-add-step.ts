@@ -1717,8 +1717,10 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
 
       // Selector capture must read the tree BEFORE the tap runs: a navigating
       // tap (e.g. a list row that opens a detail screen) replaces the screen, so
-      // the tapped element is gone by the time the tap returns.
-      const isTap =
+      // the tapped element is gone by the time the tap returns. A non-indexed
+      // semantic `target` already carries a portable selector and rewrites
+      // directly to `tap: <selector>` (getting `waitForFrame` on replay).
+      const isCoordTap =
         !referencedArgs &&
         command === "gesture-tap" &&
         params.delayMs === undefined &&
@@ -1726,8 +1728,40 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
         typeof args.x === "number" &&
         typeof args.y === "number";
 
+      let targetTapSelector: Selector | undefined;
+      if (
+        !referencedArgs &&
+        command === "gesture-tap" &&
+        params.delayMs === undefined &&
+        typeof args.udid === "string" &&
+        args.target &&
+        typeof args.target === "object" &&
+        (args.target as { index?: unknown }).index === undefined
+      ) {
+        const rawTarget = args.target as {
+          text?: unknown;
+          identifier?: unknown;
+          role?: unknown;
+        };
+        const candidate: Selector = {
+          ...(typeof rawTarget.text === "string" && rawTarget.text.length > 0
+            ? { text: rawTarget.text }
+            : {}),
+          ...(typeof rawTarget.identifier === "string" && rawTarget.identifier.length > 0
+            ? { identifier: rawTarget.identifier }
+            : {}),
+          ...(typeof rawTarget.role === "string" && rawTarget.role.length > 0
+            ? { role: rawTarget.role }
+            : {}),
+        };
+        if (candidate.text || candidate.identifier || candidate.role) {
+          targetTapSelector = candidate;
+        }
+      }
+      const isTap = isCoordTap || targetTapSelector !== undefined;
+
       let captured: { selector?: Selector; warning?: string } | undefined;
-      if (isTap) {
+      if (isCoordTap) {
         captured = await captureTapSelector(
           registry,
           session,
@@ -1735,6 +1769,8 @@ Returns \`{ message, toolResult, stepCount, recorded?, savedTo }\`. Fails if no 
           { x: args.x as number, y: args.y as number },
           block
         );
+      } else if (targetTapSelector) {
+        captured = { selector: targetTapSelector };
       }
 
       // Over a link the call reads its files from those the client sent, as a

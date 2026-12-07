@@ -238,7 +238,6 @@ Use when tapping a button, link, or control; prefer \`target\` when the element 
     },
     async execute(services, params, ctx) {
       const device = resolveDevice(params.udid);
-      const timestampMs = Date.now();
       const clickCount = params.clickCount ?? 1;
 
       const hasCoords = params.x !== undefined || params.y !== undefined;
@@ -317,6 +316,8 @@ Use when tapping a button, link, or control; prefer \`target\` when the element 
         x = params.x!;
         y = params.y!;
       }
+
+      const timestampMs = Date.now();
 
       if (device.platform === "macos") {
         const app = requireMacosApp(services, "gesture-tap", device);

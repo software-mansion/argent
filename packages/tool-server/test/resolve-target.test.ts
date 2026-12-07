@@ -744,6 +744,146 @@ describe("resolveTargetInTree", () => {
       expect((err as Error).message).not.toContain("topsecret2");
     }
   });
+
+  it("refuses a disabled button even when an inner text span matches", () => {
+    const root: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        {
+          role: "button",
+          disabled: true,
+          clickable: true,
+          frame: { x: 0.2, y: 0.5, width: 0.6, height: 0.06 },
+          children: [
+            leaf({
+              role: "span",
+              value: "Continue",
+              frame: { x: 0.35, y: 0.51, width: 0.3, height: 0.04 },
+            }),
+          ],
+        },
+      ],
+    };
+
+    expect(() => resolveTargetInTree(root, { text: "Continue" })).toThrow(/disabled/);
+  });
+
+  it("excludes non-text inputs and non-text comboboxes from editable mode", () => {
+    const form: DescribeNode = {
+      role: "document",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "input",
+          label: "Search products",
+          frame: { x: 0.05, y: 0.2, width: 0.65, height: 0.05 },
+        }),
+        leaf({
+          role: "input",
+          label: "Search",
+          value: "Search",
+          editable: false,
+          clickable: true,
+          frame: { x: 0.72, y: 0.2, width: 0.23, height: 0.05 },
+        }),
+        leaf({
+          role: "combobox",
+          label: "Search scope",
+          editable: false,
+          clickable: true,
+          frame: { x: 0.05, y: 0.3, width: 0.5, height: 0.05 },
+        }),
+      ],
+    };
+
+    const resolved = resolveTargetInTree(form, { text: "Search" }, { mode: "editable" });
+    expect(resolved).toMatchObject({ role: "input", label: "Search products" });
+  });
+
+  it("never matches iOS switch 0/1 values as digits and prefers buttons over a search field's typed value", () => {
+    const keypadWithSwitch: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXButton",
+          value: "0",
+          frame: { x: 0.8, y: 0.2, width: 0.15, height: 0.04 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "0",
+          frame: { x: 0.4, y: 0.7, width: 0.2, height: 0.08 },
+        }),
+      ],
+    };
+    expect(resolveTargetInTree(keypadWithSwitch, { text: "0" })).toMatchObject({
+      role: "AXGroup",
+      label: "0",
+      y: 0.74,
+    });
+
+    const searchScreen: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXTextField",
+          value: "Alpha",
+          focused: true,
+          frame: { x: 0.05, y: 0.1, width: 0.9, height: 0.05 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Alpha Settings",
+          frame: { x: 0.05, y: 0.25, width: 0.9, height: 0.06 },
+        }),
+      ],
+    };
+    expect(resolveTargetInTree(searchScreen, { text: "Alpha" })).toMatchObject({
+      role: "AXButton",
+      label: "Alpha Settings",
+    });
+  });
+
+  it("allows compact physical-iPhone switches and wide Android CheckedTextView rows", () => {
+    const root: DescribeNode = {
+      role: "Application",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXAdjustable",
+          label: "Airplane Mode",
+          value: "0",
+          frame: { x: 0.8, y: 0.2, width: 0.14, height: 0.04 },
+        }),
+        leaf({
+          role: "AXAdjustable",
+          label: "Wide Toggle",
+          value: "1",
+          frame: { x: 0.05, y: 0.3, width: 0.9, height: 0.05 },
+        }),
+        leaf({
+          role: "CheckedTextView",
+          label: "Option A",
+          clickable: true,
+          checkable: true,
+          frame: { x: 0.05, y: 0.45, width: 0.9, height: 0.06 },
+        }),
+      ],
+    };
+
+    expect(resolveTargetInTree(root, { text: "Airplane Mode" })).toMatchObject({
+      role: "AXAdjustable",
+      label: "Airplane Mode",
+    });
+    expect(() => resolveTargetInTree(root, { text: "Wide Toggle" })).toThrow(/wide switch/);
+    expect(resolveTargetInTree(root, { text: "Option A" })).toMatchObject({
+      role: "CheckedTextView",
+      label: "Option A",
+    });
+  });
 });
 
 describe("gesture-tap with semantic target", () => {
@@ -985,6 +1125,61 @@ describe("keyboard with semantic target and submit", () => {
       )
     ).rejects.toThrow(/Apple TV/);
     expect(pressKeyMock).not.toHaveBeenCalled();
+
+    // Unknown secret with target must fail BEFORE tapping the field.
+    isTvOsSimulatorMock.mockResolvedValue(false);
+    await expect(
+      keyboardTool.execute(
+        {},
+        {
+          udid: IOS_UDID,
+          target: { text: "Password" },
+          text: "{{secret:DEFINITELY_UNKNOWN_SECRET}}",
+        }
+      )
+    ).rejects.toThrow(/DEFINITELY_UNKNOWN_SECRET/);
+    expect(sendCommandMock).not.toHaveBeenCalled();
+  });
+
+  it("omits submitted: true with a warning when submit: true runs on a multiline textarea", async () => {
+    describeIosMock
+      .mockResolvedValueOnce({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextArea",
+              label: "Bio",
+              focused: false,
+              frame: { x: 0.08, y: 0.3, width: 0.84, height: 0.15 },
+            }),
+          ],
+        },
+      })
+      .mockResolvedValue({
+        source: "ax-service",
+        tree: {
+          role: "AXGroup",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+          children: [
+            leaf({
+              role: "AXTextArea",
+              label: "Bio",
+              focused: true,
+              frame: { x: 0.08, y: 0.3, width: 0.84, height: 0.15 },
+            }),
+          ],
+        },
+      });
+    const { keyboardTool } = makeKeyboardRig();
+    const res = await keyboardTool.execute(
+      {},
+      { udid: IOS_UDID, target: { text: "Bio" }, text: "hi", submit: true, delayMs: 0 }
+    );
+    expect(res.submitted).toBeUndefined();
+    expect(res.warning).toMatch(/multiline/i);
   });
 
   it("refuses to type a secret when the targeted field does not gain focus after tapping", async () => {

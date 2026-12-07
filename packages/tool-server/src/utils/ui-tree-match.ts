@@ -120,11 +120,11 @@ export function assertText(node: DescribeNode): string {
   return node.subtreeText ?? nodeText(node);
 }
 
-function includesCI(haystack: string | undefined, needle: string): boolean {
+export function includesCI(haystack: string | undefined, needle: string): boolean {
   return Boolean(haystack) && haystack!.toLowerCase().includes(needle.toLowerCase());
 }
 
-function equalsCI(actual: string | undefined, expected: string): boolean {
+export function equalsCI(actual: string | undefined, expected: string): boolean {
   return (actual ?? "").toLowerCase() === expected.toLowerCase();
 }
 

@@ -102,6 +102,7 @@ export {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   SECRET_CAPTURE_SKIPPED_NOTE,
+  secretCaptureSkippedNote,
   VISUAL_ACTION_TOOLS,
   autoScreenshotEnabled,
   alwaysAutoScreenshotEnabled,

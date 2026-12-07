@@ -66,7 +66,7 @@ const zodSchema = z.object({
   target: targetSchema
     .optional()
     .describe(
-      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label; for web/Chromium/Android Chrome inputs, prefer `identifier` since `<label for>` text and placeholders may not be on the input node)."
+      "Optional input field selector `{ text?, identifier?, role?, index? }` resolved to an editable field and tapped to focus before clearing or typing (must match the field itself, not a static label; prefer `identifier` when available, especially on web/Android Chrome or when re-targeting a filled mobile field whose placeholder disappears once typed into)."
     ),
   clear: z
     .boolean()
@@ -319,6 +319,14 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
         );
       }
 
+      // Validate and resolve secret placeholders BEFORE tapping `target` so an
+      // unknown `{{secret:...}}` name never sends a stray focus tap or raises the
+      // keyboard. Secrets are noted only right before dispatching the keystrokes.
+      const resolvedSecrets =
+        params.text !== undefined
+          ? resolveSecretPlaceholders(params.text, { clientSecrets: options?.clientSecrets })
+          : undefined;
+
       let resolved: ResolvedTarget | undefined;
       let tapReactivated: true | undefined;
       let tapWarning: string | undefined;
@@ -386,15 +394,34 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
         ...(tapWarning && !result.warning ? { warning: tapWarning } : {}),
       });
 
+      const MULTILINE_ROLES = new Set(["textarea", "axtextarea"]);
+
       const maybeSubmit = async (result: KeyboardResult): Promise<KeyboardResult> => {
         if (!params.submit) {
           return mergeMeta(result);
+        }
+        // Never submit when readback failed (e.g., truncated password on iOS sim).
+        if (result.verified === false) {
+          const skipNote =
+            "Skipped Enter (`submit: true`) because typed text failed readback verification.";
+          return mergeMeta({
+            ...result,
+            warning: result.warning ? `${result.warning} ${skipNote}` : skipNote,
+          });
         }
         const enterRes = await runDispatch({
           udid: params.udid,
           key: "enter",
           delayMs: params.delayMs,
         });
+        if (resolved && MULTILINE_ROLES.has(resolved.role.toLowerCase())) {
+          const multilineNote = `Pressed Enter in multiline field (${resolved.role}), which typically inserts a newline rather than submitting the form.`;
+          return mergeMeta({
+            ...result,
+            keys: result.keys + enterRes.keys,
+            warning: result.warning ? `${result.warning} ${multilineNote}` : multilineNote,
+          });
+        }
         return mergeMeta({
           ...result,
           keys: result.keys + enterRes.keys,
@@ -406,12 +433,10 @@ Returns { typed, keys, resolved?, cleared?, submitted?, verified?, warning?, rea
       // transcript, mcp-calls.log, the event log and recorded flow YAMLs all
       // see only the placeholder) and before the dispatch, so run-sequence and
       // flow `type` steps are covered for free.
-      if (params.text === undefined) {
+      if (params.text === undefined || !resolvedSecrets) {
         return maybeSubmit(await runDispatch(params));
       }
-      const { text, secrets } = resolveSecretPlaceholders(params.text, {
-        clientSecrets: options?.clientSecrets,
-      });
+      const { text, secrets } = resolvedSecrets;
       if (secrets.length === 0) {
         return maybeSubmit(await runDispatch(params));
       }

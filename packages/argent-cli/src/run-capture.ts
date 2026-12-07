@@ -5,7 +5,6 @@ import {
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
   REUSE_SETTLED_TREE_HEADER,
-  SECRET_CAPTURE_SKIPPED_NOTE,
   artifactDir,
   awaitScreenSettled,
   captureSettledScreen,
@@ -13,6 +12,7 @@ import {
   describedTree,
   getUdidFromArgs,
   materializeArtifacts,
+  secretCaptureSkippedNote,
   shouldAutoDescribe,
   shouldAutoScreenshot,
   type CaptureToolCall,
@@ -50,7 +50,9 @@ export async function captureAfterAction(
   const wantScreenshot = shouldAutoScreenshot(toolName, payload);
   const wantTree = shouldAutoDescribe(toolName, payload);
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
-  if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
+  if (containsSecretPlaceholder(payload)) {
+    return { lines: [], note: secretCaptureSkippedNote(toolName, payload) };
+  }
 
   const call: CaptureToolCall = async (name, args, s) =>
     (await client.callTool(name, args, { signal: s })).data;

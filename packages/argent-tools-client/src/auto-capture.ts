@@ -570,6 +570,52 @@ export const PROFILING_CAPTURE_SKIPPED_NOTE =
 export const SECRET_CAPTURE_SKIPPED_NOTE =
   "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. The secret is already typed — do not send the typing step again, or the field will hold two copies of it. Submit or navigate away, then verify the resulting screen as usual. Only this call is covered: the next call is captured normally, and shows the secret if the field is still on screen. To cover the submit as well, put the typing and the submit in ONE `run-sequence` the next time you type a secret.";
 
+const SECRET_SUBMITTED_CAPTURE_SKIPPED_NOTE =
+  "Auto-screenshot and element tree skipped: the input contains a {{secret:…}} placeholder, and a capture of this screen could reveal the typed secret. This call already included a submit step — check the tool result above (`submitted` / `warning`) before sending another typing or submit step, then verify the resulting screen with `describe` or `screenshot` once it navigates away.";
+
+function isSubmittedSecretCall(toolName: string, args?: unknown): boolean {
+  if (!args || typeof args !== "object") return false;
+  const canonical = normalizeToolName(toolName);
+  if (canonical === "keyboard") {
+    return (args as { submit?: unknown }).submit === true;
+  }
+  if (canonical === "run-sequence") {
+    const steps = (args as { steps?: unknown }).steps;
+    if (!Array.isArray(steps)) return false;
+    let sawSecret = false;
+    for (const step of steps) {
+      if (!step || typeof step !== "object") continue;
+      const rawTool = (step as { tool?: unknown }).tool;
+      const tool = typeof rawTool === "string" ? normalizeToolName(rawTool) : "";
+      const stepArgs = (step as { args?: unknown }).args;
+      if (containsSecretPlaceholder(stepArgs)) {
+        sawSecret = true;
+        if (
+          tool === "keyboard" &&
+          (stepArgs as { submit?: unknown } | undefined)?.submit === true
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (!sawSecret) continue;
+      if (tool === "keyboard") {
+        const rawKey = (stepArgs as { key?: unknown } | undefined)?.key;
+        const key = typeof rawKey === "string" ? rawKey.toLowerCase() : "";
+        if (key === "enter" || key === "return") return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Returns the capture-skipped note tailored to whether the secret call already submitted. */
+export function secretCaptureSkippedNote(toolName: string, args?: unknown): string {
+  return isSubmittedSecretCall(toolName, args)
+    ? SECRET_SUBMITTED_CAPTURE_SKIPPED_NOTE
+    : SECRET_CAPTURE_SKIPPED_NOTE;
+}
+
 /** Header line that introduces the element tree appended after an action. */
 export const AUTO_DESCRIBE_HEADER = "--- Elements after action (describe) ---";
 
