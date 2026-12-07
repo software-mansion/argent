@@ -30,6 +30,7 @@ function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult 
     description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
+  if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
   if (data.partial) out.partial = data.partial;

@@ -707,7 +707,7 @@ describe("evaluateAdaptiveScreenshot", () => {
     ).toEqual({ capture: true, reason: "unlabeled-controls" });
   });
 
-  it("detects live clock or counter digit ticks as effectively unchanged while preserving switch and text changes", () => {
+  it("detects live clock ticks and lone [focused] flips as effectively unchanged while preserving switch and text changes", () => {
     const t1 = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
       '  AXStaticText "09:41" @(0.1,0.03)',
@@ -718,8 +718,19 @@ describe("evaluateAdaptiveScreenshot", () => {
     const tMovedClock = t1.replace('"09:41" @(0.1,0.03)', '"09:42" @(0.1,0.5)');
     const tSwitchToggle = t1.replace('value="0"', 'value="1"');
 
+    const chromiumBefore = [
+      "Source: cdp-dom | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  button "Apply Theme" [clickable] @(0.5,0.5)',
+      '  button "Reset" [clickable] @(0.5,0.6)',
+    ].join("\n");
+    const chromiumFocused = chromiumBefore.replace(
+      'button "Apply Theme" [clickable]',
+      'button "Apply Theme" [clickable,focused]'
+    );
+
     expect(isEffectivelyUnchangedTree(t1, t1)).toBe(true);
     expect(isEffectivelyUnchangedTree(t1, tClockTick)).toBe(true);
+    expect(isEffectivelyUnchangedTree(chromiumBefore, chromiumFocused)).toBe(true);
     expect(isEffectivelyUnchangedTree(t1, tMovedClock)).toBe(false);
     expect(isEffectivelyUnchangedTree(t1, tSwitchToggle)).toBe(false);
   });
@@ -750,41 +761,102 @@ describe("evaluateAdaptiveScreenshot", () => {
     expect(elapsed).toBeLessThan(600);
   });
 
-  it("excludes Safari browser chrome when judging page sparsity and ignores Safari toolbar label hydration", () => {
-    const safariColorPicker = [
+  it("captures for iOS Safari / SafariViewService via source + bundleId regardless of orientation", () => {
+    const landscapeSafari = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
-      '  AXGroup "Color Picker" @(0.5,0.479)',
-      '  AXHeading "Pick the Green Square" value="1" @(0.5,0.143)',
-      '  AXHeading "Waiting for selection" value="2" @(0.5,0.196)',
-      '  AXButton "Back" id="BackButton" @(0.144,0.934)',
-      '  AXButton "More" id="MoreMenuButton" @(0.856,0.934)',
-      '  AXButton id="PageFormatMenuButton" @(0.284,0.934)',
-      '  AXButton "refresh" id="ReloadButton" @(0.722,0.934)',
-      '  AXTextField "Address" value="127.0.0.1" id="TabBarItemTitle" @(0.5,0.934)',
+      '  AXHeading "Pick the Green Square" value="1" @(0.5,0.2)',
+      '  AXButton "Back" id="BackButton" @(0.05,0.08)',
+      '  AXTextField "Address" id="SearchFieldItemView?1" @(0.5,0.08)',
+      '  AXButton "Tabs" id="TabBarItemTitleContainer" @(0.9,0.08)',
+    ].join("\n");
+    for (const describeResult of [
+      { source: "ax-service", bundleId: "com.apple.mobilesafari" },
+      { source: "xcuitest-runner", bundleId: "com.apple.SafariViewService" },
+    ]) {
+      expect(
+        evaluateAdaptiveScreenshot({
+          toolName: "open-url",
+          settled: true,
+          treeEnabled: true,
+          describeResult,
+          treeText: landscapeSafari,
+        })
+      ).toEqual({ capture: true, reason: "opaque-visual-surface" });
+    }
+  });
+
+  it("captures on occluded flat AX overlays (e.g. iOS Settings search suggestions over root rows)", () => {
+    const settingsSearchOverlay = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Suggestions" @(0.5,0.119)',
+      '  AXButton "Apps" @(0.5,0.177)',
+      '  AXButton "Developer" @(0.5,0.247)',
+      '  AXButton "General" id="com.apple.settings.general" @(0.5,0.244)',
+      '  AXButton "Accessibility" id="com.apple.settings.accessibility" @(0.5,0.304)',
+      '  AXTextField value="Search" [focused] @(0.425,0.576)',
     ].join("\n");
     expect(
       evaluateAdaptiveScreenshot({
-        toolName: "open-url",
+        toolName: "gesture-tap",
         settled: true,
         treeEnabled: true,
-        describeResult: { source: "ax-service" },
-        treeText: safariColorPicker,
+        describeResult: { source: "ax-service", bundleId: "com.apple.Preferences" },
+        treeText: settingsSearchOverlay,
       })
-    ).toEqual({ capture: true, reason: "sparse-tree" });
+    ).toEqual({ capture: true, reason: "occluded-overlay" });
 
-    const beforeTap = [
+    const leakedUnderKeyboard = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
-      '  AXHeading "Visual Badge Lab" value="1" @(0.5,0.143)',
-      '  AXButton "Draw Secret Badge" @(0.378,0.207)',
-      '  AXButton "Reset" @(0.757,0.207)',
-      '  AXButton id="PageFormatMenuButton" @(0.284,0.934)',
-      '  AXTextField "Address" value="127.0.0.1" id="TabBarItemTitle" @(0.5,0.934)',
+      '  AXHeading "Settings" @(0.2,0.16)',
+      '  AXTextField value="Search" [focused] @(0.425,0.576)',
+      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+      '  AXButton "StandBy" id="com.apple.settings.standBy" @(0.5,0.72)',
+      '  AXButton "Screen Time" id="com.apple.settings.screenTime" @(0.5,0.82)',
     ].join("\n");
-    const afterTap = beforeTap.replace(
-      'AXButton id="PageFormatMenuButton"',
-      'AXButton "Page Menu" id="PageFormatMenuButton"'
-    );
-    expect(isEffectivelyUnchangedTree(beforeTap, afterTap)).toBe(true);
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", bundleId: "com.apple.Preferences" },
+        treeText: leakedUnderKeyboard,
+      })
+    ).toEqual({ capture: true, reason: "occluded-overlay" });
+  });
+
+  it("ignores Android Chrome backing SurfaceView on +cdp / populated WebView trees while keeping standalone SurfaceView and Map", () => {
+    const chromeSurface = [
+      "Source: android-devtools+cdp | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  SurfaceView id="compositor_view" (0,0,1,1)',
+      '  button "Sign in" [clickable] @(0.5,0.4)',
+      '  button "Learn more" [clickable] @(0.5,0.5)',
+      '  a "Privacy" [clickable] @(0.5,0.6)',
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "android-devtools+cdp" },
+        treeText: chromeSurface,
+      })
+    ).toEqual({ capture: false, reason: "rich-tree" });
+
+    const mapTree = [
+      "Source: uiautomator | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  Button "Back" [clickable] @(0.1,0.05)',
+      '  TextView "Nearby" @(0.5,0.05)',
+      "  Map (0,0.1,1,0.8)",
+    ].join("\n");
+    expect(
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "uiautomator" },
+        treeText: mapTree,
+      })
+    ).toEqual({ capture: true, reason: "opaque-visual-surface" });
   });
 
   it("captures when many visual/interactive controls are unlabeled", () => {

@@ -1,3 +1,4 @@
+import { OPAQUE_VISUAL_ROLES } from "@argent/registry";
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
 
 // Token-efficient text rendering of a DescribeNode tree. Most pruning happens
@@ -65,20 +66,6 @@ const STRUCTURAL_CONTAINER_ROLES = new Set([
   "AXSheet",
   "AXWindow",
   "AXPopover",
-]);
-
-// Opaque graphical surfaces whose contents are not represented in the tree.
-// Emitted even without a label when visibly sized so agents and adaptive
-// screenshot checks know visual inspection is needed.
-const OPAQUE_VISUAL_ROLES = new Set([
-  "Canvas",
-  "canvas",
-  "Map",
-  "MKMapView",
-  "MapView",
-  "SurfaceView",
-  "TextureView",
-  "GLSurfaceView",
 ]);
 
 // Roles whose geometry matters beyond a single tap point (sliders, structural
@@ -209,12 +196,34 @@ function hasContent(n: DescribeNode): boolean {
 // The role check is what keeps unlabeled `AXImage`s, icon-only `AXButton`s, and
 // visibly sized opaque graphical surfaces (`<canvas>`, `SurfaceView`, maps) in
 // the output — without it, anything missing a label would silently vanish.
-function isVisibleOpaqueSurface(n: DescribeNode): boolean {
+// On Android Chrome / WebView screens, the browser's full-screen compositor
+// `SurfaceView` backs the already-captured web DOM and is suppressed unless it
+// carries content of its own.
+function isVisibleOpaqueSurface(n: DescribeNode, suppressBrowserSurface = false): boolean {
+  if (suppressBrowserSurface && n.role === "SurfaceView") return false;
   return OPAQUE_VISUAL_ROLES.has(n.role) && n.frame.width >= 0.05 && n.frame.height >= 0.05;
 }
 
-function shouldEmit(n: DescribeNode, contentRoles: ReadonlySet<string>): boolean {
-  return hasContent(n) || contentRoles.has(n.role) || isVisibleOpaqueSurface(n);
+function shouldEmit(
+  n: DescribeNode,
+  contentRoles: ReadonlySet<string>,
+  suppressBrowserSurface = false
+): boolean {
+  return (
+    hasContent(n) || contentRoles.has(n.role) || isVisibleOpaqueSurface(n, suppressBrowserSurface)
+  );
+}
+
+function hasPopulatedWebView(root: DescribeNode): boolean {
+  const stack: DescribeNode[] = [...root.children];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if ((node.role === "WebView" || node.role === "AXWebArea") && node.children.length > 0) {
+      return true;
+    }
+    for (const child of node.children) stack.push(child);
+  }
+  return false;
 }
 
 // What an iOS simulator element can report with no label, value or id, which
@@ -407,6 +416,7 @@ const KEYBOARD_UTILITY_MARKERS = new Set([
   "letters",
   "space",
   "emoji",
+  "globe",
   "next keyboard",
   "dictate",
   "dictation",
@@ -439,20 +449,21 @@ function isKeyboardLetterKey(n: DescribeNode): boolean {
 }
 
 function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): string | undefined {
+  // Match by UIKit accessibility identifier only (not label): real iOS software
+  // keyboards attach canonical identifiers (`shift`, `space`, `delete`, `more`,
+  // `emoji`, `Search`, `Return`, ...) even in non-English locales, while
+  // web/app-drawn keyboards only set button labels and cannot be driven via HID
+  // `keyboard`.
   const idNorm = n.identifier?.trim().toLowerCase();
-  if (idNorm && markers.has(idNorm)) return idNorm;
-  const labelNorm = n.label?.trim().toLowerCase();
-  if (labelNorm && markers.has(labelNorm)) return labelNorm;
-  return undefined;
+  return idNorm && markers.has(idNorm) ? idNorm : undefined;
 }
 
 /**
  * Collapses the 26+ individual letter/modifier keys of an iOS system software
  * keyboard into a single summary line while keeping submit/action keys (Return,
- * Search, Done, Go, Next, Send, delete, Dismiss). Requires system-keyboard
- * utility and action markers (checked on both `identifier` and `label` so
- * non-English locales work) in the same band so app-drawn keyboards (word
- * games, custom PIN pads, A-Z filter chips) are never collapsed.
+ * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
+ * utility and action identifiers in the same band so app-drawn and web keyboards
+ * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
  */
 function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
   const letterKeys = nodes.filter(isKeyboardLetterKey);
@@ -550,6 +561,11 @@ function renderNested(
   raw: boolean
 ): string[] {
   const lines: string[] = [];
+  const suppressBrowserSurface =
+    !raw &&
+    (source === "uiautomator+cdp" ||
+      source === "android-devtools+cdp" ||
+      hasPopulatedWebView(root));
   // Iterative DFS so very deep Compose / RN trees can't overflow the stack.
   // Start at depth 1 so body lines keep their leading two-space indent.
   type Frame = { node: DescribeNode; depth: number; parent?: DescribeNode };
@@ -563,7 +579,7 @@ function renderNested(
       continue;
     }
     const meaningful =
-      shouldEmit(node, contentRoles) ||
+      shouldEmit(node, contentRoles, suppressBrowserSurface) ||
       Boolean(node.focused || node.password) ||
       (node.children.length > 0 &&
         (STRUCTURAL_CONTAINER_ROLES.has(node.role) ||

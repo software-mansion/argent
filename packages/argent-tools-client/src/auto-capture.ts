@@ -6,6 +6,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isFlagEnabled, type FlagsPathOptions } from "@argent/configuration-core";
+import { OPAQUE_VISUAL_ROLES } from "@argent/registry";
 
 export const AUTO_SCREENSHOT_TOOLS = new Set([
   "gesture-tap",
@@ -131,16 +132,10 @@ export function isVisualActionTool(toolName: string, args?: unknown): boolean {
  */
 const NON_MUTATING_AUTO_CAPTURE_TOOLS = new Set(["await-ui-element"]);
 
-/** Roles representing graphical or opaque surfaces whose contents are not in the tree. */
-const OPAQUE_VISUAL_ROLES = new Set([
-  "Canvas",
-  "canvas",
-  "MKMapView",
-  "MapView",
-  "SurfaceView",
-  "TextureView",
-  "GLSurfaceView",
-]);
+// iOS Safari / SFSafariViewController omit `<canvas>` and unlabeled web buttons
+// from the AX tree in every orientation, so post-action screenshots stay on for
+// these bundle ids regardless of toolbar layout.
+const IOS_WEB_CONTENT_APPS = new Set(["com.apple.mobilesafari", "com.apple.SafariViewService"]);
 
 const UNLABELED_CONTROL_ROLES = new Set([
   "AXImage",
@@ -166,39 +161,29 @@ const STATIC_TEXT_ROLES = new Set([
 const CHROME_TAB_INFO_HINT =
   "The web content of this Chrome tab comes from the page DOM over Chrome DevTools, not from accessibility: roles and labels follow the HTML.";
 
-// iOS Safari browser-chrome accessibility identifiers. When Safari is in front,
-// these toolbar controls appear on every page (even blank, canvas, or unlabeled
-// web pages) and must not mask a sparse web page or hydrate as a page change.
-const SAFARI_CHROME_IDS = new Set([
-  "BackButton",
-  "ForwardButton",
-  "MoreMenuButton",
-  "PageFormatMenuButton",
-  "ReloadButton",
-  "StopButton",
-  "TabBarItemTitle",
-  "TabOverviewButton",
-  "ShareButton",
-]);
-const SAFARI_ANCHOR_IDS = new Set(["TabBarItemTitle", "PageFormatMenuButton"]);
-const ELEMENT_ID_RE = /\bid="([^"]+)"/;
-const INTERACTIVE_PAGE_ROLES = new Set([
-  "AXButton",
-  "AXLink",
-  "AXTextField",
-  "AXAdjustable",
-  "AXSlider",
-  "Button",
-  "button",
-  "a",
-  "input",
-  "select",
-  "textarea",
+const FLAT_OVERLAY_SKIP_ROLES = new Set(["AXImage", "AXGroup", "AXScrollArea", "AXToolbar"]);
+const KEYBOARD_ACTION_LABELS = new Set([
+  "return",
+  "search",
+  "done",
+  "go",
+  "next",
+  "send",
+  "join",
+  "continue",
+  "route",
+  "delete",
+  "dismiss keyboard",
+  "hide keyboard",
+  "dictate",
 ]);
 
+const AT_POINT_TAIL_RE = /@\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/;
 const BOUNDS_TAIL_RE =
   /\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\)(?:\s+tap=\([^)]+\))?$/;
 const COORD_TAIL_RE = /\s+(?:@\([^)]+\)|\([^)]+\)(?:\s+tap=\([^)]+\))?)$/;
+const QUOTED_LABEL_RE = /^\S+\s+"((?:\\.|[^"\\])*)"/;
+const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(y>=(\d+(?:\.\d+)?)\)/;
 const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
 const CLICKABLE_FLAG_RE = /\[[^\]]*\bclickable\b/;
 const INTERACTIVE_STATE_RE = /\[[^\]]*\b(?:clickable|focused|checked|selected)\b/;
@@ -212,6 +197,7 @@ export type AdaptiveScreenshotReason =
   | "tree-unchanged"
   | "sparse-tree"
   | "opaque-visual-surface"
+  | "occluded-overlay"
   | "unlabeled-controls"
   | "rich-tree";
 
@@ -244,29 +230,31 @@ function isHeaderOrSummaryLine(trimmed: string): boolean {
   );
 }
 
-function extractElementId(trimmed: string): string | undefined {
-  return ELEMENT_ID_RE.exec(trimmed)?.[1];
+function stripFocusedFlag(line: string): string {
+  return line.replace(/ \[([^\]]+)\]/g, (_full, inner: string) => {
+    const rest = inner
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0 && part !== "focused");
+    return rest.length === 0 ? "" : ` [${rest.join(",")}]`;
+  });
 }
 
-function isSafariChromeHydration(ta: string, tb: string): boolean {
-  const idA = extractElementId(ta);
-  const idB = extractElementId(tb);
-  if (!idA || idA !== idB || !SAFARI_CHROME_IDS.has(idA)) return false;
-  // Same Safari toolbar control at the same coordinates, only hydrating its label
-  // (e.g., `AXButton id="PageFormatMenuButton"` -> `AXButton "Page Menu" id="PageFormatMenuButton"`).
-  const roleA = ta.split(" ", 1)[0] ?? "";
-  const roleB = tb.split(" ", 1)[0] ?? "";
-  if (roleA !== roleB) return false;
-  const coordA = COORD_TAIL_RE.exec(ta)?.[0] ?? "";
-  const coordB = COORD_TAIL_RE.exec(tb)?.[0] ?? "";
-  return coordA === coordB;
+function parseLinePoint(trimmed: string): { x: number; y: number } | undefined {
+  const pt = AT_POINT_TAIL_RE.exec(trimmed);
+  if (pt) return { x: Number(pt[1]), y: Number(pt[2]) };
+  const b = BOUNDS_TAIL_RE.exec(trimmed);
+  if (b) {
+    return { x: Number(b[1]) + Number(b[3]) / 2, y: Number(b[2]) + Number(b[4]) / 2 };
+  }
+  return undefined;
 }
 
 /**
  * True when `nextTree` matches `prevTree` (ignoring a single trailing newline)
- * or differs only in 1–2 non-interactive static-text lines whose digits ticked
- * (such as a live clock, timer, or counter) or Safari toolbar button label
- * hydration at identical coordinates.
+ * or differs only in 1–2 lines that gained/lost `[focused]` (such as a clicked
+ * button in Chromium) or non-interactive static-text lines whose digits ticked
+ * (such as a live clock, timer, or counter).
  */
 export function isEffectivelyUnchangedTree(
   prevTree: string | undefined,
@@ -292,7 +280,10 @@ export function isEffectivelyUnchangedTree(
     const ta = la.trimStart();
     const tb = lb.trimStart();
     if (isHeaderOrSummaryLine(ta) || isHeaderOrSummaryLine(tb)) return false;
-    if (isSafariChromeHydration(ta, tb)) continue;
+    // On Chromium, tapping a button that only changes visual styling/canvas
+    // still adds `[focused]` to that button; treat lone focus flips as unchanged
+    // so the visual-only action still gets an auto-screenshot.
+    if (stripFocusedFlag(ta) === stripFocusedFlag(tb)) continue;
 
     const roleA = ta.split(" ", 1)[0] ?? "";
     const roleB = tb.split(" ", 1)[0] ?? "";
@@ -317,35 +308,59 @@ export function isEffectivelyUnchangedTree(
   return diffCount > 0;
 }
 
-function inspectTreeForVisualNeed(treeText: string): AdaptiveScreenshotReason | null {
+function inspectTreeForVisualNeed(
+  treeText: string,
+  source?: string
+): AdaptiveScreenshotReason | null {
   const rawLines = treeText.split("\n");
-  const allElements: { indent: number; trimmed: string; role: string; id?: string }[] = [];
+  const elements: { indent: number; trimmed: string; role: string }[] = [];
+  let isFlat = false;
+  let keyboardMinY: number | undefined;
   for (const line of rawLines) {
     const trimmed = line.trimStart();
+    if (trimmed.startsWith("Source: ") && trimmed.includes("Mode: flat")) {
+      isFlat = true;
+    }
+    const kb = KEYBOARD_SUMMARY_Y_RE.exec(trimmed);
+    if (kb) {
+      keyboardMinY = Number(kb[1]);
+    }
     if (isHeaderOrSummaryLine(trimmed)) continue;
     const indent = line.length - trimmed.length;
     const spaceIdx = trimmed.indexOf(" ");
     const role = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-    allElements.push({ indent, trimmed, role, id: extractElementId(trimmed) });
+    elements.push({ indent, trimmed, role });
   }
-
-  const inSafari = allElements.some((el) => el.id !== undefined && SAFARI_ANCHOR_IDS.has(el.id));
-  const elements = inSafari
-    ? allElements.filter((el) => !(el.id !== undefined && SAFARI_CHROME_IDS.has(el.id)))
-    : allElements;
 
   if (elements.length < 3) return "sparse-tree";
 
+  let hasPopulatedWebView = false;
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i]!;
+    if (el.role === "WebView" || el.role === "AXWebArea") {
+      const next = elements[i + 1];
+      if (next && next.indent > el.indent) {
+        hasPopulatedWebView = true;
+        break;
+      }
+    }
+  }
+  const hasBrowserWebContent =
+    hasPopulatedWebView || source === "uiautomator+cdp" || source === "android-devtools+cdp";
+
   let namedCount = 0;
-  let interactiveCount = 0;
   let unlabeledControls = 0;
   let hasLargeImage = false;
   let hasLargeUnlabeledImage = false;
+  const flatPoints: { x: number; y: number; label: string }[] = [];
+  let underKeyboardCount = 0;
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i]!;
     if (OPAQUE_VISUAL_ROLES.has(el.role)) {
-      return "opaque-visual-surface";
+      if (!(hasBrowserWebContent && el.role === "SurfaceView")) {
+        return "opaque-visual-surface";
+      }
     }
     if (el.role === "WebView" || el.role === "AXWebArea") {
       const next = elements[i + 1];
@@ -354,9 +369,6 @@ function inspectTreeForVisualNeed(treeText: string): AdaptiveScreenshotReason | 
       }
     }
 
-    if (INTERACTIVE_PAGE_ROLES.has(el.role) || CLICKABLE_FLAG_RE.test(el.trimmed)) {
-      interactiveCount++;
-    }
     const readable = READABLE_TEXT_RE.test(el.trimmed);
     if (readable) {
       namedCount++;
@@ -374,11 +386,35 @@ function inspectTreeForVisualNeed(treeText: string): AdaptiveScreenshotReason | 
         }
       }
     }
+
+    if (isFlat && !FLAT_OVERLAY_SKIP_ROLES.has(el.role)) {
+      const pt = parseLinePoint(el.trimmed);
+      const label = QUOTED_LABEL_RE.exec(el.trimmed)?.[1]?.trim().toLowerCase();
+      if (pt) {
+        if (label) {
+          for (const prev of flatPoints) {
+            if (
+              prev.label !== label &&
+              Math.abs(prev.x - pt.x) <= 0.04 &&
+              Math.abs(prev.y - pt.y) <= 0.02
+            ) {
+              return "occluded-overlay";
+            }
+          }
+          flatPoints.push({ x: pt.x, y: pt.y, label });
+        }
+        if (
+          keyboardMinY !== undefined &&
+          pt.y > keyboardMinY + 0.02 &&
+          (!label || !KEYBOARD_ACTION_LABELS.has(label))
+        ) {
+          underKeyboardCount++;
+        }
+      }
+    }
   }
 
-  // On Safari, unlabeled web buttons and canvases are omitted from AX; a web
-  // page showing zero interactive page elements needs a screenshot to inspect.
-  if (inSafari && interactiveCount === 0) return "sparse-tree";
+  if (underKeyboardCount >= 2) return "occluded-overlay";
   if (hasLargeUnlabeledImage && namedCount < 8) return "opaque-visual-surface";
   if (hasLargeImage && namedCount < 5) return "opaque-visual-surface";
   if (namedCount < 2) return "unlabeled-controls";
@@ -430,7 +466,17 @@ export function evaluateAdaptiveScreenshot(
     return { capture: true, reason: "tree-unchanged" };
   }
 
-  const treeReason = inspectTreeForVisualNeed(input.treeText);
+  const source = typeof desc.source === "string" ? desc.source : undefined;
+  const bundleId = typeof desc.bundleId === "string" ? desc.bundleId : undefined;
+  if (
+    (source === "ax-service" || source === "xcuitest-runner") &&
+    bundleId !== undefined &&
+    IOS_WEB_CONTENT_APPS.has(bundleId)
+  ) {
+    return { capture: true, reason: "opaque-visual-surface" };
+  }
+
+  const treeReason = inspectTreeForVisualNeed(input.treeText, source);
   if (treeReason) return { capture: true, reason: treeReason };
 
   return { capture: false, reason: "rich-tree" };
@@ -707,10 +753,11 @@ export async function captureSettledScreen<T>(options: SettledCaptureOptions<T>)
           screenshotPromise = options.screenshot!(captureSignal);
         }
       };
-      // Reserve time inside the same capture deadline so a slow or hung `describe`
-      // still yields a screenshot within `captureTimeoutMs` (safe on settled screens).
-      const reserveMs = Math.min(3_000, Math.floor(captureTimeoutMs / 3));
-      const reserveTimer = setTimeout(startScreenshot, Math.max(0, captureTimeoutMs - reserveMs));
+      // Cap how long we wait for `describe` before starting the fallback
+      // screenshot in parallel so a slow or hung `describe` still leaves most
+      // of `captureTimeoutMs` (10s of 15s) for the screenshot to complete.
+      const treeWaitCapMs = Math.min(5_000, Math.floor(captureTimeoutMs / 2));
+      const reserveTimer = setTimeout(startScreenshot, treeWaitCapMs);
       const clearReserve = () => clearTimeout(reserveTimer);
       captureSignal.addEventListener("abort", clearReserve, { once: true });
 

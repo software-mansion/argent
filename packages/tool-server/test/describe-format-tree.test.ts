@@ -1160,21 +1160,25 @@ describe("formatDescribeTree", () => {
         leaf({
           role: "AXButton",
           label: "shift",
+          identifier: "shift",
           frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.06 },
         }),
         leaf({
           role: "AXButton",
           label: "space",
+          identifier: "space",
           frame: { x: 0.25, y: 0.86, width: 0.5, height: 0.06 },
         }),
         leaf({
           role: "AXButton",
           label: "Search",
+          identifier: "Search",
           frame: { x: 0.76, y: 0.86, width: 0.22, height: 0.06 },
         }),
         leaf({
           role: "AXButton",
           label: "delete",
+          identifier: "delete",
           frame: { x: 0.86, y: 0.8, width: 0.12, height: 0.06 },
         }),
       ],
@@ -1184,8 +1188,8 @@ describe("formatDescribeTree", () => {
     expect(compact).toEqual([
       '  AXTextField value="Search" [focused] @(0.44,0.57)',
       "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
-      '  AXButton "delete" @(0.92,0.83)',
-      '  AXButton "Search" @(0.87,0.89)',
+      '  AXButton "delete" id="delete" @(0.92,0.83)',
+      '  AXButton "Search" id="Search" @(0.87,0.89)',
     ]);
 
     const raw = elementLines(formatDescribeTree(root, { source: "ax-service", raw: true }));
@@ -1313,6 +1317,7 @@ describe("formatDescribeTree", () => {
         leaf({
           role: "AXButton",
           label: "Next keyboard",
+          identifier: "globe",
           value: "English (US)",
           frame: { x: 0.05, y: 0.93, width: 0.1, height: 0.06 },
         }),
@@ -1352,15 +1357,80 @@ describe("formatDescribeTree", () => {
         ...keyNodes,
         leaf({
           role: "AXButton",
-          label: "ENTER",
-          frame: { x: 0.01, y: 0.86, width: 0.15, height: 0.055 },
+          label: "Shift",
+          frame: { x: 0.01, y: 0.8, width: 0.12, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Space",
+          frame: { x: 0.25, y: 0.86, width: 0.4, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Delete",
+          frame: { x: 0.85, y: 0.8, width: 0.12, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Return",
+          frame: { x: 0.75, y: 0.86, width: 0.2, height: 0.055 },
         }),
       ],
     };
 
     const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
-    expect(compact).toHaveLength(27);
+    expect(compact).toHaveLength(30);
     expect(compact.some((l) => l.includes("software keyboard"))).toBe(false);
+  });
+
+  it("suppresses bare Android Chrome compositor SurfaceView when WebView or +cdp content is present", () => {
+    const chromeRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        {
+          role: "WebView",
+          frame: { x: 0, y: 0.1, width: 1, height: 0.9 },
+          children: [
+            leaf({
+              role: "Button",
+              label: "Continue",
+              clickable: true,
+              frame: { x: 0.2, y: 0.4, width: 0.6, height: 0.08 },
+            }),
+          ],
+        },
+      ],
+    };
+    const withWebView = formatDescribeTree(chromeRoot, { source: "uiautomator" });
+    expect(withWebView).not.toContain("SurfaceView");
+    expect(withWebView).toContain('Button "Continue"');
+
+    const cdpRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } }),
+        leaf({
+          role: "button",
+          label: "Submit",
+          clickable: true,
+          frame: { x: 0.2, y: 0.4, width: 0.6, height: 0.08 },
+        }),
+      ],
+    };
+    const withCdp = formatDescribeTree(cdpRoot, { source: "android-devtools+cdp" });
+    expect(withCdp).not.toContain("SurfaceView");
+
+    const gameRoot: DescribeNode = {
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [leaf({ role: "SurfaceView", frame: { x: 0, y: 0, width: 1, height: 1 } })],
+    };
+    expect(formatDescribeTree(gameRoot, { source: "uiautomator" })).toContain(
+      "  SurfaceView (0,0,1,1)"
+    );
   });
 
   it("does not collapse a vertical A-Z index bar or narrow letter strip", () => {

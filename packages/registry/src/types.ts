@@ -57,6 +57,22 @@ export const SESSION_HEADER = "x-argent-session";
  */
 export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
 
+/**
+ * UI element roles representing opaque graphical surfaces whose contents are not
+ * exposed in the accessibility tree (shared by the `describe` formatter and the
+ * adaptive post-action screenshot evaluator).
+ */
+export const OPAQUE_VISUAL_ROLES: ReadonlySet<string> = new Set([
+  "Canvas",
+  "canvas",
+  "Map",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+]);
+
 /** A usable session id: 1 to 128 printable ASCII characters without spaces. */
 export function isValidSession(session: string): boolean {
   return /^[\x21-\x7e]{1,128}$/.test(session);
