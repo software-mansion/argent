@@ -27,10 +27,10 @@ You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
 Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
-1. Install the latest argent-cloud binary for this platform to ~/.local/bin/argent-cloud from
+1. Download the sim-remote asset for this platform from
    https://github.com/software-mansion/sim-remote-releases/releases/latest
-   and check it with argent-cloud --help.
-2. If ARGENT_CLOUD_API_KEY (and SIM_REMOTE_API_KEY) is missing, stop and ask me to set it.
+   and save it as ~/.local/bin/argent-cloud, then check it with argent-cloud --help.
+2. If neither ARGENT_CLOUD_API_KEY nor SIM_REMOTE_API_KEY is set, stop and ask me to set ARGENT_CLOUD_API_KEY.
    I generate the key at https://dashboard.argent.swmansion.com/. Never ask for, print, or store the key.
    Then run \`argent-cloud login\` and \`argent-cloud acquire --platform ios\`.
 3. Run \`argent-cloud simctl list devices available\`, pick an iPhone,

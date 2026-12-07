@@ -26,7 +26,7 @@ argent-cloud [OPTIONS] <COMMAND>
 
 | Command                            | Description                                                                                                                                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `argent-cloud login`               | Authenticate without reserving a session. Prints `Logged in.`. See the options below                                                                                                                   |
+| `argent-cloud login`               | Authenticate without reserving a session. See the options below. Prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                    |
 | `argent-cloud logout`              | Release every session of this login and log out. Prints `Logged out.` and never fails                                                                                                                  |
 | `argent-cloud acquire`             | Reserve a session. Accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                   |
 | `argent-cloud release`             | Release a session and stay logged in. Accepts `--lease <LEASE>` (needed when you hold more than one session), `--all`, and `--json`                                                                    |
@@ -159,7 +159,7 @@ A forward tunnel reaches only the servers that your own session started on the s
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argent-cloud install-shims [--shell posix\|fish] [--dir <DIR>]` | Write the Maestro and Appium stand-ins and print the shell code that puts them on `PATH`. `--shell` selects the dialect; the default comes from `$SHELL`. `--dir` selects the directory. See [Test driver shims](/docs/cloud/reference/shims) |
 
-## Legacy `sim-remote` commands
+## Legacy `sim-remote` commands and variables
 
 When you invoke the same binary as `sim-remote`, it exposes the older iOS-only commands for backward compatibility:
 
@@ -167,6 +167,8 @@ When you invoke the same binary as `sim-remote`, it exposes the older iOS-only c
 - `sim-remote acquire` does not accept `--platform`.
 - `sim-remote list-machines` lists the sessions that you hold.
 - `sim-remote moq-info <UDID>` prints the stream details for a simulator.
+
+Every `ARGENT_CLOUD_*` environment variable also accepts its older name when the newer name is unset: `SIM_REMOTE_API_KEY` (and `SIM_ROUTER_API_KEY`), `SIM_ROUTER_URL`, `SIM_REMOTE_SESSION`, `SIM_REMOTE_IDLE_TIMEOUT_SECS`, `SIM_REMOTE_SHIM_DIR`, `SIM_REMOTE_BIN`, and `SIM_REMOTE_SHIM_XCODE_VERSION`.
 
 ## Exit codes
 

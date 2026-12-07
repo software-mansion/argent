@@ -74,7 +74,7 @@ On Linux, the driver refuses a simulator session unless Node.js reports macOS. T
 
 ## Limits
 
-- Appium sees the Xcode version from `ARGENT_CLOUD_SHIM_XCODE_VERSION` (default `26.0`, legacy `SIM_REMOTE_SHIM_XCODE_VERSION` also works), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
+- Appium sees the Xcode version from `ARGENT_CLOUD_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
 - Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
 - The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
 

@@ -44,7 +44,7 @@ To download the binary yourself, get the asset for your platform from the [relea
 
 ## Authentication
 
-`argent-cloud login` reads the API key from the `ARGENT_CLOUD_API_KEY` environment variable (the legacy `SIM_REMOTE_API_KEY` variable also works). Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
+`argent-cloud login` reads the API key from the `ARGENT_CLOUD_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
 
 ```bash
 export ARGENT_CLOUD_API_KEY="paste-your-key-here"
@@ -65,7 +65,7 @@ Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub
 
 ## Use with Argent
 
-Argent uses your `argent-cloud` login automatically. Use Argent 0.37.2 or newer with Argent Cloud CLI 1.3.2 or newer.
+Argent uses your `argent-cloud` login automatically. Use Argent Cloud CLI 1.3.2 or newer. Argent 0.36.0 and newer find `argent-cloud`. Older Argent releases look only for `sim-remote`.
 
 Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent. See [Argent](/docs/cloud/integrations/argent).
 
@@ -73,14 +73,18 @@ Run `argent run list-devices` to see the available devices. If you use a named l
 
 The same binary serves the older `sim-remote` command name for backward compatibility. The name that you invoke decides the command set:
 
-- `argent-cloud` exposes the unified command set (`login` does not reserve a session; use `acquire --platform ios`, `list`, `status`, and `stream-info`).
-- `sim-remote` keeps the older iOS-only command set (`login` reserves a session; `acquire` takes no `--platform`; use `list-machines` and `moq-info`).
+| Name           | `login` reserves a session | Commands                                                      |
+| -------------- | -------------------------- | ------------------------------------------------------------- |
+| `argent-cloud` | No                         | `acquire --platform ios`, `list`, `status`, and `stream-info` |
+| `sim-remote`   | Yes                        | `acquire` (no `--platform`), `list-machines`, and `moq-info`  |
 
-If you have existing scripts that call `sim-remote`, create a symlink next to `argent-cloud`:
+If you have existing scripts that call `sim-remote`, or if you are upgrading from an older `sim-remote` binary, replace it with a symlink to `argent-cloud`:
 
 ```bash
-ln -s "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
+ln -sf "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
 ```
+
+If an older daemon is still running after an upgrade, stop it with `argent-cloud daemon stop` and log in again.
 
 ## Next step
 

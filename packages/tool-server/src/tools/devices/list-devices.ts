@@ -1,4 +1,3 @@
-import { basename } from "node:path";
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import {
@@ -28,6 +27,7 @@ import {
   ARGENT_CLOUD_INSTALL_DOCS_URL,
   argentCloudCommand,
   argentCloudVersion,
+  isArgentCloudBinaryName,
   isArgentCloudOutdated,
   isArgentCloudTooOldForAndroid,
   MIN_ARGENT_CLOUD_VERSION,
@@ -242,10 +242,9 @@ const ARGENT_CLOUD_OFFER =
   `once the user sets it up with their API key and the argent-cloud CLI, they are listed as platform 'ios-remote'. ` +
   ARGENT_CLOUD_URL;
 
-function isArgentCloudCommand(cmd: string, version: string | null): boolean {
+function loginLeasesNothing(cmd: string, version: string | null): boolean {
   if (version && isArgentCloudTooOldForAndroid(version)) return false;
-  const stem = basename(cmd).replace(/\.exe$/i, "");
-  return stem === "argent-cloud" || stem.startsWith("argent-cloud-");
+  return isArgentCloudBinaryName(cmd);
 }
 
 /**
@@ -260,7 +259,7 @@ function iosReachNote(
 ): string | null {
   if (cloud === "logged-out") {
     const cmd = argentCloudCommand();
-    const steps = isArgentCloudCommand(cmd, version)
+    const steps = loginLeasesNothing(cmd, version)
       ? `\`${cmd} login\` and \`${cmd} acquire --platform ios\``
       : `\`${cmd} login\``;
     return (

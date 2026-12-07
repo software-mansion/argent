@@ -27,14 +27,14 @@ A session returns to your team when the last daemon that holds it releases it. A
 
 ## Limits
 
-| Limit                       | Value                                         | Notes                                                                                                                                |
-| --------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Idle release                | 900 seconds (15 minutes)                      | Set `ARGENT_CLOUD_IDLE_TIMEOUT_SECS` (or legacy `SIM_REMOTE_IDLE_TIMEOUT_SECS`) to change it. The server has its own 16-minute limit |
-| Maximum time on one session | 24 hours                                      | The server enforces it                                                                                                               |
-| Login token                 | 24 hours                                      | Run `argent-cloud login` again after it expires                                                                                      |
-| Wait for a free session     | 1800 seconds by default, 3600 seconds maximum | `--timeout` sets the client value. The server caps it                                                                                |
-| Upload size                 | 1 GiB                                         | Applies to every file that `argent-cloud` uploads                                                                                    |
-| Sessions per user           | More than one                                 | One daemon holds one iOS session. See [Several sessions on one computer](#several-sessions-on-one-computer)                          |
+| Limit                       | Value                                         | Notes                                                                                                       |
+| --------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Idle release                | 900 seconds (15 minutes)                      | Set `ARGENT_CLOUD_IDLE_TIMEOUT_SECS` to change it. The server has its own 16-minute limit                   |
+| Maximum time on one session | 24 hours                                      | The server enforces it                                                                                      |
+| Login token                 | 24 hours                                      | Run `argent-cloud login` again after it expires                                                             |
+| Wait for a free session     | 1800 seconds by default, 3600 seconds maximum | `--timeout` sets the client value. The server caps it                                                       |
+| Upload size                 | 1 GiB                                         | Applies to every file that `argent-cloud` uploads                                                           |
+| Sessions per user           | More than one                                 | One daemon holds one iOS session. See [Several sessions on one computer](#several-sessions-on-one-computer) |
 
 ## Simulators per session
 
@@ -63,7 +63,7 @@ With more than two booted simulators, the session can stop starting new processe
 
 ## Several sessions on one computer
 
-One daemon holds one iOS session, and `argent-cloud acquire --platform ios` reports the existing session while the daemon holds one. Set `ARGENT_CLOUD_SESSION` (legacy `SIM_REMOTE_SESSION` also works) to a name to use several iOS sessions at the same time from one computer. Each name has its own daemon and its own login.
+One daemon holds one iOS session, and `argent-cloud acquire --platform ios` reports the existing session while the daemon holds one. Set `ARGENT_CLOUD_SESSION` to a name to use several iOS sessions at the same time from one computer. Each name has its own daemon and its own login.
 
 ```bash
 export ARGENT_CLOUD_SESSION=agent-1

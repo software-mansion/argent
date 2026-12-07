@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { basename } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 
@@ -14,7 +13,7 @@ const execFileAsync = promisify(execFile);
  */
 
 import { stripRemotePrefix } from "./device-info";
-import { argentCloudBin, forgetArgentCloudBin } from "./argent-cloud-bin";
+import { argentCloudBin, forgetArgentCloudBin, isArgentCloudBinaryName } from "./argent-cloud-bin";
 import { simulatorRuntimeKind } from "./ios-devices";
 
 export const SIM_REMOTE_TIMEOUT_MS = 30_000;
@@ -448,13 +447,18 @@ export async function moqInfo(udid: string): Promise<MoqInfo> {
     ["stream-info", id, "--json"],
     ["moq-info", id],
   ];
-  if (!basename(await argentCloudBin()).startsWith("argent-cloud")) commands.reverse();
+  if (!isArgentCloudBinaryName(await argentCloudBin())) commands.reverse();
   let stdout: string;
   try {
     ({ stdout } = await run(commands[0]));
   } catch (err) {
     if (!isUnsupportedStreamCommand(err)) throw err;
-    ({ stdout } = await run(commands[1]));
+    try {
+      ({ stdout } = await run(commands[1]));
+    } catch (fallbackErr) {
+      if (isUnsupportedStreamCommand(fallbackErr)) throw err;
+      throw fallbackErr;
+    }
   }
   try {
     return moqInfoSchema.parse(JSON.parse(stdout));

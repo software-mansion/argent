@@ -151,11 +151,26 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
   });
 
+  it("rethrows the original error when fallback also reports an unsupported command", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
+        *) ${unknown("moq-info")};;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/has no lease API/);
+  });
+
   it("does not fall back on ordinary stream-info errors and rejects malformed JSON", async () => {
     await stub(
       pathDir,
       "argent-cloud",
-      `echo 'error: this login holds no iOS machine' >&2; exit 1`
+      `case "$1" in
+        stream-info) echo 'error: this login holds no iOS machine' >&2; exit 1;;
+        *) echo '${JSON.stringify(STREAM)}';;
+      esac`
     );
     await expect(moqInfo("remote:U")).rejects.toThrow(/this login holds no iOS machine/);
 

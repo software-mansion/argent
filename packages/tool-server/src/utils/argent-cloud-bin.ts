@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import semver from "semver";
 import { commandOnPath } from "./command-on-path";
 
@@ -67,6 +67,13 @@ function envArgentCloudBin(): string | undefined {
  */
 export async function argentCloudBin(): Promise<string> {
   return (await findArgentCloudBin()) ?? envArgentCloudBin() ?? LEGACY_NAME;
+}
+
+/** Whether `bin` invokes the unified `argent-cloud` CLI surface rather than legacy `sim-remote`. */
+export function isArgentCloudBinaryName(bin: string): boolean {
+  return basename(bin)
+    .replace(/\.exe$/i, "")
+    .startsWith("argent-cloud");
 }
 
 /** The command to quote to the agent: the last binary resolved, else the legacy name. */

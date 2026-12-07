@@ -17,10 +17,10 @@ argent-cloud install-shims [--shell posix|fish] [--dir <DIR>]
 
 ## Options
 
-| Option                | Description                                                                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--shell posix\|fish` | The dialect of the printed code. Without it, `argent-cloud` reads `$SHELL` and selects `fish` only for fish                                                                                      |
-| `--dir <DIR>`         | The directory for the shims. Without it, `argent-cloud` uses `$ARGENT_CLOUD_SHIM_DIR` (or `$SIM_REMOTE_SHIM_DIR`), then `$XDG_CACHE_HOME/argent-cloud/shims`, then `~/.cache/argent-cloud/shims` |
+| Option                | Description                                                                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--shell posix\|fish` | The dialect of the printed code. Without it, `argent-cloud` reads `$SHELL` and selects `fish` only for fish                                                          |
+| `--dir <DIR>`         | The directory for the shims. Without it, `argent-cloud` uses `$ARGENT_CLOUD_SHIM_DIR`, then `$XDG_CACHE_HOME/argent-cloud/shims`, then `~/.cache/argent-cloud/shims` |
 
 Apply the printed code in your shell:
 
@@ -40,7 +40,7 @@ The command writes these files: `xcrun`, `xcodebuild`, `plutil`, `applesimutils`
 
 The printed code:
 
-- exports `ARGENT_CLOUD_SHIM_DIR` and `ARGENT_CLOUD_BIN` (plus legacy `SIM_REMOTE_SHIM_DIR` and `SIM_REMOTE_BIN`),
+- exports `ARGENT_CLOUD_SHIM_DIR` and `ARGENT_CLOUD_BIN` (plus `SIM_REMOTE_SHIM_DIR` and `SIM_REMOTE_BIN` for compatibility),
 - adds the directory to the front of `PATH` once,
 - on Linux, adds `--require <DIR>/appium-host.cjs` to `NODE_OPTIONS`. This preload tells the Appium driver that it runs on macOS. It applies to Appium entry points only.
 
@@ -57,12 +57,12 @@ The printed code:
 
 ## Environment variables
 
-| Variable                          | Default                 | Purpose                                                                                                              |
-| --------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it. Legacy `SIM_REMOTE_SHIM_DIR` also works                        |
-| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the `argent-cloud` binary that the shims call. Legacy `SIM_REMOTE_BIN` also works               |
-| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium. Legacy `SIM_REMOTE_SHIM_XCODE_VERSION` also works |
-| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                                                                   |
+| Variable                          | Default                 | Purpose                                                            |
+| --------------------------------- | ----------------------- | ------------------------------------------------------------------ |
+| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it               |
+| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the `argent-cloud` binary that the shims call |
+| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium  |
+| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                 |
 
 ## Known limits
 
