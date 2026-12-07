@@ -93,6 +93,7 @@ export {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,

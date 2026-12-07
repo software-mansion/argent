@@ -5,8 +5,8 @@ import { createFlowTestHarness } from "./harness";
 import { runSnapshot } from "../../src/tools/flows/flow-visual";
 
 // Only the call into runSnapshot is observed: the directory a run keys its
-// baselines under (`<flowsDir>/__baselines__/<flowName>/`) is the directory of
-// its test, whichever of the two it is saved in.
+// baselines under (`<test dir>/__baselines__/<test>/`) is beside its test,
+// whichever of the two directories it is saved in.
 vi.mock("../../src/tools/flows/flow-visual", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-visual")>()),
   runSnapshot: vi.fn(),
@@ -41,8 +41,13 @@ describe("snapshot baselines", () => {
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        flowsDir: path.join(await fs.realpath(harness.root()), ".argent", dir),
-        flowName: "home",
+        baselineDir: path.join(
+          await fs.realpath(harness.root()),
+          ".argent",
+          dir,
+          "__baselines__",
+          "home"
+        ),
       })
     );
   });

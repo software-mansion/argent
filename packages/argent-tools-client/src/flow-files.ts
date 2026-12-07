@@ -15,12 +15,14 @@ import * as path from "node:path";
 
 import { parse as parseYaml } from "yaml";
 
+import { getE2eBaselinesDirectory } from "@argent/configuration-core";
+
 import {
   FLOW_FILE_NAME_PATTERN,
   FLOW_NAME_PATTERN,
   MAX_RUN_DEPTH,
   TOOL_FILE_EXTENSIONS,
-  baselineKeyFor,
+  baselineDirFor,
   canonicalFlowPath,
   canonicalToolArgs,
   canonicalToolId,
@@ -365,15 +367,14 @@ async function sendBytes(
 /**
  * One run whose files a call sends: the call's root flow, or a flow that a
  * nested `tool: flow-execute` step runs. `canonical` and `text` are its root
- * flow file; `flowName` keys its baselines when the file's stem cannot
- * ({@link baselineKeyFor}); `hop` is how deep the runner nests that file;
- * `updates` says whether the run writes its baselines, and `platform` whose
- * baselines a compare run reads ({@link callPlatform}).
+ * flow file; `baselineDir` holds its baselines; `hop` is how deep the runner
+ * nests that file; `updates` says whether the run writes its baselines, and
+ * `platform` whose baselines a compare run reads ({@link callPlatform}).
  */
 interface MemberRun {
   canonical: string;
   text: string;
-  flowName: string;
+  baselineDir: string;
   hop: number;
   updates: boolean;
   platform: string | undefined;
@@ -402,6 +403,10 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   // Each baseline directory a run keys its snapshots in: the snapshot name
   // prefixes a compare run reads, and whether a run of the call updates it.
   const baselineDirs = new Map<string, { prefixes: Set<string>; updates: boolean }>();
+  // Each `e2e.baselinesDirectory` a run keys its baselines under. It may be
+  // outside `roots` (a submodule beside the project), and is a root for the
+  // baselines alone: getE2eBaselinesDirectory keeps it in the repository.
+  const configuredDirs = new Set<string>();
   const budget = { inline: 0 };
   // A scan reads files to find the secrets they name and sends none of them.
   const logging = filesLogEnabled() && opts.scanOnly !== true;
@@ -412,6 +417,18 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
       member.role === "flow" ? ["e2e test", member.canonical] : [member.role, member.key];
     if (logging) log(printable(`[e2e-files] ${label} ${subject}: ${sent}`));
   };
+
+  /**
+   * The directory of the baselines of a run of the e2e test at `canonical`, as
+   * the runner keys it: `flowName` keys it when the file's stem cannot.
+   */
+  function runBaselineDir(canonical: string, flowName: string): string {
+    return baselineDirFor(canonical, flowName, (project) => {
+      const dir = getE2eBaselinesDirectory(project);
+      if (dir !== null) configuredDirs.add(dir);
+      return dir;
+    });
+  }
 
   /**
    * The flow that `target` names beside `anchorDir`, sent once
@@ -492,7 +509,9 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   ): Promise<MemberRun | undefined> {
     const { member, text } = await savedTest(target);
     if (text === undefined || hop >= MAX_RUN_DEPTH) return undefined;
-    return { canonical: member.canonical!, text, flowName: target.name, hop, updates, platform };
+    const baselineDir = runBaselineDir(member.canonical!, target.name);
+    member.baselineDir = baselineDir;
+    return { canonical: member.canonical!, text, baselineDir, hop, updates, platform };
   }
 
   /**
@@ -508,8 +527,8 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   ): Promise<MemberRun | undefined> {
     const { member, text } = await flow(path.dirname(target.path), path.basename(target.path));
     if (text === undefined || hop >= MAX_RUN_DEPTH) return undefined;
-    const flowName = path.basename(target.path, ".yaml");
-    return { canonical: member.canonical!, text, flowName, hop, updates, platform };
+    const baselineDir = runBaselineDir(member.canonical!, path.basename(target.path, ".yaml"));
+    return { canonical: member.canonical!, text, baselineDir, hop, updates, platform };
   }
 
   /**
@@ -545,7 +564,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   async function walk(start: MemberRun[]): Promise<void> {
     const queue = [...start];
     for (let run = queue.shift(); run !== undefined; run = queue.shift()) {
-      const id = [run.canonical, run.flowName, run.updates, run.platform ?? ""].join("\0");
+      const id = [run.canonical, run.baselineDir, run.updates, run.platform ?? ""].join("\0");
       if (runs.has(id)) continue;
       runs.add(id);
       const snapshots = new Set<string>();
@@ -586,13 +605,11 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         }
       }
       if (snapshots.size === 0) continue;
-      const dir = path.join(
-        path.dirname(run.canonical),
-        "__baselines__",
-        baselineKeyFor(run.canonical, run.flowName)
-      );
-      const entry = baselineDirs.get(dir) ?? { prefixes: new Set<string>(), updates: false };
-      baselineDirs.set(dir, entry);
+      const entry = baselineDirs.get(run.baselineDir) ?? {
+        prefixes: new Set<string>(),
+        updates: false,
+      };
+      baselineDirs.set(run.baselineDir, entry);
       if (run.updates) {
         entry.updates = true;
       } else {
@@ -603,23 +620,27 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   }
 
   /**
-   * The snapshot baselines of the runs, from each run's
-   * `<dir of its root flow's real file>/__baselines__/<key>/`, where the
-   * runner keys them ({@link baselineKeyFor}). A run that compares reads the
-   * baselines of its own snapshots only (`<snapshot>__*.png`, crops
+   * The snapshot baselines of the runs, from the directory of each run
+   * ({@link runBaselineDir}), where the runner keys them. A run that compares
+   * reads the baselines of its own snapshots only (`<snapshot>__*.png`, crops
    * included), of one platform when its call names it, so those go with their
    * bytes. A run that updates baselines never reads one, so every other
    * `.png` there goes by name only (`listed`), for the runner to say whether a
    * write replaced one; the directory of such a run is one where a baseline
    * in the result may be written (`baselineDirs`). A directory outside the
-   * roots sends nothing and takes no write. A baseline already sent as the
-   * file argument of a `tool:` step is not sent twice.
+   * roots and the configured directories sends nothing and takes no write. A
+   * baseline already sent as the file argument of a `tool:` step is not sent
+   * twice.
    */
   async function sendBaselines(): Promise<void> {
     if (opts.scanOnly) return;
+    const configured = await Promise.all(
+      [...configuredDirs].map(async (d) => (await landing(d)).canonical)
+    );
+    const fence = [...roots, ...configured];
     for (const [dir, { prefixes, updates }] of baselineDirs) {
       const real = (await landing(dir)).canonical;
-      if (!roots.some((root) => isWithin(real, root))) continue;
+      if (!fence.some((root) => isWithin(real, root))) continue;
       if (updates) opts.baselineDirs?.push(dir);
       const names = await readdir(dir).catch(() => [] as string[]);
       for (const name of names.sort()) {
@@ -629,7 +650,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         const file = path.join(dir, name);
         if (tools.has(file)) continue;
         const member: FileInputMember = { role: "baseline", key: file, path: file };
-        const entry = await baselineEntry(file, roots, updates && !compared);
+        const entry = await baselineEntry(file, fence, updates && !compared);
         if (entry.state === "refused") {
           emit({ ...member, state: "refused", error: entry.error }, `refused (${entry.error})`);
         } else if (entry.state === "missing") {
@@ -644,7 +665,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
     }
   }
 
-  return { members, flow, toolFiles, nestedRun, walk, sendBaselines };
+  return { members, flow, toolFiles, nestedRun, walk, sendBaselines, runBaselineDir };
 }
 
 /**
@@ -662,7 +683,7 @@ export async function collectFlowMembers(
   rootBytes: Buffer,
   args: Record<string, unknown>,
   opts: PrepareFileInputsOptions
-): Promise<Pick<FileInputWire, "canonical" | "spelling" | "members">> {
+): Promise<Pick<FileInputWire, "canonical" | "spelling" | "baselineDir" | "members">> {
   if (!namesValidFlow(args)) return {};
   const canonical = await canonicalFlowPath(rootPath);
   const spelling = await classifyOnDiskSpelling(
@@ -676,18 +697,19 @@ export async function collectFlowMembers(
       : await closureRoots(rootPath, canonical, args.project_root),
     opts
   );
+  const baselineDir = collector.runBaselineDir(canonical, path.basename(rootPath, ".yaml"));
   await collector.walk([
     {
       canonical,
       text: rootBytes.toString("utf8"),
-      flowName: path.basename(rootPath, ".yaml"),
+      baselineDir,
       hop: 0,
       updates: args.updateBaselines === true,
       platform: callPlatform(args),
     },
   ]);
   await collector.sendBaselines();
-  return { canonical, spelling, members: collector.members };
+  return { canonical, spelling, baselineDir, members: collector.members };
 }
 
 /**

@@ -67,6 +67,7 @@ export type {
   ToolStepFile,
 } from "./file-inputs";
 export {
+  baselineDirFor,
   baselineKeyFor,
   canonicalFlowPath,
   classifyOnDiskSpelling,
@@ -84,6 +85,7 @@ export {
   E2E_DIRS,
   LEGACY_E2E_DIRS,
   e2eDirFor,
+  e2eDirOf,
   e2eDirProject,
   e2eDirsFor,
   e2eFileCandidates,

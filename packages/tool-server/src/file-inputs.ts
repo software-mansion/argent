@@ -344,8 +344,13 @@ async function resolveMembers(
       };
       continue;
     }
-    const base: Pick<ResolvedMember, "role" | "canonical" | "spelling"> = flow
-      ? { role: member.role, canonical: member.canonical, spelling: member.spelling }
+    const base: Pick<ResolvedMember, "role" | "canonical" | "spelling" | "baselineDir"> = flow
+      ? {
+          role: member.role,
+          canonical: member.canonical,
+          spelling: member.spelling,
+          ...(typeof member.baselineDir === "string" && { baselineDir: member.baselineDir }),
+        }
       : { role: member.role };
     if (member.state === "missing" || member.state === "listed") {
       out[member.key] = { ...base, state: member.state };
@@ -447,6 +452,7 @@ async function resolveOne(
     ) {
       uploaded.canonical = wire.canonical;
       uploaded.spelling = wire.spelling;
+      if (typeof wire.baselineDir === "string") uploaded.baselineDir = wire.baselineDir;
       uploaded.members = await resolveMembers(wire.members, tempDirs, lookupUpload);
     }
     return { value: filePath, meta: uploaded };
