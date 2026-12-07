@@ -1,4 +1,4 @@
-[![Argent](https://github.com/user-attachments/assets/6cec01d5-da3c-4b6c-97c3-0374a63c213c)](https://argent.swmansion.com)
+[![Argent: npx @swmansion/argent@latest init](assets/banner.png)](https://argent.swmansion.com)
 
 <p align="center"><b>English</b> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a></p>
 
@@ -8,7 +8,9 @@
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
 [![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
 
-**[Argent](https://argent.swmansion.com)** is an MCP server, a CLI, and a set of skills that let AI coding agents control apps and devices. Agents such as Claude Code, Codex, and Cursor can control iOS simulators and devices, Android emulators and devices, HarmonyOS devices, and TVs (Apple TV, Android TV, and Fire TV). They can also control Electron and Chromium apps and native Mac apps. Ask your agent to tap a button, profile a screen, or reproduce a bug.
+**[Argent](https://argent.swmansion.com) gives your coding agent hands, eyes, and a debugger for your app.** It uses the app on an iOS simulator, Android emulator, or real device, sees what’s on screen, and looks inside: logs, network requests, component trees, and CPU profiles. That lets it find why something breaks, fix the code, and confirm the fix on the device.
+
+It works with React Native, Expo, Flutter, and native apps on iOS, Android, HarmonyOS, Apple TV, Android TV, and Fire TV, and with Electron, Chromium, and native Mac apps.
 
 ```bash
 npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
@@ -26,6 +28,10 @@ npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest ini
 - **React Native:** Build, launch, and iterate on your app without extra setup.
 
 For a list of tools, ask your agent: “What can Argent do?”
+
+## Use it from any agent
+
+Your agent can use Argent through the MCP server, the CLI, or the skills. The `init` command sets it up for Claude Code, Codex, Cursor, and [other editors](https://docs.swmansion.com/argent/docs/reference/editors/).
 
 ## Documentation
 
