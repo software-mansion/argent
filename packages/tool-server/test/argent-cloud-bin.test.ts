@@ -128,6 +128,42 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     await expect(moqInfo("U")).resolves.toEqual(STREAM);
   });
 
+  it("keeps websocket_url from stream-info JSON", async () => {
+    const withWs = { ...STREAM, websocket_url: "wss://r.example/moq/ws/tok" };
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in stream-info) echo '${JSON.stringify(withWs)}';; *) ${unknown("moq-info")};; esac`
+    );
+    await expect(moqInfo("remote:U")).resolves.toEqual(withWs);
+  });
+
+  it("falls back to moq-info when the router lacks the lease API", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `case "$1" in
+        stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
+        moq-info) echo '${JSON.stringify(STREAM)}';;
+        *) exit 2;;
+      esac`
+    );
+    await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
+  });
+
+  it("does not fall back on ordinary stream-info errors and rejects malformed JSON", async () => {
+    await stub(
+      pathDir,
+      "argent-cloud",
+      `echo 'error: this login holds no iOS machine' >&2; exit 1`
+    );
+    await expect(moqInfo("remote:U")).rejects.toThrow(/this login holds no iOS machine/);
+
+    forgetArgentCloudBin();
+    await stub(pathDir, "argent-cloud", `echo '{}'`);
+    await expect(moqInfo("remote:U")).rejects.toThrow(/invalid stream JSON/);
+  });
+
   it("reads no version from a CLI without --version", async () => {
     await stub(
       pathDir,

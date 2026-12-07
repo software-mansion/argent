@@ -1602,6 +1602,11 @@ describe("list-devices — platform reach notes", () => {
     vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
     try {
       expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` and `argent-cloud acquire --platform ios` in their own terminal.",
+      ]);
+
+      vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.2.0");
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
         "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
       ]);
     } finally {

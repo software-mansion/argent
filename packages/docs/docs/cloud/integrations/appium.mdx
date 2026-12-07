@@ -2,35 +2,36 @@
 sidebar_position: 3
 sidebar_label: Appium
 title: Run Appium tests on Argent Cloud iOS simulators
-description: Run the stock Appium server with the XCUITest driver on a hosted iOS simulator. The sim-remote stand-ins replace the Apple tools, also on Linux without Xcode.
+description: Run the stock Appium server with the XCUITest driver on a hosted iOS simulator. The argent-cloud stand-ins replace the Apple tools, also on Linux without Xcode.
 sidebar_custom_props:
   icon: brand-appium
 ---
 
 # Appium
 
-The [Appium](https://appium.io) XCUITest driver runs its sessions through the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. `sim-remote` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
+The [Appium](https://appium.io) XCUITest driver runs its sessions through the Apple tools `xcrun`, `xcodebuild`, and `xcode-select`. `argent-cloud` provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock Appium server drives a hosted simulator. This also works on Linux without Xcode.
 
 ## Prerequisites
 
-- `sim-remote` on `PATH` and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
+- `argent-cloud` on `PATH` and a session that you hold. See [Installation](/docs/cloud/fundamentals/installation).
 - The stock `appium` server with the `xcuitest` driver. Install the driver with `appium driver install xcuitest`.
 - A version of Node.js that Appium supports.
 
 ## Start an Appium session
 
-Log in, install the stand-ins, and start the Appium server:
+Log in, reserve a session, install the stand-ins, and start the Appium server:
 
 ```bash
-sim-remote login
-eval "$(sim-remote install-shims)"
+argent-cloud login
+argent-cloud acquire --platform ios
+eval "$(argent-cloud install-shims)"
 appium
 ```
 
 In fish, pipe the output of `install-shims` to `source`:
 
 ```fish
-sim-remote install-shims --shell fish | source
+argent-cloud install-shims --shell fish | source
 ```
 
 An Appium session needs these capabilities:
@@ -73,7 +74,7 @@ On Linux, the driver refuses a simulator session unless Node.js reports macOS. T
 
 ## Limits
 
-- Appium sees the Xcode version from `SIM_REMOTE_SHIM_XCODE_VERSION` (default `26.0`), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
+- Appium sees the Xcode version from `ARGENT_CLOUD_SHIM_XCODE_VERSION` (default `26.0`, legacy `SIM_REMOTE_SHIM_XCODE_VERSION` also works), because nothing reports the version on the simulator host. Appium gates a few behaviors by the major version.
 - Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
 - The version of the XCUITest driver should bundle the WebDriverAgent release that the simulator host ships. A mismatch is a warning from the driver.
 

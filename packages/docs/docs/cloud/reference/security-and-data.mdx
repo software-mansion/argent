@@ -25,10 +25,10 @@ Argent Cloud does not record screen video, keystrokes, or app content. A screen 
 
 You generate your API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Treat the key like a password and do not commit it to a repository.
 
-`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable in your shell profile, a `.envrc` file, or a secret manager. In CI, supply the variable as a secret.
+`argent-cloud login` reads the key from the `ARGENT_CLOUD_API_KEY` environment variable (legacy `SIM_REMOTE_API_KEY` also works). Set the variable in your shell profile, a `.envrc` file, or a secret manager. In CI, supply the variable as a secret.
 
-Without the variable, `sim-remote login` in a terminal asks for the key and hides the input. The key then appears in no file and in no shell history. A script, a CI job, or an agent gets no prompt, so set the variable there.
+Without the variable, `argent-cloud login` in a terminal asks for the key and hides the input. The key then appears in no file and in no shell history. A script, a CI job, or an agent gets no prompt, so set the variable there.
 
-`sim-remote` keeps the login token in the daemon’s memory. `sim-remote` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `sim-remote` writes.
+`argent-cloud` keeps the login token in the daemon’s memory. `argent-cloud` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `argent-cloud` writes.
 
 [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key) describes how the actions handle the key in a job.

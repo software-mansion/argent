@@ -417,23 +417,30 @@ export async function fold(
   }
 }
 
-export interface MoqInfo {
-  url: string;
-  fingerprint: string;
-  token: string;
-}
+const moqInfoSchema = z.object({
+  url: z.string(),
+  fingerprint: z.string(),
+  token: z.string(),
+  websocket_url: z.string().optional(),
+});
+export type MoqInfo = z.infer<typeof moqInfoSchema>;
 
-/** Whether the CLI refused `args` because it has no such subcommand under the name it runs as. */
-function isUnknownSubcommand(err: unknown): boolean {
-  const { stderr } = simRemoteExecError(err) as { stderr?: string };
-  return /unrecognized subcommand/.test(stderr ?? "");
+/**
+ * Whether the CLI refused `args` because this binary or router lacks that
+ * subcommand (unknown subcommand on older CLIs, or no lease API on older
+ * routers for `stream-info`).
+ */
+function isUnsupportedStreamCommand(err: unknown): boolean {
+  const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };
+  const text = stderr ?? "";
+  return /unrecognized subcommand/i.test(text) || (code === 1 && /has no lease API/i.test(text));
 }
 
 /**
  * Where a simulator's MoQ stream answers. The CLI names the command by the name
  * it runs as: `stream-info` as `argent-cloud` (1.3.0 and later), `moq-info` as
  * `sim-remote` and in older releases under either name. The likelier one runs
- * first, and the other when the CLI does not know it.
+ * first, and the other when the CLI or router does not support it.
  */
 export async function moqInfo(udid: string): Promise<MoqInfo> {
   const id = stripRemotePrefix(udid);
@@ -446,13 +453,13 @@ export async function moqInfo(udid: string): Promise<MoqInfo> {
   try {
     ({ stdout } = await run(commands[0]));
   } catch (err) {
-    if (!isUnknownSubcommand(err)) throw err;
+    if (!isUnsupportedStreamCommand(err)) throw err;
     ({ stdout } = await run(commands[1]));
   }
   try {
-    return JSON.parse(stdout) as MoqInfo;
+    return moqInfoSchema.parse(JSON.parse(stdout));
   } catch (err) {
-    throw new Error(`the Argent Cloud CLI printed no stream JSON: ${(err as Error).message}`, {
+    throw new Error(`the Argent Cloud CLI printed invalid stream JSON: ${(err as Error).message}`, {
       cause: err,
     });
   }

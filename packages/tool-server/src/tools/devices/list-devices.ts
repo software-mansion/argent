@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { z } from "zod";
 import type { ToolDefinition } from "@argent/registry";
 import {
@@ -28,6 +29,7 @@ import {
   argentCloudCommand,
   argentCloudVersion,
   isArgentCloudOutdated,
+  isArgentCloudTooOldForAndroid,
   MIN_ARGENT_CLOUD_VERSION,
 } from "../../utils/argent-cloud-bin";
 import { resolveAndroidBinary } from "../../utils/android-binary";
@@ -237,23 +239,34 @@ const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
 
 const ARGENT_CLOUD_OFFER =
   `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
-  `once the user sets it up with their API key and the sim-remote CLI, they are listed as platform 'ios-remote'. ` +
+  `once the user sets it up with their API key and the argent-cloud CLI, they are listed as platform 'ios-remote'. ` +
   ARGENT_CLOUD_URL;
+
+function isArgentCloudCommand(cmd: string, version: string | null): boolean {
+  if (version && isArgentCloudTooOldForAndroid(version)) return false;
+  const stem = basename(cmd).replace(/\.exe$/i, "");
+  return stem === "argent-cloud" || stem.startsWith("argent-cloud-");
+}
 
 /**
  * Why no iOS target can appear, and what would change that. Only for a host
- * that cannot run local simulators, or when sim-remote waits for a login: on a
- * Mac with Xcode the note would be noise on every call.
+ * that cannot run local simulators, or when the cloud CLI waits for a login: on
+ * a Mac with Xcode the note would be noise on every call.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
-  cloud: CloudState
+  cloud: CloudState,
+  version: string | null
 ): string | null {
   if (cloud === "logged-out") {
+    const cmd = argentCloudCommand();
+    const steps = isArgentCloudCommand(cmd, version)
+      ? `\`${cmd} login\` and \`${cmd} acquire --platform ios\``
+      : `\`${cmd} login\``;
     return (
       `iOS: ${host.localIos ? "" : "this machine cannot run iOS simulators locally; "}` +
-      `${argentCloudCommand()} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
-      `The user runs \`${argentCloudCommand()} login\` in their own terminal.`
+      `${cmd} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
+      `The user runs ${steps} in their own terminal.`
     );
   }
   if (cloud !== "absent" || host.localIos) return null;
@@ -933,7 +946,8 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     ]);
     const iosNote = iosReachNote(
       { localIos, darwin: process.platform === "darwin" },
-      iosRemote.cloud
+      iosRemote.cloud,
+      iosRemote.version
     );
 
     const foldableTimedOut = external
