@@ -408,7 +408,7 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool and `await-ui-element` return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
+Through the MCP server and `argent run` with `--capture`, an interaction tool and `await-ui-element` return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. `argent run` with `--out` alone does not read the element tree. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
 
 - The screen did not settle before the timeout.
 - Auto-describe is disabled or returned no tree.
