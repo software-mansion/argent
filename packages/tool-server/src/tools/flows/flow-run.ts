@@ -2537,9 +2537,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       continue;
     }
 
-    let startedAt = Date.now();
+    const startedAt = Date.now();
+    let settledBootMs = 0;
     if (step.kind === "launch" && state.hoistedBootMs !== undefined) {
-      startedAt -= state.hoistedBootMs;
+      settledBootMs = state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
     // A script's secret goes to its environment, not to the screen. A var
@@ -2578,7 +2579,7 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     }
     if (report.status !== "skip") {
       report.startedAt = startedAt;
-      report.durationMs = Date.now() - startedAt;
+      report.durationMs = Date.now() - startedAt + settledBootMs;
     }
     if ((report.status === "fail" || report.status === "error") && !report.artifacts) {
       const screen = await captureFailureScreen(state);
