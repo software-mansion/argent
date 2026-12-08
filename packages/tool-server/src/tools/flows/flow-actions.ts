@@ -807,12 +807,13 @@ type TouchBlock =
   | { kind: "no-library"; missing: HitCheckMissing; state?: string };
 
 /**
- * The `coveredBy` of `node`, a node of `data.tree`, as a reason quotes it: a
- * cover's label can hold a typed secret (see `quotedText`).
+ * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
+ * reason or the e2e tree quotes it: a cover's label can hold a typed secret
+ * (see `quotedText`).
  */
-function quotedCover(env: ActionEnv, data: DescribeTreeData, node: DescribeNode): string {
+export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
-  return quotedText(data, env.device.id, node, (n) => n.coveredBy ?? "");
+  return quotedText(data, deviceId, node, (n) => n.coveredBy ?? "");
 }
 
 function touchBlock(
@@ -821,7 +822,7 @@ function touchBlock(
   node: DescribeNode
 ): TouchBlock | undefined {
   if (node.coveredBy !== undefined) {
-    return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
+    return { kind: "covered", by: node.coveredBy, name: quotedCover(data, env.device.id, node) };
   }
   if (node.disabled === true && node.ariaDisabled !== true && env.device.platform === "chromium") {
     return { kind: "disabled" };
@@ -1553,7 +1554,7 @@ async function scrollToVisible(
   });
   // What covers the target where the tap that follows would press it.
   const coverOf = (data: DescribeTreeData, node: DescribeNode): string | undefined =>
-    node.coveredBy !== undefined ? quotedCover(env, data, node) : undefined;
+    node.coveredBy !== undefined ? quotedCover(data, env.device.id, node) : undefined;
   // The scroll stopped with the target where `cover` covers it.
   const coveredEnd = (cover: string): ScrollResolve => ({
     reason:
@@ -1992,7 +1993,7 @@ async function scrollToVisible(
       return {
         reason:
           `scroll-to swipes at or near the center of ${describeSelector(within!)}, which ` +
-          `${quotedCover(env, settled, container)} covers, so the swipe could land on the ` +
+          `${quotedCover(settled, env.device.id, container)} covers, so the swipe could land on the ` +
           `cover. Add a step before this one that dismisses the cover, set from: to a point ` +
           `of the container that the cover leaves free, or name in within: a scroll ` +
           `container whose center is free`,

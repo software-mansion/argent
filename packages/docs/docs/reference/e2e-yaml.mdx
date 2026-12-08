@@ -276,7 +276,7 @@ When the agent records a tap and the selector alone matches more than one elemen
 
 ### Runner tree and discovery tree
 
-The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). The center of a frame is the point for a `tap: { x, y }` step. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
+The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). An element has the mark `covered` when a tap at its center would reach something else, such as a dialog, a bar, or the on-screen keyboard. The lines at the top name each cover and count the elements it covers. A covered element counts as hidden for `assert` and `await`, and a tap on it fails. On Chromium, one dialog can give several cover names, one for each element that a covered point reaches. With more than four covers, the three largest show and one line counts the rest. The center of a frame is the point for a `tap: { x, y }` step. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
 
 | Platform        | Runner tree                                                                                | `describe` tree            |
 | --------------- | ------------------------------------------------------------------------------------------ | -------------------------- |
@@ -294,7 +294,7 @@ On an iOS simulator and on a physical iPhone, the runner and `describe` read one
 
 - The runner removes the elements that are scrolled or clipped out of view.
 - In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
-- The runner keeps the elements that an alert, a sheet, or a popover covers, and the app under a system alert. Each of these elements has a mark that names the cover. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
+- The runner keeps the elements that an alert, a sheet, or a popover covers, and the app under a system alert. Each of these elements has the mark `covered`, and the top of `e2e-tree` names the cover. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 - The runner keeps the unlabeled scrolling containers that `describe` does not show.
 - The runner keeps the unlabeled containers that carry an id. `describe` does not show them.
 - The runner adds the controls that the accessibility tree leaves out, which the Argent library in the app finds. `describe` does not show these controls. There are two kinds:
@@ -328,7 +328,7 @@ Android does not tell if the parent clips the control, or if the control is tran
 
 On Android, the runner tree does not hold the elements of the app under a dialog, a sheet or a permission window. A step can then miss its target. The reason of the failed step says that a dialog or a sheet is on top of the app. A dialog of the app can hold a list that scrolls, with the target further down. The reason then also suggests a `scroll-to` step, or `within` on a `scroll-to` step. A full-screen sheet of the app looks like a screen, so the reason does not mention it. The same holds for apps side by side, in split screen or in freeform windows.
 
-On a Mac app, the runner keeps the elements that a sheet, a popover, an alert, or another window of the app covers, with a mark. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
+On a Mac app, the runner keeps the elements that a sheet, a popover, an alert, or another window of the app covers, with the mark `covered`. `describe` leaves them out. They count as hidden, `exists` finds them, and a tap on them fails.
 
 #### Cut runner tree
 

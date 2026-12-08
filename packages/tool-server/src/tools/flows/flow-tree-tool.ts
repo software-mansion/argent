@@ -31,7 +31,7 @@ export function createFlowTreeTool(
   return {
     id: "e2e-tree",
     description: `Read the tree the e2e runner matches selectors against, as text. Each line is one element in reading order: role, "label", value, id, marks, and frame (x,y,w,h) in the space of a \`tap: { x, y }\` step.
-Use when recording an e2e test, to copy an id or a text from a line into a selector. The marks disabled, selected, checked, and unchecked are states a selector can require: \`disabled: true\`, \`selected: true\`, \`checked: true\`, \`checked: false\`.
+Use when recording an e2e test, to copy an id or a text from a line into a selector. The marks disabled, selected, checked, and unchecked are states a selector can require: \`disabled: true\`, \`selected: true\`, \`checked: true\`, \`checked: false\`. The mark covered means a tap at the element's center reaches what the lines at the top name: a tap on it fails, and assert and await count it hidden. Close or wait out that cover first.
 Returns { tree }. Fails if the device has no runner tree or the read fails.`,
     zodSchema,
     capability,

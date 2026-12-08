@@ -2,7 +2,7 @@ import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
 import { quotedText } from "../../utils/typed-secrets";
 import { isCheckable, isToggleValue, readingRows } from "../../utils/ui-tree-match";
-import { TREE_CUT } from "./flow-actions";
+import { quotedCover, TREE_CUT } from "./flow-actions";
 
 /**
  * The text of a flow tree, the tree the e2e runner resolves selectors
@@ -12,17 +12,20 @@ import { TREE_CUT } from "./flow-actions";
  * space, as `gesture-tap` takes them). Nothing is cut and no text is hoisted:
  * a line shows the element as the runner holds it.
  *
+ * An element whose center a tap would not reach (`coveredBy`) keeps its line,
+ * with the mark `covered`; the lines after the notes name each cover once
+ * ({@link coverLines}).
+ *
  * `deviceId` is the device the tree was read from: screen text is quoted
  * through {@link quotedText}, so a secret typed on it never shows.
  */
 export function renderFlowTree(data: DescribeTreeData, deviceId: string): string {
   const nodes = readingRows(data.tree.children).flat();
-  const lines = [
-    `${nodes.length} ${nodes.length === 1 ? "element" : "elements"} in reading order (${data.source})`,
-  ];
+  const lines = [`${elements(nodes.length)} in reading order (${data.source})`];
   if (nodes.length > 0) lines.push(frameNote(data));
   if (data.truncated) lines.push(`${TREE_CUT}. An element past the cut is not in this list.`);
   if (data.hint) lines.push(data.hint);
+  lines.push(...coverLines(data, deviceId, nodes));
   for (const node of nodes) lines.push(elementLine(data, deviceId, node));
   return lines.join("\n");
 }
@@ -31,7 +34,7 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
  * One element of `data.tree` as a line of {@link renderFlowTree}:
  * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`. A mark is a
  * state a selector can require (`disabled`, `selected`, `checked`, `unchecked`)
- * or one it cannot (`hidden`, `focused`, `password`, `scrollable`).
+ * or one it cannot (`covered`, `hidden`, `focused`, `password`, `scrollable`).
  */
 export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
   const label = quotedText(data, deviceId, node, (n) => n.label ?? "");
@@ -45,9 +48,46 @@ export function elementLine(data: DescribeTreeData, deviceId: string, node: Desc
   return `${parts.join(" ")}  ${fmtFrame(node.frame)}`;
 }
 
-/** The marks a line can end with, in the order they print. */
+/** The most covers {@link coverLines} names before it counts the rest as one line. */
+const COVER_LINES_MAX = 4;
+
+/**
+ * One line for each cover of `nodes`, `covered by <name>: <n> elements`, the
+ * most elements first, then by name. A name is quoted as a failed tap's reason
+ * quotes it ({@link quotedCover}), and covers that quote the same are one. Past
+ * {@link COVER_LINES_MAX} names, the three largest show and one line counts the
+ * rest: one dialog on Chromium can give several names, the element at each
+ * covered point.
+ */
+function coverLines(data: DescribeTreeData, deviceId: string, nodes: DescribeNode[]): string[] {
+  const counts = new Map<string, number>();
+  for (const node of nodes) {
+    if (node.coveredBy === undefined) continue;
+    const name = quotedCover(data, deviceId, node);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const covers = [...counts].sort(([a, m], [b, n]) => n - m || (a < b ? -1 : a > b ? 1 : 0));
+  const shown = covers.length > COVER_LINES_MAX ? covers.slice(0, COVER_LINES_MAX - 1) : covers;
+  const lines = shown.map(([name, n]) => `covered by ${escapeForLine(name)}: ${elements(n)}`);
+  const rest = covers.slice(shown.length);
+  if (rest.length > 0) {
+    const n = rest.reduce((sum, [, count]) => sum + count, 0);
+    lines.push(`covered by ${rest.length} others: ${elements(n)}`);
+  }
+  return lines;
+}
+
+function elements(n: number): string {
+  return `${n} ${n === 1 ? "element" : "elements"}`;
+}
+
+/**
+ * The marks a line can end with, in the order they print. A covered element
+ * does not also print `hidden`: the cover is the reason.
+ */
 const MARKS: ReadonlyArray<readonly [string, (node: DescribeNode) => boolean]> = [
-  ["hidden", (n) => n.hidden === true],
+  ["covered", (n) => n.coveredBy !== undefined],
+  ["hidden", (n) => n.hidden === true && n.coveredBy === undefined],
   ["disabled", (n) => n.disabled === true],
   ["selected", (n) => n.selected === true],
   ["checked", (n) => n.checked === true],
