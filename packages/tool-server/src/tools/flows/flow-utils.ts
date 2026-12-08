@@ -51,6 +51,13 @@ import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { claimKey } from "../../utils/device-claims";
 import type { RecordingRunState } from "./flow-run";
+import {
+  __resetRecordingDevicesForTesting,
+  ownRecordingDevice,
+  releaseRecordingDevice,
+  touchRecordingDevice,
+  type DeviceBinding,
+} from "./recording-device";
 import { MAX_ROTATE_BY_DEG } from "./flow-rotate-geometry";
 import {
   holdsOutputMarker,
@@ -504,12 +511,17 @@ export interface RecordingSession {
    */
   deferredShutdown?: NonNullable<NonNullable<ToolContext["flowOutput"]>["deferredShutdown"]>[];
   /**
-   * The run state of the recording's step lines, made by its first step line,
-   * which binds the recording to that device. `ranSeq` orders the step lines
+   * The run state of the recording's step lines, made at the start on the
+   * device of its `udid`. `ranSeq` orders the step lines
    * of all recordings, so `e2e-tree` reads with the state of the recording
    * that ran last on its device ({@link recordingRunStateOn}).
    */
   runner?: { state: RecordingRunState; ranSeq: number };
+  /**
+   * The recording's hold on its device (`udid` at the start): absent once it
+   * lapsed, and the next step line takes the device again.
+   */
+  binding?: DeviceBinding;
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
 }
@@ -607,6 +619,8 @@ function evictIfOverCapacity(): void {
       }
     }
     if (oldestKey === undefined) return;
+    // The device is free at once; its status bar is restored in the background.
+    void releaseRecordingDevice(recordings.get(oldestKey)!);
     recordings.delete(oldestKey);
   }
 }
@@ -617,21 +631,22 @@ interface RecordingSessionInit {
   persist: FlowPersistMode;
   filePath: string;
   flow: FlowFile;
+  runner?: RecordingSession["runner"];
+  binding?: DeviceBinding;
 }
 
 /**
- * Begin a recording. Returns the session it replaced when one was already live
- * on the same key (a re-record of the same flow, which discards the earlier
- * take), or null.
+ * Begin a recording, replacing the session live on the same key (a re-record
+ * of the same flow, which discards the earlier take). Returns the new session.
  */
-export async function startRecordingSession(
-  init: RecordingSessionInit
-): Promise<RecordingSession | null> {
+export async function startRecordingSession(init: RecordingSessionInit): Promise<RecordingSession> {
   const key = await resolveFlowKey(init.projectRoot, init.name);
-  const previous = recordings.get(key) ?? null;
-  recordings.set(key, { ...init, key, lastTouchedSeq: touch() });
+  const session: RecordingSession = { ...init, key, lastTouchedSeq: touch() };
+  recordings.set(key, session);
+  // Before the eviction below can drop it: from here on, the session releases its device.
+  ownRecordingDevice(session);
   evictIfOverCapacity();
-  return previous;
+  return session;
 }
 
 export async function getRecordingSession(
@@ -732,6 +747,7 @@ export async function requireRecordingSession(
     );
   }
   session.lastTouchedSeq = touch();
+  touchRecordingDevice(session);
   return session;
 }
 
@@ -744,8 +760,9 @@ export async function requireRecordingSession(
  * finish reports success while the session stays live, unfinishable, and
  * holding the key against its own restart.
  */
-export function clearRecordingSession(session: RecordingSession): void {
+export function clearRecordingSession(session: RecordingSession): Promise<void> {
   recordings.delete(session.key);
+  return releaseRecordingDevice(session);
 }
 
 /** Mark a step line of `session` as the last one run, by any recording. */
@@ -776,6 +793,7 @@ export function __resetRecordingsForTesting(): void {
   recordings.clear();
   flowFileLocks.clear();
   keyResolutions.clear();
+  __resetRecordingDevicesForTesting();
 }
 
 /**

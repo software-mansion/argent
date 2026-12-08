@@ -168,7 +168,7 @@ import {
 import type { ArtifactHandle } from "../../artifacts";
 import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { describeVega } from "../describe/platforms/vega";
-import { pinStatusBar, restoreStatusBar } from "../../utils/status-bar";
+import { holdStatusBar, reassertStatusBar } from "../../utils/status-bar-pins";
 import { claimKey, claimPickedDevice, deviceClaims } from "../../utils/device-claims";
 
 // A dual-source call (name + e2e_test_path) must be diagnosed by the schema's
@@ -1023,8 +1023,6 @@ interface ExecState extends Omit<ActionEnv, "device"> {
   updateBaselines: boolean;
   reports: StepReport[];
   stopped: boolean;
-  /** Whether the status bar was pinned for this run (and so must be restored). */
-  pinned: boolean;
   /**
    * Chromium instances the runner booted, oldest first — torn down in reverse at
    * run end. A chromium standalone flow's leading launch has its boot hoisted into
@@ -1331,7 +1329,6 @@ export async function runRecordingStep(
     updateBaselines: false,
     reports: [],
     stopped: false,
-    pinned: false,
     owned: [],
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
@@ -1892,16 +1889,22 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       // runner it was written for: the whole call, kept unchanged in version-1/.
       // Nothing has touched the device yet, and it repeats the checks above.
       if (device !== null && isIosSimulator(device) && isVersion1(flow)) {
-        return version1.execute(services, params, ctx);
+        try {
+          return await version1.execute(services, params, ctx);
+        } finally {
+          // That runner restores the status bar without a hold, also under a live recording.
+          await reassertStatusBar(device);
+        }
       }
 
       // Normalize the status bar (clock/battery/signal) for the whole run so it
       // never drives a snapshot diff. Pinned before step 1 — it's a device-level
       // override independent of the app, so a standalone flow's leading launch step
       // (relaunch + settle) doubles as propagation headroom. No-op (returns
-      // false) on chromium/vega and on a run already cancelled; restored on
-      // teardown.
-      const statusBarPinned = device !== null && (await pinStatusBar(device, signal));
+      // null) on chromium/vega and on a run already cancelled; released on
+      // teardown. A hold, so a run inside a live recording on this device does
+      // not clear the recording's pin.
+      const releaseStatusBar = device !== null ? await holdStatusBar(device, signal) : null;
       if (device !== null && !signal?.aborted && mayRunSnapshotStep(flow)) {
         void warmSnapshotCapture(registry, device);
       }
@@ -1945,7 +1948,6 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         updateBaselines: Boolean(params.updateBaselines),
         reports: [],
         stopped: false,
-        pinned: statusBarPinned,
         owned: resolved.booted ? [resolved.booted] : [],
         endClaims: new Map(endClaim && device ? [[device.id, endClaim]] : []),
         ...(resolved.booted ? { hoistedBootMs: Date.now() - resolveStartedAt } : {}),
@@ -2009,9 +2011,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         // status-bar restore / chromium teardown lands after every step
         // already ran, and must not flip a finished run to FAIL.
         aborted = state.signal?.aborted === true;
-        // Restored on the device the pin was applied to — `state.device` may
+        // Released on the device the pin was applied to — `state.device` may
         // have moved on since.
-        if (state.pinned && device) await restoreStatusBar(device);
+        await releaseStatusBar?.();
         await teardownOwned(state);
       }
 
@@ -2803,7 +2805,6 @@ function deferShutdown(
       signal: ctx?.signal,
       reports: reports as StepReport[],
       stopped: false,
-      pinned: false,
       owned: [],
       endClaims: new Map(),
       output,

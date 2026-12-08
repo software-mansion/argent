@@ -237,7 +237,10 @@ describe("a run with a TypeScript script on a host that cannot run it", () => {
   });
 
   it("does not record a .ts script either", async () => {
-    await flowStartRecordingTool.execute({}, { name: "recordedts", project_root: root });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "recordedts", project_root: root }
+    );
 
     const recorded = await flowAddScriptTool.execute({}, {
       name: "recordedts",
@@ -290,7 +293,10 @@ describe("a run with a TypeScript script on a host that cannot run it", () => {
   });
 
   it("does not record the script, and says that nothing ran", async () => {
-    await flowStartRecordingTool.execute({}, { name: "recorded", project_root: root });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "recorded", project_root: root }
+    );
 
     const recorded = await flowAddScriptTool.execute({}, {
       name: "recorded",

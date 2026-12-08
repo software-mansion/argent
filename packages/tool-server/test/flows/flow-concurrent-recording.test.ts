@@ -59,8 +59,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  */
 
 const IOS_DEVICE = "00000000-0000-0000-0000-0000000000ab";
-/** The device the recorded steps run on. */
+/**
+ * The device the recorded steps run on. A live recording holds its device, so
+ * each recording that is live at the same time as another records on its own:
+ * {@link deviceAt} gives the i-th of them, and `deviceAt(0)` is this one.
+ */
 const DEVICE = "emulator-5554";
+const deviceAt = (i: number): string => `emulator-${5554 + 2 * i}`;
+/** The device of a second recording live beside one on {@link DEVICE}. */
+const DEVICE_B = deviceAt(1);
 
 // ── Harness ──────────────────────────────────────────────────────────
 
@@ -131,18 +138,24 @@ const addStepTool = createFlowAddStepTool(registry);
 const flowPath = (root: string, name: string): string =>
   path.join(root, ".argent", "e2e", `${name}.yaml`);
 
-function start(root: string, name: string, executionPrerequisite?: string) {
-  return flowStartRecordingTool.execute({}, { name, project_root: root, executionPrerequisite });
+function start(root: string, name: string, executionPrerequisite?: string, udid = DEVICE) {
+  return flowStartRecordingTool.execute(
+    {},
+    { udid, name, project_root: root, executionPrerequisite }
+  );
 }
 
-/** Record a `tool` step tagged with `marker`, so its file of origin is provable. */
-function addStep(root: string, name: string, marker: string) {
+/**
+ * Record a `tool` step tagged with `marker`, so its file of origin is provable.
+ * `udid` is the device the recording was started on.
+ */
+function addStep(root: string, name: string, marker: string, udid = DEVICE) {
   return addStepTool.execute(
     {},
     {
       name,
       project_root: root,
-      udid: DEVICE,
+      udid,
       step: `{ tool: keyboard, args: { text: ${JSON.stringify(marker)} } }`,
       tree: false,
     }
@@ -249,11 +262,19 @@ async function within<T>(promise: Promise<T>, label: string, ms = 2000): Promise
   }
 }
 
-/** Fill the recording table exactly to its cap; returns the names, oldest first. */
+/**
+ * Fill the recording table exactly to its cap; returns the names, oldest first.
+ * `rec-<i>` records on `deviceAt(i)`, so `rec-0` is on {@link DEVICE}.
+ */
 async function fillRecordings(root: string): Promise<string[]> {
   const names = Array.from({ length: MAX_RECORDINGS }, (_, i) => `rec-${i}`);
-  for (const name of names) await start(root, name);
+  for (const [i, name] of names.entries()) await start(root, name, undefined, deviceAt(i));
   return names;
+}
+
+/** Start the recording one past the cap, on a device none of the others holds. */
+function startOverflow(root: string) {
+  return start(root, "overflow", undefined, deviceAt(MAX_RECORDINGS));
 }
 
 beforeEach(() => {
@@ -275,7 +296,7 @@ describe("two recordings in one project", () => {
   it("keeps interleaved steps on their own files, in order", async () => {
     const root = await makeRoot("one-project");
     await start(root, "alpha");
-    await start(root, "beta");
+    await start(root, "beta", undefined, DEVICE_B);
 
     expect(
       listActiveRecordings()
@@ -296,7 +317,7 @@ describe("two recordings in one project", () => {
   it("finishing one leaves the other live and still appendable", async () => {
     const root = await makeRoot("one-project-finish");
     await start(root, "alpha");
-    await start(root, "beta");
+    await start(root, "beta", undefined, DEVICE_B);
     await addStep(root, "alpha", "a1");
     await addEcho(root, "beta", "b1");
 
@@ -311,7 +332,7 @@ describe("two recordings in one project", () => {
 
     // beta keeps recording into its own file.
     await addEcho(root, "beta", "b2");
-    await addStep(root, "beta", "b3");
+    await addStep(root, "beta", "b3", DEVICE_B);
     const finishedB = await finish(root, "beta");
     expect(markers(parseFlow(finishedB.flowFile).steps)).toEqual(["echo:b1", "echo:b2", "tool:b3"]);
     expect(await readMarkers(root, "beta")).toEqual(["echo:b1", "echo:b2", "tool:b3"]);
@@ -328,12 +349,12 @@ describe("the same flow name under two project roots", () => {
     const rootB = await makeRoot("root-b");
 
     await start(rootA, "checkout", "Cart has one item");
-    await start(rootB, "checkout", "Cart is empty");
+    await start(rootB, "checkout", "Cart is empty", DEVICE_B);
 
     await addStep(rootA, "checkout", "a1");
-    await addStep(rootB, "checkout", "b1");
+    await addStep(rootB, "checkout", "b1", DEVICE_B);
     await addEcho(rootA, "checkout", "a2");
-    await addStep(rootB, "checkout", "b2");
+    await addStep(rootB, "checkout", "b2", DEVICE_B);
 
     expect(await readMarkers(rootA, "checkout")).toEqual(["tool:a1", "echo:a2"]);
     expect(await readMarkers(rootB, "checkout")).toEqual(["tool:b1", "tool:b2"]);
@@ -577,7 +598,7 @@ describe("two recording keys that resolve to one file", () => {
     const rootA = await makeRoot("control-a");
     const rootB = await makeRoot("control-b");
     await start(rootA, "checkout");
-    await start(rootB, "checkout");
+    await start(rootB, "checkout", undefined, DEVICE_B);
     await addEcho(rootA, "checkout", "a1");
     await addEcho(rootB, "checkout", "b1");
     expect(await readMarkers(rootA, "checkout")).toEqual(["echo:a1"]);
@@ -592,7 +613,7 @@ describe("addressing an unknown recording key", () => {
     const rootA = await makeRoot("unknown-a");
     const rootB = await makeRoot("unknown-b");
     await start(rootA, "alpha");
-    await start(rootB, "beta");
+    await start(rootB, "beta", undefined, DEVICE_B);
 
     const err = await captureFailure(addEcho(rootA, "never-started", "x"));
 
@@ -661,11 +682,11 @@ describe("concurrent flow-add-step calls on one recording", () => {
   it("keeps two concurrent bursts on their own files", async () => {
     const root = await makeRoot("append-race-two");
     await start(root, "alpha");
-    await start(root, "beta");
+    await start(root, "beta", undefined, DEVICE_B);
 
     await Promise.all([
       ...["a0", "a1", "a2", "a3"].map((tag) => addStep(root, "alpha", tag)),
-      ...["b0", "b1", "b2", "b3"].map((tag) => addStep(root, "beta", tag)),
+      ...["b0", "b1", "b2", "b3"].map((tag) => addStep(root, "beta", tag, DEVICE_B)),
     ]);
 
     expect([...(await readMarkers(root, "alpha"))].sort()).toEqual([
@@ -689,7 +710,7 @@ describe("the flow-file lock", () => {
   it("lets one recording append while another recording's file is locked", async () => {
     const root = await makeRoot("per-file-lock");
     await start(root, "alpha");
-    await start(root, "beta");
+    await start(root, "beta", undefined, DEVICE_B);
 
     // Hold alpha's file lock — this is exactly the state an alpha append is in
     // while it is mid read-modify-write. Whether beta can make progress *during*
@@ -704,7 +725,7 @@ describe("the flow-file lock", () => {
       order.push("alpha-appended");
       return r;
     });
-    const betaAppend = addStep(root, "beta", "b1").then((r) => {
+    const betaAppend = addStep(root, "beta", "b1", DEVICE_B).then((r) => {
       order.push("beta-appended");
       return r;
     });
@@ -1197,7 +1218,7 @@ describe("running a flow in a third project while two recordings are live", () =
     const rootC = await makeRoot("exec-c");
 
     await start(rootA, "alpha");
-    await start(rootB, "beta");
+    await start(rootB, "beta", undefined, DEVICE_B);
     await addStep(rootA, "alpha", "a1");
     await addEcho(rootB, "beta", "b1");
 
@@ -1251,7 +1272,7 @@ describe("restarting a recording on one key", () => {
     await addStep(root, "alpha", "a1");
     await addStep(root, "alpha", "a2");
 
-    const startedBeta = await start(root, "beta");
+    const startedBeta = await start(root, "beta", undefined, DEVICE_B);
     // Starting a DIFFERENT key abandons nothing — nothing to report.
     expect(startedBeta.restarted).toBeUndefined();
     expect(startedBeta.discardedSteps).toBeUndefined();
@@ -1280,11 +1301,11 @@ describe("restarting a recording on one key", () => {
 
     await start(rootA, "alpha");
     await addStep(rootA, "alpha", "a1");
-    await start(rootB, "alpha");
-    await addStep(rootB, "alpha", "b1");
+    await start(rootB, "alpha", undefined, DEVICE_B);
+    await addStep(rootB, "alpha", "b1", DEVICE_B);
 
     // Same name AND same root ⇒ the same key ⇒ this take is restarted…
-    const restarted = await start(rootB, "alpha");
+    const restarted = await start(rootB, "alpha", undefined, DEVICE_B);
     expect(restarted.restarted).toBe(true);
     expect(restarted.discardedSteps).toBe(1);
     expect(await readMarkers(rootB, "alpha")).toEqual([]);
@@ -1792,7 +1813,7 @@ describe("a finish on a flow file that no longer parses", () => {
   it("leaves a concurrent recording — and its own key — exactly as they were", async () => {
     const root = await makeRoot("finish-unparseable-step");
     await start(root, "alpha");
-    await start(root, "beta");
+    await start(root, "beta", undefined, DEVICE_B);
     await addStep(root, "alpha", "a1");
     await addEcho(root, "beta", "b1");
 
@@ -1849,7 +1870,7 @@ describe("the concurrent-recording cap", () => {
     const untouched = names[7];
     for (const name of names.filter((n) => n !== untouched)) await addEcho(root, name, "touch");
 
-    await start(root, "overflow");
+    await startOverflow(root);
 
     const live = listActiveRecordings()
       .map((r) => r.name)
@@ -1892,7 +1913,7 @@ describe("the concurrent-recording cap", () => {
     await appending;
     expect(await readMarkers(root, "rec-0")).toEqual(["tool:slow"]);
 
-    await start(root, "overflow");
+    await startOverflow(root);
 
     // The recording that just appended survives; the victim is the one whose
     // last use really is the oldest. Without the stamp on land, rec-0 is the
@@ -1917,7 +1938,7 @@ describe("the concurrent-recording cap", () => {
     // one on the table; the next start overflows the cap and drops it out from
     // under the running step.
     for (const name of names.slice(1)) await addEcho(root, name, "touch");
-    await start(root, "overflow");
+    await startOverflow(root);
     expect(await getRecordingSession(root, "rec-0")).toBeUndefined();
 
     gate.release();
@@ -1978,7 +1999,7 @@ describe("the concurrent-recording cap", () => {
 
     // A 33rd recording overflows the cap and evicts the LRU — rec-0's key —
     // while the restart is parked with rec-0's live session already captured.
-    await start(root, "overflow");
+    await startOverflow(root);
     expect(await getRecordingSession(root, "rec-0")).toBeUndefined();
 
     held.open();
@@ -1992,6 +2013,13 @@ describe("the concurrent-recording cap", () => {
     // instead leaves `restarted` undefined here, so this separates the two.
     expect(res.restarted).toBe(true);
     expect(res.discardedSteps).toBe(1);
+    // The eviction dropped the old take, not the device its restart took
+    // over: the new take still holds it, and records on it.
+    await expect(start(await makeRoot("intruder"), "intruder", undefined, DEVICE)).rejects.toThrow(
+      /is bound to the live recording "rec-0"/
+    );
+    await addStep(root, "rec-0", "after");
+    expect(await readMarkers(root, "rec-0")).toEqual(["tool:after"]);
   });
 });
 

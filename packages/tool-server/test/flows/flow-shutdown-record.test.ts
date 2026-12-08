@@ -54,7 +54,7 @@ describe("recording into shutdown:", () => {
       path.join(root, "scripts", "down.mjs"),
       "globalThis.output = { cleaned: true };\n"
     );
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
     await echo("main");
     const down = await echo("cleaning up", true);
     expect(down).toMatchObject({ stepCount: 1, message: expect.stringMatching(/^Shutdown echo/) });
@@ -111,17 +111,20 @@ describe("recording into shutdown:", () => {
   });
 
   it("counts the shutdown steps a restart discards", async () => {
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
     await echo("main");
     await echo("down", true);
 
-    const restarted = await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    const restarted = await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "t", project_root: root }
+    );
 
     expect(restarted).toMatchObject({ discardedSteps: 2 });
   });
 
   it("carries shutdown: in a linked recording's file directive", async () => {
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root }, {
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root }, {
       linked: true,
     } as never);
     const out = await flowInsertEchoTool.execute(
@@ -159,7 +162,7 @@ describe("recording into shutdown:", () => {
           ...(shutdown ? { shutdown } : {}),
         }
       );
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
 
     expect((await add("down.mjs", true)).status).toBe("pass");
     expect((await add("main.mjs")).status).toBe("pass");
@@ -182,7 +185,7 @@ describe("recording into shutdown:", () => {
         "shutdown:\n  - script: { path: ../../scripts/mark.mjs, env: { WHAT: down } }\n"
     );
     const { registry } = mockRegistry();
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
 
     const out = await createFlowAddStepTool(registry).execute(
       {},
@@ -223,7 +226,7 @@ describe("recording into shutdown:", () => {
       'if (output.user !== "u1") throw new Error("no user");\nif (output.cleaned !== process.env.WANT) throw new Error("cleaned=" + output.cleaned);\n'
     );
     const { registry } = mockRegistry();
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
     const run = await createFlowAddStepTool(registry).execute(
       {},
       { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", tree: false }
@@ -294,7 +297,7 @@ describe("recording into shutdown:", () => {
         "if (output.cleaned !== true) throw new Error('no cleaned');\n"
     );
     const { registry } = mockRegistry();
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
     await createFlowAddStepTool(registry).execute(
       {},
       { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", tree: false }
@@ -329,7 +332,7 @@ describe("recording into shutdown:", () => {
     for (const [file, body] of Object.entries(scripts)) {
       await fs.writeFile(path.join(root, "scripts", file), body);
     }
-    await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
     const add = (file: string, shutdown?: boolean) =>
       flowAddScriptTool.execute(
         {},
@@ -355,7 +358,7 @@ describe("recording into shutdown:", () => {
       for (const [file, body] of Object.entries(scripts)) {
         await fs.writeFile(path.join(root, "scripts", file), body);
       }
-      await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+      await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
       return (file: string, shutdown?: boolean) =>
         flowAddScriptTool.execute(
           {},

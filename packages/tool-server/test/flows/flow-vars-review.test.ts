@@ -122,6 +122,7 @@ describe("recording a fragment run", () => {
     await flowStartRecordingTool.execute({}, {
       name: "t",
       project_root: root,
+      udid: DEVICE,
       vars: { WHO: "alice" },
     } as never);
     const result = (await createFlowAddStepTool(createRegistry()).execute({}, {

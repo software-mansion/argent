@@ -54,7 +54,7 @@ beforeEach(async () => {
   __resetRecordingsForTesting();
   await flowStartRecordingTool.execute(
     {},
-    { name: FLOW, project_root: tmpDir, executionPrerequisite: "" }
+    { udid: DEVICE, name: FLOW, project_root: tmpDir, executionPrerequisite: "" }
   );
 });
 

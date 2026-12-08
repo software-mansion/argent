@@ -4,6 +4,7 @@ import type { DeviceInfo } from "@argent/registry";
 import { adbShell } from "./adb";
 import { isIosPhysicalDevice } from "./device-info";
 import { simctlArgsForUdid } from "./ios-device-sets";
+import { getSimulatorRuntimeKind } from "./ios-devices";
 import { isRemoteTvOsSimulator, simctlStatusBar } from "./sim-remote";
 
 const execFileAsync = promisify(execFile);
@@ -115,6 +116,31 @@ export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Pr
     // a cloud simulator is shared, so a stuck pin outlives this run. When even
     // the undo failed, report `true` so the caller's run-end restore retries.
     return (device.platform === "android" || device.platform === "ios-remote") && !restored;
+  }
+}
+
+/**
+ * Whether {@link pinStatusBar} has a status bar to pin on `device`, so a
+ * `false` from it was a failure, not a device without one: an iOS simulator or
+ * a remote one other than tvOS, or an Android device. Never throws: a runtime
+ * that cannot be read counts as one with a status bar, so the pin is tried
+ * again.
+ */
+export async function hasStatusBar(device: DeviceInfo): Promise<boolean> {
+  if (isIosPhysicalDevice(device)) return false;
+  try {
+    switch (device.platform) {
+      case "ios":
+        return (await getSimulatorRuntimeKind(device.id)) !== "tv";
+      case "ios-remote":
+        return !(await isRemoteTvOs(device));
+      case "android":
+        return true;
+      default:
+        return false;
+    }
+  } catch {
+    return true;
   }
 }
 

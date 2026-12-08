@@ -97,7 +97,10 @@ function ctx(extra: Record<string, unknown> = {}) {
 }
 
 async function start(name: string, executionPrerequisite = "on the home screen"): Promise<void> {
-  await flowStartRecordingTool.execute({}, { name, project_root: tmpDir, executionPrerequisite });
+  await flowStartRecordingTool.execute(
+    {},
+    { udid: DEVICE, name, project_root: tmpDir, executionPrerequisite }
+  );
 }
 
 function addStep(name: string, step: string, extra: Record<string, unknown> = {}) {

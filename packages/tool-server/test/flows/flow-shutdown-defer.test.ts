@@ -117,7 +117,7 @@ beforeEach(async () => {
     `if (readFileSync(STATE, "utf8") !== "out") throw new Error("still logged in");\n` +
       `if (output.loggedOut !== "login") throw new Error("no fragment output");`
   );
-  await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+  await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "t", project_root: root });
 });
 afterEach(async () => {
   __resetRecordingsForTesting();
@@ -228,7 +228,10 @@ describe("a fragment recorded as run: in steps:", () => {
   it("runs it when a restart discards the take", async () => {
     await recorder(registry()).run("login");
 
-    const restarted = await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
+    const restarted = await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "t", project_root: root }
+    );
 
     expect(await readState()).toBe("out");
     expect(restarted.message).toContain("ran the kept shutdown: of the fragments");

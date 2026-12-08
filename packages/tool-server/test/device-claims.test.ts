@@ -19,6 +19,47 @@ function clock(start = 0): { now: () => number; advance: (ms: number) => void } 
 const noBoot = async () => null;
 
 describe("DeviceClaims", () => {
+  it("keeps a live recording's device past the idle window until its hold ends or lapses", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const call = await claims.claim("a", [EMU]);
+    if (call.ok) call.done(true);
+    // Only the claiming session's recording holds the device.
+    claims.holdForRecording("b", EMU, time.now() + 60_000);
+    time.advance(1_001);
+    const free = await claims.claim("b", [EMU]);
+    expect(free.ok).toBe(true);
+    if (free.ok) free.done(true);
+    claims.release("b");
+
+    const again = await claims.claim("a", [EMU]);
+    if (again.ok) again.done(true);
+    claims.holdForRecording("a", EMU, time.now() + 60_000);
+    time.advance(30_000);
+    // Stopping the captures leaves the recording's hold.
+    claims.endCaptures([EMU]);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+
+    // The finish ends it, and the idle window starts again.
+    claims.endRecordingHold(EMU);
+    time.advance(1_000);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    time.advance(1);
+    const ended = await claims.claim("b", [EMU]);
+    expect(ended.ok).toBe(true);
+    if (ended.ok) ended.done(true);
+    claims.release("b");
+
+    // A hold no call refreshes lapses at its end.
+    const last = await claims.claim("a", [EMU]);
+    if (last.ok) last.done(true);
+    claims.holdForRecording("a", EMU, time.now() + 5_000);
+    time.advance(6_000);
+    expect((await claims.claim("b", [EMU])).ok).toBe(false);
+    time.advance(1);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
   it("lets the claiming session call again and refuses another session", async () => {
     const claims = new DeviceClaims(1_000, Date.now, noBoot);
     const first = await claims.claim("a", [SIM]);
@@ -148,7 +189,9 @@ describe("DeviceClaims", () => {
     const failed = await claims.claim("a", [EMU], "screen-recording-start");
     if (failed.ok) failed.done(false);
     time.advance(1_001);
-    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+    const free = await claims.claim("b", [EMU]);
+    expect(free.ok).toBe(true);
+    if (free.ok) free.done(true);
     claims.release("b");
 
     const start = await claims.claim("a", [SIM], "screen-recording-start");

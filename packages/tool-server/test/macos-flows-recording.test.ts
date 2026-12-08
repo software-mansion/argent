@@ -56,7 +56,10 @@ function registry(): Registry {
 }
 
 async function start(name: string, executionPrerequisite = "on the form"): Promise<void> {
-  await flowStartRecordingTool.execute({}, { name, project_root: tmpDir, executionPrerequisite });
+  await flowStartRecordingTool.execute(
+    {},
+    { udid: MAC, name, project_root: tmpDir, executionPrerequisite }
+  );
 }
 
 async function stepLine(name: string, step: string, reg = registry()) {

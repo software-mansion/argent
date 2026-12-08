@@ -297,7 +297,11 @@ describe("a recorded e2e-execute step by its former param name", () => {
     async (param) => {
       const sibling = await writeTest("frag", "steps:\n  - echo: hi\n");
       const registry = e2eRegistry();
-      await registry.invokeTool("e2e-start-recording", { name: "rec", project_root: root });
+      await registry.invokeTool("e2e-start-recording", {
+        udid: DEVICE,
+        name: "rec",
+        project_root: root,
+      });
 
       const result = (await registry.invokeTool("e2e-add-step", {
         name: "rec",

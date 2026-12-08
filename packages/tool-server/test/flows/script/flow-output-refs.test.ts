@@ -290,10 +290,10 @@ describe("vars", () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
+        { udid: DEVICE, name: "rec", project_root: root, vars: { USER_ID: "{{output:user.id}}" } }
       )
     ).rejects.toThrow(refused);
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     await expect(
       flowSetVarsTool.execute(
         {},
@@ -421,7 +421,7 @@ describe("recording with output", () => {
   it("hands a recorded script what the earlier ones returned, and keeps the reference", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write("scripts/use.mjs", "console.log(output.user.id, process.env.UID);");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const add = (scriptPath: string, env?: Record<string, string>) =>
       flowAddScriptTool.execute(
         {},
@@ -440,7 +440,7 @@ describe("recording with output", () => {
   it("shares the document with a test it records as a run: step", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write(".argent/e2e/seed.yaml", "steps:\n  - script: { path: ../../scripts/seed.mjs }\n");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
 
     const ran = await addStep("run: seed.yaml");
     await addStep('{ tool: probe-tool, args: { v: "{{output:user.id}}" } }');
@@ -470,7 +470,7 @@ describe("recording with output", () => {
             : invokeTool(id, args)
         ),
       } as unknown as Registry;
-      await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+      await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
       await flowAddScriptTool.execute(
         {},
         { name: "rec", project_root: root, path: "../../scripts/seed.mjs" }
@@ -490,7 +490,7 @@ describe("recording with output", () => {
   it("keeps a run: step's document out of the recording when the step fails to append", async () => {
     await write("scripts/seed.mjs", "output.user = { id: 7 };");
     await write(".argent/e2e/seed.yaml", "steps:\n  - script: { path: ../../scripts/seed.mjs }\n");
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const file = path.join(root, ".argent/e2e/rec.yaml");
     const recording = await fs.readFile(file, "utf8");
 

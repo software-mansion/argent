@@ -30,7 +30,7 @@ Over a link, `e2e-add-step` refuses a call whose step a replay over the same lin
 
 Obey these lifecycle rules:
 
-1. Give each concurrent recording its own device and a name unique to the task. Steps run live, so two recordings on one device change each other's screens. Another caller can also take over the same `name` + `project_root` pair without an ownership check. The pair is keyed by the file the filesystem resolves to, not the spelling you passed, so a differently-cased name or a symlinked `.argent/e2e` collides too. That collision is reported: the second start says `restarted`, and the first recording's next call fails naming both spellings.
+1. Give each concurrent recording its own device and a name unique to the task. A start on a device that another live recording holds is refused. Another caller can also take over the same `name` + `project_root` pair without an ownership check. The pair is keyed by the file the filesystem resolves to, not the spelling you passed, so a differently-cased name or a symlinked `.argent/e2e` collides too. That collision is reported: the second start says `restarted`, and the first recording's next call fails naming both spellings.
 2. Treat `e2e-start-recording` as destructive. It truncates the named YAML even when it holds a finished or committed test. `restarted` reports only a displaced live take.
 3. If a call says the recording is inactive, do not restart under that name. The completed take can still be on disk. Copy it aside or record under a fresh name.
 4. Send each step as YAML: `e2e-add-step { name, project_root, udid, step: "tap: { id: save }" }`. The step runs on `udid` with the code of a replay and is saved only when it passes. Read `recorded` and `tree` after each step; send `tree: false` to skip the tree. If `recorded` is absent, nothing was saved and the file did not change: read `message`, correct the step, and send it again. If the message says that the step changed the screen before it failed, read the `tree` in the answer and send a step that brings the screen back before the next one. The `command` form is removed. To see the whole file mid-recording, read it at `savedTo`. A `null` `savedTo` means only the write on your side failed: the step is still in the recording, the next step rewrites the whole file, and `e2e-finish-recording` returns `e2eTestFile` regardless.
@@ -51,7 +51,7 @@ For an uploaded fragment or one that starts its own Chromium app, read the messa
 
 ### iOS, Android, and Vega standalone tests
 
-1. Call `e2e-start-recording` before launching or touching the app.
+1. Call `e2e-start-recording` with the device `udid` before launching or touching the app. The recording holds the device until `e2e-finish-recording`; send every step to it.
 2. If the test needs a device setting, record a `system-settings:` step before the launch. Use a local iOS simulator or an Android emulator or device, excluding TVs. Read settings outside the recorder and [record cleanup after the main steps](#record-cleanup-after-the-main-steps).
 3. Record `launch: <app id>`. Follow the [rules for setup before launch](e2e-yaml.md#file-shape-and-test-type).
 4. Record an `await:` step for the real first screen immediately after the launch.
@@ -198,7 +198,7 @@ If polish reveals a missing action or structural check, restore its preceding st
 `TEST` below abbreviates `name: "open-settings", project_root: "/Users/dev/AcmeNotes"`. Repeat both fields in every call.
 
 ```text
-e2e-start-recording { TEST }
+e2e-start-recording { TEST, udid: "ABC" }
 e2e-add-echo { TEST, message: "Restart Acme Notes; expect Home" }
 e2e-add-step { TEST, udid: "ABC", step: "launch: com.acme.notes" }
 e2e-add-step { TEST, udid: "ABC", step: "await: { visible: { id: home-screen } }" }

@@ -181,10 +181,8 @@ Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2
     // `await fs.readFile` is a yield, and an append landing in it would be on
     // disk while the summary and step count — taken from the pre-append read —
     // say otherwise.
-    const { filePath, flowFile, savedTo, flow, summary, headline } = await withFlowFileLock(
-      params.project_root,
-      params.name,
-      async () => {
+    const { filePath, flowFile, savedTo, flow, summary, headline, device, released } =
+      await withFlowFileLock(params.project_root, params.name, async () => {
         const session = await requireRecordingSession(params.project_root, params.name);
         fragmentShutdown = await runDeferredShutdown(session, ctx);
         // Kept for a later call after a cancel: the session must stay open to
@@ -250,15 +248,19 @@ Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2
           [...anchored.values(), ...shutdownAnchored.values()],
           discarded
         );
-        clearRecordingSession(session);
-        return { filePath, flowFile, savedTo, flow, summary, headline };
-      }
-    ).catch((err: unknown) => {
-      if (fragmentShutdown && err instanceof Error) {
-        err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
-      }
-      throw err;
-    });
+        const device = session.binding?.device;
+        // Only once the session is gone: a finish that failed above keeps the
+        // device and its status bar for the retry.
+        const released = clearRecordingSession(session);
+        return { filePath, flowFile, savedTo, flow, summary, headline, device, released };
+      }).catch((err: unknown) => {
+        if (fragmentShutdown && err instanceof Error) {
+          err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
+        }
+        throw err;
+      });
+    // The status bar is restored before the answer, so the next call sees the live bar.
+    await released;
     // Assigned in the lock callback, which TypeScript does not follow.
     const ran = fragmentShutdown as FragmentShutdownReport | undefined;
 
@@ -270,7 +272,8 @@ Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2
         (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
         `)` +
         headline +
-        (ran ? `. ${fragmentShutdownNote(ran)}` : ""),
+        (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
+        (device ? `. Released ${device.id}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
       steps: flow.steps.length,

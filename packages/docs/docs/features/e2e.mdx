@@ -110,6 +110,7 @@ The e2e tests in a directory without a `suite.config.yaml` file are independent.
 ## Limits
 
 - A replay runs on one booted device. When more than one device is booted, name the device in the instruction. A physical iPhone is never chosen automatically, even when nothing else is booted: Name it in the instruction.
+- A recording runs on one device, which the agent names when it starts the recording. Until the recording ends, no other recording and no other agent session can use that device, and the status bar of an iOS simulator or an Android device shows fixed values, as in a replay. The hold ends when the agent finishes the recording or starts it again on another device. After 30 minutes without a recording call, the recording lets the device go but stays open: its next step takes the device again, unless another recording took it meanwhile.
 - A recorded tap with coordinates breaks when the layout changes. Give the element a stable text or identifier, then record the step again.
 - An e2e test does not reset the data of the app. When a step creates data, each replay creates it again. For example, a step that adds an item adds another item on each replay. Start the e2e test with a launch of the app or with a step that restores a known state.
 - The agent records a launch step for iOS, Android, Vega, and [Mac](/docs/features/mac-apps) apps. For a Chromium or Electron app, add the launch step to the file by hand.

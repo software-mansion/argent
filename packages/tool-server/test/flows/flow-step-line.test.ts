@@ -76,7 +76,10 @@ function registry(onTap?: () => Promise<void>): Registry {
 }
 
 async function start(name: string, executionPrerequisite = "on the home screen"): Promise<void> {
-  await flowStartRecordingTool.execute({}, { name, project_root: tmpDir, executionPrerequisite });
+  await flowStartRecordingTool.execute(
+    {},
+    { udid: DEVICE, name, project_root: tmpDir, executionPrerequisite }
+  );
 }
 
 function addStep(
@@ -273,7 +276,7 @@ describe("a step line", () => {
     expect(calls).toEqual([]);
   });
 
-  it("binds the recording to the device of its first step line", async () => {
+  it("binds the recording to the device it started on", async () => {
     serve([LOCK]);
     await start("bound");
     await addStep("bound", "tap: { text: Lock screen }");
@@ -284,20 +287,27 @@ describe("a step line", () => {
     expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
   });
 
-  it("leaves the recording unbound when its first step line saves nothing", async () => {
+  it("keeps the recording bound to its start device when its first step line saves nothing", async () => {
     serve([LOCK]);
     await start("unbound");
     await addStep("unbound", "tap: { text: Nope }");
 
-    const result = await addStep("unbound", "tap: { text: Lock screen }", { udid: OTHER });
+    const refused = await failure(
+      addStep("unbound", "tap: { text: Lock screen }", { udid: OTHER })
+    );
+    const result = await addStep("unbound", "tap: { text: Lock screen }");
 
+    expect(refused.message).toContain(`This recording runs on ${DEVICE}.`);
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([
+      expect.objectContaining({ args: expect.objectContaining({ udid: DEVICE }) }),
+    ]);
     expect(result.message).toBe("Recorded step 1.");
   });
 
   it("lets a Chromium launch that failed be sent again", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "chr", project_root: tmpDir });
     const CHR = "chromium-cdp-9222";
+    await flowStartRecordingTool.execute({}, { udid: CHR, name: "chr", project_root: tmpDir });
     await addStep("chr", "echo: before the launch", { udid: CHR });
     await addStep("chr", "launch: { chromium: ./app }", { udid: CHR });
     const attaching = registry();
@@ -412,7 +422,10 @@ describe("a step line that runs a fragment", () => {
 
   it("lists only the selectors of the step, not those of the fragment shutdown run after a failure", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "frag-fail", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "frag-fail", project_root: tmpDir }
+    );
     await fragment("miss", MISS);
 
     const result = await addStep("frag-fail", "run: miss.yaml");
@@ -432,7 +445,7 @@ describe("a step line that runs a fragment", () => {
       await gate;
     });
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "race", project_root: tmpDir });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "race", project_root: tmpDir });
     await fragment(
       "echo",
       "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
@@ -474,7 +487,10 @@ describe("a step line that runs a fragment", () => {
       return answer;
     }) as Registry["invokeTool"];
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "mirror", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "mirror", project_root: tmpDir }
+    );
     await fragment(
       "relaunch",
       "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - launch: com.example.b\n"
@@ -509,7 +525,10 @@ describe("a step line that runs a fragment", () => {
 
   it("runs the fragment shutdown at finish on the app the later step lines pinned", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "frag-pin", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "frag-pin", project_root: tmpDir }
+    );
     await fragment("pass", PASS);
     await addStep("frag-pin", "run: pass.yaml");
     await addStep("frag-pin", "launch: com.android.settings");
@@ -527,7 +546,10 @@ describe("a step line that runs a fragment", () => {
 describe("e2e-tree during a recording", () => {
   it("reads with the app a step-line launch pinned", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "pinned", project_root: tmpDir }
+    );
     await addStep("pinned", "launch: com.android.settings");
     vi.mocked(fetchFlowTree).mockClear();
 
@@ -541,7 +563,10 @@ describe("e2e-tree during a recording", () => {
 
   it("reads with the app a launch-app tool step line pinned", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "tool-pin", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "tool-pin", project_root: tmpDir }
+    );
     await addStep("tool-pin", "{ tool: launch-app, args: { bundleId: com.android.settings } }");
     await addStep("tool-pin", "tap: { text: Lock screen }");
     vi.mocked(fetchFlowTree).mockClear();
@@ -556,7 +581,10 @@ describe("e2e-tree during a recording", () => {
 
   it("reads unpinned on a device with no recording", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "pinned", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "pinned", project_root: tmpDir }
+    );
     await addStep("pinned", "launch: com.android.settings");
     vi.mocked(fetchFlowTree).mockClear();
 
@@ -642,7 +670,12 @@ describe("a step line that fails", () => {
     };
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote", project_root: root, executionPrerequisite: "on the home screen" },
+      {
+        udid: DEVICE,
+        name: "remote",
+        project_root: root,
+        executionPrerequisite: "on the home screen",
+      },
       ctx
     );
     const tool = createFlowAddStepTool(registry());
@@ -725,7 +758,10 @@ describe("a step line that fails", () => {
 
   it("says that a launch may have stopped the app when restart-app failed", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "relaunch", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: DEVICE, name: "relaunch", project_root: tmpDir }
+    );
     const reg = registry();
     const invoke = reg.invokeTool;
     reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
@@ -1134,7 +1170,7 @@ describe("a step line with what can go wrong around its run", () => {
 
   it("refuses a shutdown step line before the queued fragment shutdown runs", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "drain", project_root: tmpDir });
+    await flowStartRecordingTool.execute({}, { name: "drain", project_root: tmpDir, udid: DEVICE });
     await fs.writeFile(
       filePath("frag"),
       "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
@@ -1154,21 +1190,26 @@ describe("a step line with what can go wrong around its run", () => {
     expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
   });
 
-  it("leaves the recording unbound when its first step line cannot be saved", async () => {
+  it("keeps the start's device when its first step line cannot be saved", async () => {
     serve([LOCK]);
     await start("unsaved");
     const locked = registry(() => fs.chmod(filePath("unsaved"), 0o000));
 
     await failure(addStep("unsaved", "tap: { text: Lock screen }", {}, locked));
     await fs.chmod(filePath("unsaved"), 0o644);
-    const result = await addStep("unsaved", "tap: { text: Lock screen }", { udid: OTHER });
+    const other = await failure(addStep("unsaved", "tap: { text: Lock screen }", { udid: OTHER }));
+    const result = await addStep("unsaved", "tap: { text: Lock screen }");
 
+    expect(other.message).toContain(`This recording runs on ${DEVICE}.`);
     expect(result.message).toBe("Recorded step 1.");
   });
 
   it("lets a Chromium launch that could not be saved be sent again", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "chr-unsaved", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "chr-unsaved", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     await addStep("chr-unsaved", "echo: before the launch", { udid: CHR });
     let lock = true;
@@ -1237,7 +1278,10 @@ describe("a step line with what can go wrong around its run", () => {
 
   it("keeps no snapshot of a step that failed for the app check of a later one", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "snap", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "snap", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     // A 600x372 PNG header: the snapshot key reads only the size.
     const png = Buffer.alloc(25);
@@ -1286,7 +1330,10 @@ describe("a step line with what can go wrong around its run", () => {
     ["the app a later saved attach named", ["launch: { chromium: ./b }"]],
   ])("keeps the saved snapshots on %s after a cancelled attach", async (_, later) => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "attach", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "attach", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     const png = new PNG({ width: 8, height: 8 });
     png.data.fill(200);
@@ -1325,7 +1372,10 @@ describe("a step line with what can go wrong around its run", () => {
 
   it("keeps the saved snapshots on the attached instance after an attach that was not saved", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "unsaved", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "unsaved", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     const png = new PNG({ width: 8, height: 8 });
     png.data.fill(200);
@@ -1366,7 +1416,10 @@ describe("a step line with what can go wrong around its run", () => {
     ["a step that failed", "run: snapfail.yaml", false],
   ])("keeps the attach of a fragment shutdown drained during %s", async (_, step, breakAppend) => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "drained", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "drained", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     const png = new PNG({ width: 8, height: 8 });
     png.data.fill(200);
@@ -1440,7 +1493,10 @@ describe("a step line with what can go wrong around its run", () => {
 
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "frag-snap", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "frag-snap", project_root: tmpDir, udid: "chromium-cdp-9222" }
+    );
     const CHR = "chromium-cdp-9222";
     const png = new PNG({ width: 8, height: 8 });
     png.data.fill(200);
@@ -1555,7 +1611,10 @@ describe("what a step line says about a step that ran nothing or more", () => {
 
   it("keeps the app that a launch pinned when the next launch was blocked before it ran", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "blocked", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "blocked", project_root: tmpDir, udid: DEVICE }
+    );
     await addStep("blocked", "launch: com.android.settings");
     const reg = withTools({
       "restart-app": () => ({ status: "init_failed", message: "the library did not start" }),
@@ -1579,7 +1638,10 @@ describe("what a step line says about a step that ran nothing or more", () => {
 
   it("does not start the app in the run state for a raw launch that was blocked", async () => {
     serve([LOCK]);
-    await flowStartRecordingTool.execute({}, { name: "unstarted", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { name: "unstarted", project_root: tmpDir, udid: DEVICE }
+    );
     await addStep("unstarted", "echo: hi");
     expect((await getRecordingSession(tmpDir, "unstarted"))!.runner!.state.appStarted).toBe(false);
     const reg = withTools({

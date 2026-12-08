@@ -15,7 +15,11 @@ import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording"
 import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../src/tools/flows/flow-finish-recording";
 import { flowAddScriptTool } from "../src/tools/flows/flow-add-script";
-import { parseFlow, serializeFlow } from "../src/tools/flows/flow-utils";
+import {
+  __resetRecordingsForTesting,
+  parseFlow,
+  serializeFlow,
+} from "../src/tools/flows/flow-utils";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
 
 vi.mock("../src/utils/update-checker", () => ({
@@ -153,6 +157,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   handle?.dispose();
+  // A live recording holds its device until its finish; the next test starts on that device.
+  __resetRecordingsForTesting();
   await fs.rm(tmpDir, { recursive: true, force: true });
   if (originalToken === undefined) delete process.env.ARGENT_AUTH_TOKEN;
   else process.env.ARGENT_AUTH_TOKEN = originalToken;
@@ -1309,7 +1315,7 @@ describe("flow-execute over a link, from the real argent client", () => {
       const originalCwd = process.cwd();
       process.chdir(projectRoot);
       try {
-        await client.callTool("flow-start-recording", recording);
+        await client.callTool("flow-start-recording", { ...recording, udid: DEVICE });
         await client.callTool("flow-add-echo", { ...recording, message: "hi" });
         const { data } = await client.callTool("flow-finish-recording", recording);
 
@@ -1332,7 +1338,7 @@ describe("flow-execute over a link, from the real argent client", () => {
     const originalCwd = process.cwd();
     process.chdir(projectRoot);
     try {
-      await client.callTool("flow-start-recording", recording);
+      await client.callTool("flow-start-recording", { ...recording, udid: DEVICE });
       const { data: added } = await client.callTool("flow-add-script", {
         ...recording,
         path: "../../scripts/seed.mjs",
@@ -1667,7 +1673,7 @@ describe("recording directory by client version over HTTP", () => {
     supertest(handle.app)
       .post(`/tools/${id}`)
       .set(headers)
-      .send({ name, project_root: projectRoot });
+      .send({ name, project_root: projectRoot, udid: DEVICE });
   const directivePath = (res: supertest.Response) =>
     (res.body.data.savedTo as { path: string } | null)?.path;
 
