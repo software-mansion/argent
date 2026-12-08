@@ -46,7 +46,7 @@ function fmtCoord(n: number): string {
 }
 
 // A tree prints this on every row, so the numbers are not separated by spaces.
-function fmtFrame(f: DescribeFrame): string {
+export function fmtFrame(f: DescribeFrame): string {
   return `(${fmtCoord(f.x)},${fmtCoord(f.y)},${fmtCoord(f.width)},${fmtCoord(f.height)})`;
 }
 
@@ -152,7 +152,7 @@ function fmtLocation(n: DescribeNode, raw: boolean): string {
   return `@(${fmtCoord(cx)},${fmtCoord(cy)})`;
 }
 
-function escapeForLine(s: string): string {
+export function escapeForLine(s: string): string {
   // Escape rather than strip: a raw newline/tab breaks the one-line-per-node
   // shape callers grep, and escaping keeps the original character recoverable.
   return s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t");
@@ -699,9 +699,18 @@ function isDefaultRoot(root: DescribeNode): boolean {
   );
 }
 
+function isMacosSource(source: DescribeSource): boolean {
+  return source === "macos-devtools" || source === "macos-fallback";
+}
+
+/** What a frame of a tree from `source` is: on a Mac app, fractions of the app window. */
+export function frameLegend(source: DescribeSource): string {
+  return isMacosSource(source) ? "Frame: (x,y,w,h) [0,1] app window" : "Frame: (x,y,w,h) [0,1]";
+}
+
 export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptions): string {
   const raw = opts.raw === true;
-  const isMacos = opts.source === "macos-devtools" || opts.source === "macos-fallback";
+  const isMacos = isMacosSource(opts.source);
   // The iOS providers emit a flat list of leaves under a synthetic root; the
   // sources below return a real parent/child tree, whose descendants beyond
   // depth 1 are only visible in nested mode.
@@ -734,7 +743,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
     // A Mac app has no touch gestures at all.
     header.push(
       raw
-        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`
+        ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) click, (x,y,w,h) bounds [0,1] app window`
     );
     header.push(
@@ -743,7 +752,7 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   } else {
     header.push(
       raw
-        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        ? `Source: ${opts.source} | Mode: ${mode} | ${frameLegend(opts.source)}`
         : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]`
     );
   }

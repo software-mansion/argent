@@ -98,6 +98,7 @@ import { createStopAllSimulatorServersTool } from "../tools/simulator/stop-all-s
 import { stopMetroTool } from "../tools/simulator/stop-metro";
 import { flowStartRecordingTool } from "../tools/flows/flow-start-recording";
 import { createFlowAddStepTool } from "../tools/flows/flow-add-step";
+import { createFlowTreeTool } from "../tools/flows/flow-tree-tool";
 import { flowInsertEchoTool } from "../tools/flows/flow-insert-echo";
 import { flowSetVarsTool } from "../tools/flows/flow-set-vars";
 import { flowAddScriptTool } from "../tools/flows/flow-add-script";
@@ -248,6 +249,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(flowStartRecordingTool);
   registry.registerTool(createFlowAddStepTool(registry));
+  registry.registerTool(createFlowTreeTool(registry));
   registry.registerTool(flowInsertEchoTool);
   registry.registerTool(flowSetVarsTool);
   registry.registerTool(flowAddScriptTool);
