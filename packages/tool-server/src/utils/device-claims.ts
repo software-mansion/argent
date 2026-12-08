@@ -1,3 +1,4 @@
+import { parse as yamlParse } from "yaml";
 import {
   FAILURE_CODES,
   canonicalToolId,
@@ -207,7 +208,11 @@ export class DeviceClaims {
     const tool = recorded ? recordedCommand(args) : toolId;
     if (tool === undefined) return;
     const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
-    if (succeeded && CAPTURE_STARTS.has(tool)) {
+    // A step line that did not pass answers too, with nothing recorded: its
+    // capture did not start.
+    const stepLine = recorded && typeof (args as { step?: unknown } | undefined)?.step === "string";
+    const ran = !stepLine || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
+    if (succeeded && ran && CAPTURE_STARTS.has(tool)) {
       const holdMs = captureHoldMs(answer);
       if (holdMs !== undefined) claim.captures.set(tool, this.now() + holdMs);
     }
@@ -249,9 +254,23 @@ export class DeviceClaims {
   }
 }
 
+/**
+ * The tool an e2e-add-step call runs: its `command`, or the tool of a step
+ * line that is one `tool:` step.
+ */
 function recordedCommand(args: unknown): string | undefined {
-  const command = (args as { command?: unknown } | undefined)?.command;
-  return typeof command === "string" ? canonicalToolId(command) : undefined;
+  const { command, step } = (args ?? {}) as { command?: unknown; step?: unknown };
+  if (typeof command === "string") return canonicalToolId(command);
+  if (typeof step !== "string") return undefined;
+  let value: unknown;
+  try {
+    value = yamlParse(step);
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(value) && value.length === 1) value = value[0];
+  const tool = (value as { tool?: unknown } | null)?.tool;
+  return typeof tool === "string" ? canonicalToolId(tool) : undefined;
 }
 
 /** How long a started capture holds its device: none when it was already running, at most its time limit. */

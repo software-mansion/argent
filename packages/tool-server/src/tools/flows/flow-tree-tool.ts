@@ -8,6 +8,7 @@ import { androidRequires } from "../describe/platforms/android";
 import { vegaRequires } from "../describe/platforms/vega";
 import { fetchFlowTree } from "./flow-tree";
 import { renderFlowTree } from "./flow-tree-text";
+import { recordingRunStateOn } from "./flow-utils";
 
 const zodSchema = z.object({
   udid: z.string().min(1).describe("Target device id from `list-devices`."),
@@ -25,7 +26,9 @@ const capability: ToolCapability = {
 
 /**
  * `e2e-tree`: the tree the e2e runner resolves selectors against, as text. One
- * read with no settle, as `describe` does, and with no launch pin.
+ * read with no settle, as `describe` does. It reads with the launch pin of the
+ * live recording whose step line ran last on the device, as that recording's
+ * next step would; with none, it reads unpinned.
  */
 export function createFlowTreeTool(
   registry: Registry
@@ -57,7 +60,8 @@ Returns { tree }. Fails if the device has no runner tree or the read fails.`,
       else if (device.platform === "ios-remote") await ensureDeps(["sim-remote"]);
       else if (device.platform === "android") await ensureDeps(androidRequires);
       else if (device.platform === "vega") await ensureDeps(vegaRequires);
-      return { tree: renderFlowTree(await fetchFlowTree(registry, device), device.id) };
+      const target = recordingRunStateOn(device.id)?.treeTarget;
+      return { tree: renderFlowTree(await fetchFlowTree(registry, device, target), device.id) };
     },
   };
 }

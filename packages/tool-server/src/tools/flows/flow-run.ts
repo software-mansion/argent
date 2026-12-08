@@ -692,7 +692,14 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
 async function runChromiumLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcome> {
   const { registry, device, signal } = deviceEnv(state);
 
-  if (state.chromiumLaunched) return bootChromiumForLaunch(state, app);
+  if (state.chromiumLaunched) {
+    // The instance would go down at the end of the call, and the recording
+    // would lose its device.
+    if (state.recordingLine) {
+      return { ok: false, reason: "A recording cannot boot a second Chromium instance." };
+    }
+    return bootChromiumForLaunch(state, app);
+  }
   state.chromiumLaunched = true;
 
   const spec = chromiumLaunchSpec(app);
@@ -1082,6 +1089,250 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * it about settings a running app reads only at start.
    */
   appStarted: boolean;
+  /**
+   * The run is one step line of a recording ({@link runRecordingStep}). It
+   * stays on the recording's device, so a launch that would boot another
+   * Chromium instance fails.
+   */
+  recordingLine: boolean;
+}
+
+/**
+ * The run state of a recording's step lines: what a replay holds between two
+ * steps about the device, kept on the recording so that each step line starts
+ * where the one before it ended. What a run must tear down (the Chromium
+ * instances it booted, its device claims) belongs to one call only.
+ */
+export interface RecordingRunState {
+  /** The device the recording's step lines run on. */
+  device: DeviceInfo;
+  treeTarget?: ActionEnv["treeTarget"];
+  treeOutage: NonNullable<ActionEnv["treeOutage"]>;
+  lastRead: NonNullable<ActionEnv["lastRead"]>;
+  snapshotApps: Map<string, string>;
+  networkCaptureNoted: Map<string, string>;
+  chromiumLaunched: boolean;
+  attachedAppPath?: string;
+  appStarted: boolean;
+}
+
+/**
+ * The run state a replay holds after the steps of `flow`, as far as the file
+ * tells: the app of its last top-level `launch`, or `tool: launch-app` /
+ * `restart-app` step, is pinned, and on Chromium a `launch` attached to the
+ * instance.
+ */
+export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): RecordingRunState {
+  const launch = flow.steps.findLast((step) => step.kind === "launch");
+  const pin = flow.steps.findLast((step) => step.kind === "launch" || toolLaunchedApp(step));
+  const launched = pin && toolLaunchedApp(pin);
+  const bundleId =
+    pin?.kind === "launch"
+      ? device.platform !== "chromium"
+        ? appIdForPlatform(pin.app, device.platform)
+        : undefined
+      : // A reference resolves only in a replay: no pin, rather than a wrong one.
+        launched && !launched.includes("{{")
+        ? launched
+        : undefined;
+  return {
+    device,
+    ...(bundleId ? { treeTarget: { bundleId, pinned: true } } : {}),
+    treeOutage: {},
+    lastRead: {},
+    snapshotApps: new Map(),
+    networkCaptureNoted: new Map(),
+    chromiumLaunched: launch !== undefined && device.platform === "chromium",
+    appStarted:
+      launch !== undefined ||
+      flow.steps.some(
+        (step) =>
+          step.kind === "tool" && step.name !== "button" && FOREGROUND_CHANGING_TOOLS.has(step.name)
+      ) ||
+      Boolean(flow.executionPrerequisite),
+  };
+}
+
+/** The app a `tool: launch-app` or `restart-app` step re-pins a replay to. */
+function toolLaunchedApp(step: FlowStep): string | undefined {
+  if (step.kind !== "tool" || (step.name !== "launch-app" && step.name !== "restart-app")) {
+    return undefined;
+  }
+  const launched = (step.args as { bundleId?: unknown } | undefined)?.bundleId;
+  return typeof launched === "string" ? launched : undefined;
+}
+
+/** The fields of a recording's run state that a step can change. */
+function runStateFields(run: RecordingRunState) {
+  return {
+    device: run.device,
+    treeTarget: run.treeTarget,
+    chromiumLaunched: run.chromiumLaunched,
+    attachedAppPath: run.attachedAppPath,
+    appStarted: run.appStarted,
+  };
+}
+
+/**
+ * Writes what `state` changed back to `run`. With `since`, only the fields
+ * that differ from it: a fragment shutdown or step line that ran meanwhile
+ * keeps its own changes.
+ */
+function keepRunState(
+  run: RecordingRunState,
+  state: ExecState,
+  since?: ReturnType<typeof runStateFields>
+): void {
+  const now: ReturnType<typeof runStateFields> = {
+    device: state.device ?? run.device,
+    treeTarget: state.treeTarget,
+    chromiumLaunched: state.chromiumLaunched,
+    attachedAppPath: state.attachedAppPath,
+    appStarted: state.appStarted,
+  };
+  for (const key of Object.keys(now) as (keyof typeof now)[]) {
+    if (!since || now[key] !== since[key]) Object.assign(run, { [key]: now[key] });
+  }
+}
+
+/** Where a step line runs: the recording's file and what its steps read. */
+export interface RecordingStepInput {
+  run: RecordingRunState;
+  step: FlowStep;
+  /** Run the step as a step of the `shutdown:` block. */
+  shutdown: boolean;
+  /** The recording's file: the anchor of `run:` targets, `script:` paths, and baselines. */
+  filePath: string;
+  /**
+   * The call is over a link. The caller refuses each step that reads or
+   * writes project files, so the run gets none.
+   */
+  linked: boolean;
+  /** The e2e test's name. */
+  display: string;
+  projectRoot: string;
+  /** The test's `vars:`. */
+  fileVars: FlowVars;
+  /** The output document the step starts from. */
+  output: FlowOutput;
+  onResolve?: ActionEnv["onResolve"];
+}
+
+export interface RecordingStepResult {
+  reports: StepReport[];
+  /** The call was cancelled. */
+  aborted: boolean;
+  /** The output document after the step. */
+  output: FlowOutput;
+  /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
+  typedSecret: boolean;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
+  /**
+   * The `shutdown:` blocks of the fragments that the step's `run:` steps
+   * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
+   */
+  deferredShutdown?: ReturnType<typeof deferShutdown>;
+}
+
+/**
+ * Run one step of a recording with the code of a replay: an {@link ExecState}
+ * built from the recording's run state, which takes back the state after the
+ * step, also after a failure, since it describes the device.
+ */
+export async function runRecordingStep(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  input: RecordingStepInput
+): Promise<RecordingStepResult> {
+  const { run } = input;
+  const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
+  const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
+  const state: ExecState = {
+    registry,
+    ctx,
+    device: run.device,
+    deviceIsExplicit: true,
+    signal: ctx?.signal,
+    treeTarget: run.treeTarget,
+    treeOutage: run.treeOutage,
+    lastRead: run.lastRead,
+    // The caller may have acted on the app since the last step line.
+    lastActionAt: Date.now(),
+    ...(input.onResolve ? { onResolve: input.onResolve } : {}),
+    flowsDir: path.dirname(canonicalPath),
+    viaUpload: false,
+    project: input.linked ? new ClientProjectAccess({}) : new HostProjectAccess(),
+    baselineDir: input.linked
+      ? ""
+      : baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
+    updateBaselines: false,
+    reports: [],
+    stopped: false,
+    pinned: false,
+    owned: [],
+    endClaims: new Map(),
+    chromiumLaunched: run.chromiumLaunched,
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
+    // Per step: a step line that types a secret returns no tree.
+    secret: {},
+    ...(run.device.platform === "chromium" ? { attachedDeviceId: run.device.id } : {}),
+    ...(run.attachedAppPath !== undefined ? { attachedAppPath: run.attachedAppPath } : {}),
+    projectRoot: input.projectRoot,
+    runVars: {},
+    output: { doc: input.output },
+    scriptLogBudget: createScriptLogBudget(),
+    networkCaptureNoted: run.networkCaptureNoted,
+    ...(ctx?.emitProgress ? { onStepReport: ctx.emitProgress } : {}),
+    shutdownQueue: [],
+    inShutdown: false,
+    appStarted: run.appStarted,
+    recordingLine: true,
+  };
+  const scope: StepScope = {
+    runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
+    fileVars: input.fileVars,
+    rootDisplay: input.display,
+    depth: 0,
+    legacyPoints: false,
+  };
+  let threw = true;
+  try {
+    if (input.shutdown) {
+      // As a replay runs a step of the shutdown block: a `run:` step's own
+      // shutdown runs right after it.
+      state.shutdownQueue.push({ steps: [input.step], scope });
+      await execShutdown(state);
+    } else {
+      await execSteps(state, [input.step], scope);
+    }
+    threw = false;
+  } finally {
+    // The device as the step left it, for the next step line.
+    const launched = run.chromiumLaunched;
+    keepRunState(run, state, since);
+    // A step that did not pass is not saved: the file still has no launch.
+    const passed =
+      !threw &&
+      !state.signal?.aborted &&
+      !state.reports.some((r) => r.status === "fail" || r.status === "error");
+    if (!passed) run.chromiumLaunched = launched;
+    await teardownOwned(state);
+  }
+  return {
+    reports: state.reports,
+    aborted: state.signal?.aborted === true,
+    output: state.output.doc,
+    typedSecret: state.secret.typed === true,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
+    ...(!input.shutdown && canDeferShutdown(state, false)
+      ? { deferredShutdown: deferShutdown(state, run) }
+      : {}),
+  };
 }
 
 /**
@@ -1636,6 +1887,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         shutdownQueue: [],
         inShutdown: false,
         appStarted: Boolean(flow.executionPrerequisite),
+        recordingLine: false,
       };
 
       let aborted: boolean;
@@ -2451,13 +2703,18 @@ function canDeferShutdown(state: ExecState, viaUpload: boolean): boolean {
  * `reports`, numbered on from those already there.
  */
 function deferShutdown(
-  state: ExecState
+  state: ExecState,
+  run?: RecordingRunState
 ): (ctx: ToolContext | undefined, output: { doc: FlowOutput }, reports: object[]) => Promise<void> {
   const queue = state.shutdownQueue;
   return async (ctx, output, reports) => {
-    const { onStepReport: _, ...rest } = state;
+    const { onStepReport: _, onResolve: _resolve, ...rest } = state;
+    const since = run ? runStateFields(run) : undefined;
     const later: ExecState = {
       ...rest,
+      // A step line's fragment: on the device as the later step lines left it.
+      ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
@@ -2474,6 +2731,7 @@ function deferShutdown(
     try {
       await execShutdown(later);
     } finally {
+      if (run) keepRunState(run, later, since);
       // A launch in shutdown may boot an instance of its own.
       await teardownOwned(later);
     }

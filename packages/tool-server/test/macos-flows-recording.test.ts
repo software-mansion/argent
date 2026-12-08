@@ -35,7 +35,7 @@ import { useAutoAdvancingClock } from "./helpers/auto-clock";
 
 useAutoAdvancingClock();
 
-useMacosAppsFlag();
+const macosApps = useMacosAppsFlag();
 
 const MAC = "macos-app-com.argent.probe";
 const BUNDLE = "com.argent.probe";
@@ -568,6 +568,68 @@ describe("a wait recorded on a Mac app that the runner's tree disagrees with", (
     for (const clause of clauses) expect(warning).toContain(clause);
     // No other platform's walk limits or story apply.
     expect(warning).not.toMatch(/\b5000\b|Chromium|native-find-views|UNSUPPORTED/);
+  });
+});
+
+describe("a step line run on a Mac app", () => {
+  const CHECK = n({
+    role: "AXCheckBox",
+    label: "Agree",
+    identifier: "appkit.button",
+    frame: { x: 0.2, y: 0.4, width: 0.2, height: 0.1 },
+  });
+
+  async function stepLine(name: string, step: string, reg = registry()) {
+    return createFlowAddStepTool(reg).execute({}, { name, project_root: tmpDir, step, udid: MAC });
+  }
+
+  it("taps the element by its id and names it in the answer", async () => {
+    serve([CHECK], "macos-devtools");
+    await start("line");
+    const reg = registry();
+
+    const result = await stepLine("line", "tap: { id: appkit.button }", reg);
+
+    expect(result.message).toBe("Recorded step 1.");
+    expect(result.resolved).toEqual([
+      { selector: 'id="appkit.button"', matched: expect.stringMatching(/^AXCheckBox "Agree"/) },
+    ]);
+    expect(reg.invokeTool).toHaveBeenCalledWith(
+      "gesture-tap",
+      expect.objectContaining({ udid: MAC, x: expect.closeTo(0.3, 9), y: expect.closeTo(0.45, 9) })
+    );
+    expect(await recordedSteps("line")).toEqual([
+      { kind: "tap", selector: { identifier: "appkit.button" } },
+    ]);
+  });
+
+  it("keeps the right button", async () => {
+    serve([CHECK], "macos-devtools");
+    await start("right");
+    const reg = registry();
+
+    await stepLine("right", "tap: { on: { id: appkit.button }, button: right }", reg);
+
+    expect(reg.invokeTool).toHaveBeenCalledWith(
+      "gesture-tap",
+      expect.objectContaining({ button: "right" })
+    );
+    expect(await recordedSteps("right")).toEqual([
+      { kind: "tap", selector: { identifier: "appkit.button" }, button: "right" },
+    ]);
+  });
+
+  it("refuses a Mac app while the macos-apps flag is off, and runs nothing", async () => {
+    serve([CHECK], "macos-devtools");
+    await start("off");
+    macosApps.off();
+    const reg = registry();
+
+    await expect(stepLine("off", "tap: { id: appkit.button }", reg)).rejects.toThrow(
+      "the macos-apps flag is off"
+    );
+    expect(reg.invokeTool).not.toHaveBeenCalled();
+    expect(await recordedSteps("off")).toEqual([]);
   });
 });
 

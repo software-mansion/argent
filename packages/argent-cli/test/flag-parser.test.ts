@@ -143,7 +143,7 @@ describe("flag-parser array + -json interleave never throws a raw error", () => 
 // JSON string holding the recorded step's tool arguments. Mirrors the schema the
 // registry advertises for the real tool (zodObjectToJsonSchema over
 // packages/tool-server/src/tools/flows/flow-add-step.ts): recordings are keyed by
-// `name` + `project_root`, so both are required alongside `command`.
+// `name` + `project_root`, so both are required.
 //
 // This fixture is hand-copied: `@argent/cli` does not depend on the tool-server,
 // so it cannot derive the schema. The guard that catches drift lives where the
@@ -154,12 +154,15 @@ const flowAddStepSchema: JsonSchema = {
   properties: {
     name: { type: "string" },
     project_root: { type: "string" },
+    step: { type: "string" },
+    udid: { type: "string" },
+    tree: { type: "boolean" },
     command: { type: "string" },
     args: { type: "string" },
     delayMs: { type: "integer" },
     shutdown: { type: "boolean" },
   },
-  required: ["name", "project_root", "command"],
+  required: ["name", "project_root"],
 };
 
 // A tool (like gesture-tap) with NO `args` field — here `--args` must stay the

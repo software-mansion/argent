@@ -49,6 +49,8 @@ import { SECRET_PLACEHOLDER_MARKER } from "../../utils/secrets";
 import { MACOS_APPS_FLAG, isFlagOffered } from "../../utils/capability";
 import { MACOS_MODIFIERS, type MacosModifier } from "../../utils/macos-modifiers";
 import { withKeyedLock } from "../../utils/keyed-lock";
+import { claimKey } from "../../utils/device-claims";
+import type { RecordingRunState } from "./flow-run";
 import { MAX_ROTATE_BY_DEG } from "./flow-rotate-geometry";
 import {
   holdsOutputMarker,
@@ -501,6 +503,13 @@ export interface RecordingSession {
    * ({@link runDeferredShutdown}).
    */
   deferredShutdown?: NonNullable<NonNullable<ToolContext["flowOutput"]>["deferredShutdown"]>[];
+  /**
+   * The run state of the recording's step lines, made by its first step line,
+   * which binds the recording to that device. `ranSeq` orders the step lines
+   * of all recordings, so `e2e-tree` reads with the state of the recording
+   * that ran last on its device ({@link recordingRunStateOn}).
+   */
+  runner?: { state: RecordingRunState; ranSeq: number };
   /** LRU order for the eviction backstop. See {@link touch}. */
   lastTouchedSeq: number;
 }
@@ -737,6 +746,30 @@ export async function requireRecordingSession(
  */
 export function clearRecordingSession(session: RecordingSession): void {
   recordings.delete(session.key);
+}
+
+/** Mark a step line of `session` as the last one run, by any recording. */
+export function stepLineRan(session: RecordingSession): void {
+  if (session.runner) session.runner.ranSeq = touch();
+}
+
+/**
+ * The run state of the live recording whose last step line ran on `deviceId`,
+ * the recording that ran a step line last when several are bound to it.
+ */
+export function recordingRunStateOn(deviceId: string): RecordingRunState | undefined {
+  const key = claimKey(deviceId);
+  let latest: RecordingSession["runner"];
+  for (const { runner } of recordings.values()) {
+    if (
+      runner &&
+      claimKey(runner.state.device.id) === key &&
+      runner.ranSeq > (latest?.ranSeq ?? -1)
+    ) {
+      latest = runner;
+    }
+  }
+  return latest?.state;
 }
 
 export function __resetRecordingsForTesting(): void {
@@ -5718,18 +5751,23 @@ async function afterDeferredShutdown<R extends { message: string }>(
 /**
  * A recorder whose `shutdown: true` calls first run the deferred fragment
  * shutdown ({@link afterDeferredShutdown}): a replay runs it before the test's
- * own shutdown steps, and what it returns reaches them.
+ * own shutdown steps, and what it returns reaches them. `refuse` runs before
+ * it, so a call it refuses runs nothing.
  */
 export function deferredShutdownFirst<
   P extends { name: string; project_root: string; shutdown?: boolean | undefined },
   R extends { message: string; fragmentShutdown?: FragmentShutdownReport },
->(tool: ToolDefinition<P, R>): ToolDefinition<P, R> {
+>(
+  tool: ToolDefinition<P, R>,
+  refuse?: (session: RecordingSession, params: P, ctx: ToolContext | undefined) => Promise<void>
+): ToolDefinition<P, R> {
   const record = tool.execute.bind(tool);
   return {
     ...tool,
     async execute(services, params, ctx) {
       if (!params.shutdown) return record(services, params, ctx);
       const session = await requireRecordingSession(params.project_root, params.name);
+      await refuse?.(session, params, ctx);
       return afterDeferredShutdown(session, ctx, () => record(services, params, ctx));
     },
   };

@@ -170,6 +170,22 @@ export interface ActionEnv {
    * A `snapshot` keeps settling until a quiet window past it has elapsed.
    */
   lastActionAt?: number;
+  /**
+   * Called for each selector a step resolves, on each tree it judged: with
+   * the element it matched (the pick of an action, else the first visible
+   * match in reading order), or with none. A later call for the same selector
+   * object replaces an earlier one. A recording uses it to say what matched.
+   */
+  onResolve?: (resolution: SelectorResolution) => void;
+}
+
+/** One {@link ActionEnv.onResolve} call. */
+export interface SelectorResolution {
+  selector: FlowSelector;
+  /** The read the selector was judged on. */
+  data: DescribeTreeData;
+  /** The element of `data.tree` it matched, absent when none did. */
+  node?: DescribeNode;
 }
 
 /** Outcome of a selector directive: ok, or a machine-readable reason it failed. */
@@ -953,6 +969,9 @@ async function waitForFrames(
         s ? flowSelectorPick(tree, s, matchFieldValues) : undefined
       );
       const nodes = picks.map((pick) => pick?.node);
+      for (const { i, selector } of pending) {
+        env.onResolve?.({ selector, data: settled, node: nodes[i] });
+      }
       const blockOf = (i: number): TouchBlock | undefined => {
         const node = nodes[i];
         return touched[i] !== undefined && node !== undefined
@@ -1680,6 +1699,7 @@ async function scrollToVisible(
     // wheel listener), and a wheel at the anchor carries such a box along.
     const containerPick = within ? flowSelectorPick(tree, within) : undefined;
     const container = containerPick?.node;
+    if (within) env.onResolve?.({ selector: within, data: settled, node: container });
     if (within && !container) {
       const missedWithin = `scroll container ${describeSelector(within)} is not visible`;
       // An earlier round may have scrolled a container this read no longer shows.
@@ -1694,6 +1714,7 @@ async function scrollToVisible(
     // Nor in view while the keyboard covers it: a tap there would press a key.
     const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
     const targetNode = targetPick?.node;
+    env.onResolve?.({ selector: target, data: settled, node: targetNode });
     partWarning = partMatchWarning(env, settled, target, targetPick);
     const frame = targetNode?.frame;
     const cover = targetNode && coverOf(settled, targetNode);
@@ -3395,6 +3416,13 @@ async function waitForCondition(
         lastMatches = matches;
         lastData = data;
         lastTrustedReadAt = Date.now();
+        // The element the condition judges: a `text` check's target, else the
+        // first shown match, else the first match.
+        const node =
+          step.condition === "text"
+            ? textCheckTarget(matches, macos)
+            : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
+        env.onResolve?.({ selector: step.selector, data, node });
       }
       lastReadTrusted = !blind;
       fallbackHint =

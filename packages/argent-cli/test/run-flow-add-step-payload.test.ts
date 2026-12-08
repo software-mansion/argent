@@ -36,12 +36,12 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
               name: "flow-add-step",
               // Leading sentence of the real tool description, verbatim.
               description:
-                "Execute a tool call and record it as a step in the flow named by `name` + `project_root` (the recording must already be open — see flow-start-recording).",
+                "Run one step on `udid` and record it in the open e2e test named by `name` + `project_root`.",
               // Mirrors what the registry advertises for the real tool —
               // zodObjectToJsonSchema over the zod schema in
               // packages/tool-server/src/tools/flows/flow-add-step.ts. `name`
               // and `project_root` identify which open recording the step
-              // belongs to and are required alongside `command`.
+              // belongs to and are required.
               //
               // Only `properties` is load-bearing here: `parseFlags` reads it
               // to decide whether `args` belongs to the tool, and reads
@@ -61,12 +61,15 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
                 properties: {
                   name: { type: "string" },
                   project_root: { type: "string" },
+                  step: { type: "string" },
+                  udid: { type: "string" },
+                  tree: { type: "boolean" },
                   command: { type: "string" },
                   args: { type: "string" },
                   delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
                   shutdown: { type: "boolean" },
                 },
-                required: ["name", "project_root", "command"],
+                required: ["name", "project_root"],
               },
             },
           ],
