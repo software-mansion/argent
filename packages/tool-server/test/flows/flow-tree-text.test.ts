@@ -403,12 +403,12 @@ describe("renderFlowTree with covered elements", () => {
     expect(text).not.toContain("tok-4242");
   });
 
-  it("withholds a cover label that was cut or joined, where a secret no longer matches", () => {
+  it("withholds a cover name whose cut or joined label a secret no longer matches", () => {
     const long = "key-0123456789abcdef0123456789abcdef0123abcd";
     noteTypedSecrets(ANDROID, [
       { name: "KEY", value: long },
-      { name: "PHRASE", value: "two  words" },
-      { name: "QUOTED", value: 'pa"ssword1' },
+      { name: "PHRASE", value: "blue  falcon 4417" },
+      { name: "PIN", value: "4417" },
     ]);
     const behind = (y: number, coveredBy: string) =>
       n({ role: "TextView", frame: f(0, y, 1, 0.05), coveredBy });
@@ -416,27 +416,15 @@ describe("renderFlowTree with covered elements", () => {
       [
         // `coverName` keeps 40 characters of a label, and joins runs of white space.
         behind(0.1, `EditText "${long.slice(0, 40)}..." id=key`),
-        behind(0.2, 'EditText "say two words"'),
-        behind(0.3, 'Button "Loading"'),
-        behind(0.4, `dialog "Key ${long.slice(0, 36)}..." id=toast"1`),
+        behind(0.2, 'EditText "blue falcon 4417"'),
+        behind(0.3, 'Button "PIN 4417"'),
       ],
       "android-devtools"
     );
-    expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 6)).toEqual([
-      'covered by Button "Loading": 1 element',
-      `covered by EditText "${WITHHELD_INPUT_TEXT}": 1 element`,
-      `covered by EditText "${WITHHELD_INPUT_TEXT}" id=key: 1 element`,
-      // An id with a quote is withheld from that quote on.
-      `covered by dialog "${WITHHELD_INPUT_TEXT}"1: 1 element`,
+    expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 4)).toEqual([
+      `covered by ${WITHHELD_INPUT_TEXT}: 2 elements`,
+      'covered by Button "PIN {{secret:PIN}}": 1 element',
     ]);
-    // A value with a quote is redacted before the label is found.
-    const quoted = data(
-      [behind(0, `textbox "${"x".repeat(40)}..." id=pa"ssword1`)],
-      "android-devtools"
-    );
-    expect(renderFlowTree(quoted, ANDROID).split("\n")[2]).toBe(
-      `covered by textbox "${WITHHELD_INPUT_TEXT}" id={{secret:QUOTED}}: 1 element`
-    );
   });
 });
 

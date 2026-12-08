@@ -105,30 +105,22 @@ export function redactTypedSecrets(deviceId: string, text: string): string {
 }
 
 /**
- * A cover's name (`coverName` in `ui-tree-match.ts`: `role "label" id=...`)
- * read from a device, fit to quote, as {@link redactTypedSecrets} gives it.
- * `coverName` cuts a long label (ending it with `...`) and joins its runs of
- * white space, so a typed value in it may no longer match. On a device a
- * secret was typed on, such a label is withheld whole: a cut one, and one that
- * holds a typed value with its white space joined.
+ * A cover's name (`coverName` in `ui-tree-match.ts`) read from a device, fit
+ * to quote, as {@link redactTypedSecrets} gives it. `coverName` cuts a long
+ * label (ending it with `..."`) and joins its runs of white space, so a typed
+ * value in it may no longer match. On a device a secret was typed on, such a
+ * name is withheld whole: one with a cut label, and one that holds a typed
+ * value with its white space joined.
  */
 export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
-  // Exact values first, so that a value holding a quote is never split below.
-  const redacted = redactTypedSecrets(deviceId, name);
-  // From the label's opening quote to the last quote of the name: an id after
-  // the label can hold a quote too, and is then withheld with it.
-  const open = redacted.indexOf('"');
-  const close = redacted.lastIndexOf('"');
-  if (open < 0 || close <= open) return redacted;
-  const quoted = redacted.slice(open + 1, close + 1);
   const joined = (value: string) => {
     const j = value.replace(/\s+/g, " ").trim();
-    return j !== value && j.length > 0 && quoted.includes(j);
+    return j !== value && j.length > 0 && name.includes(j);
   };
-  if (!quoted.includes('..."') && ![...values.keys()].some(joined)) return redacted;
-  return `${redacted.slice(0, open)}"${WITHHELD_INPUT_TEXT}"${redacted.slice(close + 1)}`;
+  if (name.includes('..."') || [...values.keys()].some(joined)) return WITHHELD_INPUT_TEXT;
+  return redactTypedSecrets(deviceId, name);
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
