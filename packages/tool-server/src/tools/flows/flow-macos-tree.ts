@@ -43,8 +43,8 @@ function projectMacosNode(node: MacosNode): FlatNode<MacosNode> {
   let leaf: DescribeNode | null = null;
   if (getsLeaf(node)) {
     leaf = { ...d, frame: node.visible!, children: [] };
-    // A mixed checkbox (value 2) is neither on nor off, as on iOS and the web.
-    if (d.checkable && d.value === "2") delete leaf.checkable;
+    // A mixed checkbox is neither on nor off, as on iOS and the web.
+    if (node.mixed) delete leaf.checkable;
     const position = d.scrollable ? ownScrollBarValues(node.children).join(";") : "";
     if (position) leaf.scrollPosition = position;
     const { rect, scrollers } = node;

@@ -2355,12 +2355,15 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
+  // The element shows in another state: no cover or stale id explains that.
+  const state = stateMissReason(env, sel);
+  if (state !== undefined) return { ok: false, reason: withNoLibraryControls(state, missing) };
   const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
     ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
-    : (stateMissReason(env, sel) ?? offscreenHint(sel));
+    : offscreenHint(sel);
   return { ok: false, reason: withNoLibraryControls(reason, missing) };
 }
 

@@ -464,6 +464,18 @@ describe("an Android miss while a window is on top of the app", () => {
       );
     }, 20_000);
 
+    it("names the state, not the dialog, for an element in the dialog in another state", async ({
+      expect,
+    }) => {
+      const sim = device({ android: androidXml([BAR, COLORS]), screen: SCREEN });
+      const reason = await reasonOf(sim, "emulator-5591", tap({ text: "Color 1", checked: true }));
+
+      expect(reason).toBe(
+        'no visible element matched selector text="Color 1" checked=true: text="Color 1" shows, ' +
+          "but not with checked=true. Its marks in e2e-tree show its state"
+      );
+    }, 20_000);
+
     it("gives an await step the waited remedy in a dialog whose list scrolls", async ({
       expect,
     }) => {

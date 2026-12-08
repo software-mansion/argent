@@ -1025,6 +1025,13 @@ describe("macOS states in the flow tree", () => {
         title: "Mixed",
         value: "2",
       }),
+      // VoiceOver's word for the state replaces the value; the raw value still tells.
+      axNode("AXCheckBox", rect(0.3, 0.2, 0.1, 0.028), {
+        identifier: "appkit.mixed-described",
+        title: "Described",
+        value: "2",
+        valueDescription: "mixed",
+      }),
       axNode("AXRow", rect(0.6, 0.9, 0.3, 0.03), { identifier: "swift.row", selected: true }, [
         axNode("AXStaticText", rect(0.61, 0.9, 0.2, 0.03), { value: "Inbox" }),
       ])
@@ -1049,6 +1056,24 @@ describe("macOS states in the flow tree", () => {
     expect(mixed).not.toHaveProperty("checkable");
     expect(findAll(flow, { identifier: "appkit.mixed", checked: false })).toEqual([]);
     expect(walk(describe).find(byId("appkit.mixed"))!.checkable).toBe(true);
+    expect(leaf(flow, byId("appkit.mixed-described"))).not.toHaveProperty("checkable");
+  });
+
+  it("keeps the state of a web radio whose form value is 2", async () => {
+    const web = probeWeb();
+    (web.items as Json[]).push(
+      ...(webTree([
+        {
+          tag: "input",
+          type: "radio",
+          testid: "web-rating",
+          value: "2",
+          normalizedFrame: rect(0.7, 0.6, 0.02, 0.03),
+        },
+      ]).items as Json[])
+    );
+    const flow = await flowTree({ web });
+    expect(findAll(flow, { identifier: "web-rating", checked: false })).toHaveLength(1);
   });
 
   it("matches a selected row by selected: true", async () => {
