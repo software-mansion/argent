@@ -17,7 +17,7 @@ import type {
   DevToolsChangeDescription,
   ProfilingDataBackend,
 } from "../../../utils/react-profiler/types/input";
-import { getDebugDir, writeDumpCompact } from "../../../utils/react-profiler/debug/dump";
+import { getDebugDir, writeSessionDumps } from "../../../utils/react-profiler/debug/dump";
 import {
   STOP_AND_READ_SCRIPT,
   RESOLVE_FIBER_META_SCRIPT,
@@ -496,14 +496,10 @@ Returns \`{ duration_ms, sample_count, fiber_renders_captured, total_react_commi
 
         const debugDir = await getDebugDir();
 
-        const cpuProfilePath = await writeDumpCompact(
+        const { sessionId, cpuProfilePath, commitsPath } = await writeSessionDumps(
           debugDir,
-          `react-profiler-${sessionTs}_cpu.json`,
-          profile
-        );
-        const commitsPath = await writeDumpCompact(
-          debugDir,
-          `react-profiler-${sessionTs}_commits.json`,
+          sessionTs,
+          profile,
           {
             commits: commitTree.commits,
             meta: {
@@ -524,7 +520,7 @@ Returns \`{ duration_ms, sample_count, fiber_renders_captured, total_react_commi
         );
 
         const sessionPaths: ProfilerSessionPaths = {
-          sessionId: sessionTs,
+          sessionId,
           debugDir,
           cpuProfilePath,
           commitsPath,

@@ -57,10 +57,7 @@ async function readStoredCommits(
   };
 }
 
-async function getIndex(sessionPaths: ProfilerSessionPaths): Promise<{
-  index: CpuSampleIndex;
-  commitTree: StoredCommits | null;
-}> {
+async function getIndex(sessionPaths: ProfilerSessionPaths): Promise<CpuSampleIndex> {
   if (!sessionPaths?.cpuProfilePath) {
     throw new FailureError(
       "No CPU profile stored. Run react-profiler-start → exercise the app → react-profiler-stop → react-profiler-analyze first.",
@@ -74,24 +71,15 @@ async function getIndex(sessionPaths: ProfilerSessionPaths): Promise<{
   }
 
   // Fast path: index already built by react-profiler-analyze.
-  let index: CpuSampleIndex | null = null;
   if (sessionPaths.cpuSampleIndexPath) {
     try {
       const raw = JSON.parse(await fs.readFile(sessionPaths.cpuSampleIndexPath, "utf8"));
-      index = deserializeCpuSampleIndex(raw);
+      return deserializeCpuSampleIndex(raw);
     } catch {
       // Fall through to building from the raw profile.
     }
   }
-  if (!index) {
-    index = buildCpuSampleIndex(await readCpuProfile(sessionPaths.cpuProfilePath));
-  }
-
-  /**
-   * Read outside the fallback so a corrupt commits file reports itself instead
-   * of discarding a good cached index first.
-   */
-  return { index, commitTree: await readStoredCommits(sessionPaths) };
+  return buildCpuSampleIndex(await readCpuProfile(sessionPaths.cpuProfilePath));
 }
 
 /**
@@ -584,7 +572,7 @@ Returns a markdown table or call tree. Fails if no CPU profile is stored (run \`
         }
       );
     }
-    const { index, commitTree } = await getIndex(sessionPaths);
+    const index = await getIndex(sessionPaths);
 
     switch (params.mode) {
       case "top_functions":
@@ -635,7 +623,14 @@ Returns a markdown table or call tree. Fails if no CPU profile is stored (run \`
             error_kind: "validation",
           });
         }
-        return renderComponentCpu(index, commitTree, params.component_name, params.top_n);
+        // Only this mode reads the commit tree, so a damaged commits file never
+        // costs the CPU-only modes their answer.
+        return renderComponentCpu(
+          index,
+          await readStoredCommits(sessionPaths),
+          params.component_name,
+          params.top_n
+        );
       }
 
       default:

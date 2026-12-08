@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import {
   getDebugDir,
   writeDump,
   writeDumpCompact,
+  writeSessionDumps,
   readCpuProfile,
   readCommitTree,
 } from "../../src/utils/react-profiler/debug/dump";
@@ -147,6 +149,41 @@ describe("writeDumpCompact", () => {
   });
 });
 
+// ── writeSessionDumps ─────────────────────────────────────────────────
+
+describe("writeSessionDumps", () => {
+  it("leaves no CPU file when the CPU profile cannot be written", async () => {
+    const dir = await getDebugDir();
+    // A BigInt cannot be serialized, like a CPU dump that hits a full disk.
+    const dumps = await writeSessionDumps(
+      dir,
+      "20261208-100000",
+      { samples: [1n] },
+      { commits: [] }
+    );
+
+    expect(dumps.cpuProfilePath).toBeNull();
+    expect(dumps.commitsPath).toBe(join(dir, "react-profiler-20261208-100000_commits.json"));
+    expect(await fs.readdir(dir)).toEqual(["react-profiler-20261208-100000_commits.json"]);
+  });
+
+  it("gives concurrent stops in the same second their own ids and files", async () => {
+    const dir = await getDebugDir();
+    const all = await Promise.all(
+      [0, 1, 2, 3].map((i) =>
+        writeSessionDumps(dir, "20261208-100000", { stop: i }, { commits: [], stop: i })
+      )
+    );
+
+    expect(new Set(all.map((d) => d.sessionId)).size).toBe(4);
+    for (const [i, d] of all.entries()) {
+      expect(JSON.parse(await fs.readFile(d.cpuProfilePath!, "utf8"))).toEqual({ stop: i });
+      expect((await readCommitTree(d.commitsPath!)) as unknown).toEqual({ commits: [], stop: i });
+    }
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+});
+
 // ── readCpuProfile ────────────────────────────────────────────────────
 
 describe("readCpuProfile", () => {
@@ -185,6 +222,17 @@ describe("readCpuProfile", () => {
 
   it("throws when the file does not exist", async () => {
     await expect(readCpuProfile("/nonexistent/cpu.json")).rejects.toThrow();
+  });
+
+  it("throws an actionable error for a truncated dump", async () => {
+    const dir = await getDebugDir();
+    const filePath = join(dir, "cpu-profile-truncated.json");
+    await fs.writeFile(filePath, '{"nodes":[{"id":1,"callFrame":{"functionName":"fo', "utf8");
+
+    const error = await readCpuProfile(filePath).catch((e: unknown) => e);
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
+    expect((error as Error).cause).toBeInstanceOf(SyntaxError);
   });
 });
 
@@ -247,8 +295,8 @@ describe("readCommitTree", () => {
     await fs.writeFile(filePath, '{"commits":[{"commitIndex":0', "utf8");
 
     const error = await readCommitTree(filePath).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("rerun react-profiler-start/stop");
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
     expect((error as Error).cause).toBeInstanceOf(SyntaxError);
   });
 
@@ -262,6 +310,8 @@ describe("readCommitTree", () => {
     const filePath = join(dir, "commit-tree-malformed.json");
     await fs.writeFile(filePath, contents, "utf8");
 
-    await expect(readCommitTree(filePath)).rejects.toThrow("rerun react-profiler-start/stop");
+    const error = await readCommitTree(filePath).catch((e: unknown) => e);
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
   });
 });

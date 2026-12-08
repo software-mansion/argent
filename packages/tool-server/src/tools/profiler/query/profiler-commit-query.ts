@@ -50,7 +50,7 @@ async function getCommitData(port: number, deviceId: string): Promise<StoredComm
   }
   const onDisk = await readCommitTree(sessionPaths.commitsPath);
   return {
-    commits: Array.isArray(onDisk.commits) ? onDisk.commits : [],
+    commits: onDisk.commits,
     hookNames: new Map(),
     renderSummary: parseRenderSummary(onDisk.meta?.renderSummary),
     totalReactCommits: onDisk.meta?.totalReactCommits ?? sessionPaths.totalReactCommits ?? null,
