@@ -1,7 +1,6 @@
 /**
- * Zod strips unknown keys by default, so a stale or misspelled argument used to
- * be dropped and the call ran without it. `registerTool` now makes a tool's
- * schema refuse unknown top-level keys, unless the schema sets its own catchall.
+ * `registerTool` makes a tool's schema refuse unknown top-level keys, unless the
+ * schema sets its own catchall.
  */
 import { describe, it, expect, vi } from "vitest";
 import { z } from "zod";

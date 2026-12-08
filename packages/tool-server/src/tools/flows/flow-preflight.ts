@@ -12,6 +12,7 @@ import {
   nestedFlowTarget,
   pickE2eFile,
   ToolParamAliasError,
+  toolParamAliases,
   type FailureCode,
   type NestedFlowTarget,
   type ToolDefinition,
@@ -112,12 +113,15 @@ export function* walkFlow(
   }
 }
 
-/** A retired key reaching a tool through a `tool:` step, with the guidance that tool declares. */
-interface RetiredArgUse {
+/**
+ * A key a tool refuses reaching it through a `tool:` step: a retired key, with
+ * the guidance that tool declares, or one the tool does not take at all.
+ */
+interface RefusedArgUse {
   where: string;
   tool: string;
   key: string;
-  guidance: string;
+  guidance?: string;
 }
 
 /**
@@ -136,26 +140,50 @@ function retiredKeyGuidance(prop: unknown): string | undefined {
   return (schema.description ?? "").replace(/^Retired:\s*/, "");
 }
 
-/** The schema properties a registered tool declares, or undefined for a tool this registry lacks. */
-function toolArgProps(
-  schemas: ToolSchemaLookup,
-  tool: string
-): Record<string, unknown> | undefined {
-  return schemas(tool)?.inputSchema?.properties as Record<string, unknown> | undefined;
+/** The device keys the runner binds to the run device, whatever a `tool:` step wrote. */
+const BOUND_KEYS: readonly string[] = [...DEVICE_BIND_KEYS, ...DEVICE_BIND_LIST_KEYS];
+
+/** The device key run-sequence binds in each of its steps; it forwards the others as written. */
+const SEQUENCE_BOUND_KEYS: readonly string[] = ["udid"];
+
+/** The schema properties a tool declares. */
+function argProps(def: CallableTool): Record<string, unknown> {
+  return (def.inputSchema?.properties ?? {}) as Record<string, unknown>;
 }
 
-/** The first retired key in one invocation's args, against the properties its tool declares. */
-function retiredArgIn(
-  props: Record<string, unknown>,
+/**
+ * Is `key` one `invokeTool` refuses as unknown: not declared, not a former
+ * name the tool still takes, not a device key the caller binds (`bound`), on a
+ * schema with no catchall of its own.
+ */
+function isUnknownArg(
+  def: CallableTool,
+  tool: string,
+  key: string,
+  bound: readonly string[]
+): boolean {
+  if (def.zodSchema?.def.catchall?._zod.def.type !== "never") return false;
+  if (bound.includes(key)) return false;
+  return !Object.hasOwn(argProps(def), key) && !Object.hasOwn(toolParamAliases(tool), key);
+}
+
+/**
+ * The retired keys in one invocation's args, and the unknown ones unless
+ * `bound` is undefined.
+ */
+function* refusedArgsIn(
+  def: CallableTool,
   tool: string,
   args: Record<string, unknown>,
-  where: string
-): RetiredArgUse | undefined {
+  where: string,
+  bound: readonly string[] | undefined
+): Generator<RefusedArgUse> {
+  const props = argProps(def);
   for (const key of Object.keys(args)) {
     const guidance = retiredKeyGuidance(props[key]);
-    if (guidance !== undefined) return { where, tool, key, guidance };
+    if (guidance !== undefined) yield { where, tool, key, guidance };
+    else if (bound && isUnknownArg(def, tool, key, bound)) yield { where, tool, key };
   }
-  return undefined;
 }
 
 /**
@@ -164,9 +192,9 @@ function retiredArgIn(
  * array (run-sequence's `steps`) or as an arg itself - never by the carrying
  * tool's name.
  *
- * Only under a key the carrying tool DECLARES: a non-strict schema strips an
- * undeclared key before execute, so the invocation it looks like is never made
- * and refusing the flow over it would refuse a call that never happens.
+ * Only under a key the carrying tool DECLARES: an undeclared key is itself
+ * the refusal, or a schema with a catchall passes it through unread, so the
+ * invocation it looks like is never made.
  *
  * One level only: those args are forwarded verbatim to the named tool, and no
  * tool that batches others allows a batching tool among them.
@@ -192,9 +220,9 @@ function* nestedInvocations(
 }
 
 /**
- * The first retired key a raw `tool:` step in these steps passes - in its own
- * args, or in an invocation those args carry inline (a recorded run-sequence
- * batch).
+ * The retired or unknown keys the raw `tool:` steps in these steps pass - in
+ * their own args, or in an invocation those args carry inline (a recorded
+ * run-sequence batch).
  *
  * The typed directives refuse a retired spelling at parse time (`swipe.settle`),
  * but a recorded `tool:` step carries its args opaquely - the parser knows no
@@ -202,30 +230,39 @@ function* nestedInvocations(
  * there, with every earlier step already run against the device. Callers use
  * this to move that refusal to load time.
  *
+ * An unknown key is looked for inline only in run-sequence's steps, the one
+ * carrier known to dispatch them: elsewhere the `{ tool, args }` shape may be
+ * data a nested schema strips.
+ *
  * An unknown tool is skipped: that step already fails on its own, with a better
  * message than a missing schema could produce here.
  */
-function findRetiredToolArg(schemas: ToolSchemaLookup, flow: FlowFile): RetiredArgUse | undefined {
+function* refusedToolArgs(schemas: ToolSchemaLookup, flow: FlowFile): Generator<RefusedArgUse> {
   for (const { step, where } of walkFlow(flow)) {
     if (step.kind !== "tool") continue;
-    const props = toolArgProps(schemas, step.name);
-    if (!props) continue;
-    const direct = retiredArgIn(props, step.name, step.args, where);
-    if (direct) return direct;
-    for (const call of nestedInvocations(props, step.args)) {
-      const nestedProps = toolArgProps(schemas, call.tool);
-      if (!nestedProps) continue;
+    const def = schemas(step.name);
+    if (!def) continue;
+    yield* refusedArgsIn(def, step.name, step.args, where, BOUND_KEYS);
+    const dispatches = canonicalToolId(step.name) === "run-sequence";
+    for (const call of nestedInvocations(argProps(def), step.args)) {
+      const nestedDef = schemas(call.tool);
+      if (!nestedDef) continue;
       // Spelled like walkSteps' block position, so both nestings read alike:
       // "step 1 of the run-sequence step at step 2".
-      const hit = retiredArgIn(
-        nestedProps,
+      yield* refusedArgsIn(
+        nestedDef,
         call.tool,
         call.args,
-        `${call.at} of the ${step.name} step at ${where}`
+        `${call.at} of the ${step.name} step at ${where}`,
+        dispatches ? SEQUENCE_BOUND_KEYS : undefined
       );
-      if (hit) return hit;
     }
   }
+}
+
+/** The first of {@link refusedToolArgs}: the one a run refuses the file over. */
+function findRetiredToolArg(schemas: ToolSchemaLookup, flow: FlowFile): RefusedArgUse | undefined {
+  for (const use of refusedToolArgs(schemas, flow)) return use;
   return undefined;
 }
 
@@ -235,8 +272,12 @@ function findRetiredToolArg(schemas: ToolSchemaLookup, flow: FlowFile): RetiredA
  * CLI renderers would call that same step step 1 (see {@link walkSteps}).
  * Qualified once at the end of `use.where`, not once per nesting level.
  */
-function retiredArgReason(use: RetiredArgUse): string {
-  return `${use.where} as written (echo included) passes ${use.tool}'s retired \`${use.key}\` key${use.guidance ? `: ${use.guidance}` : ""}`;
+function retiredArgReason(use: RefusedArgUse): string {
+  const where = `${use.where} as written (echo included)`;
+  if (use.guidance === undefined) {
+    return `${where} passes \`${escapeInline(use.key)}\`, a key ${escapeInline(use.tool)} does not take: remove it`;
+  }
+  return `${where} passes ${use.tool}'s retired \`${use.key}\` key${use.guidance ? `: ${use.guidance}` : ""}`;
 }
 
 /**
@@ -276,6 +317,18 @@ export async function fragmentLoadRefusal(
   if (retiredArg) return `fragment "${shown}" ${retiredArgReason(retiredArg)}`;
   const unrunnableScript = await findUnrunnableScript(fragment);
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
+}
+
+/** Every {@link refusedToolArgs} hit in a `run:` fragment, as `e2e-check` reports them. */
+function fragmentArgRefusals(
+  schemas: ToolSchemaLookup,
+  fragment: FlowFile,
+  target: string
+): string[] {
+  const shown = escapeInline(target);
+  return [...refusedToolArgs(schemas, fragment)].map(
+    (use) => `fragment "${shown}" ${retiredArgReason(use)}`
+  );
 }
 
 /**
@@ -565,12 +618,19 @@ export function retiredArgRefusal(
   flow: FlowFile,
   flowName: string
 ): PreflightRefusal | undefined {
-  const use = findRetiredToolArg(schemas, flow);
-  if (!use) return undefined;
-  return {
+  return retiredArgRefusals(schemas, flow, flowName)[0];
+}
+
+/** Every {@link refusedToolArgs} hit in the root e2e test `flowName`, as `e2e-check` reports them. */
+function retiredArgRefusals(
+  schemas: ToolSchemaLookup,
+  flow: FlowFile,
+  flowName: string
+): PreflightRefusal[] {
+  return [...refusedToolArgs(schemas, flow)].map((use) => ({
     code: FAILURE_CODES.FLOW_FILE_INVALID,
     message: `E2E test "${flowName}" ${retiredArgReason(use)}`,
-  };
+  }));
 }
 
 /** The {@link findUnrunnableScript} refusal of the root e2e test `flowName`. */
@@ -670,15 +730,13 @@ export interface CheckProblem {
   message: string;
 }
 
-const BOUND_KEYS: readonly string[] = [...DEVICE_BIND_KEYS, ...DEVICE_BIND_LIST_KEYS];
-
 /** The device id the check binds in place of the run device. */
 const CHECK_DEVICE_ID = "e2e-check-device";
 
 /**
  * Why `registry.invokeTool` would refuse a `tool:` step's args, with its text,
- * after the runner binds the device keys. A retired key is left to
- * {@link findRetiredToolArg}, and an arg holding a var or output reference is
+ * after the runner binds the device keys. A retired or unknown key is left to
+ * {@link refusedToolArgs}, and an arg holding a var or output reference is
  * not judged: its value, and a whole reference's JSON type, are known only
  * when the step runs.
  */
@@ -695,9 +753,14 @@ function toolArgsRefusal(
     if (!(err instanceof ToolParamAliasError)) throw err;
     return `Invalid params for tool "${toolId}": ${err.message}`;
   }
-  const props = (def.inputSchema?.properties ?? {}) as Record<string, unknown>;
+  const props = argProps(def);
   for (const key of Object.keys(args)) {
-    if (retiredKeyGuidance(props[key]) !== undefined) delete args[key];
+    if (
+      retiredKeyGuidance(props[key]) !== undefined ||
+      isUnknownArg(def, toolId, key, BOUND_KEYS)
+    ) {
+      delete args[key];
+    }
   }
   args = bindDeviceArgsTo(def.inputSchema, CHECK_DEVICE_ID, args);
   const parsed = def.zodSchema?.safeParse(args);
@@ -871,7 +934,7 @@ async function checkTest(
     return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, floor);
   }
   const refusals = [
-    retiredArgRefusal(walk.schemas, flow, flowName),
+    ...retiredArgRefusals(walk.schemas, flow, flowName),
     await unrunnableScriptRefusal(flow, flowName),
     vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),
     flow.executionPrerequisite
@@ -960,9 +1023,13 @@ async function followRun(
     runVars: vars.runVars,
   };
   if (inner === undefined) {
+    const argRefusals = fragmentArgRefusals(walk.schemas, fragment, target);
+    for (const refusal of argRefusals) report(walk, at, refusal);
     const refusal =
-      (await fragmentLoadRefusal(walk.schemas, fragment, target)) ??
-      (fragmentVars && fragmentUnsetVarProblem(fragment, target, scopeVars(fragmentVars)));
+      argRefusals.length > 0
+        ? undefined
+        : ((await fragmentLoadRefusal(walk.schemas, fragment, target)) ??
+          (fragmentVars && fragmentUnsetVarProblem(fragment, target, scopeVars(fragmentVars))));
     if (refusal !== undefined) report(walk, at, refusal);
   }
   await followReferences(

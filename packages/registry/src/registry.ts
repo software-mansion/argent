@@ -111,9 +111,8 @@ export class Registry {
         throw new Error(`Tool "${id}" already registered`);
       }
     }
-    // Refuse unknown top-level params. Zod's default strips them, so a stale or
-    // misspelled argument was dropped and the call ran without it. A schema
-    // that sets its own catchall (`.passthrough()`, `.catchall()`) keeps it.
+    // Refuse unknown top-level params, unless the schema sets its own catchall
+    // (`.passthrough()`, `.catchall()`).
     const advertised = definition.zodSchema;
     if (definition.zodSchema && definition.zodSchema.def.catchall === undefined) {
       definition.zodSchema = definition.zodSchema.strict();

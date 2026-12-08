@@ -104,6 +104,11 @@ describe("e2e-check", () => {
       "retired",
       `steps:\n  - echo: first\n  - tool: gesture-swipe\n    args:\n${swipe}      settle: true\n`
     );
+    await write(
+      "stray",
+      `steps:\n  - echo: first\n  - tool: gesture-swipe\n    args:\n${swipe}      junk: 1\n` +
+        `  - tool: gesture-swipe\n    args:\n${swipe}      other: 1\n`
+    );
     await write("chain", "steps:\n  - run: mid.yaml\n");
     await write("mid", "steps:\n  - echo: mid\n  - run: bad-frag.yaml\n");
     await write("bad-frag", "steps:\n  - bogus: 1\n");
@@ -194,6 +199,21 @@ describe("e2e-check", () => {
         message: expect.stringContaining(
           'E2E test "retired" step 2 as written (echo included) passes gesture-swipe\'s retired `settle` key'
         ),
+      },
+    ]);
+  });
+
+  it("reports each key a tool does not take once, with the code e2e-execute gives", async () => {
+    expect((await check("stray")).problems).toEqual([
+      {
+        code: "FLOW_FILE_INVALID",
+        message:
+          'E2E test "stray" step 2 as written (echo included) passes `junk`, a key gesture-swipe does not take: remove it',
+      },
+      {
+        code: "FLOW_FILE_INVALID",
+        message:
+          'E2E test "stray" step 3 as written (echo included) passes `other`, a key gesture-swipe does not take: remove it',
       },
     ]);
   });
