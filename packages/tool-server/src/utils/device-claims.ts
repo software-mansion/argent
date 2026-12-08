@@ -16,7 +16,10 @@ import { CLOUD_ANDROID_DEVICE_ID } from "./cloud-android/leases";
 const CLAIM_IDLE_SECONDS = 60;
 const CLAIM_IDLE_TIMEOUT_MS = CLAIM_IDLE_SECONDS * 1_000;
 const BOOT_PROBE_DEADLINE_MS = 3_000;
-const CAPTURE_HOLD_MS = 30 * 60_000;
+export const CAPTURE_HOLD_MS = 30 * 60_000;
+
+/** The hold of a live e2e recording on its device, kept beside the capture holds. */
+const RECORDING_HOLD = "e2e-recording";
 
 /** Each stop tool and the start tool whose capture it ends. */
 const CAPTURE_STOPS: Readonly<Record<string, string>> = {
@@ -163,12 +166,34 @@ export class DeviceClaims {
     return released;
   }
 
-  /** Ends the capture holds on `devices`, or on every device, once their captures were stopped. */
+  /**
+   * Ends the capture holds on `devices`, or on every device, once their
+   * captures were stopped. A live recording keeps its hold: stopping the
+   * captures does not end it.
+   */
   endCaptures(devices?: readonly string[]): void {
     const keys = devices && new Set(devices.map((device) => foldCase(claimKey(device))));
     for (const [key, claim] of this.claims) {
-      if (!keys || keys.has(key)) claim.captures.clear();
+      if (keys && !keys.has(key)) continue;
+      for (const name of [...claim.captures.keys()]) {
+        if (name !== RECORDING_HOLD) claim.captures.delete(name);
+      }
     }
+  }
+
+  /**
+   * Holds `device` for `session` until `until`, as a capture does, while a
+   * recording runs on it. Does nothing unless `session` claims the device.
+   */
+  holdForRecording(session: string, device: string, until: number): void {
+    const claim = this.liveClaim(claimKey(device));
+    if (claim?.session === session) claim.captures.set(RECORDING_HOLD, until);
+  }
+
+  /** Ends the hold of a recording on `device`; the idle window starts again. */
+  endRecordingHold(device: string): void {
+    const claim = this.liveClaim(claimKey(device));
+    if (claim?.captures.delete(RECORDING_HOLD)) claim.lastUsedAt = this.now();
   }
 
   async ownerOf(device: string, session: string | undefined): Promise<ClaimOwner | undefined> {

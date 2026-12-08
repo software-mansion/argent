@@ -238,7 +238,7 @@ describe("recording", () => {
   it("saves a new test in .argent/e2e and leaves a same-named legacy test alone", async () => {
     await write(legacy("rec.yaml"), echoes("legacy"));
 
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const finished = await flowFinishRecordingTool.execute({}, { name: "rec", project_root: root });
 
     expect(finished.path).toBe(e2e("rec.yaml"));
@@ -254,7 +254,7 @@ describe("recording", () => {
       }),
       getTool: vi.fn(() => ({ inputSchema: { properties: { udid: {} } } })),
     } as unknown as Registry;
-    await flowStartRecordingTool.execute({}, { name: "rec", project_root: root });
+    await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const out = await createFlowAddStepTool(registry).execute(
       {},
       { name: "rec", project_root: root, udid: DEVICE, step }

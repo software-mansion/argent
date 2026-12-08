@@ -32,6 +32,18 @@ import {
   type FlowStep,
 } from "../../src/tools/flows/flow-utils";
 
+// An Apple TV simulator: a start checks `requires.runtimeKind` against its device.
+const { TV_UDID } = vi.hoisted(() => ({ TV_UDID: "00000000-0000-0000-0000-0000000000ef" }));
+vi.mock("../../src/utils/ios-devices", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/utils/ios-devices")>();
+  return {
+    ...actual,
+    getSimulatorRuntimeKind: vi.fn(async (udid: string) =>
+      udid === TV_UDID ? "tv" : actual.getSimulatorRuntimeKind(udid)
+    ),
+  };
+});
+
 /**
  * The flow as PERSISTED. The recorder deliberately no longer returns the whole
  * growing YAML per step (it was the single largest consumer of a session's
@@ -85,6 +97,9 @@ const PREREQ = "App on home screen";
 
 // An iOS-shaped id, so a step line resolves its device without listing devices.
 const UDID = "00000000-0000-0000-0000-0000000000ab";
+// A second device, for a recording live beside one on UDID: a live recording
+// holds its device.
+const OTHER_UDID = "00000000-0000-0000-0000-0000000000cd";
 
 /** The params of a step line: `step` is one e2e test step as YAML. */
 function stepLine(name: string, step: string, projectRoot: string = tmpDir) {
@@ -111,7 +126,7 @@ describe("flow-start-recording", () => {
   it("creates the .argent/e2e dir and a .yaml file with header", async () => {
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "test-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "test-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     expect(result.message).toContain("test-flow");
 
@@ -122,7 +137,7 @@ describe("flow-start-recording", () => {
   it("opens a recording addressable by name + project_root", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "my-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "my-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowInsertEchoTool.execute(
       {},
@@ -134,7 +149,12 @@ describe("flow-start-recording", () => {
   it("writes the requires block it is given and keeps it through appended steps", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "tv-flow", project_root: tmpDir, requires: { platform: "ios", runtimeKind: "tv" } }
+      {
+        udid: TV_UDID,
+        name: "tv-flow",
+        project_root: tmpDir,
+        requires: { platform: "ios", runtimeKind: "tv" },
+      }
     );
     await flowInsertEchoTool.execute({}, { name: "tv-flow", project_root: tmpDir, message: "hi" });
 
@@ -145,14 +165,17 @@ describe("flow-start-recording", () => {
 
   it("rejects an empty requires block", async () => {
     await expect(
-      flowStartRecordingTool.execute({}, { name: "empty", project_root: tmpDir, requires: {} })
+      flowStartRecordingTool.execute(
+        {},
+        { udid: UDID, name: "empty", project_root: tmpDir, requires: {} }
+      )
     ).rejects.toThrow(/must declare at least one of platform, runtimeKind/);
   });
 
   it("overwrites an existing flow file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "overwrite", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "overwrite", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -162,7 +185,12 @@ describe("flow-start-recording", () => {
     // Start again with same name — should reset
     await flowStartRecordingTool.execute(
       {},
-      { name: "overwrite", project_root: tmpDir, executionPrerequisite: "Different prereq" }
+      {
+        udid: UDID,
+        name: "overwrite",
+        project_root: tmpDir,
+        executionPrerequisite: "Different prereq",
+      }
     );
     const content = await readFlowFile("overwrite");
     const flow = parseFlow(content);
@@ -173,7 +201,7 @@ describe("flow-start-recording", () => {
   it("returns the YAML as e2eTestFile and as the deprecated flowFile, at start and at finish", async () => {
     const started = await flowStartRecordingTool.execute(
       {},
-      { name: "yaml-fields", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "yaml-fields", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const atStart = await readFlowFile("yaml-fields");
     expect(started.e2eTestFile).toBe(atStart);
@@ -197,7 +225,12 @@ describe("flow-start-recording", () => {
     await expect(
       flowStartRecordingTool.execute(
         {},
-        { name: "relative", project_root: "./not-absolute", executionPrerequisite: PREREQ }
+        {
+          udid: UDID,
+          name: "relative",
+          project_root: "./not-absolute",
+          executionPrerequisite: PREREQ,
+        }
       )
     ).rejects.toThrow("project_root must be an absolute path");
   });
@@ -209,11 +242,16 @@ describe("flow-start-recording edge cases", () => {
   it("starting a differently-named flow leaves the earlier recording live", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "first-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "first-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "second-flow", project_root: tmpDir, executionPrerequisite: "Different" }
+      {
+        udid: OTHER_UDID,
+        name: "second-flow",
+        project_root: tmpDir,
+        executionPrerequisite: "Different",
+      }
     );
 
     // A second recording abandons nothing, so there is no switch to report.
@@ -246,11 +284,16 @@ describe("flow-start-recording edge cases", () => {
   it("keeps same-named recordings in different projects independent", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "shared-name", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "shared-name", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "shared-name", project_root: otherDir, executionPrerequisite: PREREQ }
+      {
+        udid: OTHER_UDID,
+        name: "shared-name",
+        project_root: otherDir,
+        executionPrerequisite: PREREQ,
+      }
     );
 
     // Same name, other project — a different key, so nothing was restarted.
@@ -277,7 +320,7 @@ describe("flow-start-recording edge cases", () => {
   it("restarting the same flow reports the discarded steps and resets the file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "same-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "same-flow", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -290,7 +333,12 @@ describe("flow-start-recording edge cases", () => {
 
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "same-flow", project_root: tmpDir, executionPrerequisite: "Updated prereq" }
+      {
+        udid: UDID,
+        name: "same-flow",
+        project_root: tmpDir,
+        executionPrerequisite: "Updated prereq",
+      }
     );
 
     expect(result.restarted).toBe(true);
@@ -319,7 +367,7 @@ describe("flow-start-recording edge cases", () => {
   it("does not report a restart when the flow was not already recording", async () => {
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "fresh-start", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "fresh-start", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     expect(result.restarted).toBeUndefined();
@@ -333,7 +381,7 @@ describe("flow-add-echo", () => {
   it("appends an echo entry to the flow file", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "echo-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "echo-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowInsertEchoTool.execute(
       {},
@@ -363,7 +411,7 @@ describe("flow-add-echo", () => {
   it("appends multiple echo entries", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "multi-echo", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "multi-echo", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const first = await flowInsertEchoTool.execute(
       {},
@@ -398,7 +446,7 @@ describe("flow-add-echo", () => {
   it("throws when the recording is open under a different project root", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "wrong-root", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "wrong-root", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     // Right name, wrong project — a different key, so no recording is found.
@@ -418,7 +466,7 @@ describe("flow-add-echo", () => {
 
 describe("a step the recorder refuses", () => {
   it("leaves the flow file exactly as it was, and the recording usable", async () => {
-    await flowStartRecordingTool.execute({}, { name: "poison", project_root: tmpDir });
+    await flowStartRecordingTool.execute({}, { udid: UDID, name: "poison", project_root: tmpDir });
     await flowInsertEchoTool.execute({}, { name: "poison", project_root: tmpDir, message: "one" });
 
     const err = await flowInsertEchoTool
@@ -445,7 +493,11 @@ describe("a step the recorder refuses", () => {
         project_root: { clientPath: clientRoot, presentOnHost: false, viaUpload: false },
       },
     } as unknown as ToolContext;
-    await flowStartRecordingTool.execute({}, { name: "poison", project_root: clientRoot }, ctx);
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "poison", project_root: clientRoot },
+      ctx
+    );
     await flowInsertEchoTool.execute(
       {},
       { name: "poison", project_root: clientRoot, message: "one" }
@@ -465,7 +517,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "not-run", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "not-run", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const err = await tool
@@ -490,7 +542,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "resolved", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "resolved", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     (await getRecordingSession(tmpDir, "resolved"))!.output = { otp: { code: 1234 } };
 
@@ -521,7 +573,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "hand-edited", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "hand-edited", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await fs.writeFile(
       path.join(flowsDirFor(tmpDir), "hand-edited.yaml"),
@@ -563,7 +615,7 @@ describe("a step the recorder refuses", () => {
     const tool = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "prereq", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "prereq", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const err = await tool
@@ -591,7 +643,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "step-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "step-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute(
       {},
@@ -616,7 +668,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "recorded-line", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "recorded-line", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute(
       {},
@@ -647,7 +699,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "running-total", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "running-total", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const counts: (number | undefined)[] = [];
@@ -680,7 +732,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "summary-labels", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "summary-labels", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const delayed = await tool.execute(
       {},
@@ -715,7 +767,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "tele-step", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "tele-step", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await tool.execute({}, stepLine("tele-step", "{ tool: tap, args: { x: 0.5 } }"), ctx);
 
@@ -739,7 +791,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "fail-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "fail-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute({}, stepLine("fail-test", "{ tool: tap, args: { x: 0.5 } }"));
 
@@ -758,7 +810,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "no-args", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "no-args", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await tool.execute({}, stepLine("no-args", "tool: screenshot"));
 
@@ -791,7 +843,7 @@ describe("flow-add-step", () => {
     // contradictory, so the append must fail and record nothing.
     await flowStartRecordingTool.execute(
       {},
-      { name: "contradiction", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "contradiction", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await expect(
       tool.execute({}, stepLine("contradiction", "launch: com.acme.app"))
@@ -807,7 +859,10 @@ describe("flow-add-step", () => {
     registry.registerTool(flowReadPrerequisiteTool as never);
     const tool = createFlowAddStepTool(registry);
 
-    await flowStartRecordingTool.execute({}, { name: "prereq-path", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "prereq-path", project_root: tmpDir }
+    );
     const target = path.join(tmpDir, "elsewhere.yaml");
     await fs.writeFile(target, "executionPrerequisite: Signed in\nsteps:\n  - echo: hi\n", "utf8");
 
@@ -848,7 +903,10 @@ describe("flow-add-step", () => {
     });
     const tool = createFlowAddStepTool(registry);
 
-    await flowStartRecordingTool.execute({}, { name: "teardown-test", project_root: tmpDir });
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "teardown-test", project_root: tmpDir }
+    );
     await tool.execute(
       {},
       stepLine(
@@ -877,7 +935,7 @@ describe("flow-add-step", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "missing-tool", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "missing-tool", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await tool.execute(
       {},
@@ -898,7 +956,7 @@ describe("flow-finish-recording", () => {
   it("returns summary with prerequisite and clears that recording", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "finish-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "finish-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -927,11 +985,16 @@ describe("flow-finish-recording", () => {
   it("leaves other recordings in progress untouched", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "finish-one", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "finish-one", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowStartRecordingTool.execute(
       {},
-      { name: "keep-going", project_root: tmpDir, executionPrerequisite: PREREQ }
+      {
+        udid: OTHER_UDID,
+        name: "keep-going",
+        project_root: tmpDir,
+        executionPrerequisite: PREREQ,
+      }
     );
 
     await flowFinishRecordingTool.execute({}, { name: "finish-one", project_root: tmpDir });
@@ -955,7 +1018,7 @@ describe("flow-finish-recording", () => {
   it("handles empty flow", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "empty", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "empty", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowFinishRecordingTool.execute(
       {},
@@ -969,7 +1032,7 @@ describe("flow-finish-recording", () => {
   it("calling finish twice throws on the second call", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "double-finish", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "double-finish", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowFinishRecordingTool.execute({}, { name: "double-finish", project_root: tmpDir });
 
@@ -982,7 +1045,7 @@ describe("flow-finish-recording", () => {
   it("returns the file path so the agent knows where it was written", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "path-check", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "path-check", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const result = await flowFinishRecordingTool.execute(
       {},
@@ -1001,7 +1064,7 @@ describe("flow-finish-recording", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "summary-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "summary-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -1022,7 +1085,7 @@ describe("flow-finish-recording", () => {
   it("summarizes a hand-written idle step as the wait it is", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "idle-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "idle-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await fs.writeFile(
       path.join(tmpDir, ".argent", "e2e", "idle-summary.yaml"),
@@ -1042,7 +1105,7 @@ describe("flow-finish-recording", () => {
     const name = "gesture-target-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     await fs.writeFile(
@@ -1087,7 +1150,7 @@ describe("flow-finish-recording", () => {
     const name = "swipe-options-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     // Raw YAML on purpose: `momentum: true` is normalized to absent by the
@@ -1122,7 +1185,7 @@ describe("flow-finish-recording", () => {
     const name = "text-comparison-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     await fs.writeFile(
@@ -1175,7 +1238,7 @@ describe("flow-finish-recording", () => {
     const name = "when-text-guard-summary";
     await flowStartRecordingTool.execute(
       {},
-      { name, project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name, project_root: tmpDir, executionPrerequisite: PREREQ }
     );
 
     const guarded: FlowStep[] = [{ kind: "echo", message: "guarded" }];
@@ -1252,7 +1315,7 @@ describe("flow-execute", () => {
     // Build a flow
     await flowStartRecordingTool.execute(
       {},
-      { name: "run-test", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "run-test", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     await flowInsertEchoTool.execute(
       {},
@@ -1721,7 +1784,7 @@ describe("flow-execute", () => {
     // Start recording a different flow
     await flowStartRecordingTool.execute(
       {},
-      { name: "recording", project_root: tmpDir, executionPrerequisite: PREREQ }
+      { udid: UDID, name: "recording", project_root: tmpDir, executionPrerequisite: PREREQ }
     );
     const before = await getRecordingSession(tmpDir, "recording");
     expect(before).toBeDefined();

@@ -206,7 +206,7 @@ describe("flow-execute screenshot of a failed step around a nested flow", () => 
   it("takes no screenshot in a flow that a flow-add-step step runs after a secret", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "rec", project_root: PROJECT_ROOT, executionPrerequisite: "on the form" }
+      { udid: "X", name: "rec", project_root: PROJECT_ROOT, executionPrerequisite: "on the form" }
     );
     const nested = `{ tool: flow-execute, args: { name: check, project_root: ${JSON.stringify(PROJECT_ROOT)}, device: X } }`;
     const addStep = `  - tool: flow-add-step

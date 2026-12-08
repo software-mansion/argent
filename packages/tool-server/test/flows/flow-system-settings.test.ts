@@ -329,7 +329,7 @@ describe("system-settings: recorder", () => {
   async function startRecording(): Promise<void> {
     await flowStartRecordingTool.execute!(
       {},
-      { name: "rec", project_root: tmpDir, executionPrerequisite: "Probe open" }
+      { udid: DEVICE, name: "rec", project_root: tmpDir, executionPrerequisite: "Probe open" }
     );
   }
   const recordedFile = () => path.join(tmpDir, ".argent", "e2e", "rec.yaml");

@@ -310,7 +310,12 @@ describe("tool interaction messages", () => {
     try {
       await flowStartRecordingTool.execute(
         {},
-        { name: "checkout", project_root: tmpDir, executionPrerequisite: "on the form" }
+        {
+          udid: "emulator-5554",
+          name: "checkout",
+          project_root: tmpDir,
+          executionPrerequisite: "on the form",
+        }
       );
 
       const registry = new Registry();

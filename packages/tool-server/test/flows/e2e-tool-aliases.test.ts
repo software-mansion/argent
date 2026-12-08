@@ -202,7 +202,11 @@ describe("recording across the old and new tool ids", () => {
     it(`starts with ${start} and finishes with ${finish}`, async () => {
       const registry = e2eRegistry();
 
-      await registry.invokeTool(start!, { ...key(), executionPrerequisite: "on the form" });
+      await registry.invokeTool(start!, {
+        ...key(),
+        udid: DEVICE,
+        executionPrerequisite: "on the form",
+      });
       await registry.invokeTool(echo!, { ...key(), message: "hello" });
       const finished = (await registry.invokeTool(finish!, key())) as { steps: number };
 
@@ -259,6 +263,7 @@ describe("a nested run named by either id", () => {
       );
       const registry = e2eRegistry();
       await registry.invokeTool("e2e-start-recording", {
+        udid: DEVICE,
         name: "wrapper",
         project_root: tmpDir,
         executionPrerequisite: "anywhere",

@@ -2127,7 +2127,7 @@ describe("recording sessions", () => {
   it("clearRecordingSession removes only that key", async () => {
     await start("/tmp/proj-a", "my-flow");
     await start("/tmp/proj-a", "other-flow");
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBeUndefined();
     await expect(requireRecordingSession("/tmp/proj-a", "my-flow")).rejects.toThrow(
       /No active recording for e2e test "my-flow"/
@@ -2167,7 +2167,7 @@ describe("recording sessions", () => {
       // The spelling now resolves to a different file entirely.
       expect(await getRecordingSession(root, "shared")).toBeUndefined();
 
-      clearRecordingSession(session);
+      await clearRecordingSession(session);
       expect(listActiveRecordings()).toEqual([]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -2184,27 +2184,37 @@ describe("recording sessions", () => {
       (await requireRecordingSession("/tmp/proj-b", "my-flow")).flow.executionPrerequisite
     ).toBe("B");
     // Finishing one leaves the other recording.
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBeUndefined();
     expect(
       (await requireRecordingSession("/tmp/proj-b", "my-flow")).flow.executionPrerequisite
     ).toBe("B");
   });
 
-  it("returns null when starting a recording on a free key", async () => {
-    expect(await start("/tmp/proj-a", "my-flow")).toBeNull();
+  it("returns the new session, and starting a free key replaces nothing", async () => {
+    const first = await start("/tmp/proj-a", "my-flow");
+    expect(first).toBe(await getRecordingSession("/tmp/proj-a", "my-flow"));
     // A second, unrelated recording is the common concurrent case — not a replace.
-    expect(await start("/tmp/proj-a", "other-flow")).toBeNull();
-    expect(await start("/tmp/proj-b", "my-flow")).toBeNull();
+    const other = await start("/tmp/proj-a", "other-flow");
+    expect(other).toBe(await getRecordingSession("/tmp/proj-a", "other-flow"));
+    const elsewhere = await start("/tmp/proj-b", "my-flow");
+    expect(elsewhere).toBe(await getRecordingSession("/tmp/proj-b", "my-flow"));
+    expect(await getRecordingSession("/tmp/proj-a", "my-flow")).toBe(first);
+    expect(listActiveRecordings()).toHaveLength(3);
   });
 
-  it("returns the replaced session when re-recording the same key", async () => {
-    await start("/tmp/proj-a", "my-flow", { executionPrerequisite: "first take", steps: [] });
-    const replaced = await start("/tmp/proj-a", "my-flow", {
+  it("replaces the live session when re-recording the same key", async () => {
+    const firstTake = await start("/tmp/proj-a", "my-flow", {
+      executionPrerequisite: "first take",
+      steps: [],
+    });
+    const secondTake = await start("/tmp/proj-a", "my-flow", {
       executionPrerequisite: "second take",
       steps: [],
     });
-    expect(replaced?.flow.executionPrerequisite).toBe("first take");
+    expect(secondTake).not.toBe(firstTake);
+    expect(secondTake.flow.executionPrerequisite).toBe("second take");
+    expect(listActiveRecordings()).toHaveLength(1);
     // The later take wins — one key, one writer.
     expect(
       (await requireRecordingSession("/tmp/proj-a", "my-flow")).flow.executionPrerequisite
@@ -2247,7 +2257,7 @@ describe("recording sessions", () => {
       { name: "my-flow", projectRoot: "/tmp/proj-a", steps: 1 },
       { name: "my-flow", projectRoot: "/tmp/proj-b", steps: 0 },
     ]);
-    clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
+    await clearRecordingSession(await requireRecordingSession("/tmp/proj-a", "my-flow"));
     expect(listActiveRecordings()).toEqual([
       { name: "my-flow", projectRoot: "/tmp/proj-b", steps: 0 },
     ]);

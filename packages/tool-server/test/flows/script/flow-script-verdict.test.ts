@@ -52,7 +52,10 @@ async function runScript(): Promise<FlowRunResult["steps"][number]> {
 }
 
 async function recordScript(ctx?: ToolContext) {
-  await flowStartRecordingTool.execute({}, { name: "recorded", project_root: root });
+  await flowStartRecordingTool.execute(
+    {},
+    { udid: "device-1", name: "recorded", project_root: root }
+  );
   return flowAddScriptTool.execute(
     {},
     {

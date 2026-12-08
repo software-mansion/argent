@@ -71,6 +71,8 @@ function uploadCtx(): ToolContext {
 
 /** The simulator the step lines of these recordings run on. */
 const DEVICE = "00000000-0000-0000-0000-0000000000ab";
+/** A second simulator, for a recording live beside one on {@link DEVICE}. */
+const OTHER_DEVICE = "00000000-0000-0000-0000-0000000000cd";
 
 function createMockRegistry(tools: Record<string, { result: unknown }> = {}) {
   return {
@@ -97,7 +99,12 @@ describe("flow recording with a remote client (probe miss)", () => {
   it("start-recording returns a directive and writes nothing on this host", async () => {
     const result = await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
 
@@ -117,7 +124,12 @@ describe("flow recording with a remote client (probe miss)", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
 
@@ -147,7 +159,12 @@ describe("flow recording with a remote client (probe miss)", () => {
   it("finish-recording summarizes the in-memory flow and clears the session", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
     await flowInsertEchoTool.execute(
@@ -193,7 +210,12 @@ describe("flow recording with a remote client (probe miss)", () => {
     // without echoing the growing YAML (the write travels via savedTo).
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
     const first = await flowInsertEchoTool.execute(
@@ -226,7 +248,7 @@ describe("flow recording with a remote client (probe miss)", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
     const launched = await addStep.execute(
@@ -276,7 +298,12 @@ describe("flow recording with a remote client (probe miss)", () => {
     const addStep = createFlowAddStepTool(registry);
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
     await flowInsertEchoTool.execute(
@@ -348,12 +375,22 @@ describe("flow recording with a remote client (probe miss)", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       remoteCtx()
     );
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: OTHER_CLIENT_ROOT, executionPrerequisite: "Settings" },
+      {
+        udid: OTHER_DEVICE,
+        name: "remote-flow",
+        project_root: OTHER_CLIENT_ROOT,
+        executionPrerequisite: "Settings",
+      },
       remoteCtx(OTHER_CLIENT_ROOT)
     );
 
@@ -366,7 +403,7 @@ describe("flow recording with a remote client (probe miss)", () => {
       {
         name: "remote-flow",
         project_root: OTHER_CLIENT_ROOT,
-        udid: DEVICE,
+        udid: OTHER_DEVICE,
         step: "{ tool: tap, args: { x: 0.5 } }",
       }
     );
@@ -419,7 +456,12 @@ describe("recording for a client released before the rename (legacyE2eDir)", () 
     const ctx: ToolContext = { ...remoteCtx(), linked: true, legacyE2eDir: true };
     const start = await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
+      {
+        udid: DEVICE,
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        executionPrerequisite: "Home",
+      },
       ctx
     );
     expect(start.savedTo).toMatchObject({ [CLIENT_FILE_MARKER]: true, path: LEGACY_FLOW_PATH });
@@ -445,7 +487,7 @@ describe("recording for a client released before the rename (legacyE2eDir)", () 
   it("keeps a probe-miss old client's recording in .argent/flows too", async () => {
     const start = await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       { ...remoteCtx(), legacyE2eDir: true }
     );
     expect((start.savedTo as { path: string }).path).toBe(LEGACY_FLOW_PATH);
@@ -456,7 +498,7 @@ describe("recording for a client released before the rename (legacyE2eDir)", () 
     try {
       const start = await flowStartRecordingTool.execute(
         {},
-        { name: "host-flow", project_root: root },
+        { udid: DEVICE, name: "host-flow", project_root: root },
         { artifacts: new ArtifactStore(), legacyE2eDir: true }
       );
       const expected = path.join(root, ".argent", "e2e", "host-flow.yaml");
@@ -1000,7 +1042,7 @@ describe("concurrent recordings against a remote client", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
 
@@ -1038,7 +1080,7 @@ describe("concurrent recordings against a remote client", () => {
   it("starts the remote take over on a restart, discarding the previous one and writing nothing to this host", async () => {
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
     await flowInsertEchoTool.execute(
@@ -1049,7 +1091,7 @@ describe("concurrent recordings against a remote client", () => {
     // A second agent takes the same key on the same client project.
     const restarted = await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
     expect(restarted).toMatchObject({ restarted: true, discardedSteps: 1 });
@@ -1097,7 +1139,7 @@ describe("concurrent recordings against a remote client", () => {
 
     await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
 
@@ -1114,7 +1156,7 @@ describe("concurrent recordings against a remote client", () => {
 
     const restarted = await flowStartRecordingTool.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT },
+      { udid: DEVICE, name: "remote-flow", project_root: CLIENT_ROOT },
       remoteCtx()
     );
     expect(restarted).toMatchObject({ restarted: true });

@@ -62,7 +62,11 @@ async function steps(name: string, projectRoot = root): Promise<FlowStep[]> {
 }
 
 async function start(name: string, projectRoot = root, ctx?: ToolContext) {
-  return flowStartRecordingTool.execute({}, { name, project_root: projectRoot }, ctx);
+  return flowStartRecordingTool.execute(
+    {},
+    { udid: "device-1", name, project_root: projectRoot },
+    ctx
+  );
 }
 
 async function addScript(
@@ -408,6 +412,8 @@ describe("recording a script step", () => {
     expect(await steps("timed")).toEqual([
       { kind: "script", path: "../../scripts/seed.mjs", timeout: 45000 },
     ]);
+    // One live recording per device: the next one starts after this one ends.
+    await flowFinishRecordingTool.execute({}, { name: "timed", project_root: root } as never);
 
     await start("untimed");
     await addScript("untimed", "../../scripts/seed.mjs");

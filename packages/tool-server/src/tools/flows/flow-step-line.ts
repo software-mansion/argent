@@ -19,6 +19,7 @@ import {
   keepRecordingOutput,
   parseFlow,
   recordingOutput,
+  recordingSessionState,
   stepLineRan,
   validateFlow,
   type FlowFile,
@@ -32,7 +33,6 @@ import { settleTree, type SelectorResolution } from "./flow-actions";
 import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
 import { walkSteps } from "./flow-preflight";
 import {
-  newRecordingRunState,
   runRecordingStep,
   SCREEN_READING_STEPS,
   type RecordingRunState,
@@ -43,6 +43,11 @@ import { elementLine, renderFlowTree } from "./flow-tree-text";
 import { toolStepUploadIssue } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
 import type { StagedBaselineWrite } from "./project-access";
+import {
+  holdRecordingDevice,
+  reserveRecordingDevice,
+  touchRecordingDevice,
+} from "./recording-device";
 
 /** What a step line matched for one selector: `matched` is absent when nothing did. */
 interface ResolvedSelector {
@@ -220,18 +225,26 @@ export async function addStepLine(
   await assertDeviceMeetsRequires(device, session.flow.requires);
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
-    // One device for each recording: the run state describes it.
-    const bound = session.runner?.state.device;
-    if (bound && claimKey(bound.id) !== claimKey(device.id)) {
+    // One device for each recording, from its start: the run state describes it.
+    const run = session.runner?.state;
+    if (!run || claimKey(run.device.id) !== claimKey(device.id)) {
       throw refusedStep(
-        `Nothing ran. This recording runs on ${bound.id}. Send its steps to that device.`,
+        run
+          ? `Nothing ran. This recording runs on ${run.device.id}. Send its steps to that device.`
+          : "Nothing ran. This recording has no device. Start it again with udid.",
         "flow_add_step_line_device"
       );
     }
-    const binding = session.runner === undefined;
-    session.runner ??= { state: newRecordingRunState(device, session.flow), ranSeq: 0 };
+    // The hold lapsed after a long pause: take the device again, unless
+    // another recording took it meanwhile.
+    if (!session.binding && recordingSessionState(session) === "live") {
+      session.binding = reserveRecordingDevice(session.name, run.device);
+    }
+    // A take whose pin a cancelled call skipped pins now.
+    if (session.binding && !session.binding.statusBar) {
+      await holdRecordingDevice(session, { session: ctx?.session, signal: ctx?.signal });
+    }
     stepLineRan(session);
-    const run = session.runner.state;
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
@@ -247,6 +260,8 @@ export async function addStepLine(
       output: structuredClone(ranAgainst),
       onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
     });
+    // A long step counts as recording activity, as the call that started it.
+    touchRecordingDevice(session);
 
     // A cancelled step may also report a failure: the cancel is the reason.
     const failed = result.aborted
@@ -303,10 +318,6 @@ export async function addStepLine(
       // No step was saved, so a replay has no `run:` step to run it for.
       notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
     }
-
-    // A first step line that saved nothing leaves the recording unbound: the
-    // next one may name another device.
-    if (binding && !saved) delete session.runner;
 
     // A failed step that changed the screen returns the tree: the next step
     // is written from that screen, and a replay does not reach it.

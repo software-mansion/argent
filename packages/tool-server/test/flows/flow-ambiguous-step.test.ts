@@ -83,7 +83,7 @@ function filePath(name: string): string {
 async function record(step: string, name = "board") {
   await flowStartRecordingTool.execute(
     {},
-    { name, project_root: tmpDir, executionPrerequisite: "on the board" }
+    { udid: DEVICE, name, project_root: tmpDir, executionPrerequisite: "on the board" }
   );
   const before = await fs.readFile(filePath(name), "utf8");
   const result = await createFlowAddStepTool(registry()).execute(
