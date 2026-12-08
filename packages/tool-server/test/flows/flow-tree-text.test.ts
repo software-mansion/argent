@@ -301,6 +301,170 @@ describe("renderFlowTree", () => {
   });
 });
 
+describe("renderFlowTree with covered elements", () => {
+  afterEach(() => __resetTypedSecretsForTesting());
+
+  it("marks each covered line and names each cover once, the largest first", () => {
+    const row = (y: number, coveredBy?: string) =>
+      n({ role: "div", label: `Row ${y}`, frame: f(0, y / 10, 1, 0.05), coveredBy });
+    const save = n({
+      role: "button",
+      value: "Save",
+      identifier: "save",
+      frame: f(0.6, 0.6, 0.2, 0.05),
+    });
+    const tree = data(
+      [row(1, "div"), row(2, 'h2 "Edit task"'), row(3, "div"), save, row(4, "select id=owner")],
+      "cdp-dom",
+      { truncated: true }
+    );
+    expect(renderFlowTree(tree, "chromium-cdp-9222")).toBe(
+      [
+        "5 elements in reading order (cdp-dom)",
+        TAP_NOTE,
+        "The UI tree was cut at a size limit. An element past the cut is not in this list.",
+        "covered by div: 2 elements",
+        'covered by h2 "Edit task": 1 element',
+        "covered by select id=owner: 1 element",
+        'div "Row 1" covered  (0,0.1,1,0.05)',
+        'div "Row 2" covered  (0,0.2,1,0.05)',
+        'div "Row 3" covered  (0,0.3,1,0.05)',
+        'div "Row 4" covered  (0,0.4,1,0.05)',
+        'button value="Save" id=save  (0.6,0.6,0.2,0.05)',
+      ].join("\n")
+    );
+  });
+
+  it("names three covers and counts the rest on one line past four names", () => {
+    const covers = ["div", "div", "div", "a", "b", "b", "c", "d"];
+    const nodes = covers.map((coveredBy, i) =>
+      n({ role: "span", frame: f(0, i / 10, 1, 0.05), coveredBy })
+    );
+    const header = (names: string[]) =>
+      renderFlowTree(data(nodes.slice(0, names.length), "cdp-dom"), "c")
+        .split("\n")
+        .filter((l) => l.startsWith("covered by"));
+    expect(header(covers)).toEqual([
+      "covered by div: 3 elements",
+      "covered by b: 2 elements",
+      "covered by a: 1 element",
+      "covered by 2 others: 2 elements",
+    ]);
+    // Four names all show: one line for one name counts nothing.
+    expect(header(covers.slice(0, 7))).toEqual([
+      "covered by div: 3 elements",
+      "covered by b: 2 elements",
+      "covered by a: 1 element",
+      "covered by c: 1 element",
+    ]);
+  });
+
+  it("prints covered, not hidden, first among the marks", () => {
+    const node = n({
+      role: "Switch",
+      hidden: true,
+      coveredBy: "the keyboard",
+      checkable: true,
+      disabled: true,
+      focused: true,
+      frame: f(0, 0.8, 1, 0.1),
+    });
+    expect(elementLine(data([node], "android-devtools"), ANDROID, node)).toBe(
+      "Switch covered disabled unchecked focused  (0,0.8,1,0.1)"
+    );
+    // Hidden with no cover keeps its mark.
+    const plain = { ...node, coveredBy: undefined };
+    expect(elementLine(data([plain], "android-devtools"), ANDROID, plain)).toBe(
+      "Switch hidden disabled unchecked focused  (0,0.8,1,0.1)"
+    );
+  });
+
+  it("quotes a cover as a failed tap names it: a typed secret and a line break", () => {
+    noteTypedSecrets(ANDROID, [{ name: "TOKEN", value: "tok-4242" }]);
+    const tree = data(
+      [
+        n({ role: "TextView", label: "A", frame: f(0, 0.8, 1, 0.05), coveredBy: "the keyboard" }),
+        n({
+          role: "TextView",
+          label: "B",
+          frame: f(0, 0.1, 1, 0.05),
+          coveredBy: 'Button "Hi tok-4242"',
+        }),
+        n({ role: "TextView", label: "C", frame: f(0, 0.2, 1, 0.05), coveredBy: "x\ny" }),
+      ],
+      "android-devtools"
+    );
+    const text = renderFlowTree(tree, ANDROID);
+    expect(text.split("\n").slice(2, 5)).toEqual([
+      'covered by Button "Hi {{secret:TOKEN}}": 1 element',
+      "covered by the keyboard: 1 element",
+      "covered by x\\ny: 1 element",
+    ]);
+    expect(text).not.toContain("tok-4242");
+  });
+
+  it("withholds a cover name whose cut or joined label a secret no longer matches whole", () => {
+    const long = "key-0123456789abcdef0123456789abcdef0123abcd";
+    noteTypedSecrets(ANDROID, [
+      { name: "KEY", value: long },
+      { name: "PHRASE", value: "blue  falcon 4417" },
+      { name: "PIN", value: "4417" },
+    ]);
+    const behind = (y: number, coveredBy: string) =>
+      n({ role: "TextView", frame: f(0, y, 1, 0.05), coveredBy });
+    const tree = data(
+      [
+        // `coverName` keeps 40 characters of a label, and joins runs of white space.
+        behind(0.1, `EditText "${long.slice(0, 40)}..." id=key`),
+        behind(0.2, 'EditText "blue falcon 4417"'),
+        behind(0.3, 'Button "PIN 4417"'),
+        // A platform cuts a label before `coverName`: Android with "…", Chromium with no mark.
+        behind(0.4, `FrameLayout "{ "key": "${long.slice(0, 18)}…"`),
+        behind(0.5, `dialog "Saved: ${long.slice(0, 12)}"`),
+      ],
+      "android-devtools"
+    );
+    expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 4)).toEqual([
+      `covered by ${WITHHELD_INPUT_TEXT}: 4 elements`,
+      'covered by Button "PIN {{secret:PIN}}": 1 element',
+    ]);
+  });
+
+  it("keeps a cover label that only ends in an ellipsis once a secret was typed", () => {
+    noteTypedSecrets(ANDROID, [{ name: "PASSWORD", value: "hunter2-correct-horse" }]);
+    const covers = ['TextView "Loading…"', 'Button "More…"', 'dialog "Saving..."'];
+    const nodes = covers.map((cover, i) =>
+      n({ role: "TextView", frame: f(0, 0.1 * (i + 1), 1, 0.05), coveredBy: cover })
+    );
+    expect(
+      renderFlowTree(data(nodes, "android-devtools"), ANDROID).split("\n").slice(2, 5)
+    ).toEqual(covers.map((cover) => `covered by ${cover}: 1 element`).sort());
+  });
+
+  it("redacts an iOS cover name whose id or app-cut label holds a typed secret", () => {
+    noteTypedSecrets(IOS, [{ name: "TOKEN", value: "tok-review-4242" }]);
+    // The iOS quotable tree names a cover with its label redacted before `coverName` cut it.
+    const long = `${"x".repeat(30)} {{secret:...`;
+    const covers = [
+      'AXButton "Saved" id=toast-tok-review-4242',
+      'AXButton "Saved tok-review-42"',
+      'AXButton "Copied tok-revi…"',
+      `AXStaticText "${long}"`,
+    ];
+    const behind = (y: number, coveredBy: string) =>
+      n({ role: "AXCell", frame: f(0, y, 1, 0.05), coveredBy });
+    const nodes = covers.map((cover, i) => behind(0.1 * (i + 1), cover));
+    const tree = data(nodes, "ax-service", { quotableTree: data(nodes, "ax-service").tree });
+    const text = renderFlowTree(tree, IOS);
+    expect(text.split("\n").slice(2, 5)).toEqual([
+      `covered by ${WITHHELD_INPUT_TEXT}: 2 elements`,
+      'covered by AXButton "Saved" id=toast-{{secret:TOKEN}}: 1 element',
+      `covered by AXStaticText "${long}": 1 element`,
+    ]);
+    expect(text).not.toContain("tok-re");
+  });
+});
+
 describe("renderFlowTree on the iOS simulator adapter", () => {
   afterEach(() => __resetTypedSecretsForTesting());
 

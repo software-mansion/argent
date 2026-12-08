@@ -43,7 +43,7 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, redactCoverName, type textQuoter } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
 import {
@@ -807,12 +807,23 @@ type TouchBlock =
   | { kind: "no-library"; missing: HitCheckMissing; state?: string };
 
 /**
- * The `coveredBy` of `node`, a node of `data.tree`, as a reason quotes it: a
- * cover's label can hold a typed secret (see `quotedText`).
+ * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
+ * reason or the e2e tree quotes it: a cover's label can hold a typed secret
+ * (see `quotedText`). A caller that quotes many nodes of one tree passes its
+ * `textQuoter`, so each node is not paired with its quotable twin again.
  */
-function quotedCover(env: ActionEnv, data: DescribeTreeData, node: DescribeNode): string {
+export function quotedCover(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
-  return quotedText(data, env.device.id, node, (n) => n.coveredBy ?? "");
+  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
+  return redactCoverName(
+    deviceId,
+    quote(node, (n) => n.coveredBy ?? "")
+  );
 }
 
 function touchBlock(
@@ -821,7 +832,7 @@ function touchBlock(
   node: DescribeNode
 ): TouchBlock | undefined {
   if (node.coveredBy !== undefined) {
-    return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
+    return { kind: "covered", by: node.coveredBy, name: quotedCover(data, env.device.id, node) };
   }
   if (node.disabled === true && node.ariaDisabled !== true && env.device.platform === "chromium") {
     return { kind: "disabled" };
@@ -1553,7 +1564,7 @@ async function scrollToVisible(
   });
   // What covers the target where the tap that follows would press it.
   const coverOf = (data: DescribeTreeData, node: DescribeNode): string | undefined =>
-    node.coveredBy !== undefined ? quotedCover(env, data, node) : undefined;
+    node.coveredBy !== undefined ? quotedCover(data, env.device.id, node) : undefined;
   // The scroll stopped with the target where `cover` covers it.
   const coveredEnd = (cover: string): ScrollResolve => ({
     reason:
@@ -1993,7 +2004,7 @@ async function scrollToVisible(
       return {
         reason:
           `scroll-to swipes at or near the center of ${describeSelector(within!)}, which ` +
-          `${quotedCover(env, settled, container)} covers, so the swipe could land on the ` +
+          `${quotedCover(settled, env.device.id, container)} covers, so the swipe could land on the ` +
           `cover. Add a step before this one that dismisses the cover, set from: to a point ` +
           `of the container that the cover leaves free, or name in within: a scroll ` +
           `container whose center is free`,
@@ -3653,7 +3664,8 @@ async function waitForCondition(
     macos,
     // The text of an element is the only part of a reason that comes off
     // the screen, where a field shows a typed secret.
-    (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node))
+    (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node)),
+    (node) => (lastData ? quotedCover(lastData, env.device.id, node) : (node.coveredBy ?? ""))
   );
   // An `await`/`assert` miss on a cut tree: the element can be past the cut. A
   // `when:` guard is not met, and gets the absence warning instead.
@@ -4251,7 +4263,8 @@ function assertReason(
   textMatch: TextMatchMode | undefined,
   matches: ReturnType<typeof findAll>,
   macos: boolean,
-  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string,
+  cover: (node: DescribeNode) => string
 ): string {
   const sel = describeSelector(selector);
   switch (condition) {
@@ -4265,8 +4278,7 @@ function assertReason(
         matches.filter((n) => isVisible(n) && n.coveredBy !== undefined)
       );
       if (covered) {
-        const cover = quoted(covered, (node) => node.coveredBy ?? "");
-        return `element(s) matched ${sel} but none was visible: it is covered by ${cover}`;
+        return `element(s) matched ${sel} but none was visible: it is covered by ${cover(covered)}`;
       }
       return matches.some(isVisible)
         ? `element(s) matched ${sel} but none was visible: Android reports it as hidden from the ` +
