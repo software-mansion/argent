@@ -285,6 +285,8 @@ export interface StepReport {
    * expand time themselves.
    */
   durationMs?: number;
+  /** When the runner started this step, in epoch ms. Set wherever `durationMs` is. */
+  startedAt?: number;
   /**
    * The step is from a `shutdown:` block: the test's own, or a fragment's,
    * which runs after the test's steps whatever their outcome.
@@ -2535,9 +2537,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       continue;
     }
 
-    let startedAt = Date.now();
+    const startedAt = Date.now();
+    let settledBootMs = 0;
     if (step.kind === "launch" && state.hoistedBootMs !== undefined) {
-      startedAt -= state.hoistedBootMs;
+      settledBootMs = state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
     // A script's secret goes to its environment, not to the screen. A var
@@ -2574,7 +2577,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (report.status !== "skip" && !SCREEN_READING_STEPS.has(step.kind)) {
       state.lastActionAt = Date.now();
     }
-    if (report.status !== "skip") report.durationMs = Date.now() - startedAt;
+    if (report.status !== "skip") {
+      report.startedAt = startedAt;
+      report.durationMs = Date.now() - startedAt + settledBootMs;
+    }
     if ((report.status === "fail" || report.status === "error") && !report.artifacts) {
       const screen = await captureFailureScreen(state);
       if (screen) report.artifacts = { screen };
@@ -2827,6 +2833,7 @@ async function execWhenStep(
         ...marker,
         status: "error",
         reason: `could not evaluate when guard (${label}): ${probe.reason}`,
+        startedAt: guardStartedAt,
         durationMs: Date.now() - guardStartedAt,
       });
       state.stopped = true;
@@ -2842,6 +2849,7 @@ async function execWhenStep(
       ...marker,
       status: "skip",
       reason: `condition not met (${label}) — block skipped (${n} step${n === 1 ? "" : "s"})`,
+      startedAt: guardStartedAt,
       durationMs: Date.now() - guardStartedAt,
     });
     reportBlockSkipped(state, step.steps, inner, "when block skipped");
@@ -2854,6 +2862,7 @@ async function execWhenStep(
     ...marker,
     status: "pass",
     reason: `condition met (${label})`,
+    startedAt: guardStartedAt,
     durationMs: Date.now() - guardStartedAt,
   });
   await execSteps(state, step.steps, inner);
@@ -2882,6 +2891,7 @@ async function execRunStep(
       target: stepTarget(step),
       reason,
       ...depthOf(scope),
+      startedAt,
       durationMs: Date.now() - startedAt,
     });
     state.stopped = true;
@@ -2927,6 +2937,7 @@ async function execRunStep(
     e2eTest: display,
     target: stepTarget(step),
     ...depthOf(scope),
+    startedAt,
     durationMs: Date.now() - startedAt,
   });
   const fragmentScope = childScope(scope, {
