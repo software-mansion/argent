@@ -115,16 +115,20 @@ export function redactTypedSecrets(deviceId: string, text: string): string {
 export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
+  // From the label's opening quote to the last quote of the name: an id after
+  // the label can hold a quote too, and is then withheld with it.
   const open = name.indexOf('"');
   const close = name.lastIndexOf('"');
   if (open >= 0 && close > open) {
-    const label = name.slice(open + 1, close);
+    const quoted = name.slice(open + 1, close + 1);
     const joined = (value: string) => {
       const j = value.replace(/\s+/g, " ").trim();
-      return j !== value && j.length > 0 && label.includes(j);
+      return j !== value && j.length > 0 && quoted.includes(j);
     };
-    if (label.endsWith("...") || [...values.keys()].some(joined)) {
-      return `${name.slice(0, open)}"${WITHHELD_INPUT_TEXT}"${name.slice(close + 1)}`;
+    if (quoted.includes('..."') || [...values.keys()].some(joined)) {
+      const head = redactTypedSecrets(deviceId, name.slice(0, open));
+      const tail = redactTypedSecrets(deviceId, name.slice(close + 1));
+      return `${head}"${WITHHELD_INPUT_TEXT}"${tail}`;
     }
   }
   return redactTypedSecrets(deviceId, name);
