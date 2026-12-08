@@ -122,7 +122,7 @@ describe("selector states: parse, serialize, print", () => {
     `version: 2\nsteps:\n  - assert: { visible: ${selector} }\n`;
   const selectorOf = (yaml: string) => (parseFlow(yaml).steps[0] as { selector: unknown }).selector;
 
-  it("parses selected, checked and disabled in a selector and in its scopes", () => {
+  it("parses selected, checked, and disabled in a selector and in its scopes", () => {
     expect(
       selectorOf(
         assertStep(

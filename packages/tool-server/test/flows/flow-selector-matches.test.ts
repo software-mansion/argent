@@ -513,16 +513,4 @@ describe("selector states: matching", () => {
     );
     expect(result.ok).toBe(true);
   });
-
-  it("names the state in a failure reason", async () => {
-    currentTree = () => screen([airplaneTitle, airplaneSwitch(false)]);
-    const result = await verdict({
-      role: "Switch",
-      checked: true,
-      next: { text: "Airplane mode" },
-    });
-    expect(result.steps[0]?.reason).toContain(
-      'role="Switch" checked=true next (text="Airplane mode")'
-    );
-  });
 });

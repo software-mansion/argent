@@ -8380,6 +8380,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
       check("radio-on", 5, { type: "radio", checked: true, labels: [plan] }),
       check("cb-aria-label", 6, { labels: [label("Hidden", 6)] }, { "aria-label": "Named" }),
       check("cb-bare", 7, {}),
+      check("cb-title", 16, {}, { title: "Titled" }),
       aria("ac-true", 8, { "role": "checkbox", "aria-checked": "true" }),
       aria("ac-false", 9, { "role": "switch", "aria-checked": "false" }),
       aria("ac-mixed", 10, { "role": "checkbox", "aria-checked": "mixed" }),
@@ -8401,7 +8402,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
     };
   };
 
-  it("gives the runner read checkable, checked and selected as iOS Safari reads them", () => {
+  it("gives the runner read checkable, checked, and selected as iOS Safari reads them", () => {
     const { tree } = withLimits(STATES, () => run(page()));
     const on = { checkable: true, checked: true };
     const off = { checkable: true, checked: undefined };
@@ -8420,12 +8421,24 @@ describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
     expect(states(tree, "tab-off").selected).toBeUndefined();
   });
 
-  it("names a checkbox or radio by aria-label, then its labels, never by its form value", () => {
+  it("names a checkbox or radio by aria-label, its labels, or its title, never by its form value", () => {
     const { tree } = withLimits(STATES, () => run(page()));
     expect(states(tree, "cb-on")).toMatchObject({ label: "Remember me", value: undefined });
     expect(states(tree, "radio-on").label).toBe("Monthly");
     expect(states(tree, "cb-aria-label").label).toBe("Named");
     expect(states(tree, "cb-bare").label).toBeUndefined();
+    expect(states(tree, "cb-title").label).toBe("Titled");
+  });
+
+  it("names a toggle whose text is 0 or 1 by that text, which is not its state", () => {
+    const pageOne = el({
+      tag: "button",
+      text: "1",
+      rect: box(0),
+      attrs: { "id": "p1", "aria-pressed": "true" },
+    });
+    const { tree } = withLimits(STATES, () => run([pageOne]));
+    expect(states(tree, "p1")).toMatchObject({ label: "1", value: undefined, checked: true });
   });
 
   it("leaves describe's read as it was: the form value as the name, checked only, no selected", () => {

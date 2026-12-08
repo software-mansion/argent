@@ -248,11 +248,11 @@ The platforms give these states:
 | Mac app         | Checkboxes, SwiftUI toggles, and radio buttons. The current tab of a tab view is a radio button, so it is `checked`            | Rows and cells of a list. In an open menu, the item under the pointer | Native                                         |
 | Vega            | None                                                                                                                           | The item that the D-pad focus highlights                              | None                                           |
 
-- A mixed control has no on/off state: an indeterminate checkbox, `aria-checked="mixed"`, `aria-pressed="mixed"`, and a Mac checkbox with the value `2`. `checked: true` and `checked: false` do not match it.
-- A checkable element shows its state as a mark, not as a `0` or `1` value.
+- A mixed control has no on/off state: an indeterminate checkbox, `aria-checked="mixed"`, `aria-pressed="mixed"`, and a native Mac checkbox with the value `2`. `checked: true` and `checked: false` do not match it. In the web view of a Mac app, a mixed checkbox reads as off.
+- On an iOS simulator and a Mac app, a checkable element shows its state as a mark, not as a `0` or `1` value.
 - On Android TV, `selected` can also mark the item that the D-pad focus highlights.
 - `aria-current` does not make an element selected.
-- On Chromium, a checkbox or a radio input has the text of its `aria-labelledby`, its `aria-label`, or its `<label>` elements, never its form value. A checkbox and its `<label>` thus have the same text. To tap the checkbox, add `role: input`.
+- On Chromium, a checkbox or a radio input has the text of its `aria-labelledby`, its `aria-label`, its `<label>` elements, or its `title`, never its form value. A checkbox and its `<label>` thus have the same text. To tap the checkbox, add `role: input`.
 
 ### Relational scopes
 

@@ -99,7 +99,7 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
 // text node and the flatten collapses wrappers anyway. The elements in the window
 // may take 12000 units (Android's FLOW_MAX_NODES); the fill outside the window
 // stops at describe's 5000 in all, since the flow tree keeps only on-screen leaves.
-// The runner also reads what a tap at each leaf's centre reaches (`coveredBy`), and the
+// The runner also reads what a tap at each leaf's center reaches (`coveredBy`), and the
 // states a selector can require (`selected`, `checked`, `disabled`), as iOS Safari reads
 // them. The scroll offsets show the end check of `scroll-to` content with no leaf moving.
 const FLOW_WALK_LIMITS: ChromiumWalkLimits = {

@@ -2360,8 +2360,28 @@ async function selectorMissReason(
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
     ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
-    : offscreenHint(sel);
+    : (stateMissReason(env, sel) ?? offscreenHint(sel));
   return { ok: false, reason: withNoLibraryControls(reason, missing) };
+}
+
+/**
+ * A miss on the selector's own state: the element shows, in another state.
+ * Undefined when the selector has no state of its own, or nothing shows without it.
+ */
+function stateMissReason(env: ActionEnv, sel: FlowSelector): string | undefined {
+  const { selected, checked, disabled, ...rest } = sel;
+  const states = { selected, checked, disabled };
+  if (Object.values(states).every((v) => v === undefined)) return undefined;
+  const tree = env.lastRead?.tree;
+  if (!tree || !flowFindAll(tree, rest).some(isVisible)) return undefined;
+  const wanted = Object.entries(states)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  return (
+    `no visible element matched selector ${describeSelector(sel)}: ${describeSelector(rest)} ` +
+    `shows, but not with ${wanted}. Its marks in e2e-tree show its state`
+  );
 }
 
 /** `reason`, and when the miss was judged without the app's library, {@link noLibraryControls}. */

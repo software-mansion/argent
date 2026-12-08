@@ -229,7 +229,7 @@ function matchesState(node: DescribeNode, selector: Selector): boolean {
   return true;
 }
 
-/** The selector's own text, id and role, not its states (see {@link resolveSelector}). */
+/** The selector's own text, id, and role, not its states (see {@link resolveSelector}). */
 function matchNodeWithRegex(
   node: DescribeNode,
   selector: Selector,
@@ -275,9 +275,7 @@ function selectorTextRegex(selector: Selector): RegExp | undefined {
  * parser only admit behind an explicit `any: true` paired with a relation.
  */
 export function matchNode(node: DescribeNode, selector: Selector): boolean {
-  return (
-    matchNodeWithRegex(node, selector, selectorTextRegex(selector)) && matchesState(node, selector)
-  );
+  return matchNodeWithRegex(node, selector, selectorTextRegex(selector));
 }
 
 // Frame-comparison tolerance (normalized units): a hair of overhang — a border,

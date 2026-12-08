@@ -710,6 +710,16 @@ describe("a target that cannot take the touch", () => {
     expect(sent(result.calls)).toEqual(["gesture-tap"]);
   });
 
+  it("names the state when the element shows in another state", async () => {
+    serveReads(() => screen([save({ checkable: true, checked: true })]));
+    const result = await runOn(DEVICE, [{ kind: "tap", selector: { ...SAVE, checked: false } }]);
+    expect(result.steps[0]!.reason).toBe(
+      'no visible element matched selector text="Save" checked=false: text="Save" shows, but ' +
+        "not with checked=false. Its marks in e2e-tree show its state"
+    );
+    expect(sent(result.calls)).toEqual([]);
+  });
+
   // Elsewhere `disabled` comes from accessibility data, which an app can set on
   // a control that still acts.
   it("taps a disabled element on a Mac app", async () => {

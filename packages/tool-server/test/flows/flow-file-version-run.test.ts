@@ -402,6 +402,19 @@ describe("a file run by another", () => {
     expect(sources).toEqual(["ax", "vh"]);
   });
 
+  it("refuses a fragment with a selector state on the runner from before version 2", async () => {
+    await writeFlow("new", 2, [assertVisible({ identifier: "vh-only", checked: true })]);
+    await writeFlow("old-flow", undefined, [runStep("new")]);
+
+    const result = await run(device(), LOCAL, "old-flow");
+
+    expect(statuses(result)).toEqual(["run:error"]);
+    expect(result.steps[0]!.reason).toBe(
+      "new.yaml uses a selector's `selected`, `checked`, or `disabled`, which needs " +
+        "`version: 2` at the top of the e2e test that runs it"
+    );
+  });
+
   it("an e2e test that `tool: e2e-execute` runs uses its own version", async () => {
     await writeFlow("old", undefined, [VH_ONLY]);
     await writeFlow("new", 2, [AX_ONLY]);

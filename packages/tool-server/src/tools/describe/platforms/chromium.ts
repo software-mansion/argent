@@ -35,7 +35,7 @@ export interface ChromiumWalkLimits {
   hitTest?: boolean;
   /**
    * The runner read: the states as the other platforms give them. `checkable` and `checked`
-   * for a checkbox, a radio, `aria-checked` and `aria-pressed` (none when mixed), `selected`
+   * for a checkbox, a radio, `aria-checked`, and `aria-pressed` (none when mixed), `selected`
    * for `aria-selected`, and `disabled` for `:disabled` or `aria-disabled`, with
    * `ariaDisabled` when only `aria-disabled` holds (a click still reaches the control). A
    * checkbox or a radio is named by its labels, never by its form value.
@@ -264,7 +264,10 @@ export const buildDescribeDomScript = ({
     }
     const aria = (getAttr.call(el, "aria-label") || "").trim();
     if (aria) return aria.slice(0, NAME_MAX);
-    if (STATES && isCheckInput(el)) return checkInputName(el);
+    if (STATES && isCheckInput(el)) {
+      const t = checkInputName(el) || getAttr.call(el, "title");
+      return t ? t.slice(0, NAME_MAX) : null;
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.placeholder) return el.placeholder.slice(0, NAME_MAX);
       // Chrome never names a text field by its value; describe does, so a filled one reads.
@@ -1204,13 +1207,6 @@ export const buildDescribeDomScript = ({
     if (hasAttr.call(el, "disabled")) return true;
     if (getAttr.call(el, "aria-disabled") === "true") return true;
     return false;
-  }
-
-  // Disabled by aria-disabled alone (STATES). A control that matches :disabled (also one in
-  // a disabled fieldset) gets no click event; an aria-disabled one does, and the page can
-  // act on it.
-  function isAriaDisabledOnly(el) {
-    return getAttr.call(el, "aria-disabled") === "true" && !matches(el, ":disabled");
   }
 
   function isChecked(el) {
@@ -2689,10 +2685,19 @@ export const buildDescribeDomScript = ({
     if (clickable) node.clickable = true;
     if (isDisabled(el)) node.disabled = true;
     if (STATES) {
-      if (node.disabled && isAriaDisabledOnly(el)) node.ariaDisabled = true;
+      // Disabled by aria-disabled alone. A control that matches :disabled (also one in a
+      // disabled fieldset) gets no click event; an aria-disabled one does, and the page can
+      // act on it.
+      if (node.disabled && !matches(el, ":disabled")) node.ariaDisabled = true;
       const on = toggleState(el);
       if (on !== null) node.checkable = true;
       if (on === true) node.checked = true;
+      // A toggle's "0" or "1" value reads as its state (isToggleValue); on the web it is
+      // text the control shows, such as a page number, so it becomes the name.
+      if (on !== null && !node.label && (node.value === "0" || node.value === "1")) {
+        node.label = node.value;
+        delete node.value;
+      }
       if (getAttr.call(el, "aria-selected") === "true") node.selected = true;
     } else if (isChecked(el)) node.checked = true;
     if (isPassword(el)) node.password = true;

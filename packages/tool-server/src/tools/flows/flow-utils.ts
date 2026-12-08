@@ -4733,6 +4733,14 @@ export function flowFormatVersion(flow: FlowFile): number {
   return olderFormatVersions.get(flow) ?? FLOW_FILE_VERSION;
 }
 
+/** Flows parseFlow read with a selector state, beside the flow like {@link olderFormatVersions}. */
+const flowsWithSelectorStates = new WeakSet<FlowFile>();
+
+/** Whether a selector in `flow` (as parseFlow read it) has `selected`, `checked`, or `disabled`. */
+export function usesSelectorStates(flow: FlowFile): boolean {
+  return flowsWithSelectorStates.has(flow);
+}
+
 /**
  * Whether an e2e test file is older than version 2. On an iOS simulator such a
  * file runs on the e2e runner from before version 2 (`version-1/flow-run.ts`).
@@ -4954,6 +4962,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     );
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
+  if (parsedSelectorStates) flowsWithSelectorStates.add(flow);
   return flow;
 }
 
