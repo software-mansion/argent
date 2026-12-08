@@ -3465,7 +3465,12 @@ async function waitForCondition(
         lastMatches = matches;
         lastData = data;
         lastTrustedReadAt = Date.now();
-        const node = firstInReadingOrder(matches.filter(isVisible));
+        // The element the condition judges: a `text` check's target, else the
+        // first shown match, else the first match.
+        const node =
+          step.condition === "text"
+            ? textCheckTarget(matches, macos)
+            : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
         env.onResolve?.({ selector: step.selector, data, node });
       }
       lastReadTrusted = !blind;

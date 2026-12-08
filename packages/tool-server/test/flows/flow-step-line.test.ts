@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { PNG } from "pngjs";
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
@@ -27,8 +28,8 @@ import {
   getRecordingSession,
   parseFlow,
 } from "../../src/tools/flows/flow-utils";
-import { useAutoAdvancingClock } from "../helpers/auto-clock";
 import { ArtifactStore } from "../../src/artifacts";
+import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 useAutoAdvancingClock();
 
@@ -328,13 +329,26 @@ describe("a step line", () => {
     expect(results.map((r) => r.stepCount).sort()).toEqual([1, 2]);
   });
 
-  it("returns the tree after the step when asked", async () => {
+  it("returns the tree after a step that passed, unless asked not to", async () => {
     serve([LOCK]);
     await start("tree");
 
-    const result = await addStep("tree", "tap: { text: Lock screen }", { tree: true });
+    const result = await addStep("tree", "tap: { text: Lock screen }");
+    const without = await addStep("tree", "tap: { text: Lock screen }", { tree: false });
 
     expect(result.tree).toContain('StaticText "Lock screen" id=android:id/title');
+    expect(without).not.toHaveProperty("tree");
+  });
+
+  it("returns the tree after a step that failed only when asked", async () => {
+    serve([LOCK]);
+    await start("failed-tree");
+
+    const result = await addStep("failed-tree", "tap: { text: Wi-Fi }");
+    const asked = await addStep("failed-tree", "tap: { text: Wi-Fi }", { tree: true });
+
+    expect(result).not.toHaveProperty("tree");
+    expect(asked.tree).toContain('StaticText "Lock screen" id=android:id/title');
   });
 
   it("returns no tree for a step that types a secret", async () => {
@@ -1054,5 +1068,230 @@ describe("the removed command form", () => {
     expect(await refusal("e2e-add-echo", { message: "hi" })).toBe(
       "The `command` form is removed. Nothing ran. `e2e-add-echo` is a recording tool: call it directly."
     );
+  });
+});
+
+describe("a step line with what can go wrong around its run", () => {
+  it("keeps a trailing space on the last line of a multi-line text", async () => {
+    serve([LOCK]);
+    await start("space");
+
+    await addStep("space", 'echo: "first\\nlast "');
+
+    expect(await savedSteps("space")).toEqual([{ kind: "echo", message: "first\nlast " }]);
+  });
+
+  it("checks the file with the steps saved by a step line that ran just before", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let entered!: () => void;
+    const inTap = new Promise<void>((resolve) => (entered = resolve));
+    const reg = registry(async () => {
+      entered();
+      await gate;
+    });
+    serve([LOCK]);
+    await start("order");
+
+    const tap = addStep("order", "tap: { text: Lock screen }", {}, reg);
+    await inTap;
+    // Not the first step once the tap is saved, so the prerequisite allows it.
+    const launch = addStep("order", "launch: com.android.settings", {}, reg);
+    open();
+
+    expect((await tap).stepCount).toBe(1);
+    expect(await launch).toMatchObject({ message: "Recorded step 2." });
+  });
+
+  it("refuses a shutdown step line before the queued fragment shutdown runs", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "drain", project_root: tmpDir });
+    await fs.writeFile(
+      filePath("frag"),
+      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
+    );
+    await addStep("drain", "run: frag.yaml");
+
+    const refused = await failure(
+      addStep("drain", "tool: e2e-finish-recording", { shutdown: true })
+    );
+    const other = await failure(addStep("drain", "echo: last", { shutdown: true, udid: OTHER }));
+
+    expect(refused.message).toContain("e2e-finish-recording is a recording tool");
+    expect(other.message).toContain(`This recording runs on ${DEVICE}.`);
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
+    const result = await addStep("drain", "echo: last", { shutdown: true });
+    expect(result.message).toContain("Recorded shutdown step 1.");
+    expect(calls.filter((c) => c.tool === "gesture-tap")).toHaveLength(1);
+  });
+
+  it("leaves the recording unbound when its first step line cannot be saved", async () => {
+    serve([LOCK]);
+    await start("unsaved");
+    const locked = registry(() => fs.chmod(filePath("unsaved"), 0o000));
+
+    await failure(addStep("unsaved", "tap: { text: Lock screen }", {}, locked));
+    await fs.chmod(filePath("unsaved"), 0o644);
+    const result = await addStep("unsaved", "tap: { text: Lock screen }", { udid: OTHER });
+
+    expect(result.message).toBe("Recorded step 1.");
+  });
+
+  it("lets a Chromium launch that could not be saved be sent again", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "chr-unsaved", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    await addStep("chr-unsaved", "echo: before the launch", { udid: CHR });
+    let lock = true;
+    const attaching = registry();
+    vi.mocked(attaching.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => {
+        if (lock) await fs.chmod(filePath("chr-unsaved"), 0o000);
+      },
+    }));
+
+    await failure(addStep("chr-unsaved", "launch: { chromium: ./app }", { udid: CHR }, attaching));
+    await fs.chmod(filePath("chr-unsaved"), 0o644);
+    lock = false;
+    const result = await addStep(
+      "chr-unsaved",
+      "launch: { chromium: ./app }",
+      { udid: CHR },
+      attaching
+    );
+
+    expect(result.message).toBe("Recorded step 2.");
+  });
+
+  it("names the shown match of a visible check, not a hidden one before it", async () => {
+    const go = (y: number, hidden?: true) =>
+      n({ role: "Button", label: "Go", frame: { x: 0.1, y, width: 0.3, height: 0.05 }, hidden });
+    serve([go(0.1, true), go(0.6)]);
+    await start("shown");
+
+    const result = await addStep("shown", "assert: { visible: { text: Go } }");
+
+    expect(result.resolved).toEqual([
+      { selector: 'text="Go"', matched: 'Button "Go"  (0.1,0.6,0.3,0.05)' },
+    ]);
+  });
+
+  it("names the element a text check read", async () => {
+    // An Android row that took its title's text gives way to the title.
+    serve([
+      n({
+        role: "Cell",
+        label: "Total 5",
+        borrowedLabel: true,
+        frame: { x: 0, y: 0.3, width: 1, height: 0.2 },
+        children: [
+          n({
+            role: "StaticText",
+            label: "Total 5",
+            frame: { x: 0.1, y: 0.35, width: 0.5, height: 0.05 },
+          }),
+        ],
+      }),
+    ]);
+    await start("text-check");
+
+    const result = await addStep(
+      "text-check",
+      "assert: { text: { in: { text: Total }, equals: Total 5 } }"
+    );
+
+    expect(result.resolved).toEqual([
+      { selector: 'text="Total"', matched: 'StaticText "Total 5"  (0.1,0.35,0.5,0.05)' },
+    ]);
+  });
+
+  it("keeps no snapshot of a step that failed for the app check of a later one", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "snap", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    // A 600x372 PNG header: the snapshot key reads only the size.
+    const png = Buffer.alloc(25);
+    png.writeUInt32BE(600, 16);
+    png.writeUInt32BE(372, 20);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, png);
+    let cancel: AbortController | undefined;
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) =>
+      id === "screenshot" ? { image: { hostPath: shot } } : invoke(id, args)
+    ) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => cancel?.abort(),
+    }));
+    const line = (step: string) => {
+      const ctx = { artifacts: new ArtifactStore(), signal: cancel?.signal };
+      return createFlowAddStepTool(reg).execute(
+        {},
+        { name: "snap", project_root: tmpDir, udid: CHR, step },
+        ctx as never
+      );
+    };
+    await line("echo: start");
+    // No baseline: the snapshot fails, and is not saved.
+    expect((await line("snapshot: home")).message).toContain("no baseline");
+    cancel = new AbortController();
+    expect((await line("launch: { chromium: ./a }")).message).toContain("cancelled");
+    cancel = undefined;
+    await line("launch: { chromium: ./b }");
+
+    const again = await line("snapshot: home");
+
+    expect(again.message).toContain("no baseline");
+    expect(again.message).not.toContain("different app");
+  });
+
+  it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "frag-snap", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    const png = new PNG({ width: 8, height: 8 });
+    png.data.fill(200);
+    const bytes = PNG.sync.write(png);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, bytes);
+    for (const test of ["frag-snap", "snapfrag"]) {
+      const dir = path.join(tmpDir, ".argent", "e2e", "__baselines__", test);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "home__chromium-8x8.png"), bytes);
+    }
+    await fs.writeFile(
+      filePath("snapfrag"),
+      "version: 2\nsteps:\n  - snapshot: home\nshutdown:\n  - snapshot: home\n"
+    );
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) =>
+      id === "screenshot" ? { image: { hostPath: shot } } : invoke(id, args)
+    ) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => {},
+    }));
+    const line = (step: string, shutdown?: true) =>
+      createFlowAddStepTool(reg).execute(
+        {},
+        {
+          name: "frag-snap",
+          project_root: tmpDir,
+          udid: CHR,
+          step,
+          ...(shutdown ? { shutdown } : {}),
+        },
+        { artifacts: new ArtifactStore() } as never
+      );
+    expect((await line("run: snapfrag.yaml")).message).toBe("Recorded step 1.");
+    expect((await line("launch: { chromium: ./a }")).message).toBe("Recorded step 2.");
+
+    const result = await line("echo: end", true);
+
+    expect(result.fragmentShutdown?.steps).toMatchObject([{ status: "pass" }]);
   });
 });

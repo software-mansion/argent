@@ -141,6 +141,32 @@ export function quotedText(
   return twin ? read(twin) : WITHHELD_INPUT_TEXT;
 }
 
+/**
+ * {@link quotedText} for many nodes of one tree. Each node is paired with its
+ * quotable twin once, where `quotedText` walks the tree for every node.
+ */
+export function textQuoter(
+  data: DescribeTreeData,
+  deviceId: string
+): (node: DescribeNode, read: (node: DescribeNode) => string) => string {
+  const quotable = data.quotableTree;
+  if (!quotable) return (node, read) => redactTypedSecrets(deviceId, read(node));
+  const twins = new Map<DescribeNode, DescribeNode>();
+  // In the order `twinOf` walks, so a node that shows up twice keeps its first twin.
+  const pair = (node: DescribeNode, twin: DescribeNode): void => {
+    if (!twins.has(node)) twins.set(node, twin);
+    node.children.forEach((child, i) => {
+      const childTwin = twin.children[i];
+      if (childTwin) pair(child, childTwin);
+    });
+  };
+  pair(data.tree, quotable);
+  return (node, read) => {
+    const twin = twins.get(node);
+    return twin ? read(twin) : WITHHELD_INPUT_TEXT;
+  };
+}
+
 /** @internal The values outlive a run on purpose, so tests clear them. */
 export function __resetTypedSecretsForTesting(): void {
   devices.clear();

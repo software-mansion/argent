@@ -1242,6 +1242,8 @@ export interface RecordingStepResult {
   output: FlowOutput;
   /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
   typedSecret: boolean;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
   /**
    * The `shutdown:` blocks of the fragments that the step's `run:` steps
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
@@ -1261,6 +1263,7 @@ export async function runRecordingStep(
 ): Promise<RecordingStepResult> {
   const { run } = input;
   const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
   const state: ExecState = {
     registry,
@@ -1287,7 +1290,8 @@ export async function runRecordingStep(
     owned: [],
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
-    snapshotApps: run.snapshotApps,
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
     // Per step: a step line that types a secret returns no tree. A step line
     // that a replay runs shares that replay's taint, both ways.
     secret: ctx?.flowSecret ?? {},
@@ -1311,6 +1315,7 @@ export async function runRecordingStep(
     depth: 0,
     legacyPoints: false,
   };
+  let threw = true;
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
@@ -1320,12 +1325,14 @@ export async function runRecordingStep(
     } else {
       await execSteps(state, [input.step], scope);
     }
+    threw = false;
   } finally {
     // The device as the step left it, for the next step line.
     const launched = run.chromiumLaunched;
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
+      !threw &&
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
     if (!passed) run.chromiumLaunched = launched;
@@ -1336,6 +1343,9 @@ export async function runRecordingStep(
     aborted: state.signal?.aborted === true,
     output: state.output.doc,
     typedSecret: state.secret.typed === true,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
     ...(!input.shutdown && canDeferShutdown(state, false)
       ? { deferredShutdown: deferShutdown(state, run) }
       : {}),
@@ -2721,6 +2731,7 @@ function deferShutdown(
       ...rest,
       // A step line's fragment: on the device as the later step lines left it.
       ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
