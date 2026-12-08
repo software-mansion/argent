@@ -1226,8 +1226,8 @@ export interface RecordingStepResult {
   output: FlowOutput;
   /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
   typedSecret: boolean;
-  /** The run's snapshot keys with the step's own: the run state's, once the step is saved. */
-  snapshotApps: Map<string, string>;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
   /**
    * The `shutdown:` blocks of the fragments that the step's `run:` steps
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
@@ -1247,6 +1247,7 @@ export async function runRecordingStep(
 ): Promise<RecordingStepResult> {
   const { run } = input;
   const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
   const state: ExecState = {
     registry,
@@ -1273,8 +1274,8 @@ export async function runRecordingStep(
     owned: [],
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
-    // A copy: the caller keeps it only when the step is saved.
-    snapshotApps: new Map(run.snapshotApps),
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
     // Per step: a step line that types a secret returns no tree.
     secret: {},
     ...(run.device.platform === "chromium" ? { attachedDeviceId: run.device.id } : {}),
@@ -1325,7 +1326,9 @@ export async function runRecordingStep(
     aborted: state.signal?.aborted === true,
     output: state.output.doc,
     typedSecret: state.secret.typed === true,
-    snapshotApps: state.snapshotApps,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
     ...(!input.shutdown && canDeferShutdown(state, false)
       ? { deferredShutdown: deferShutdown(state, run) }
       : {}),
@@ -2711,6 +2714,7 @@ function deferShutdown(
       ...rest,
       // A step line's fragment: on the device as the later step lines left it.
       ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],

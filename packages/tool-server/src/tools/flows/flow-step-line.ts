@@ -292,7 +292,7 @@ export async function addStepLine(
         }
         keepRecordingOutput(session, block, result.output, ranAgainst);
         // What a replay of the saved file has seen: a failed snapshot is not in it.
-        run.snapshotApps = result.snapshotApps;
+        for (const [key, app] of result.snapshotChanges) run.snapshotApps.set(key, app);
       } else if (result.deferredShutdown) {
         // No step was saved, so a replay has no `run:` step to run it for.
         notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));

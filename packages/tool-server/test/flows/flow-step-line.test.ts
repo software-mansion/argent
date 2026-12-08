@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { PNG } from "pngjs";
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
@@ -769,5 +770,52 @@ describe("a step line with what can go wrong around its run", () => {
 
     expect(again.message).toContain("no baseline");
     expect(again.message).not.toContain("different app");
+  });
+
+  it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "frag-snap", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    const png = new PNG({ width: 8, height: 8 });
+    png.data.fill(200);
+    const bytes = PNG.sync.write(png);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, bytes);
+    for (const test of ["frag-snap", "snapfrag"]) {
+      const dir = path.join(tmpDir, ".argent", "e2e", "__baselines__", test);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "home__chromium-8x8.png"), bytes);
+    }
+    await fs.writeFile(
+      filePath("snapfrag"),
+      "version: 2\nsteps:\n  - snapshot: home\nshutdown:\n  - snapshot: home\n"
+    );
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) =>
+      id === "screenshot" ? { image: { hostPath: shot } } : invoke(id, args)
+    ) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => {},
+    }));
+    const line = (step: string, shutdown?: true) =>
+      createFlowAddStepTool(reg).execute(
+        {},
+        {
+          name: "frag-snap",
+          project_root: tmpDir,
+          udid: CHR,
+          step,
+          ...(shutdown ? { shutdown } : {}),
+        },
+        { artifacts: new ArtifactStore() } as never
+      );
+    expect((await line("run: snapfrag.yaml")).message).toBe("Recorded step 1.");
+    expect((await line("launch: { chromium: ./a }")).message).toBe("Recorded step 2.");
+
+    const result = await line("echo: end", true);
+
+    expect(result.fragmentShutdown?.steps).toMatchObject([{ status: "pass" }]);
   });
 });
