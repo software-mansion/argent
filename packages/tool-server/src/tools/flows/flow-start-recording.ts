@@ -46,9 +46,8 @@ const fileInputs: FileInputSpec[] = [
 ];
 
 /**
- * Steps of the saved test at `filePath`: 0 when there is no file or it holds
- * none, undefined when it exists but does not parse, is not a regular file, or
- * cannot be checked.
+ * Steps of the saved test at `filePath`: 0 when there is no regular file or it
+ * holds none, undefined when it does not parse or cannot be checked.
  * The type is checked first: reading a named pipe would block under the lock.
  */
 async function savedTestSteps(filePath: string): Promise<number | undefined> {
@@ -63,7 +62,9 @@ async function savedTestSteps(filePath: string): Promise<number | undefined> {
     if (code === "ENOENT" || code === "ENOTDIR") return 0;
     return undefined;
   }
-  if (!stat.isFile()) return undefined;
+  // Not a saved test. The write replaces it by rename without reading it, or
+  // fails with the real error (a directory).
+  if (!stat.isFile()) return 0;
   return countStepsOnDisk(filePath, "both");
 }
 

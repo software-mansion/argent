@@ -76,14 +76,14 @@ describe("e2e-start-recording over a saved test", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "refuses a target that is not a regular file without reading it",
+    "replaces a target that is not a regular file without reading it",
     async () => {
       await fs.mkdir(path.dirname(flowPath("pipe")), { recursive: true });
       execFileSync("mkfifo", [flowPath("pipe")]);
 
-      const err = await start("pipe").catch((e: unknown) => e);
+      await start("pipe");
 
-      expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_FILE_EXISTS);
+      expect((await fs.stat(flowPath("pipe"))).isFile()).toBe(true);
     }
   );
 
