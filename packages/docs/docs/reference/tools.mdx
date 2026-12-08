@@ -415,7 +415,7 @@ Through the MCP server and `argent run` with `--capture`, an interaction tool an
 - The action is a visual or layout gesture (`gesture-pinch`, `gesture-rotate`, `gesture-drag`, `gesture-custom`, `gesture-hover`, `rotate`, `fold`, or a `run-sequence` containing one).
 - The tree is degraded, partial, stale, or focus-only (`should_restart`, `partial`, `stale`, a degraded `hint`, `macos-fallback`, or `tv-focus`).
 - The tree is unchanged (or changed only in live clock or counter digits) from the previous turn after a mutating action.
-- The tree is sparse, contains a visible opaque visual surface (such as a canvas, iframe, video, unexpanded WebView, or a map view on platforms that expose a map role), or has many unlabeled controls.
+- The tree is sparse, contains a visible opaque visual surface (such as a canvas, iframe, video, unexpanded WebView, a map view on platforms that expose a map role, or an iOS app that SpringBoard still shows as a scene card, for example right after a system alert closes), or has many unlabeled controls.
 
 Enable the `always-auto-screenshot` flag to capture an automatic screenshot after every MCP interaction tool. These limits apply:
 
