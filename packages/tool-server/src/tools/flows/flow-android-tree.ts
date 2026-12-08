@@ -8,6 +8,7 @@ import {
   isUiAutomatorScrollable,
   parseUiAutomatorBounds,
   parseUiAutomatorXml,
+  visibleToUser,
 } from "../describe/platforms/android/uiautomator-parser";
 import { flattenHoisting, type FlatNode } from "./flow-tree-flatten";
 import {
@@ -125,7 +126,8 @@ function projectAndroidNode(
   // concrete role — plus the focused view, which the type directive's focus
   // wait needs even for an anonymous EditText. Scaffolding is dropped but still
   // walked, so a testID nested under it survives.
-  if (!skip && (identifier || label || hasSemanticRole || isFocused)) {
+  // A view not visible to the user goes the same way: a 0x0 wrapper's children carry their own flag.
+  if (!skip && visibleToUser(attrs) && (identifier || label || hasSemanticRole || isFocused)) {
     frame = rect ? normalizeRect(rect, screenW, screenH) : null;
     if (frame) {
       leaf = { role, frame, children: [] };
