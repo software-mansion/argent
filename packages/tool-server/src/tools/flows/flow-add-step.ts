@@ -114,8 +114,10 @@ import {
 import { quotedText } from "../../utils/typed-secrets";
 import {
   addStepLine,
+  checkStepLine,
   parseStepLine,
   withRecordedPanelKind,
+  type StepLineParams,
   type StepLineResult,
 } from "./flow-step-line";
 
@@ -1250,9 +1252,14 @@ function commandRefusal(registry: Registry, params: Params): string {
       ? ` Send a "wait: ${params.delayMs}" step before it for the pause.`
       : "";
   const send = `${head} Send the step as YAML in \`step\``;
-  if (command === "gesture-tap") return `${send}. ${tapAdvice(raw ?? {})}${pause}`;
+  // The device may come as the top-level `udid` instead of in `args`.
+  const withDevice = raw && params.udid !== undefined ? { udid: params.udid, ...raw } : raw;
+  if (command === "gesture-tap") return `${send}. ${tapAdvice(withDevice ?? {})}${pause}`;
+  if (command === SYSTEM_SETTINGS_TOOL_ID && args !== undefined && args.settings === undefined) {
+    return `${head} A read of system settings is not recorded: call system-settings directly.`;
+  }
   if (command === "e2e-add-step") return `${send}. Get ids and texts from e2e-tree.`;
-  const line = commandLine(registry, params, command, raw, args);
+  const line = commandLine(registry, params, command, withDevice, args);
   return `${send}, for example: step: ${JSON.stringify(line)}.${pause} Get ids and texts from e2e-tree.`;
 }
 
@@ -1296,6 +1303,10 @@ function commandLine(
   }
   if (command === "snapshot") {
     return `snapshot: ${typeof args?.name === "string" ? flowYaml(args.name) : "<name>"}`;
+  }
+  const settings = command === SYSTEM_SETTINGS_TOOL_ID && args && systemSettingsStepFromArgs(args);
+  if (settings && settings.kind === "system-settings") {
+    return `system-settings: ${flowYaml(settings.settings)}`;
   }
   // A directive that is not a tool has a step of its own.
   if (registry.getTool(command) === undefined && STEP_DIRECTIVE_KEYS.includes(command)) {
@@ -1779,7 +1790,12 @@ const zodSchema = z.object({
         "selector matches several elements fails, and the answer lists the matches."
     ),
   udid: z.string().optional().describe("The device that the step runs on."),
-  tree: z.boolean().optional().describe("Also return the e2e tree after the step. Default false."),
+  tree: z
+    .boolean()
+    .optional()
+    .describe(
+      "The e2e tree of the screen after the step. Default: after a step that passed, or that changed the screen before it failed. false: none. true: also after any failed step."
+    ),
   // Removed: a call with them is refused with the step line to send.
   command: z.string().optional().describe("Removed. Send `step`."),
   args: z.string().optional().describe("Removed. Send `step`."),
@@ -1831,48 +1847,56 @@ function checkAddStepInput(registry: Registry, params: Params): void {
   parseStepLine(params.step);
 }
 
+/** The step line of a call that sends `step`. */
+function lineOf(params: Params): StepLineParams {
+  return {
+    udid: params.udid!,
+    step: parseStepLine(params.step!),
+    ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
+    ...(params.tree !== undefined ? { tree: params.tree } : {}),
+  };
+}
+
 export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params, AddStepResult> {
-  const tool = deferredShutdownFirst<Params, AddStepResult>({
-    id: "e2e-add-step",
-    description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
-Returns { message, recorded, stepCount, savedTo, resolved }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason, and \`tree\` comes when the failed step changed the screen. \`resolved\` shows the element that each selector matched.
+  const tool = deferredShutdownFirst<Params, AddStepResult>(
+    {
+      id: "e2e-add-step",
+      description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
+Returns { message, recorded, stepCount, savedTo, resolved, tree }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`tree\` is the screen after the step, so an alert it opened shows there. It also comes after a failed step that changed the screen.
 Call recording tools, including \`e2e-add-script\`, directly.`,
-    zodSchema,
-    aliases: ["flow-add-step"],
-    destructive: true,
-    openWorld: true,
-    interaction: {
-      // Name the flow: recordings are concurrent, so several of these lines can
-      // interleave in one log and "the recorded flow" would not say which.
-      startedMsg: ({ params }) => `Adding a step to e2e test ${params.name}`,
-      completedMsg: ({ params, result }) =>
-        result.recorded === undefined
-          ? `Recorded no step in e2e test ${params.name}`
-          : `Added a step to e2e test ${params.name}`,
-      failedMsg: ({ params, failureSignal }) =>
-        `Failed to add a step to e2e test ${params.name}: ${failureSignal.error_code}`,
+      zodSchema,
+      aliases: ["flow-add-step"],
+      destructive: true,
+      openWorld: true,
+      interaction: {
+        // Name the flow: recordings are concurrent, so several of these lines can
+        // interleave in one log and "the recorded flow" would not say which.
+        startedMsg: ({ params }) => `Adding a step to e2e test ${params.name}`,
+        completedMsg: ({ params, result }) =>
+          result.recorded === undefined
+            ? `Recorded no step in e2e test ${params.name}`
+            : `Added a step to e2e test ${params.name}`,
+        failedMsg: ({ params, failureSignal }) =>
+          `Failed to add a step to e2e test ${params.name}: ${failureSignal.error_code}`,
+      },
+      // The recorded tool RUNS here, so this call lasts as long as whatever it
+      // wraps, and the three it most often wraps declare this too. Without it the
+      // MCP adapter capped the POST at 30s and retried the identical body four
+      // more times — and every retry re-runs the action and appends another step,
+      // because an aborted request still appends its first.
+      longRunning: true,
+      fileInputs,
+      services: () => ({}),
+      async execute(_services, params, ctx) {
+        const session = await requireRecordingSession(params.project_root, params.name);
+        if (params.step !== undefined) return addStepLine(registry, ctx, session, lineOf(params));
+        return recordCommand(params as Params & { command: string }, session, ctx);
+      },
     },
-    // The recorded tool RUNS here, so this call lasts as long as whatever it
-    // wraps, and the three it most often wraps declare this too. Without it the
-    // MCP adapter capped the POST at 30s and retried the identical body four
-    // more times — and every retry re-runs the action and appends another step,
-    // because an aborted request still appends its first.
-    longRunning: true,
-    fileInputs,
-    services: () => ({}),
-    async execute(_services, params, ctx) {
-      const session = await requireRecordingSession(params.project_root, params.name);
-      if (params.step !== undefined) {
-        return addStepLine(registry, ctx, session, {
-          udid: params.udid!,
-          step: parseStepLine(params.step),
-          ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
-          ...(params.tree !== undefined ? { tree: params.tree } : {}),
-        });
-      }
-      return recordCommand(params as Params & { command: string }, session, ctx);
-    },
-  });
+    async (session, params, ctx) => {
+      if (params.step !== undefined) await checkStepLine(registry, ctx, session, lineOf(params));
+    }
+  );
   // The input rules come first, so a refused call runs nothing, not even the
   // deferred fragment shutdown of a `shutdown: true` call.
   return {
