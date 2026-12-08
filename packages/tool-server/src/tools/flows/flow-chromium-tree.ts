@@ -39,8 +39,16 @@ function projectChromiumNode(
   // The walker already pruned hidden subtrees, and a frame outside the viewport
   // or a clipping ancestor is zero-area: the "no on-screen frame" signal here.
   const onScreen = node.frame.width > 0 && node.frame.height > 0;
+  // A state only the runner read gives (`checkable`, `selected`) keeps an element
+  // whose text is on a child: the text hoists onto it.
   const addressable = Boolean(
-    node.identifier || node.label || node.value || node.clickable || node.focused
+    node.identifier ||
+    node.label ||
+    node.value ||
+    node.clickable ||
+    node.focused ||
+    node.checkable ||
+    node.selected
   );
 
   let leaf: DescribeNode | null = null;

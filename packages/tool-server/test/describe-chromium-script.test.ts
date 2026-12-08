@@ -7,6 +7,8 @@ import {
   describeChromium,
   evaluateDescribeDom,
 } from "../src/tools/describe/platforms/chromium";
+import { adaptChromiumTreeForFlows } from "../src/tools/flows/flow-chromium-tree";
+import { findAll, type Selector } from "../src/utils/ui-tree-match";
 
 /**
  * `DESCRIBE_DOM_SCRIPT` is an IIFE injected via Runtime.evaluate that walks the live
@@ -8428,6 +8430,45 @@ describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
     expect(states(tree, "cb-aria-label").label).toBe("Named");
     expect(states(tree, "cb-bare").label).toBeUndefined();
     expect(states(tree, "cb-title").label).toBe("Titled");
+  });
+
+  // A toggle or a selected item whose text is on a child, which the walk otherwise
+  // promotes or drops, taking the state with it.
+  const wrapper = (tag: string, attrs: Record<string, string>, childTag: string, text: string) => {
+    const child = Object.assign(el({ tag: childTag, text, rect: box(0) }), { nodeType: 1 });
+    const node = el({ tag, attrs, rect: box(0), children: [child] }) as MockElement &
+      Record<string, unknown>;
+    node.childNodes = [child];
+    return node;
+  };
+  it.for<[string, () => MockElement, Selector]>([
+    [
+      "a pressed wrapper",
+      () => wrapper("div", { "aria-pressed": "true" }, "span", "Bold"),
+      { text: "Bold", checked: true },
+    ],
+    [
+      "a selected wrapper",
+      () => wrapper("div", { "aria-selected": "true" }, "span", "Tab 1"),
+      { text: "Tab 1", selected: true },
+    ],
+    [
+      "a checked menu item",
+      () =>
+        wrapper("div", { "role": "menuitemcheckbox", "aria-checked": "true" }, "span", "Word wrap"),
+      { text: "Word wrap", checked: true },
+    ],
+    [
+      "a selected table row",
+      () => wrapper("tr", { "aria-selected": "true" }, "td", "Inbox"),
+      { text: "Inbox", selected: true },
+    ],
+  ])("keeps the state of %s whose text is on a child", ([, page, selector]) => {
+    const { tree } = withLimits(STATES, () => run([page()]));
+    const flow = adaptChromiumTreeForFlows(tree);
+    expect(findAll(flow, selector)).toHaveLength(1);
+    // The text check reads the child, as on Android.
+    expect(findAll(flow, { text: selector.text })).toHaveLength(2);
   });
 
   it("names a toggle whose text is 0 or 1 by that text, which is not its state", () => {
