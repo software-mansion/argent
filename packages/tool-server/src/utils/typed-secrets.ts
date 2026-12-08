@@ -121,9 +121,11 @@ function replaceValues(
  * On a device a secret was typed on, such a name is withheld whole: one with a
  * cut label (`..."` or `…"`), one that holds a typed value with its white
  * space joined, and one that, with its whole values redacted, still shows a
- * piece of one {@link MIN_FRAGMENT} characters or longer.
+ * piece of one {@link MIN_FRAGMENT} characters or longer. With `labelRedacted`
+ * (the iOS quotable tree redacts a label before `coverName` cuts it), a cut is
+ * not a reason to withhold.
  */
-export function redactCoverName(deviceId: string, name: string): string {
+export function redactCoverName(deviceId: string, name: string, labelRedacted = false): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
   const redacted = replaceValues(values, name, (placeholder) => placeholder);
@@ -137,7 +139,8 @@ export function redactCoverName(deviceId: string, name: string): string {
       return false;
     });
   };
-  if (/(\.\.\.|…)"/.test(name) || [...values.keys()].some(holdsPiece)) return WITHHELD_INPUT_TEXT;
+  const cut = !labelRedacted && /(\.\.\.|…)"/.test(name);
+  if (cut || [...values.keys()].some(holdsPiece)) return WITHHELD_INPUT_TEXT;
   return redacted;
 }
 

@@ -429,6 +429,28 @@ describe("renderFlowTree with covered elements", () => {
       'covered by Button "PIN {{secret:PIN}}": 1 element',
     ]);
   });
+
+  it("redacts an iOS cover name whose id or app-cut label holds a typed secret", () => {
+    noteTypedSecrets(IOS, [{ name: "TOKEN", value: "tok-review-4242" }]);
+    // The iOS quotable tree names a cover with its label redacted before `coverName` cut it.
+    const long = `${"x".repeat(30)} {{secret:...`;
+    const covers = [
+      'AXButton "Saved" id=toast-tok-review-4242',
+      'AXButton "Saved tok-review-42"',
+      `AXStaticText "${long}"`,
+    ];
+    const behind = (y: number, coveredBy: string) =>
+      n({ role: "AXCell", frame: f(0, y, 1, 0.05), coveredBy });
+    const nodes = covers.map((cover, i) => behind(0.1 * (i + 1), cover));
+    const tree = data(nodes, "ax-service", { quotableTree: data(nodes, "ax-service").tree });
+    const text = renderFlowTree(tree, IOS);
+    expect(text.split("\n").slice(2, 5)).toEqual([
+      'covered by AXButton "Saved" id=toast-{{secret:TOKEN}}: 1 element',
+      `covered by AXStaticText "${long}": 1 element`,
+      `covered by ${WITHHELD_INPUT_TEXT}: 1 element`,
+    ]);
+    expect(text).not.toContain("tok-review");
+  });
 });
 
 describe("renderFlowTree on the iOS simulator adapter", () => {

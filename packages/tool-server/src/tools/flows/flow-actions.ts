@@ -814,7 +814,11 @@ type TouchBlock =
 export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
   if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
-  return quotedText(data, deviceId, node, (n) => n.coveredBy ?? "");
+  return redactCoverName(
+    deviceId,
+    quotedText(data, deviceId, node, (n) => n.coveredBy ?? ""),
+    true
+  );
 }
 
 function touchBlock(
