@@ -257,6 +257,22 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(labels).not.toContain("anchor");
   });
 
+  it("keeps a visible child of a zero-size wrapper on a ScrollView edge", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ScrollView" bounds="[0,0][200,200]" scrollable="true">
+    <node class="android.view.ViewGroup" bounds="[0,0][200,1000]">
+      <node class="android.view.ViewGroup" bounds="[0,50][0,50]" content-desc="anchor" visible-to-user="false">
+        <node class="android.widget.Button" bounds="[0,30][100,80]" clickable="true" content-desc="Add"/>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 200, 1000)).map((n) => n.label);
+    expect(labels).toContain("Add");
+    expect(labels).not.toContain("anchor");
+  });
+
   it("does not borrow a label from a descendant not visible to the user", () => {
     const xml = `<?xml version='1.0' encoding='UTF-8'?>
 <hierarchy>

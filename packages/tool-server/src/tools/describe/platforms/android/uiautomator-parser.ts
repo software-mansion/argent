@@ -499,7 +499,9 @@ function computeNodeOutput(
   // A 0x0 wrapper is not visible to the user even when its overflowing children
   // are, so only the node goes. A node scrolled out of `parentClip` stays for
   // the parent to count in `scrollHidden`.
-  if (!visibleToUser(attrs) && !(parentClip && bounds && rectFullyOutside(bounds, parentClip))) {
+  const scrolledOut =
+    parentClip && bounds && bounds.w > 0 && bounds.h > 0 && rectFullyOutside(bounds, parentClip);
+  if (!visibleToUser(attrs) && !scrolledOut) {
     return keptChildren;
   }
 
