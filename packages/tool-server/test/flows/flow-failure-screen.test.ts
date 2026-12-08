@@ -148,8 +148,10 @@ describe("flow-execute screenshot of a failed step around a nested flow", () => 
       {},
       { name: "root", project_root: PROJECT_ROOT, device: "X" }
     )) as FlowRunResult;
-    const shots = vi.mocked(registry.invokeTool).mock.calls.filter(([id]) => id === "screenshot");
-    return { result, shots };
+    const calls = vi.mocked(registry.invokeTool).mock.calls;
+    const shots = calls.filter(([id]) => id === "screenshot");
+    const awaits = calls.filter(([id]) => id === "await-ui-element");
+    return { result, shots, awaits };
   }
 
   const nestedSteps = (step: FlowRunResult["steps"][number]) =>
@@ -206,21 +208,24 @@ describe("flow-execute screenshot of a failed step around a nested flow", () => 
       {},
       { name: "rec", project_root: PROJECT_ROOT, executionPrerequisite: "on the form" }
     );
+    const nested = `{ tool: flow-execute, args: { name: check, project_root: ${JSON.stringify(PROJECT_ROOT)}, device: X } }`;
     const addStep = `  - tool: flow-add-step
     args:
       name: rec
       project_root: ${JSON.stringify(PROJECT_ROOT)}
-      command: flow-execute
-      args: ${JSON.stringify(JSON.stringify({ name: "check", project_root: PROJECT_ROOT, device: "X" }))}
+      udid: X
+      step: ${JSON.stringify(nested)}
 `;
-    const { result, shots } = await runNested({
+    const { result, shots, awaits } = await runNested({
       root: TYPE_SECRET + addStep,
       check: AWAIT,
     });
 
-    expect(result.steps.map((s) => s.status)).toEqual(["pass", "pass"]);
-    const nested = (result.steps[1].result as { toolResult: FlowRunResult }).toolResult;
-    expect(nested.steps[0].status).toBe("fail");
+    // The step line ran the nested flow, which failed, so it recorded nothing,
+    // and a replay counts a step that recorded nothing as an error.
+    expect(result.steps.map((s) => s.status)).toEqual(["pass", "error"]);
+    expect(awaits).toHaveLength(1);
+    expect((result.steps[1].result as { message: string }).message).toMatch(/^Not recorded: /);
     expect(shots).toHaveLength(0);
   });
 

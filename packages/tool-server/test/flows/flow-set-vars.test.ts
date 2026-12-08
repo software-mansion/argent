@@ -429,10 +429,16 @@ describe("e2e-add-step with {{var:...}}", () => {
       listConnectedBundleIds: () => [],
     })),
   } as unknown as Registry;
-  const addStep = (command: string, args: Record<string, unknown>) =>
+  const DEVICE = "emulator-5554";
+  const addStep = (tool: string, args: Record<string, unknown>) =>
     createFlowAddStepTool(registry).execute(
       {},
-      { name: "t", project_root: root, command, args: JSON.stringify(args) }
+      {
+        name: "t",
+        project_root: root,
+        udid: DEVICE,
+        step: `{ tool: ${tool}, args: ${JSON.stringify(args)} }`,
+      }
     );
   const calls = (id: string) =>
     invokeTool.mock.calls.filter(([called]) => called === id).map(([, args]) => args);
@@ -447,7 +453,7 @@ describe("e2e-add-step with {{var:...}}", () => {
 
     await addStep("probe-tool", { v: "hi {{var:USER}}", n: "{{var:MISSING ?? 3}}" });
 
-    expect(calls("probe-tool")).toEqual([{ v: "hi alice", n: 3 }]);
+    expect(calls("probe-tool")).toEqual([{ v: "hi alice", n: 3, udid: DEVICE }]);
     const [step] = (await onDisk("t")).steps;
     expect(step).toMatchObject({
       kind: "tool",
@@ -464,7 +470,7 @@ describe("e2e-add-step with {{var:...}}", () => {
 
     await addStep("probe-tool", { text: "{{var:PASSWORD}}" });
 
-    expect(calls("probe-tool")).toEqual([{ text: "{{secret:API_KEY}}" }]);
+    expect(calls("probe-tool")).toEqual([{ text: "{{secret:API_KEY}}", udid: DEVICE }]);
     const yaml = await fs.readFile(flowFile("t"), "utf8");
     expect(yaml).toContain("{{var:PASSWORD}}");
     expect(yaml).not.toContain(SECRET);
@@ -473,9 +479,10 @@ describe("e2e-add-step with {{var:...}}", () => {
   it("refuses a var the recording does not set, and runs and records nothing", async () => {
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root, vars: { A: "1" } });
 
-    await expect(addStep("probe-tool", { v: "{{var:USER}}" })).rejects.toThrow(
-      /Nothing ran and no step was recorded: \{\{var:USER\}\} has no value: the run sets no var USER \(vars: A\)/
-    );
+    const result = await addStep("probe-tool", { v: "{{var:USER}}" });
+
+    expect(result).not.toHaveProperty("recorded");
+    expect(result.message).toMatch(/^Not recorded: .*\{\{var:USER\}\} has no value/);
     expect(calls("probe-tool")).toEqual([]);
     expect((await onDisk("t")).steps).toEqual([]);
   });

@@ -15,8 +15,6 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 }));
 
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
-import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
-import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import {
   __resetRecordingsForTesting,
   foldStepFromArgs,
@@ -207,29 +205,6 @@ describe("fold: run", () => {
 });
 
 describe("fold: recorder", () => {
-  it("rewrites a recorded fold tool call into the fold: directive", async () => {
-    await flowStartRecordingTool.execute!(
-      {},
-      { name: "rec", project_root: tmpDir, executionPrerequisite: "Probe open" }
-    );
-    const calls: Array<{ tool: string; args: Record<string, unknown> }> = [];
-    const tool = createFlowAddStepTool(mockRegistry(calls));
-    const added = await tool.execute(
-      {},
-      {
-        name: "rec",
-        project_root: tmpDir,
-        command: "fold",
-        args: JSON.stringify({ udid: DEVICE, posture: "open" }),
-      }
-    );
-    expect(added.recorded).toBe("1. fold: open");
-    // The tool RAN, with the device bound.
-    expect(calls).toEqual([{ tool: "fold", args: { udid: DEVICE, posture: "open" } }]);
-    const content = await fs.readFile(path.join(tmpDir, ".argent", "e2e", "rec.yaml"), "utf8");
-    expect(parseFlow(content).steps).toEqual([{ kind: "fold", posture: "open" }]);
-  });
-
   it("keeps a raw tool step for args the directive does not take", () => {
     expect(foldStepFromArgs({ posture: "open" })).toEqual({ kind: "fold", posture: "open" });
     expect(foldStepFromArgs({ angle: 60 })).toEqual({ kind: "fold", angle: 60 });

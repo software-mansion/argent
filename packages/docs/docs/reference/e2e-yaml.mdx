@@ -610,7 +610,7 @@ Outside `shutdown`, Argent warns if `language` or `region` changes while the app
 
 Use [`shutdown`](#shutdown) to restore settings after a test. The cleanup values are fixed in the file. Choose them from the setup call’s `restore` map. The example restores light mode and, on iOS, the preferred language to English (United States).
 
-A change recorded with `e2e-add-step` without `delayMs` becomes a `system-settings` step. Read settings with a direct tool call. See [Record shutdown steps](#record-shutdown-steps) to record the cleanup.
+Record a change as a `system-settings:` step with `e2e-add-step`. Read settings with a direct `system-settings` call: a read is not recorded. See [Record shutdown steps](#record-shutdown-steps) to record the cleanup.
 
 ### Network checks
 

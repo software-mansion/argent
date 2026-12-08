@@ -291,21 +291,35 @@ describe("a `tool: e2e-execute` step in saved YAML", () => {
   });
 });
 
-describe("a recorded e2e-execute of a sibling test by its former param name", () => {
-  it.each(["flow_path", "e2e_test_path"])("records %s as a run: of the sibling", async (param) => {
-    const sibling = await writeTest("frag", "steps:\n  - echo: hi\n");
-    const registry = e2eRegistry();
-    await registry.invokeTool("e2e-start-recording", { name: "rec", project_root: root });
+describe("a recorded e2e-execute step by its former param name", () => {
+  it.each(["flow_path", "e2e_test_path"])(
+    "runs the test %s names and saves the step with e2e_test_path",
+    async (param) => {
+      const sibling = await writeTest("frag", "steps:\n  - echo: hi\n");
+      const registry = e2eRegistry();
+      await registry.invokeTool("e2e-start-recording", { name: "rec", project_root: root });
 
-    await registry.invokeTool("e2e-add-step", {
-      name: "rec",
-      project_root: root,
-      command: "e2e-execute",
-      args: JSON.stringify({ [param]: sibling, project_root: root, device: DEVICE }),
-    });
-    await registry.invokeTool("e2e-finish-recording", { name: "rec", project_root: root });
+      const result = (await registry.invokeTool("e2e-add-step", {
+        name: "rec",
+        project_root: root,
+        udid: DEVICE,
+        step: `{ tool: e2e-execute, args: { ${param}: ${JSON.stringify(sibling)}, project_root: ${JSON.stringify(root)}, device: ${DEVICE} } }`,
+      })) as { recorded?: string; toolResult?: FlowRunResult };
+      await registry.invokeTool("e2e-finish-recording", { name: "rec", project_root: root });
 
-    const yaml = await fs.readFile(path.join(e2eDir, "rec.yaml"), "utf8");
-    expect(parseFlow(yaml).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
-  });
+      expect(result.recorded).toBeDefined();
+      expect(runShape(result.toolResult!)).toEqual({
+        ok: true,
+        steps: [["echo", "pass", undefined, "hi"]],
+      });
+      const yaml = await fs.readFile(path.join(e2eDir, "rec.yaml"), "utf8");
+      expect(parseFlow(yaml).steps).toEqual([
+        {
+          kind: "tool",
+          name: "e2e-execute",
+          args: { e2e_test_path: sibling, project_root: root, device: DEVICE },
+        },
+      ]);
+    }
+  );
 });

@@ -1,13 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+// A launch step waits for the launched app in front of the simulator.
+vi.mock("../../src/tools/flows/flow-ios-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/tools/flows/flow-ios-tree")>()),
+  readIosSimulatorUiTree: vi.fn(async () => ({
+    schemaVersion: 1,
+    source: "ax-service",
+    roots: [],
+    truncated: false,
+    foregroundApp: "com.acme.app",
+    unsupportedFields: [],
+    degraded: false,
+  })),
+}));
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Registry, ResolvedMember, ToolContext } from "@argent/registry";
+import type { Registry, ToolContext } from "@argent/registry";
 import {
   ArtifactStore,
   CLIENT_FILE_MARKER,
   FAILURE_CODES,
-  flowMemberKey,
   getFailureSignal,
   zodObjectToJsonSchema,
 } from "@argent/registry";
@@ -55,6 +68,9 @@ function uploadCtx(): ToolContext {
     },
   };
 }
+
+/** The simulator the step lines of these recordings run on. */
+const DEVICE = "00000000-0000-0000-0000-0000000000ab";
 
 function createMockRegistry(tools: Record<string, { result: unknown }> = {}) {
   return {
@@ -111,7 +127,13 @@ describe("flow recording with a remote client (probe miss)", () => {
     );
     const stepResult = await addStep.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, command: "tap", args: '{"x":0.5}' }
+      {
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        udid: DEVICE,
+        step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
+      }
     );
 
     const directive = stepResult.savedTo as { path: string; content: string };
@@ -121,107 +143,6 @@ describe("flow recording with a remote client (probe miss)", () => {
       { kind: "tool", name: "tap", args: { x: 0.5 } },
     ]);
     await expect(fs.stat(CLIENT_ROOT)).rejects.toThrow();
-  });
-
-  it("does not bake a device id into a remotely recorded flow-execute step (issue #607)", async () => {
-    // The client sends the flow of a second project and reports no sibling
-    // sub.yaml beside the recording, so captureRunTarget keeps the raw
-    // `tool: flow-execute` step: where a record-time device id would be baked
-    // in and pin every replay.
-    const subPath = path.join(OTHER_CLIENT_ROOT, ".argent", "e2e", "sub.yaml");
-    const sibling = path.join(CLIENT_ROOT, ".argent", "e2e", "sub.yaml");
-    const member = (spelled: string, text?: string): [string, ResolvedMember] => [
-      flowMemberKey(path.dirname(spelled), path.basename(spelled)),
-      text === undefined
-        ? { role: "flow", state: "missing", canonical: spelled, spelling: { state: "absent" } }
-        : {
-            role: "flow",
-            state: "present",
-            canonical: spelled,
-            spelling: { state: "listed" },
-            text,
-          },
-    ];
-    const members = Object.fromEntries([
-      member(subPath, "steps:\n  - echo: sub\n"),
-      member(CLIENT_FLOW_PATH, "steps: []\n"),
-      member(sibling),
-    ]);
-    const registry = createMockRegistry({
-      "flow-execute": { result: { ok: true, steps: [] } },
-    });
-    vi.mocked(registry.getTool).mockImplementation(((id: string) =>
-      id === "flow-execute" ? createRunFlowTool(registry) : undefined) as never);
-    const addStep = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute(
-      {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
-      remoteCtx()
-    );
-
-    const stepResult = await addStep.execute(
-      {},
-      {
-        name: "remote-flow",
-        project_root: CLIENT_ROOT,
-        command: "flow-execute",
-        args: JSON.stringify({
-          name: "sub",
-          project_root: OTHER_CLIENT_ROOT,
-          device: "RECORD-TIME-ID",
-        }),
-      },
-      {
-        artifacts: new ArtifactStore(),
-        linked: true,
-        fileInputs: {
-          project_root: {
-            clientPath: CLIENT_ROOT,
-            presentOnHost: false,
-            viaUpload: false,
-            members,
-          },
-        },
-      }
-    );
-
-    const directive = stepResult.savedTo as { content: string };
-    expect(parseFlow(directive.content).steps).toEqual([
-      {
-        kind: "tool",
-        name: "e2e-execute",
-        args: { name: "sub", project_root: OTHER_CLIENT_ROOT },
-      },
-    ]);
-  });
-
-  it("add-step rejects a flow-execute e2e_test_path — a client sibling is unreadable here", async () => {
-    const registry = createMockRegistry({ "flow-execute": { result: { ok: true, steps: [] } } });
-    const addStep = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute(
-      {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
-      remoteCtx()
-    );
-
-    await expect(
-      addStep.execute(
-        {},
-        {
-          name: "remote-flow",
-          project_root: CLIENT_ROOT,
-          command: "flow-execute",
-          args: JSON.stringify({
-            e2e_test_path: path.join(CLIENT_ROOT, ".argent", "e2e", "login.yaml"),
-            project_root: CLIENT_ROOT,
-          }),
-        }
-      )
-    ).rejects.toThrow("the argent client sent no files with this call");
-
-    expect(registry.invokeTool).not.toHaveBeenCalled();
   });
 
   it("finish-recording summarizes the in-memory flow and clears the session", async () => {
@@ -314,8 +235,9 @@ describe("flow recording with a remote client (probe miss)", () => {
       {
         name: "remote-flow",
         project_root: CLIENT_ROOT,
-        command: "restart-app",
-        args: '{"udid":"ABC","bundleId":"com.acme.app"}',
+        udid: DEVICE,
+        step: "launch: com.acme.app",
+        tree: false,
       },
       remoteCtx()
     );
@@ -324,8 +246,9 @@ describe("flow recording with a remote client (probe miss)", () => {
       {
         name: "remote-flow",
         project_root: CLIENT_ROOT,
-        command: "tap",
-        args: '{"x":0.5,"y":0.3}',
+        udid: DEVICE,
+        step: "{ tool: tap, args: { x: 0.5, y: 0.3 } }",
+        tree: false,
       },
       remoteCtx()
     );
@@ -344,19 +267,16 @@ describe("flow recording with a remote client (probe miss)", () => {
     ]);
   });
 
-  it("a rejected append leaves the session usable instead of poisoning it", async () => {
-    // In client mode the in-memory flow is the ONLY copy, so a step the append
-    // refuses must not stay in it — every later append, and the finish itself,
-    // would re-hit the same error with no way to recover. Both gates are
-    // exercised: serializeFlow (an unrepresentable step) and validateFlow (a
-    // cross-field violation).
+  it("a rejected step leaves the session usable instead of poisoning it", async () => {
+    // In client mode the in-memory flow is the ONLY copy, so a step the
+    // recording refuses must not stay in it — every later append, and the
+    // finish itself, would re-hit the same error with no way to recover. Both
+    // checks are exercised: an unrepresentable step and a cross-field violation.
     const registry = createMockRegistry({
       "gesture-tap": { result: { tapped: true } },
       "restart-app": { result: { restarted: true } },
     });
     const addStep = createFlowAddStepTool(registry);
-    const device = "00000000-0000-0000-0000-0000000000ab";
-
     await flowStartRecordingTool.execute(
       {},
       { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
@@ -367,23 +287,22 @@ describe("flow recording with a remote client (probe miss)", () => {
       { name: "remote-flow", project_root: CLIENT_ROOT, message: "before" }
     );
 
-    // serializeFlow rejects: a tap carrying pixel coordinates, not the
-    // normalized 0–1 fractions a YAML gesture target can represent. (Selector
-    // capture can't reach a device here, so the coordinates are kept as-is.)
+    // A tap carrying pixel coordinates, not the normalized 0–1 fractions a
+    // YAML gesture target can represent.
     await expect(
       addStep.execute(
         {},
         {
           name: "remote-flow",
           project_root: CLIENT_ROOT,
-          command: "gesture-tap",
-          args: JSON.stringify({ udid: device, x: 250, y: 400 }),
+          udid: DEVICE,
+          step: "tap: { x: 250, y: 400 }",
+          tree: false,
         }
       )
     ).rejects.toThrow("not pixels");
 
-    // validateFlow rejects: a `restart-app` is recorded as a `launch`, and this
-    // recording declared an executionPrerequisite — a flow that begins by
+    // This recording declared an executionPrerequisite — a flow that begins by
     // launching controls its own start state and must not declare one.
     await expect(
       addStep.execute(
@@ -391,11 +310,13 @@ describe("flow recording with a remote client (probe miss)", () => {
         {
           name: "remote-flow",
           project_root: CLIENT_ROOT,
-          command: "restart-app",
-          args: JSON.stringify({ udid: device, bundleId: "com.example.app" }),
+          udid: DEVICE,
+          step: "launch: com.example.app",
+          tree: false,
         }
       )
     ).rejects.toThrow("must not declare executionPrerequisite");
+    expect(registry.invokeTool).not.toHaveBeenCalled();
 
     // The session survived both rejections: the next append succeeds, and its
     // directive carries only the accepted steps — neither rejected step is in
@@ -447,7 +368,13 @@ describe("flow recording with a remote client (probe miss)", () => {
     );
     const otherStep = await addStep.execute(
       {},
-      { name: "remote-flow", project_root: OTHER_CLIENT_ROOT, command: "tap", args: '{"x":0.5}' }
+      {
+        name: "remote-flow",
+        project_root: OTHER_CLIENT_ROOT,
+        udid: DEVICE,
+        step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
+      }
     );
 
     // Each directive names its OWN client's file and carries only that
@@ -545,83 +472,6 @@ describe("recording for a client released before the rename (legacyE2eDir)", () 
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
-  });
-
-  describe("nesting a sibling by e2e_test_path in a legacy recording", () => {
-    const fragLegacy = path.join(CLIENT_ROOT, ".argent", "flows", "frag.yaml");
-    const fragE2e = path.join(CLIENT_ROOT, ".argent", "e2e", "frag.yaml");
-    const member = (spelled: string, text?: string): [string, ResolvedMember] => [
-      flowMemberKey(path.dirname(spelled), path.basename(spelled)),
-      text === undefined
-        ? { role: "flow", state: "missing", canonical: spelled, spelling: { state: "absent" } }
-        : {
-            role: "flow",
-            state: "present",
-            canonical: spelled,
-            spelling: { state: "listed" },
-            text,
-          },
-    ];
-
-    async function recordFlowPath(e2eCopy?: string) {
-      const registry = createMockRegistry({ "flow-execute": { result: { ok: true, steps: [] } } });
-      const addStep = createFlowAddStepTool(registry);
-      await flowStartRecordingTool.execute(
-        {},
-        { name: "remote-flow", project_root: CLIENT_ROOT, executionPrerequisite: "Home" },
-        { ...remoteCtx(), linked: true, legacyE2eDir: true }
-      );
-      const members = Object.fromEntries([
-        member(LEGACY_FLOW_PATH, "steps: []\n"),
-        member(fragLegacy, "steps:\n  - echo: legacy\n"),
-        member(fragE2e, e2eCopy),
-      ]);
-      const result = addStep.execute(
-        {},
-        {
-          name: "remote-flow",
-          project_root: CLIENT_ROOT,
-          command: "flow-execute",
-          args: JSON.stringify({ e2e_test_path: fragLegacy, project_root: CLIENT_ROOT }),
-        },
-        {
-          artifacts: new ArtifactStore(),
-          linked: true,
-          legacyE2eDir: true,
-          fileInputs: {
-            project_root: {
-              clientPath: CLIENT_ROOT,
-              presentOnHost: false,
-              viaUpload: false,
-              members,
-            },
-          },
-        }
-      );
-      return { registry, result };
-    }
-
-    it("records run: for a fragment beside a recording in .argent/flows", async () => {
-      const { registry, result } = await recordFlowPath();
-      const directive = (await result).savedTo as { path: string; content: string };
-      expect(directive.path).toBe(LEGACY_FLOW_PATH);
-      expect(parseFlow(directive.content).steps).toEqual([{ kind: "run", flow: "frag.yaml" }]);
-      expect(registry.invokeTool).toHaveBeenCalledWith(
-        "flow-execute",
-        expect.objectContaining({
-          name: "frag",
-          project_root: CLIENT_ROOT,
-          e2e_test_file: expect.objectContaining({ path: fragLegacy }),
-        }),
-        expect.objectContaining({ flowOutput: { doc: {}, deferShutdown: true } })
-      );
-    });
-
-    it("refuses it when an .argent/e2e copy would run in its place", async () => {
-      const { registry, result } = await recordFlowPath("steps:\n  - echo: e2e\n");
-      await expect(result).rejects.toThrow(`resolves "frag" to "${fragE2e}" instead`);
-      expect(registry.invokeTool).not.toHaveBeenCalled();
-    });
   });
 });
 
@@ -1138,21 +988,16 @@ describe("e2e_test_file containment", () => {
  * host-mode suite (flow-concurrent-recording.test.ts) cannot reach either.
  */
 describe("concurrent recordings against a remote client", () => {
-  it("keeps genuinely overlapping remote appends complete and ordered", async () => {
-    // The overlap has to come from flow-add-step's LIVE sub-tool call, which is
-    // the only await in the client-mode path: once past it, push → validate →
-    // serialize runs synchronously, so echoes alone can never interleave and
-    // would prove nothing. Each sub-tool call parks until all of them have
-    // arrived, so every append is in flight simultaneously before any completes.
-    const arrived: (() => void)[] = [];
-    const allArrived = new Promise<void>((resolve) => {
-      arrived.push(resolve);
-    });
-    let seen = 0;
+  it("keeps concurrent remote appends complete and ordered", async () => {
+    // Six step lines are sent at once. Step lines of one recording run one at
+    // a time, so no two live calls overlap, and every step lands.
+    let running = 0;
+    let overlapped = false;
     const registry = {
       invokeTool: vi.fn(async () => {
-        if (++seen === 6) arrived[0]();
-        await allArrived;
+        if (++running > 1) overlapped = true;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
         return { tapped: true };
       }),
       getTool: vi.fn(() => undefined),
@@ -1169,7 +1014,13 @@ describe("concurrent recordings against a remote client", () => {
       Array.from({ length: 6 }, (_, i) =>
         addStep.execute(
           {},
-          { name: "remote-flow", project_root: CLIENT_ROOT, command: "tap", args: `{"x":0.${i}}` }
+          {
+            name: "remote-flow",
+            project_root: CLIENT_ROOT,
+            udid: DEVICE,
+            step: `{ tool: tap, args: { x: 0.${i} } }`,
+            tree: false,
+          }
         )
       )
     );
@@ -1188,6 +1039,7 @@ describe("concurrent recordings against a remote client", () => {
     expect(new Set(xs).size).toBe(6);
     // Each append saw a strictly larger flow than the one before it.
     expect(contents.map((c) => c.length).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(overlapped).toBe(false);
   });
 
   it("starts the remote take over on a restart, discarding the previous one and writing nothing to this host", async () => {
@@ -1230,9 +1082,8 @@ describe("concurrent recordings against a remote client", () => {
     // The case above restarts BETWEEN calls, so the next append re-resolves the
     // key and legitimately gets the new session — the supersede guard is never
     // reached. Reaching it needs an append that resolved its session before the
-    // restart and lands after, and in client mode the live sub-tool call is the
-    // only await that can hold one open across it: past that point the client
-    // path (push → validate → serialize) runs to completion synchronously.
+    // restart and lands after: the step's live sub-tool call holds one open
+    // across it.
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -1259,7 +1110,13 @@ describe("concurrent recordings against a remote client", () => {
 
     const inFlight = addStep.execute(
       {},
-      { name: "remote-flow", project_root: CLIENT_ROOT, command: "tap", args: '{"x":0.5}' }
+      {
+        name: "remote-flow",
+        project_root: CLIENT_ROOT,
+        udid: DEVICE,
+        step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
+      }
     );
     await reached; // parked in the live step, session already resolved
 

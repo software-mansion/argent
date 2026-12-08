@@ -427,8 +427,8 @@ describe("recording a script step", () => {
       {
         name: "mixed",
         project_root: root,
-        command: "restart-app",
-        args: JSON.stringify({ udid: "device-1", bundleId: "com.acme.notes" }),
+        udid: "device-1",
+        step: "{ tool: restart-app, args: { bundleId: com.acme.notes } }",
       }
     );
     const finished = await flowFinishRecordingTool.execute({}, {
@@ -439,12 +439,12 @@ describe("recording a script step", () => {
     expect(finished.summary).toEqual([
       "1. echo: seeding",
       "2. script: ../../scripts/seed.mjs (timeout 30000ms)",
-      "3. launch: com.acme.notes",
+      '3. tool: restart-app {"bundleId":"com.acme.notes"}',
     ]);
     expect(await steps("mixed")).toEqual([
       { kind: "echo", message: "seeding" },
       { kind: "script", path: "../../scripts/seed.mjs", timeout: 30000 },
-      { kind: "launch", app: "com.acme.notes" },
+      { kind: "tool", name: "restart-app", args: { bundleId: "com.acme.notes" } },
     ]);
   });
 
