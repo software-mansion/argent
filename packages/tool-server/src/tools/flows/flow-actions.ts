@@ -1078,7 +1078,7 @@ export async function waitForFrame(
   return { fail: await targetMissReason(env, frames) };
 }
 
-/** What {@link waitForFrames} returns when a selector did not resolve in time. */
+/** What {@link waitForFrames} returns when a selector did not resolve in time, or named several elements while recording. */
 interface FramesMiss {
   unresolved: FlowSelector;
   /** The selector matched, and its match was blocked for this gesture. */
@@ -2460,8 +2460,9 @@ function noLibraryControls(missing: HitCheckMissing): string {
 }
 
 /**
- * Why an action's target did not resolve: its match was blocked (see
- * {@link waitForFrames}), or {@link selectorMissReason}.
+ * Why an action's target did not resolve: it named several elements while
+ * recording, its match was blocked (see {@link waitForFrames}), or
+ * {@link selectorMissReason}.
  */
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
   if (miss.ambiguous)
@@ -2517,9 +2518,12 @@ function ambiguousReason(
     ...listed.map(
       (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node)}`
     ),
+    ...(more > 0 ? [`and ${more} more.`] : []),
     ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
-    `${more > 0 ? `and ${more} more. ` : ""}Send the step again with a selector that matches ` +
-      `only the one you mean: add within, next, or a role.`,
+    `Send the step again with a selector that matches only the one you mean: ` +
+      (selector.any
+        ? `use a scope that leaves one element, such as next.`
+        : `add within, next, or a role.`),
   ].join("\n");
 }
 
@@ -2663,7 +2667,9 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
         fromSpec &&
         (async (): Promise<{ x: number; y: number } | ScrollResolve> => {
           const selector = "selector" in fromSpec ? fromSpec.selector : undefined;
-          const frames = await waitForFrames(env, [selector], false, ["swipe"]);
+          // A recording checks `from` for several matches only before the first swipe.
+          const fromEnv = counter.scrolls === 0 ? env : { ...env, recording: false };
+          const frames = await waitForFrames(fromEnv, [selector], false, ["swipe"]);
           if (frames === "aborted") return { aborted: true };
           if (!("frames" in frames)) return missed(await targetMissReason(env, frames));
           fromWarning = frames.warning;

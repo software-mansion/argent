@@ -134,11 +134,11 @@ describe("a recorded action whose selector names several elements", () => {
           `(0.89,${+(0.1 + i * 0.06).toFixed(3)},0.064,0.04)`
       )
     );
-    expect(lines[11]).toBe(
-      "and 3 more. Send the step again with a selector that matches only the one you mean: " +
-        "add within, next, or a role. The e2e test file did not change."
-    );
-    expect(lines).toHaveLength(12);
+    expect(lines.slice(11)).toEqual([
+      "and 3 more.",
+      "Send the step again with a selector that matches only the one you mean: " +
+        "add within, next, or a role. The e2e test file did not change.",
+    ]);
     expect(taps).toEqual([]);
     expect(changed).toBe(false);
   });
@@ -205,6 +205,24 @@ describe("a recorded action whose selector names several elements", () => {
       /^Not recorded: role="ScrollView" matches 2 elements, so no swipe was sent/
     );
     expect(changed).toBe(false);
+  });
+
+  it("tells an any: true selector to use a scope, not a role it cannot take", async () => {
+    const list = n({
+      role: "List",
+      identifier: "list",
+      frame: { x: 0, y: 0.1, width: 1, height: 0.5 },
+    });
+    const item = (y: number) =>
+      n({ label: `Item ${y}`, frame: { x: 0.1, y, width: 0.3, height: 0.05 } });
+    serve([list, item(0.15), item(0.3)]);
+
+    const { message } = await record("tap: { any: true, within: { id: list } }");
+
+    expect(message).toMatch(/^Not recorded: .* matches 2 elements/);
+    expect(message).toContain(
+      "only the one you mean: use a scope that leaves one element, such as next."
+    );
   });
 
   it("says that a cut tree can hold more matches", async () => {

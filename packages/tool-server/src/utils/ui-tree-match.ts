@@ -1300,7 +1300,7 @@ export function selectorToNode(
  * names one element. More: an action takes `pick` by a rule the test does not
  * state (the smallest frame, reading order, free before covered, shown before
  * hidden, the front layer), and a change of the screen can make it take
- * another. `pick` always counts.
+ * another. The nest of `pick` always counts.
  *
  * A match counts when it has a frame and ties `pick` on the rules a test does
  * state: as many of the selector's fields matched exactly (`{ text: Task }`

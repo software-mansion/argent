@@ -132,7 +132,7 @@ YAML selectors support frame-based `within`, `after`, and `next` in every select
 
 Scopes can combine and nest, with at most six scope keys. Use strict selectors for anchors. Scope through a trusted container when a missing control must fail instead of reaching another row.
 
-`any: true` selects any element and needs a scope. It takes no `id`, `text`, or `role`. For example, `{ any: true, within: { id: results-list } }` selects the first element in reading order inside that container, an app element before a keyboard key. While recording, an action with it fails when the container holds more than one element.
+`any: true` selects any element and needs a scope. It takes no `id`, `text`, or `role`. For example, `{ any: true, within: { id: results-list } }` selects the first element in reading order inside that container, an app element before a keyboard key. While recording, an action with it fails when the container holds more than one element; a `next` scope leaves one.
 
 ## Directives
 
