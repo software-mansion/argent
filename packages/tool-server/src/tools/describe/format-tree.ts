@@ -107,6 +107,7 @@ function needsBounds(n: DescribeNode): boolean {
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||
+    n.screenClipped ||
     crossesScreenEdge(n.frame) ||
     isZeroArea(n.frame)
   ) {
