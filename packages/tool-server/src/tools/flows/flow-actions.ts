@@ -1538,7 +1538,9 @@ async function scrollToVisible(
   within: FlowSelector | undefined,
   from: (() => Promise<{ x: number; y: number } | ScrollResolve>) | undefined,
   // Counts the scrolls sent, also when the step fails.
-  counter: { scrolls: number }
+  counter: { scrolls: number },
+  // The element `from` names, for the several-matches check of a recording.
+  fromSelector?: FlowSelector
 ): Promise<ScrollResolve> {
   // The last round's tree.
   let prevTree: DescribeNode | undefined;
@@ -1756,15 +1758,23 @@ async function scrollToVisible(
       return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
     if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
-    // While recording, the swipes go into one container (see `waitForFrames`).
-    if (env.recording && i === 0 && within && containerPick) {
-      const { alt, node, passed } = containerPick;
-      const matches = countedMatches(tree, alt, node, false, passed);
-      if (matches.length > 1) {
-        return {
-          reason: ambiguousReason(env, within, { gesture: "swipe", data: settled, matches }),
-          ...warnedBy(warning),
-        };
+    // While recording, the swipes go into one container and start at one
+    // `from` (see `waitForFrames`), checked on the first read: `from` is
+    // resolved only when a swipe is due, and a target that shows needs none.
+    if (env.recording && i === 0) {
+      const scopes: [FlowSelector | undefined, SelectorPick | undefined][] = [
+        [within, containerPick],
+        [fromSelector, fromSelector && flowSelectorPick(tree, fromSelector)],
+      ];
+      for (const [selector, pick] of scopes) {
+        if (!selector || !pick) continue;
+        const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
+        if (matches.length > 1) {
+          return {
+            reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
+            ...warnedBy(warning, withinWarning),
+          };
+        }
       }
     }
     // Not a key: one that matches would end the scroll before the target shows.
@@ -2694,7 +2704,15 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
         `scrolled ${counter.scrolls} ${counter.scrolls === 1 ? "time" : "times"}`;
       let r: Awaited<ReturnType<typeof scrollToVisible>>;
       try {
-        r = await scrollToVisible(env, step.target, step.direction, step.within, from, counter);
+        r = await scrollToVisible(
+          env,
+          step.target,
+          step.direction,
+          step.within,
+          from,
+          counter,
+          fromSpec && "selector" in fromSpec ? fromSpec.selector : undefined
+        );
       } catch (err) {
         throw counter.scrolls > 0 ? markActed(err, scrolled()) : err;
       }
