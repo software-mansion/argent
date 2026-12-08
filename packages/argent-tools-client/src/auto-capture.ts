@@ -185,6 +185,8 @@ const COORD_TAIL_RE = /\s+(?:@\([^)]+\)|\([^)]+\)(?:\s+tap=\([^)]+\))?)$/;
 const QUOTED_LABEL_RE = /^\S+\s+"((?:\\.|[^"\\])*)"/;
 const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(y>=(\d+(?:\.\d+)?)\)/;
 const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
+// An `id="..."` names an element but says nothing about what it shows.
+const TEXT_LABEL_RE = /^\S+\s+"| (?:value|hint)="/;
 const CLICKABLE_FLAG_RE = /\[[^\]]*\bclickable\b/;
 const INTERACTIVE_STATE_RE = /\[[^\]]*\b(?:clickable|focused|checked|selected)\b/;
 
@@ -385,11 +387,14 @@ function inspectTreeForVisualNeed(
   let unlabeledControls = 0;
   let hasLargeImage = false;
   let hasLargeUnlabeledImage = false;
+  let webViewIndent: number | undefined;
   const flatPoints: { x: number; y: number; label: string }[] = [];
   let underKeyboardCount = 0;
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i]!;
+    if (webViewIndent !== undefined && el.indent <= webViewIndent) webViewIndent = undefined;
+    const inWebContent = webViewIndent !== undefined;
     if (OPAQUE_VISUAL_ROLES.has(el.role)) {
       if (
         !(hasBrowserWebContent && el.role === "SurfaceView") &&
@@ -403,6 +408,7 @@ function inspectTreeForVisualNeed(
       if ((!next || next.indent <= el.indent) && isSignificantOpaqueSurface(el.trimmed)) {
         return "opaque-visual-surface";
       }
+      webViewIndent ??= el.indent;
     }
 
     const readable = READABLE_TEXT_RE.test(el.trimmed);
@@ -417,6 +423,10 @@ function inspectTreeForVisualNeed(
       if (m) {
         const area = Number(m[3]) * Number(m[4]);
         if (area >= 0.35) {
+          // Web content read through accessibility (Android Chrome without CDP)
+          // exposes `<canvas>` as an image, often with only its HTML id. The
+          // browser's own toolbar keeps `namedCount` high, so do not weigh it.
+          if (inWebContent && !TEXT_LABEL_RE.test(el.trimmed)) return "opaque-visual-surface";
           hasLargeImage = true;
           if (!readable) hasLargeUnlabeledImage = true;
         }
