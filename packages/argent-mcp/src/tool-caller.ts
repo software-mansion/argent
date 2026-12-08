@@ -130,7 +130,14 @@ interface ToolCaller {
     name: string,
     args: unknown,
     opts?: { signal?: AbortSignal; headers?: Record<string, string> }
-  ): Promise<{ result: unknown; outputHint?: string; note?: string; profiling?: boolean }>;
+  ): Promise<{
+    result: unknown;
+    outputHint?: string;
+    note?: string;
+    profiling?: boolean;
+    /** A failure the tool returned rather than threw: a failed e2e test, an unmet wait. */
+    failure?: string;
+  }>;
 }
 
 // A tool-server URL without `http://` either fails `new URL`, whose error names
@@ -197,8 +204,18 @@ export function createToolCaller(deps: ToolCallerDeps): ToolCaller {
   return {
     fetchTools: client.fetchTools,
     async callTool(name, args, opts) {
-      const { data, note, outputHint, profiling } = await client.callTool(name, args, opts);
-      return { result: data, outputHint, note, ...(profiling ? { profiling } : {}) };
+      const { data, note, outputHint, profiling, failure } = await client.callTool(
+        name,
+        args,
+        opts
+      );
+      return {
+        result: data,
+        outputHint,
+        note,
+        ...(profiling ? { profiling } : {}),
+        ...(failure !== undefined ? { failure } : {}),
+      };
     },
   };
 }

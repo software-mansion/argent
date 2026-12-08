@@ -709,6 +709,52 @@ describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent
   });
 });
 
+describe("startMcpServer with a failure the tool returned", () => {
+  // The tool-server answers 200 and names the failure beside the result, as it
+  // does for a failed e2e test or an unmet wait.
+  const listing = {
+    tools: [
+      { name: "e2e-execute", description: "Run", inputSchema: { type: "object", properties: {} } },
+    ],
+  };
+  let stub: Stub;
+  let client: Client;
+
+  beforeEach(async () => {
+    stub = await startStub({
+      listing,
+      routes: {
+        "/tools/e2e-execute": (res) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { passed: false }, failure: "step 2 failed" }));
+        },
+      },
+    });
+    vi.stubEnv("ARGENT_TOOLS_URL", stub.url);
+    vi.stubEnv("ARGENT_MCP_LOG", join(TEST_HOME, "mcp-calls.log"));
+    client = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+  });
+
+  afterEach(async () => {
+    await client.close();
+    vi.unstubAllEnvs();
+    await stub.close();
+  });
+
+  it("marks the result as an error, led by the reason, and keeps the result", async () => {
+    const result = await client.callTool({ name: "e2e-execute", arguments: {} });
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text.startsWith("Failed: step 2 failed")).toBe(true);
+    expect(text).toContain('"passed":false');
+  });
+});
+
 describe("startMcpServer tool listing per client", () => {
   const listing = {
     tools: [
@@ -805,6 +851,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   let describeHint: string | undefined;
   let describeText: string;
   let waitResult: Record<string, unknown>;
+  let waitFailure: string | undefined;
   // A hanging route never answers, as a read of a frozen device's tree.
   let idleHangs: boolean;
   let describeHangs: boolean;
@@ -833,6 +880,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
     waitResult = { success: true, elapsed: 120 };
+    waitFailure = undefined;
     idleHangs = false;
     describeHangs = false;
     shotAsArtifact = false;
@@ -847,7 +895,8 @@ describe("startMcpServer screen capture after an interaction", () => {
         "/tools/gesture-tap": (res) => send(res, 200, { data: { tapped: true } }),
         "/tools/gesture-pinch": (res) => send(res, 200, { data: { pinched: true } }),
         "/tools/tv-remote": (res) => send(res, 200, { data: { pressed: ["down"], count: 1 } }),
-        "/tools/await-ui-element": (res) => send(res, 200, { data: waitResult }),
+        "/tools/await-ui-element": (res) =>
+          send(res, 200, { data: waitResult, ...(waitFailure ? { failure: waitFailure } : {}) }),
         "/tools/await-screen-idle": (res) => {
           if (idleHangs) return;
           if (idleStatus === 200) send(res, 200, { data: { settled, waitedMs: 1, polls: 1 } });
@@ -1453,6 +1502,20 @@ describe("startMcpServer screen capture after an interaction", () => {
       expect(text).toContain(AUTO_DESCRIBE_HEADER);
     }
   );
+
+  // Claude Code passes only the text of an error result to the model, so a
+  // failure that carries the screen is not marked an error.
+  it("keeps the screenshot of a failed wait, led by the reason, without marking an error", async () => {
+    waitResult = { success: false, elapsed: 5002, cause: "unmet" };
+    waitFailure = "the element never appeared";
+
+    const result = await wait();
+
+    expect(result.isError).toBeFalsy();
+    const content = result.content as Array<{ type: string; text?: string }>;
+    expect(content[0]!.text!.startsWith("Failed: the element never appeared")).toBe(true);
+    expect(content.some((c) => c.type === "image")).toBe(true);
+  });
 
   it("drops a tree read that outlasts the capture budget, and sends it once", async () => {
     describeHangs = true;
