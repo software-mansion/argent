@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import {
+  callerFlagValues,
+  encodeClientFlags,
   encodeClientSecrets,
   encodeSecretSourceSummaries,
   isFeatureEnabled,
@@ -12,13 +14,16 @@ import {
   secretSources,
   secretsFileSource,
   summarizeSecretSources,
+  getConsentState,
   type SecretSource,
   type SecretSourceSummary,
 } from "@argent/configuration-core";
 import {
   CALLER_DEADLINE_HEADER,
+  CLIENT_FLAGS_HEADER,
   CLIENT_SECRETS_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
+  CLIENT_TELEMETRY_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
   LEGACY_E2E_DIRS,
@@ -107,6 +112,8 @@ export interface CallToolOptions {
    * as `fetch` does, never with a ToolInvocationError.
    */
   signal?: AbortSignal;
+  /** Extra per-call request headers (merged ahead of Argent's protocol headers). */
+  headers?: Record<string, string>;
 }
 
 export interface ToolsClient {
@@ -454,6 +461,19 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
     if (value !== undefined) values.set(name, value);
   }
   return values;
+}
+
+/**
+ * The headers that carry this machine's preferences with a call: the values of
+ * the flags that follow the caller, and the telemetry opt-out. Read per call,
+ * so a change on this machine holds from the next call, on a linked
+ * tool-server too, and only for this caller's calls.
+ */
+export function callerPreferenceHeaders(): Record<string, string> {
+  return {
+    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues()),
+    ...(getConsentState().enabled ? {} : { [CLIENT_TELEMETRY_HEADER]: "off" }),
+  };
 }
 
 /**
@@ -886,6 +906,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     const headers: Record<string, string> = {
       ...(envSession ? { [SESSION_HEADER]: envSession } : {}),
       ...options.headers?.(),
+      ...opts?.headers,
       "Content-Type": "application/json",
       // Tells the tool-server the call came over a link, a link to
       // 127.0.0.1 included, which nothing else in the request shows.
@@ -896,6 +917,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
       [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
+      ...callerPreferenceHeaders(),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.
       ...(stream ? { "Accept": "application/x-ndjson", "Accept-Encoding": "identity" } : {}),

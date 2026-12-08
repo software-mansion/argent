@@ -46,9 +46,14 @@ After an update, the agent tells you the main changes once, on its first Argent 
 
 By default, `argent run` returns the interaction result without waiting for the screen to settle, taking a screenshot, or reading the element tree. Call `await-ui-element` when the next step requires a particular element.
 
-Pass `--capture` to wait for the screen to settle and print the screenshot path and element tree on stderr. Pass `--out <path>` to request capture and save the screenshot. Both options work with `--json`; stdout still contains only the tool result. Both options still capture when the `disable-auto-screenshot` or `disable-auto-describe` flag is on.
+Pass `--capture` to wait for the screen to settle and print the screenshot path and element tree on stderr. Pass `--out <path>` to wait for the screen to settle and save the screenshot; `--out` alone does not read the element tree. Both options work with `--json`; stdout still contains only the tool result. Both options still capture when the `disable-auto-screenshot` or `disable-auto-describe` flag is on.
 
-When a call neither returns an image nor captures after an action, `argent run` refuses `--out` and exits with code `2`. When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. If Argent cannot capture the screenshot for `--out`, it leaves the file unchanged and exits with code `1`.
+`argent run` refuses `--out` and exits with code `2` before it calls the tool in these cases:
+
+- The call does not return an image and does not capture after an action.
+- The arguments contain a `{{secret:NAME}}` placeholder. The screen could show the typed secret.
+
+When `--capture` is set on a call that does not capture after an action, `argent run` prints a note on stderr. `--capture` also prints a note on stderr when the capture after the action fails or times out. In that case, or while a profiler records on the device, `--out` leaves the file unchanged and `argent run` exits with code `1`.
 
 When a command such as `grep -q` or `head -n1` closes the output pipe early, `argent run` exits with code `0`. It exits with code `1` when the tool reports a failure or when `argent run` leaves the `--out` file unchanged.
 

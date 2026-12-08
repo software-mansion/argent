@@ -19,23 +19,18 @@ const valueFields = {
   path: z
     .string()
     .optional()
-    .describe(`JSON field specified as ${PATH_HELP}. Omit to use the whole body.`),
+    .describe(`JSON dot path (e.g. \`data.items.0.id\`); omit for whole body.`),
   claim: z
     .string()
     .optional()
-    .describe(
-      "Dot-separated JWT payload claim, such as `consents.analytics`. Accepts a `Bearer ` prefix and reads the payload without validating the signature."
-    ),
+    .describe("JWT payload claim dot path (unverified, strips `Bearer `)."),
   equals: z
     .union([z.string(), z.number(), z.boolean()])
     .optional()
-    .describe("Exact, case-sensitive match. Compares numbers and booleans as text."),
+    .describe("Exact case-sensitive match."),
   contains: z.string().optional().describe("Case-sensitive substring."),
-  matches: z.string().optional().describe("Case-sensitive JavaScript regular expression."),
-  exists: z
-    .boolean()
-    .optional()
-    .describe("Use true for a present value or false for a missing or null value."),
+  matches: z.string().optional().describe("Case-sensitive JS regex."),
+  exists: z.boolean().optional().describe("True = present; false = missing/null."),
 };
 
 function refineValueCheck(
@@ -75,9 +70,7 @@ export const headerCheckSchema = z
       .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "a header name, such as authorization")
       // A layer can list a header as an indexed name and value pair, under a key such as "0".
       .refine((name) => !/^\d+$/.test(name), "a header name, not a number")
-      .describe(
-        "Case-insensitive header name, such as `authorization`. Names of only digits are invalid."
-      ),
+      .describe("Case-insensitive header name (not all digits, e.g. `authorization`)."),
     claim: valueFields.claim,
     equals: valueFields.equals,
     contains: valueFields.contains,
