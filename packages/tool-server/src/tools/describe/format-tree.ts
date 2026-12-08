@@ -488,10 +488,11 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
  * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
  * utility and action identifiers in the same band so app-drawn and web keyboards
  * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
+ * Every other node is printed with `formatNode`.
  */
 function collapseSoftwareKeyboard(
   nodes: DescribeNode[],
-  line: (n: DescribeNode) => string
+  formatNode: (n: DescribeNode) => string
 ): string[] {
   const isCandidateBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= 0.42 &&
@@ -518,7 +519,7 @@ function collapseSoftwareKeyboard(
     }
   }
   if (utilityMarkers.size < 2 || !hasActionKey) {
-    return nodes.map(line);
+    return nodes.map(formatNode);
   }
 
   // Group single-letter keys into horizontal rows (matching y and height within
@@ -574,7 +575,7 @@ function collapseSoftwareKeyboard(
     }
   }
   if (distinctLetters.size < 18) {
-    return nodes.map(line);
+    return nodes.map(formatNode);
   }
 
   let minX = Infinity;
@@ -589,7 +590,7 @@ function collapseSoftwareKeyboard(
   // A software keyboard spans most of the screen width; a narrow vertical A-Z
   // index strip does not.
   if (maxX - minX < 0.6) {
-    return nodes.map(line);
+    return nodes.map(formatNode);
   }
 
   const bandTop = minY - 0.015;
@@ -614,26 +615,42 @@ function collapseSoftwareKeyboard(
       }
       continue;
     }
-    lines.push(line(n));
+    lines.push(formatNode(n));
   }
   return lines;
 }
 
 const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
 
+const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
+
+function isSameSize(a: DescribeFrame, b: DescribeFrame): boolean {
+  return Math.abs(a.width - b.width) <= CONTAIN_EPS && Math.abs(a.height - b.height) <= CONTAIN_EPS;
+}
+
 /**
  * The iOS reads are flat and report no container roles: an alert, a popover, or
  * a web `<dialog>` arrives as an `AXGroup` whose frame encloses its controls
- * (Safari's "Close All Tabs" confirmation is one). That frame is the only trace
- * of the container's extent, so such a group keeps its bounds. A group that
- * spans the whole screen (the Settings toolbar, a popover's dismiss region)
- * tells nothing its point does not.
+ * (Safari's "Close All Tabs" confirmation and the system location prompt are
+ * two). That frame is the only trace of the container's extent, so such a group
+ * keeps its bounds. Excluded:
+ * - A group that spans the whole screen (the Settings toolbar, a popover's
+ *   dismiss region): its frame tells nothing its point does not.
+ * - A group with a same-sized `AXGroup` elsewhere on screen: that is a list row
+ *   or a card, which is routine, while a container is one of a kind.
+ * The read has no z-order, so the test is geometric: a control drawn over a
+ * group (a floating toolbar over a web page) counts as enclosed.
  */
 function isFlatContainerGroup(n: DescribeNode, nodes: readonly DescribeNode[]): boolean {
   if (n.role !== "AXGroup") return false;
   const f = n.frame;
-  if (f.x <= 0 && f.y <= 0 && f.width >= 1 && f.height >= 1) return false;
-  return nodes.some((o) => o !== n && FLAT_CONTROL_ROLES.has(o.role) && frameContains(f, o.frame));
+  if (frameContains(f, FULL_SCREEN)) return false;
+  if (!nodes.some((o) => o !== n && FLAT_CONTROL_ROLES.has(o.role) && frameContains(f, o.frame))) {
+    return false;
+  }
+  return !nodes.some(
+    (o) => o !== n && o.role === "AXGroup" && isSameSize(o.frame, f) && !frameContains(f, o.frame)
+  );
 }
 
 function renderFlat(

@@ -1199,6 +1199,67 @@ describe("formatDescribeTree", () => {
     expect(out).toContain('  AXGroup "Settings" id="Settings" @(0.845,0.495)');
   });
 
+  it("keeps bounds on the iOS system permission alert", () => {
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXGroup",
+          label: "Allow “Maps” to use your location?",
+          frame: { x: 0.102, y: 0.307, width: 0.796, height: 0.419 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Allow Once",
+          frame: { x: 0.142, y: 0.524, width: 0.716, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Don’t Allow",
+          frame: { x: 0.142, y: 0.652, width: 0.716, height: 0.055 },
+        }),
+      ],
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain(
+      '  AXGroup "Allow “Maps” to use your location?" (0.102,0.307,0.796,0.419)'
+    );
+    expect(out).toContain('  AXButton "Allow Once" @(0.5,0.552)');
+  });
+
+  it("prints iOS list rows as points even when each row encloses a button", () => {
+    // React Native list cells: each row is an AXGroup with a "Like" button inside.
+    const rows = [0, 1, 2].flatMap((i) => [
+      leaf({
+        role: "AXGroup",
+        label: `Item ${i}, Like Item ${i}`,
+        identifier: `row-${i}`,
+        frame: { x: 0, y: 0.2 + i * 0.06, width: 1, height: 0.06 },
+      }),
+      leaf({
+        role: "AXButton",
+        label: `Like Item ${i}`,
+        identifier: `like-${i}`,
+        frame: { x: 0.54, y: 0.21 + i * 0.06, width: 0.08, height: 0.04 },
+      }),
+    ]);
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: rows,
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain('  AXGroup "Item 0, Like Item 0" id="row-0" @(0.5,0.23)');
+    expect(out).toContain('  AXGroup "Item 1, Like Item 1" id="row-1" @(0.5,0.29)');
+    expect(out).toContain('  AXGroup "Item 2, Like Item 2" id="row-2" @(0.5,0.35)');
+    expect(out).toContain('  AXButton "Like Item 0" id="like-0" @(0.58,0.23)');
+  });
+
   it("collapses iOS software keyboard letter and utility keys while keeping submit keys and raw: true", () => {
     const qwerty = [
       ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
