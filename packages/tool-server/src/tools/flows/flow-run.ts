@@ -756,11 +756,20 @@ async function runChromiumLaunch(state: ExecState, app: Launch): Promise<Directi
   // equal in the snapshot guard — and fold captures already attributed to the
   // anonymous attached identity into it: attaching restarts nothing.
   state.attachedAppPath = await resolveAppPath(spec.path, state.flowsDir);
-  for (const [key, appId] of state.snapshotApps) {
-    if (appId === `attached:${device.id}`) state.snapshotApps.set(key, state.attachedAppPath);
-  }
+  foldAttachedCaptures(state.snapshotApps, device.id, state.attachedAppPath);
   if (!(await sleepOrAbort(POST_LAUNCH_SETTLE_MS, signal))) return ABORTED_OUTCOME;
   return { ok: true };
+}
+
+/** Attribute the captures of the anonymous attached identity of `deviceId` to `appPath`. */
+function foldAttachedCaptures(
+  snapshotApps: Map<string, string>,
+  deviceId: string,
+  appPath: string
+): void {
+  for (const [key, appId] of snapshotApps) {
+    if (appId === `attached:${deviceId}`) snapshotApps.set(key, appPath);
+  }
 }
 
 /**
@@ -1349,6 +1358,11 @@ export async function runRecordingStep(
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
     if (!passed) run.chromiumLaunched = launched;
+    // The instance stays attached also when the step is not saved, so the
+    // captures that the recording has follow it.
+    if (state.attachedAppPath !== undefined && state.attachedAppPath !== since.attachedAppPath) {
+      foldAttachedCaptures(run.snapshotApps, run.device.id, state.attachedAppPath);
+    }
     await teardownOwned(state);
   }
   return {

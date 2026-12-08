@@ -1279,6 +1279,44 @@ describe("a step line with what can go wrong around its run", () => {
     expect(again.message).not.toContain("different app");
   });
 
+  it("moves the saved snapshots to the app that a cancelled attach named", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "attach", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    const png = new PNG({ width: 8, height: 8 });
+    png.data.fill(200);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, PNG.sync.write(png));
+    let cancel: AbortController | undefined;
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) =>
+      id === "screenshot" ? { image: { hostPath: shot } } : invoke(id, args)
+    ) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => cancel?.abort(),
+    }));
+    const line = (step: string) => {
+      const ctx = { artifacts: new ArtifactStore(), signal: cancel?.signal };
+      return createFlowAddStepTool(reg).execute(
+        {},
+        { name: "attach", project_root: tmpDir, udid: CHR, step },
+        ctx as never
+      );
+    };
+    expect((await line("snapshot: home")).message).toMatch(/^Recorded step 1\. Baseline written/);
+    cancel = new AbortController();
+    // The attach names the instance's app before the cancel, and the step is not saved.
+    expect((await line("launch: { chromium: ./a }")).message).toContain("cancelled");
+    cancel = undefined;
+
+    const again = await line("snapshot: home");
+
+    // The same instance: the snapshot compares, as in a replay.
+    expect(again.message).toBe("Recorded step 2.");
+  });
+
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "frag-snap", project_root: tmpDir });
