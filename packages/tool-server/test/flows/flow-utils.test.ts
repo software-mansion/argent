@@ -238,6 +238,15 @@ describe("the has scope: parse, serialize, version", () => {
     ).not.toThrow();
   });
 
+  it("does not offer `any: true` to a selector that has only a `has` scope", () => {
+    expect(() => parseFlow(tapStep("{ has: { text: Fix login } }"))).toThrow(
+      /naming what to find there\): /
+    );
+    expect(() => parseFlow(tapStep("{ within: { text: Fix login } }"))).toThrow(
+      /naming what to find there \(or `any: true` for any element\)\): /
+    );
+  });
+
   it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
     expect(() => parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", ""))).toThrow(
       "Invalid e2e test file: a selector's `has` needs `version: 2` at the top of the file"
@@ -246,7 +255,7 @@ describe("the has scope: parse, serialize, version", () => {
       parseFlow(
         "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
       )
-    ).toThrow("a selector's `checked` and `has` needs `version: 2`");
+    ).toThrow("a selector's `checked` and `has` need `version: 2`");
   });
 });
 
@@ -2566,7 +2575,7 @@ describe("sibling selector scopes and the universal selector", () => {
 
   it("rejects a bare `any: true` with no scope to narrow it", async () => {
     expect(() => parseFlow("steps:\n  - tap: { any: true }\n")).toThrow(
-      /matches every element on screen — pair it with a scope \(has\/within\/after\/next\)/
+      /matches every element on screen — pair it with a scope \(within\/after\/next\)/
     );
   });
 

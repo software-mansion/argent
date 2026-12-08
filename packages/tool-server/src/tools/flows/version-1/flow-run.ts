@@ -2903,7 +2903,7 @@ async function execRunStep(
   const version2Use = version2SelectorUse(fragment);
   if (version2Use !== undefined) {
     return fail(
-      `${shown} uses ${version2Use}, which needs \`version: 2\` at the top of the e2e test that runs it`
+      `${shown} uses ${version2Use}, so it needs \`version: 2\` at the top of the e2e test that runs it`
     );
   }
 

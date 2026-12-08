@@ -632,7 +632,7 @@ function preferInner(
 }
 
 /**
- * How each scope narrows a match set. `has`, `within` and `after` are
+ * How each scope narrows a match set. `has`, `within`, and `after` are
  * per-node predicates; `next` reduces the SET, which is why the order above applies it
  * last — `{ any: true, next: X, within: Y }` means "the first element inside Y
  * that follows X", not "the first element after X, if it is inside Y".

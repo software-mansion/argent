@@ -410,7 +410,7 @@ describe("a file run by another", () => {
 
     expect(statuses(result)).toEqual(["run:error"]);
     expect(result.steps[0]!.reason).toBe(
-      "new.yaml uses a selector's `checked`, which needs `version: 2` at the top of the e2e test that runs it"
+      "new.yaml uses a selector's `checked`, so it needs `version: 2` at the top of the e2e test that runs it"
     );
   });
 
@@ -424,7 +424,7 @@ describe("a file run by another", () => {
 
     expect(statuses(result)).toEqual(["run:error"]);
     expect(result.steps[0]!.reason).toBe(
-      "new.yaml uses a selector's `has`, which needs `version: 2` at the top of the e2e test that runs it"
+      "new.yaml uses a selector's `has`, so it needs `version: 2` at the top of the e2e test that runs it"
     );
   });
 

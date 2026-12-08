@@ -1422,7 +1422,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     if (scopeCount === 0) {
       throw new Error(
         "Cannot serialize e2e test selector: `any` matches every element on screen, so it needs a " +
-          `scope (${SELECTOR_RELATIONS.join("/")}) to narrow what it selects.`
+          `scope (${ANY_SCOPES}) to narrow what it selects.`
       );
     }
     if (sel.has !== undefined) {
@@ -1438,7 +1438,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     throw new Error(
       `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
-        "there, or `any: true` for any element."
+        (sel.has === undefined ? "there, or `any: true` for any element." : "there.")
     );
   }
 
@@ -2220,6 +2220,9 @@ const ANY_HAS_REFUSAL =
   "`any: true` with `has` matches every element around the anchor, the screen and the " +
   "list too — name the container by its id, text, or role instead";
 
+// The scopes an `any: true` selector can take.
+const ANY_SCOPES = SELECTOR_RELATIONS.filter((relation) => relation !== "has").join("/");
+
 function parseSelector(
   raw: unknown,
   where: string,
@@ -2295,9 +2298,7 @@ function parseSelector(
       if (present.length === 0) {
         badEntry(
           raw,
-          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${SELECTOR_RELATIONS.join(
-            "/"
-          )}) so it selects something specific`
+          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${ANY_SCOPES}) so it selects something specific`
         );
       }
       if (scopes.has !== undefined) badEntry(raw, `${where}: ${ANY_HAS_REFUSAL}`);
@@ -2305,7 +2306,7 @@ function parseSelector(
     } else if (present.length > 0 && Object.keys(restRaw).length === 0) {
       badEntry(
         raw,
-        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there (or \`any: true\` for any element)`
+        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there${present.includes("has") ? "" : " (or `any: true` for any element)"}`
       );
     }
     fieldsRaw = restRaw;
@@ -4997,7 +4998,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   const version2Use = version2UsePhrase(parsedVersion2Keys);
   if (version < FLOW_FILE_VERSION && version2Use !== undefined) {
     throw new FailureError(
-      `Invalid e2e test file: ${version2Use} needs \`version: 2\` at the top of the file`,
+      `Invalid e2e test file: ${version2Use} ${parsedVersion2Keys.size > 1 ? "need" : "needs"} \`version: 2\` at the top of the file`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
