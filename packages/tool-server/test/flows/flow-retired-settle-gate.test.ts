@@ -364,7 +364,7 @@ describe("flow-execute refuses the retired `settle` key through the real registr
   });
 
   // The nested pass reads only args the carrying tool DECLARES. A non-batching
-  // tool's schema strips an unknown field before execute, so a stray value that
+  // tool's schema refuses an unknown field before execute, so a stray value that
   // merely looks like `{ tool, args }` never becomes an invocation.
   it("control: an arg the tool does not declare is not read as a nested invocation", async () => {
     await writeSteps("swipe-junk", [
@@ -374,7 +374,7 @@ describe("flow-execute refuses the retired `settle` key through the real registr
     const step = await runSingleStepFlow("swipe-junk", IOS_DEVICE);
 
     expect(step).toMatchObject({ kind: "tool", status: "error", tool: "gesture-swipe" });
-    expect(step.reason).toContain("Service dependency failed");
+    expect(step.reason).toContain("unknown parameter `junk`");
     expect(step.reason).not.toContain("retired");
     expect(step.reason).not.toContain("gesture-drag");
   });
