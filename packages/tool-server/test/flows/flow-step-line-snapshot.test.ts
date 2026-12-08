@@ -391,7 +391,11 @@ describe("a snapshot step line", () => {
     const result = await addStep("blocked", "snapshot: home");
 
     expect(result.message).toMatch(
-      new RegExp(`^Recorded step 1\\. Baseline not written: ${KEY}\\.png \\(.+\\)\\.$`)
+      new RegExp(
+        `^Recorded step 1\\. Baseline not written: ${KEY}\\.png \\(.+\\)\\. ` +
+          "The step is saved, so a replay fails on it until the file exists\\. .*send the " +
+          "snapshot step again.*updateBaselines"
+      )
     );
     expect(result).not.toHaveProperty("baselines");
     // The saved step took the key, but no file has it: the next take writes it.

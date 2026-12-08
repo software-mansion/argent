@@ -401,6 +401,13 @@ function baselineSentences(writes: StagedBaselineWrite[]): string[] {
   for (const w of failed) {
     sentences.push(`Baseline not written: ${path.basename(w.path)} (${w.error}).`);
   }
+  if (failed.length > 0) {
+    sentences.push(
+      "The step is saved, so a replay fails on it until the file exists. Fix the cause, then " +
+        "send the snapshot step again, which writes the file, or replay the e2e test once with " +
+        "updateBaselines (--update-baselines)."
+    );
+  }
   return sentences;
 }
 
