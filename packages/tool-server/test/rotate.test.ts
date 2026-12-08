@@ -10,9 +10,16 @@ vi.mock("../src/utils/simulator-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/simulator-client")>()),
   sendCommand: vi.fn(async () => ({})),
 }));
+// The display has turned by the first read unless a test says otherwise.
+vi.mock("../src/utils/device-orientation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/utils/device-orientation")>()),
+  readAndroidSurfaceRotation: vi.fn(async () => 1),
+}));
 
 import { ADB_DEVICES_TIMEOUT_MS, isAndroidTv } from "../src/utils/adb";
 import { sendCommand } from "../src/utils/simulator-client";
+import { readAndroidSurfaceRotation } from "../src/utils/device-orientation";
+import { ANDROID_ROTATION_TIMEOUT_MS } from "../src/tools/rotate";
 
 const IOS_UDID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
 const REMOTE_IOS_UDID = `remote:${IOS_UDID}`;
@@ -25,6 +32,7 @@ const rotateTool = createRotateTool({ resolveService } as never);
 beforeEach(() => {
   vi.mocked(isAndroidTv).mockClear();
   vi.mocked(sendCommand).mockClear();
+  vi.mocked(readAndroidSurfaceRotation).mockReset().mockResolvedValue(1);
   resolveService.mockClear();
 });
 
@@ -79,11 +87,55 @@ describe("rotate tool", () => {
     expect(sendCommand).toHaveBeenCalledWith(api, { cmd: "rotate", direction: "LandscapeLeft" });
   });
 
+  it("returns only once the Android display reports the new rotation", async () => {
+    vi.useFakeTimers();
+    // The device turns its display after simulator-server has answered.
+    vi.mocked(readAndroidSurfaceRotation)
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0)
+      .mockResolvedValue(1);
+    let returned = false;
+    const run = rotateTool
+      .execute({}, { udid: ANDROID_SERIAL, orientation: "LandscapeLeft" })
+      .finally(() => {
+        returned = true;
+      });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(returned).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(run).resolves.toEqual({ orientation: "LandscapeLeft" });
+    expect(readAndroidSurfaceRotation).toHaveBeenCalledTimes(3);
+  });
+
+  it("notes an Android display that does not turn within the timeout", async () => {
+    vi.useFakeTimers();
+    vi.mocked(readAndroidSurfaceRotation).mockResolvedValue(0);
+
+    const run = rotateTool.execute({}, { udid: ANDROID_SERIAL, orientation: "LandscapeRight" });
+    const settled = expect(run).resolves.toEqual({
+      orientation: "LandscapeRight",
+      note: "The display did not turn to LandscapeRight within 3 s. The app on screen may be locked to one orientation, or auto-rotate may be off.",
+    });
+    await vi.advanceTimersByTimeAsync(ANDROID_ROTATION_TIMEOUT_MS + 100);
+    await settled;
+  });
+
+  it("does not wait when the Android rotation cannot be read", async () => {
+    vi.mocked(readAndroidSurfaceRotation).mockResolvedValue(null);
+
+    await expect(
+      rotateTool.execute({}, { udid: ANDROID_SERIAL, orientation: "Portrait" })
+    ).resolves.toEqual({ orientation: "Portrait" });
+    expect(readAndroidSurfaceRotation).toHaveBeenCalledTimes(1);
+  });
+
   it.each([IOS_UDID, REMOTE_IOS_UDID])("rotates %s without probing adb", async (udid) => {
     await expect(rotateTool.execute({}, { udid, orientation: "Portrait" })).resolves.toEqual({
       orientation: "Portrait",
     });
     expect(isAndroidTv).not.toHaveBeenCalled();
+    expect(readAndroidSurfaceRotation).not.toHaveBeenCalled();
     expect(sendCommand).toHaveBeenCalledTimes(1);
   });
 });
