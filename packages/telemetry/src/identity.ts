@@ -317,7 +317,7 @@ function isCorruptIdFile(filePath: string): boolean {
 // either the old or the new id, never a torn write. Two processes racing here
 // write the SAME deterministic value.
 function writeIdFileAtomic(finalPath: string, id: string): void {
-  fs.mkdirSync(argentHomeDir(), { recursive: true });
+  fs.mkdirSync(argentHomeDir(), { recursive: true, mode: 0o700 });
 
   // Fail closed on a NON-REGULAR occupant (symlink, dir, fifo, ...). rename() does
   // not follow a symlink, so without this guard the fingerprint writers would
@@ -361,7 +361,7 @@ function writeIdFileAtomic(finalPath: string, id: string): void {
 // no-overwrite publish so concurrent first-run processes can't clobber each
 // other; the loser reads the winner's value.
 function mintRandomId(finalPath: string): string {
-  fs.mkdirSync(argentHomeDir(), { recursive: true });
+  fs.mkdirSync(argentHomeDir(), { recursive: true, mode: 0o700 });
 
   // Starts random; if the self-heal below claims a valid id a racer published into
   // the gap, we switch to that value and republish it, so concurrent heals

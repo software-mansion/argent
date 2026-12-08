@@ -1,15 +1,26 @@
 import * as net from "node:net";
 import * as fs from "node:fs";
-import { attachNdjsonReader, reportDroppedFrameToStderr } from "../utils/ndjson-socket";
+import * as os from "node:os";
+import * as path from "node:path";
+import { withKeyedLock } from "../utils/keyed-lock";
+import { argentHomeId } from "../utils/argent-home-id";
+import {
+  attachNdjsonReader,
+  createNdjsonCdpRequester,
+  reportDroppedFrameToStderr,
+  type NdjsonCdpRequester,
+} from "../utils/ndjson-socket";
 import {
   TypedEventEmitter,
   FAILURE_CODES,
   FailureError,
+  getFailureSignal,
   type DeviceInfo,
   type ServiceBlueprint,
   type ServiceEvents,
 } from "@argent/registry";
 import { assertExternalCapability, externalClaimForAnyId } from "../utils/external-devices";
+import { deviceKeyOf } from "../utils/native-network-record";
 import { XcodeFirstLaunchPendingError } from "../utils/dependency-errors";
 import type { CdpNetworkConditions } from "../utils/network-conditions";
 import {
@@ -19,6 +30,14 @@ import {
   processCarriesInjection,
   type IosEndpoint,
 } from "../utils/ios-host";
+import {
+  createIosNetworkRecords,
+  lastIosRecordNumber,
+  registerIosNetworkCaptures,
+  type IosNetworkCaptureState,
+  type IosNetworkRecordStore,
+  type IosNetworkRecords,
+} from "./ios-network-records";
 
 // Re-exported for native-devtools-env.test.ts, which imports them from here.
 export { buildDyldInsertLibraries, withdrawDyldInsertLibraries };
@@ -89,8 +108,18 @@ export const NON_INJECTABLE_RECOVERY =
   "or `screenshot` (then interact by coordinate). " +
   NON_INJECTABLE_NATIVE_WARNING;
 
-// Max consecutive init failures per service instance before it stops retrying.
+// Consecutive init failures per service instance before it backs off.
 export const MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS = 3;
+
+/**
+ * How long a service that has given up waits between background retries of
+ * the env setup. Without retries a given-up service stays failed until it is
+ * disposed, so fixing the cause (booting the simulator, restarting
+ * CoreSimulatorService) changes nothing; with no limit at all, a persistently
+ * broken simulator would cost several simctl round-trips on every call and
+ * every watcher poll.
+ */
+export const NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS = 30_000;
 
 /**
  * Why an app has no live devtools connection — and so what, if anything,
@@ -112,7 +141,9 @@ export const MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS = 3;
  *
  * `connecting` is that same process within {@link
  * NATIVE_DEVTOOLS_CONNECT_BUDGET_MS} of exec, so its silence is not yet
- * evidence. Kept apart from `indeterminate` because a relaunch resets the age
+ * evidence. It is also an injected process older than a listener that came up
+ * within {@link NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS}: its agent dials again
+ * after a lost connection, so it may still reach the new listener. Kept apart from `indeterminate` because a relaunch resets the age
  * this verdict reads, so obeying "restart" never terminates.
  *
  * `indeterminate` is the absence of a reading — the process could not be
@@ -158,6 +189,20 @@ export const NATIVE_DEVTOOLS_CONNECT_BUDGET_MS = 15_000;
 const LENT_RELEASE_TIMEOUT_MS = 1_000;
 
 /**
+ * How long attach mode waits, after the provider's socket accepts us, for the
+ * `Control` frame that names the app it is lending. Until that frame lands
+ * nothing is in `connections` and every RPC answers "not connected".
+ *
+ * A provider re-serving a live agent connection has the bundle id in hand and
+ * sends it straight after accept, so this only needs to cover a loaded host's
+ * scheduling, not an app's cold start. Past it the factory resolves anyway, so
+ * a provider that is slow or has no app on offer yet still attaches, the tool's
+ * own not-connected error names the bundle and the app is adopted once the
+ * provider names it.
+ */
+export const NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS = 2_000;
+
+/**
  * The agent-facing remedy for each measured state. `connected` is excluded at
  * the type level so an unhandled future state is a compile error rather than a
  * silent fall-through to the least specific advice.
@@ -182,12 +227,14 @@ export function buildAppStateMessage(
       return (
         `The running ${bundleId} process cannot reach this simulator's native-devtools endpoint — ` +
         `it was launched either before argent's instrumentation was in place or against an earlier ` +
-        `tool-server's listener. A fresh process picks up the current one: call restart-app then retry.`
+        `tool-server's listener, and it has not dialed this one. A fresh process picks up the current ` +
+        `one: call restart-app then retry.`
       );
     case "unregistered":
       // The escape is what stops the remedies closing into a ring: a
       // tool-server restart rebinds the listener, so the same never-dialing
-      // process reads `stale_process` next (it now predates the listener), whose
+      // process reads `stale_process` next (it now predates the listener; for
+      // the first seconds it reads `connecting`, as one that dials again would), whose
       // remedy is a relaunch, which makes it `connecting`, which becomes this
       // state again. Nothing distinguishes the first landing from the second, so
       // the message has to hand the reader the test.
@@ -205,10 +252,11 @@ export function buildAppStateMessage(
     case "connecting":
       return (
         `${bundleId} is running with argent's native devtools injected and pointed at this ` +
-        `simulator's devtools endpoint, and it launched moments ago — its connection has not ` +
-        `finished being established. Wait a few seconds and retry the same call. Do NOT restart ` +
-        `the app: launching it is what starts the connection, so a relaunch discards the one in ` +
-        `progress and returns you to this same state.`
+        `simulator's devtools endpoint, and it launched moments ago, or this tool-server started ` +
+        `moments ago and the app is reconnecting — its connection has not finished being ` +
+        `established. Wait a few seconds and retry the same call. Do NOT restart the app: ` +
+        `launching it is what starts the connection, so a relaunch discards the one in progress ` +
+        `and returns you to this same state.`
       );
     case "indeterminate":
       return (
@@ -235,6 +283,11 @@ export function buildAppStateMessage(
 export interface NativeDevtoolsInitFailure {
   attempts: number;
   lastError: string;
+  /**
+   * The attempts reached {@link MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS}. Until a
+   * setup succeeds, calls answer at once and the setup runs in the background,
+   * at most once per {@link NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS}.
+   */
   givenUp: boolean;
 }
 
@@ -246,14 +299,22 @@ export interface NativeDevtoolsInitFailedResult {
 
 export function buildInitFailedResult(
   udid: string,
-  failure: NativeDevtoolsInitFailure
+  failure: NativeDevtoolsInitFailure,
+  { afterBoot = false }: { afterBoot?: boolean } = {}
 ): NativeDevtoolsInitFailedResult {
   return {
     status: "init_failed",
     message:
       `Native devtools failed to initialize for ${udid} after ${failure.attempts} attempts. ` +
       `Last error: ${failure.lastError}. ` +
-      `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`,
+      // boot-device has just booted the simulator and retried, so its own
+      // answer must not send the agent back to boot-device: that would loop.
+      (afterBoot
+        ? `boot-device already retried the setup on the booted simulator, so calling it again does not help on its own. Restart CoreSimulatorService, then call boot-device again.`
+        : `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`) +
+      (failure.givenUp
+        ? ` Argent retries the setup in the background at most every ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000} s, and a later call picks up a success.`
+        : ""),
     attempts: failure.attempts,
   };
 }
@@ -300,7 +361,7 @@ const NATIVE_DEVTOOLS_BLOCK_STATUSES = new Set<NativeDevtoolsPrecheckBlock["stat
  * Flow integration: a blocked precheck is a RESOLVED tool result, so a recorded
  * step that runs one of these tools would otherwise report `pass` for a call
  * that never reached its work. Mirrors `isDebuggerNotConnectedResult` and
- * `isUnmetUiWaitResult`.
+ * `isUnmetWaitResult`.
  *
  * Keyed on the tool id as well as the shape: the four status strings are
  * unremarkable words, and an unrelated tool that happens to answer
@@ -317,6 +378,33 @@ export function isNativeDevtoolsBlockResult(
     typeof status === "string" &&
     NATIVE_DEVTOOLS_BLOCK_STATUSES.has(status as NativeDevtoolsPrecheckBlock["status"])
   );
+}
+
+/** What the native-* feature tools throw for an Apple system app. */
+export function nonInjectableError(bundleId: string): FailureError {
+  return new FailureError(
+    `${bundleId} is an Apple system app: it is never the app under test, so Argent native devtools refuse to read one — treat it as unavailable rather than retrying. ` +
+      NON_INJECTABLE_RECOVERY,
+    {
+      error_code: FAILURE_CODES.NATIVE_DEVTOOLS_NOT_INJECTABLE,
+      failure_stage: "native_devtools_precheck",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    }
+  );
+}
+
+/** Past the dylib's 3 s redial ceiling, so one redial lands inside it. */
+const CONNECT_PENDING_WAIT_MS = 4_000;
+const CONNECT_PENDING_POLL_MS = 100;
+
+async function waitForAppConnection(api: NativeDevtoolsApi, bundleId: string): Promise<boolean> {
+  const deadline = Date.now() + CONNECT_PENDING_WAIT_MS;
+  while (!api.isConnected(bundleId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, CONNECT_PENDING_POLL_MS));
+  }
+  return true;
 }
 
 export async function precheckNativeDevtools(
@@ -345,20 +433,16 @@ export async function precheckNativeDevtools(
   // state instead, and launch-app / restart-app run it too — launching or
   // restarting a system app is legitimate, it just is not a target.
   if (bundleId !== undefined && !isInjectableBundleId(bundleId)) {
-    throw new FailureError(
-      `${bundleId} is an Apple system app: it is never the app under test, so Argent native devtools refuse to read one — treat it as unavailable rather than retrying. ` +
-        NON_INJECTABLE_RECOVERY,
-      {
-        error_code: FAILURE_CODES.NATIVE_DEVTOOLS_NOT_INJECTABLE,
-        failure_stage: "native_devtools_precheck",
-        failure_area: "tool_server",
-        error_kind: "validation",
-      }
-    );
+    throw nonInjectableError(bundleId);
   }
 
   const existing = api.getInitFailure();
-  if (existing?.givenUp) return buildInitFailedResult(udid, existing);
+  if (existing?.givenUp) {
+    // Starts the background retry once the cooldown has ended. The call does
+    // not wait for it: on a hung simctl that would take up to 20 s.
+    void api.ensureEnvReady().catch(() => {});
+    return buildInitFailedResult(udid, existing);
+  }
 
   try {
     await api.ensureEnvReady();
@@ -398,6 +482,7 @@ export async function precheckNativeDevtools(
   // so let the call through and leave the tool's own not-connected error — the
   // one that names the bundle id — to say what is wrong.
   if (state === "provider_attached") return null;
+  if (state === "connecting" && (await waitForAppConnection(api, bundleId))) return null;
   return {
     // Neither `unregistered` (a relaunch provably cannot fix it) nor
     // `connecting` (a relaunch aborts the handshake and resets the age the
@@ -427,19 +512,48 @@ export function nativeDevtoolsRef(
 } {
   const transportSuffix = transport === "tcp" ? ":tcp" : "";
   return {
-    urn: `${NATIVE_DEVTOOLS_NAMESPACE}:${device.id}${transportSuffix}`,
+    // A provider's `ext:` id and its raw udid name one app connection and one
+    // capture, so both key the service by the udid, as the simulator watcher does.
+    urn: `${NATIVE_DEVTOOLS_NAMESPACE}:${deviceKeyOf(device.id)}${transportSuffix}`,
     options: { device, transport },
   };
 }
 
-export interface NetworkEvent {
-  method: string;
-  params: unknown;
-  timestamp: number;
+/** The agent acknowledges Network.enable within this, the blueprint's RPC ceiling. */
+const NETWORK_ENABLE_TIMEOUT_MS = 5_000;
+/** A stop waits this long for the agent to acknowledge Network.disable. */
+const NETWORK_DISABLE_TIMEOUT_MS = 5_000;
+/** A dispose gives each app this long, so a teardown never waits on one that does not answer. */
+const DISPOSE_DISABLE_TIMEOUT_MS = 1_000;
+/** How long a launch waits for its new process to be armed before it says it is not yet. */
+const LAUNCH_ARM_WAIT_MS = 5_000;
+/**
+ * A provider that is lending an app sends its handshake as it accepts us, so
+ * one that comes later than this is an agent that arrived after we connected.
+ */
+const LENT_HANDSHAKE_PROMPT_MS = 1_000;
+const WAITING_FOR_ENABLE = "waiting for the agent to acknowledge Network.enable";
+const WAITING_FOR_CAPTURE_STATE = "waiting for the agent to say whether capture is on";
+export const PROVIDER_CAPTURE_OFF =
+  "the device provider has capture off for the app; argent does not turn it on, because that resets the provider's network settings: turn capture on in the provider";
+
+/** simctl's refusal to spawn into a simulator that is shut down or still booting. */
+function simulatorNotBooted(message: string): boolean {
+  return /device is not booted|current state:\s*(shutdown|booting)/i.test(message);
 }
 
-/** How many network events a log keeps, per app; the oldest go first. A Mac app's log uses the same limit. */
-export const NATIVE_NETWORK_LOG_LIMIT = 1000;
+/** How the requester rejects a request on a connection that closed. */
+function closedBeforeRequest(bundleId: string, method: string): FailureError {
+  return new FailureError(
+    `native-devtools ${bundleId}: the connection closed before ${method} was answered`,
+    {
+      error_code: FAILURE_CODES.NDJSON_CDP_CONNECTION_CLOSED,
+      failure_stage: "ndjson_cdp_request",
+      failure_area: "tool_server",
+      error_kind: "network",
+    }
+  );
+}
 
 type ViewInspectorMethod =
   | "ViewHierarchy.getFullHierarchy"
@@ -474,6 +588,12 @@ export interface NativeDevtoolsApi {
    */
   reverifyEnv(): Promise<void>;
   /**
+   * Run an `ensureEnv` pass now and wait for it, even while a given-up
+   * service is in its retry cooldown. For boot-device, whose boot is the
+   * remedy `init_failed` prescribes.
+   */
+  retryEnvNow(): Promise<void>;
+  /**
    * Whether this service arms the simulator's injection itself. False in attach
    * mode, where a device provider armed it and lends us its agent, so the
    * launchd environment is none of our business.
@@ -502,20 +622,61 @@ export interface NativeDevtoolsApi {
    */
   appConnectionState(bundleId: string): Promise<NativeDevtoolsAppState>;
   /**
-   * Activates NSURLProtocol network interception for a specific app. Idempotent,
-   * and sticky: re-enabled automatically when the app reconnects after a
-   * relaunch.
+   * Starts native network capture for an app: ends a stop, marks where this
+   * start begins and is sticky at once, so every later connection of the app
+   * is armed at its handshake. Resolves true once the app's live connection
+   * acknowledges Network.enable, false when there is no acknowledgement within
+   * 5 s. Without a connection it waits `waitForConnectionMs` for one that is
+   * armed, and ends the wait early when the app's answer does not arm it.
+   * Never rejects. In attach mode nothing is sent that changes the
+   * agent: true means the provider has capture on.
    */
-  activateNetworkInspection(bundleId: string): void;
+  startNetworkCapture(
+    bundleId: string,
+    metroPort: number,
+    waitForConnectionMs?: number
+  ): Promise<boolean>;
+  /**
+   * Stops native network capture for an app and keeps its records: no
+   * handshake arms it again until the next start, and no new request of it is
+   * recorded. A connected app is sent Network.disable, which it acknowledges
+   * within 5 s. In attach mode nothing is sent: the provider owns the agent's
+   * setting. Never rejects.
+   */
+  stopNetworkCapture(bundleId: string): Promise<{ confirmed: boolean; reason?: string }>;
+  isNetworkCaptureStarted(bundleId: string): boolean;
+  isNetworkCaptureStopped(bundleId: string): boolean;
+  /** Where the last start of the app's capture began. */
+  networkCaptureMark(bundleId: string): { lastRecord: number; metroPort: number } | undefined;
+  /**
+   * Attach mode only: reads again whether the provider has capture on for an
+   * app whose capture was started, which the provider can change at any time.
+   * Changes nothing in the agent; a no-op elsewhere.
+   */
+  refreshLentNetworkCapture(bundleId: string): Promise<void>;
+  /**
+   * True once per gap: capture for this app was turned on while it was already
+   * running, so the requests before that (its launch among them) were missed.
+   * In attach mode the gap is the time before argent connected to the agent
+   * of an app that was already running. Reading it clears it, so only the
+   * answer that reports the log says so.
+   */
+  takeCaptureGap(bundleId: string): boolean;
+  /** The app's request records, from its first connection on; undefined before that. */
+  networkRecords(bundleId: string): IosNetworkRecords | undefined;
+  /**
+   * The `networkCapture` note of a launch of an app that capture is on for:
+   * waits up to 5 s for the launched process to be armed. Undefined when
+   * capture is off for the app. Never throws.
+   */
+  networkCaptureAfterLaunch(bundleId: string): Promise<string | undefined>;
   /**
    * Throttles one app's URL loading, or with `null` removes the throttle, and
    * resolves once a connected app confirms it. Sticky like
-   * {@link activateNetworkInspection}: re-sent after every activation and
+   * {@link startNetworkCapture}: re-sent after every Network.enable and
    * reconnect, since both reset the app's conditions.
    */
   setNetworkConditions(bundleId: string, throttle: NetworkThrottle | null): Promise<void>;
-  getNetworkLog(bundleId: string): NetworkEvent[];
-  clearNetworkLog(bundleId: string): void;
   getAppState(bundleId: string): Promise<NativeAppState>;
   detectFrontmostBundleId(): Promise<string | null>;
   queryViewHierarchy(
@@ -527,13 +688,66 @@ export interface NativeDevtoolsApi {
 
 interface AppConnection {
   socket: net.Socket;
-  networkLog: NetworkEvent[];
+  /** Numbers the connections of this service, so records know which one they came in on. */
+  index: number;
+  cdp: NdjsonCdpRequester;
+  /** The agent acknowledged Network.enable on this connection. */
+  armed: boolean;
+  /** The Network.enable on its way, resolved by the acknowledgement. */
+  enabling?: Promise<boolean>;
+  /** Why the last Network.enable did not arm this connection. */
+  enableFailure?: string;
+  /** The app process behind the connection: from the handshake, or once the host read it. */
+  pid?: number;
+  /** Capture was on at the handshake, so the requests of the process's launch were recorded. */
+  launchRecorded?: boolean;
+  /**
+   * The agent numbers its connections in the handshake and dials again after
+   * a close, so the same process can come back on a later connection.
+   */
+  reconnects: boolean;
 }
 
-function getNativeDevtoolsSocketPath(udid: string): string {
-  // Deterministic and short: 28 chars, well under the 104-char macOS Unix
-  // socket limit.
-  return `/tmp/argent-nd-${udid.slice(0, 8)}.sock`;
+/**
+ * The latest process of an app whose agent dials again: a later handshake
+ * with its pid is the same process back, and its records keep their number.
+ */
+interface ReconnectingProcess {
+  pid: number;
+  index: number;
+  launchRecorded: boolean;
+  /** When its connection closed, while it has not dialed back. */
+  closedAt?: number;
+}
+
+/**
+ * Within this long of the unix listener's start, an injected app that ran
+ * before it may still be dialling in: its agent dials again at most 3 s after
+ * a failed dial, and the ps age slop applies on top. A TCP listener has a new
+ * port each run, which an earlier process never dials.
+ */
+const NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS = 6_000;
+
+/** A positive safe integer from the handshake, or undefined. */
+function handshakeCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * One per simulator and Argent home, so tool-servers of two homes on one Mac
+ * keep their own listeners. Well under the 104-char macOS socket path limit.
+ */
+export function getNativeDevtoolsSocketPath(udid: string): string {
+  return `/tmp/argent-nd-${udid.slice(0, 8)}-${argentHomeId()}.sock`;
+}
+
+/**
+ * `simctl launch` env that points the new process at this service's socket.
+ * The simulator-wide endpoint names whichever tool-server armed it last.
+ */
+export function nativeDevtoolsLaunchEnv(api: NativeDevtoolsApi | undefined): NodeJS.ProcessEnv {
+  if (!api) return process.env;
+  return { ...process.env, SIMCTL_CHILD_NATIVE_DEVTOOLS_IOS_CDP_SOCKET: api.socketPath };
 }
 
 /**
@@ -597,10 +811,10 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
   namespace: NATIVE_DEVTOOLS_NAMESPACE,
 
   getURN(device: DeviceInfo) {
-    return `${NATIVE_DEVTOOLS_NAMESPACE}:${device.id}`;
+    return nativeDevtoolsRef(device).urn;
   },
 
-  async factory(_deps, _payload, options) {
+  async factory(_deps, _payload, options, signal) {
     const opts = options as unknown as NativeDevtoolsFactoryOptions | undefined;
     if (!opts?.device) {
       throw new FailureError(
@@ -674,6 +888,11 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     const endpoint: IosEndpoint =
       transport === "tcp" ? { transport: "tcp" } : { transport: "unix", socketPath };
     const connections = new Map<string, AppConnection>();
+    /** Per app, its latest process whose agent dials again. Own listener only. */
+    const reconnectingProcesses = new Map<string, ReconnectingProcess>();
+    let nextConnectionIndex = 1;
+    /** One per app from its first connection until dispose, so history survives relaunches. */
+    const networkStores = new Map<string, IosNetworkRecordStore>();
     const pendingRpc = new Map<
       number,
       { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -681,6 +900,11 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     let nextRpcId = 1;
     let envSetup = false;
     let initFailure: NativeDevtoolsInitFailure | null = null;
+    /**
+     * When a given-up service may retry the env setup, on the monotonic clock
+     * so a change of the host clock does not stretch or cut the cooldown.
+     */
+    let initRetryAt = 0;
     let inFlight: Promise<void> | null = null;
     /**
      * Set once {@linkcode NativeDevtoolsApi.withdrawEnv} starts, never cleared.
@@ -693,12 +917,31 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     let envRetired = false;
 
     const activatedBundleIds = new Set<string>();
+    /** Stopped by network-capture-stop: no handshake arms them, and no new request is recorded. */
+    const stoppedBundleIds = new Set<string>();
+    /**
+     * Stopped apps whose connected process did not acknowledge Network.disable.
+     * That process intercepts until the agent handles it, so the app stays here
+     * until its connection closes, a later Network.disable is acknowledged or a
+     * start. New processes are not armed.
+     */
+    const unconfirmedStopBundleIds = new Set<string>();
+    const captureMarks = new Map<string, { lastRecord: number; metroPort: number }>();
+    const captureGaps = new Set<string>();
     const networkConditions = new Map<string, NetworkThrottle>();
     /** Attach mode: whether the provider's capture was on before Argent first throttled the app. */
     const providerCapture = new Map<string, boolean>();
+    const conditionCalls = new Map<string, Promise<unknown>>();
     /** Apps that a failed call may have left partly throttled, so a reset still clears them. */
     const unconfirmedThrottles = new Set<string>();
     const events = new TypedEventEmitter<ServiceEvents>();
+    /** Woken whenever a connection is armed, learns its pid or closes. */
+    const connectionWaiters = new Set<() => void>();
+    /** Counts the closed connections, so a waiter can tell that one closed. */
+    let connectionCloses = 0;
+    const wakeConnectionWaiters = (): void => {
+      for (const wake of [...connectionWaiters]) wake();
+    };
 
     const noteInitFailure = (err: unknown): void => {
       /**
@@ -708,12 +951,16 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
        */
       if (err instanceof XcodeFirstLaunchPendingError) return;
       const lastError = err instanceof Error ? err.message : String(err);
-      const attempts = (initFailure?.attempts ?? 0) + 1;
+      // A tool call can target a simulator before it boots, and booting it ends this refusal.
+      const counted =
+        initFailure && !simulatorNotBooted(initFailure.lastError) ? initFailure.attempts : 0;
+      const attempts = simulatorNotBooted(lastError) ? 1 : counted + 1;
       const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
+      if (givenUp) initRetryAt = performance.now() + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS;
 
       const message = givenUp
-        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts: ${lastError}\n`
+        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts, retrying in ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000}s: ${lastError}\n`
         : `[native-devtools] init attempt ${attempts}/${MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS} failed for ${udid}: ${lastError}\n`;
       process.stderr.write(message);
     };
@@ -746,27 +993,34 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       return inFlight;
     };
 
+    /**
+     * A given-up service never makes its caller wait: it starts a background
+     * attempt once the cooldown has ended and resolves at once, so the caller
+     * reads the failure that is still on record. A later call sees the result.
+     */
+    const retryInBackground = (): Promise<void> => {
+      if (!inFlight && performance.now() >= initRetryAt) void runEnsureEnv().catch(() => {});
+      return Promise.resolve();
+    };
+
     // Hot path: skip the simctl round-trips once the env has been applied
-    // successfully (or we've given up).
+    // successfully.
     const ensureEnvReady = (): Promise<void> => {
-      if (envSetup || initFailure?.givenUp) return Promise.resolve();
+      if (envSetup) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
     // Recovery path: re-apply the env even when the latch says it's already
     // set, so a sim reboot that cleared DYLD_INSERT_LIBRARIES is repaired.
-    // Still honours the give-up guard so a hard-failed sim doesn't spin.
+    // Still honours the cooldown so a hard-failed sim doesn't spin.
     const reverifyEnv = (): Promise<void> => {
-      if (initFailure?.givenUp) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
     const writeMessage = (socket: net.Socket, type: string, payload: unknown): void => {
       socket.write(JSON.stringify({ type, payload }) + "\n");
-    };
-
-    const writeActivation = (socket: net.Socket): void => {
-      writeMessage(socket, "Control", { command: "activateNetworkInspection" });
     };
 
     const isAppRunning = async (bundleId: string): Promise<boolean> => {
@@ -812,6 +1066,175 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       });
     }
 
+    /** Resolves when `test` holds, or false once `timeoutMs` passed or the service was disposed. */
+    const waitForConnection = (test: () => boolean, timeoutMs: number): Promise<boolean> => {
+      if (test()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const finish = (): void => {
+          clearTimeout(timer);
+          connectionWaiters.delete(check);
+          resolve(!disposed && test());
+        };
+        const check = (): void => {
+          if (disposed || test()) finish();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        timer.unref();
+        connectionWaiters.add(check);
+      });
+    };
+
+    /**
+     * Sends Network.enable unless the connection is armed or already waiting
+     * for the reply. The reply arms the connection as its frame is read, before
+     * the events after it, unless the app was stopped meanwhile. A connection
+     * that does not answer in time stays open and unarmed, because the view
+     * tools share it and the app does not dial again; the next start asks again.
+     *
+     * A lent agent's capture is its provider's: Network.enable would replace
+     * the agent's whole network config, the provider's throttling with it. So
+     * attach mode only reads whether capture is on, on every call, because the
+     * provider can turn it off at any time.
+     */
+    const enableOn = (bundleId: string, conn: AppConnection): Promise<boolean> => {
+      if (conn.armed && !lentSocketPath) return Promise.resolve(true);
+      if (conn.enabling) return conn.enabling;
+      delete conn.enableFailure;
+      const enabling = conn.cdp
+        .request(
+          lentSocketPath ? "NativeDevtoolsIos.getConditions" : "Network.enable",
+          {},
+          {
+            timeoutMs: NETWORK_ENABLE_TIMEOUT_MS,
+            onResult: (result) => {
+              // An enable that was on its way at a stop does not arm the app again.
+              if (stoppedBundleIds.has(bundleId)) return;
+              conn.armed =
+                !lentSocketPath || (result as { enabled?: unknown } | null)?.enabled === true;
+              if (!conn.armed) conn.enableFailure = PROVIDER_CAPTURE_OFF;
+              wakeConnectionWaiters();
+            },
+          }
+        )
+        .then(
+          () => conn.armed,
+          (err: unknown) => {
+            if (conn.socket.destroyed || disposed) return false;
+            const timedOut = getFailureSignal(err)?.error_kind === "timeout";
+            const detail = err instanceof Error ? err.message : String(err);
+            conn.enableFailure = lentSocketPath
+              ? timedOut
+                ? `the agent did not say within ${NETWORK_ENABLE_TIMEOUT_MS / 1000} s whether capture is on; the next call asks again`
+                : `the agent did not say whether capture is on (${detail}); the next call asks again`
+              : timedOut
+                ? `the agent did not acknowledge Network.enable within ${NETWORK_ENABLE_TIMEOUT_MS / 1000} s; network-capture-start asks again`
+                : `the agent did not enable capture (${detail}); network-capture-start asks again`;
+            process.stderr.write(`[native-devtools ${udid.slice(0, 8)}] ${conn.enableFailure}\n`);
+            wakeConnectionWaiters();
+            return false;
+          }
+        )
+        .finally(() => {
+          if (conn.enabling === enabling) conn.enabling = undefined;
+        });
+      conn.enabling = enabling;
+      return enabling;
+    };
+
+    const captureState = (bundleId: string): IosNetworkCaptureState => {
+      const conn = connections.get(bundleId);
+      if (!conn) {
+        return {
+          armed: false,
+          note: activatedBundleIds.has(bundleId)
+            ? "the app is not connected; its next process is armed when it connects"
+            : "the app is not connected",
+        };
+      }
+      return {
+        armed: conn.armed,
+        ...(conn.pid !== undefined ? { pid: conn.pid } : {}),
+        // A failure is the answer to the request still on its way, which settles just after.
+        ...(conn.armed
+          ? {}
+          : conn.enableFailure
+            ? { note: conn.enableFailure }
+            : conn.enabling
+              ? { note: lentSocketPath ? WAITING_FOR_CAPTURE_STATE : WAITING_FOR_ENABLE }
+              : {}),
+      };
+    };
+
+    /**
+     * Reads the pid of the process that just connected. In attach mode the
+     * process is the provider's, so it is never probed.
+     */
+    const readConnectionPid = async (bundleId: string, conn: AppConnection): Promise<void> => {
+      if (lentSocketPath) return;
+      const inspection = await host.inspectRunningApp(udid, bundleId).catch(() => null);
+      const pid = inspection?.process?.pid;
+      if (pid === undefined || disposed || connections.get(bundleId) !== conn) return;
+      conn.pid = pid;
+      wakeConnectionWaiters();
+    };
+
+    /**
+     * Settles the open requests of a closed connection: with the process-ended
+     * reason when one host check finds the process gone or replaced. Otherwise
+     * an agent that dials again can bring the same process back, so they stay
+     * open to an end that comes later; one that does not fails them as not
+     * reconnected. The same check tells a later body read of the connection's
+     * requests whether their process ended.
+     */
+    const settleClosedConnection = async (bundleId: string, conn: AppConnection): Promise<void> => {
+      const store = networkStores.get(bundleId);
+      if (lentSocketPath || disposed || !store) return;
+      // The same process came back, on a connection that took this one's number.
+      const reconnected = (): boolean => connections.get(bundleId)?.index === conn.index;
+      const superseded = (): boolean => {
+        const live = connections.get(bundleId);
+        return live !== undefined && live !== conn;
+      };
+      if (!store.holdsRecordsOf(conn.index)) {
+        // No host probe, but the store learns of the connection: its process
+        // is newer than that of each earlier connection.
+        store.connectionClosed(conn.index, {
+          superseded: superseded(),
+          reconnects: conn.reconnects,
+        });
+        return;
+      }
+      // Before the check: a request can end while the agent is away, and that
+      // end is lost, so the request cannot wait as open for the check. A later
+      // end completes it.
+      if (conn.reconnects) {
+        store.connectionClosed(conn.index, { superseded: superseded(), reconnects: true });
+      }
+      const inspection = await host.inspectRunningApp(udid, bundleId).catch(() => null);
+      if (disposed || reconnected()) return;
+      store.connectionClosed(conn.index, {
+        superseded: superseded(),
+        ...(inspection ? { running: inspection.running } : {}),
+        ...(inspection?.process ? { runningPid: inspection.process.pid } : {}),
+        ...(conn.pid !== undefined ? { connectionPid: conn.pid } : {}),
+        reconnects: conn.reconnects,
+      });
+    };
+
+    const closeConnection = (bundleId: string, conn: AppConnection): void => {
+      conn.cdp.close();
+      conn.armed = false;
+      if (connections.get(bundleId) === conn) {
+        connections.delete(bundleId);
+        unconfirmedStopBundleIds.delete(bundleId);
+      }
+      const known = reconnectingProcesses.get(bundleId);
+      if (known?.index === conn.index) known.closedAt = Date.now();
+      connectionCloses += 1;
+      wakeConnectionWaiters();
+      void settleClosedConnection(bundleId, conn);
+    };
+
     function sendViewInspectorRpc(
       targetBundleId: string,
       method: InspectorMethod,
@@ -828,11 +1251,25 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       return sendRpc(targetBundleId, "ViewInspector", method, params, timeoutMs);
     }
 
+    /** A CDP request over the connection's requester, which also sends Network.enable. */
     const sendCdpRpc = (
       targetBundleId: string,
       method: string,
       params: Record<string, unknown> = {}
-    ) => sendRpc(targetBundleId, "CDP", method, params, 5_000);
+    ): Promise<unknown> => {
+      const conn = connections.get(targetBundleId);
+      if (!conn) {
+        return Promise.reject(
+          new FailureError("Native devtools not connected for bundleId: " + targetBundleId, {
+            error_code: FAILURE_CODES.NATIVE_DEVTOOLS_NOT_CONNECTED,
+            failure_stage: "native_devtools_rpc_connection",
+            failure_area: "tool_server",
+            error_kind: "not_found",
+          })
+        );
+      }
+      return conn.cdp.request(method, params, { timeoutMs: 5_000 });
+    };
 
     const readCaptureEnabled = async (bundleId: string): Promise<boolean> => {
       const state = await sendCdpRpc(bundleId, "NativeDevtoolsIos.getConditions").catch(() => null);
@@ -844,26 +1281,98 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       providerCapture.set(bundleId, await readCaptureEnabled(bundleId));
     };
 
-    /** Clearing the throttle must not turn off capture that someone else relies on. */
+    /**
+     * Clearing the throttle must not turn off capture that someone else relies on.
+     * An activation of a lent agent only reads the provider's capture, so there
+     * only the provider's setting counts.
+     */
     const keepsCapture = (bundleId: string): boolean =>
-      activatedBundleIds.has(bundleId) || providerCapture.get(bundleId) === true;
+      lentSocketPath ? providerCapture.get(bundleId) === true : activatedBundleIds.has(bundleId);
+
+    /** Attach mode: outlives a crashed tool-server, so a later reset clears only a throttle Argent set. */
+    const ownedThrottlePath = (bundleId: string): string =>
+      path.join(
+        os.tmpdir(),
+        `argent-throttle-${encodeURIComponent(deviceKeyOf(udid))}-${encodeURIComponent(bundleId)}`
+      );
+
+    /** The conditions as the agent reports them back: offline drops the rest, throughput is whole bytes/s. */
+    const conditionsKey = (state: Record<string, unknown> | null): string => {
+      if (state?.offline === true) return "offline";
+      const amount = (key: string) => Math.max(0, Number(state?.[key]) || 0);
+      return JSON.stringify([
+        Math.round(amount("latency")),
+        Math.trunc(amount("downloadThroughput")),
+        Math.trunc(amount("uploadThroughput")),
+      ]);
+    };
+
+    /** Until the agent confirms a change, either the earlier or the new conditions may be live. */
+    const readOwnedKeys = (bundleId: string): string[] =>
+      fs.existsSync(ownedThrottlePath(bundleId))
+        ? fs.readFileSync(ownedThrottlePath(bundleId), "utf8").split("\n")
+        : [];
+
+    const recordOwnedKeys = (bundleId: string, keys: string[]): void => {
+      if (lentSocketPath) fs.writeFileSync(ownedThrottlePath(bundleId), keys.join("\n"));
+    };
 
     const applyThrottle = async (bundleId: string, throttle: NetworkThrottle): Promise<void> => {
       await noteProviderCapture(bundleId);
+      const key = conditionsKey(throttle.conditions);
+      recordOwnedKeys(bundleId, [...readOwnedKeys(bundleId), key]);
       await sendCdpRpc(bundleId, "NativeDevtoolsIos.configure", {
         bypassPorts: [throttle.metroPort],
       });
       await sendCdpRpc(bundleId, "Network.emulateNetworkConditions", { ...throttle.conditions });
+      recordOwnedKeys(bundleId, [key]);
     };
 
     const clearThrottle = async (bundleId: string): Promise<void> => {
       await sendCdpRpc(bundleId, "NativeDevtoolsIos.configure", { bypassPorts: [] });
       await sendCdpRpc(bundleId, keepsCapture(bundleId) ? "Network.enable" : "Network.disable");
       providerCapture.delete(bundleId);
+      fs.rmSync(ownedThrottlePath(bundleId), { force: true });
     };
 
+    const isEmulating = (state: Record<string, unknown> | null): boolean =>
+      state?.offline === true ||
+      ["latency", "downloadThroughput", "uploadThroughput"].some((key) => Number(state?.[key]) > 0);
+
+    /** A crashed tool-server leaves its throttle and loses its record of the provider's capture, so keep capture on. */
+    const clearLeftoverThrottle = async (bundleId: string): Promise<void> => {
+      if (!lentSocketPath || !fs.existsSync(ownedThrottlePath(bundleId))) return;
+      const method = "NativeDevtoolsIos.getConditions";
+      const state = (await sendCdpRpc(bundleId, method).catch((err: unknown) => {
+        if (err instanceof Error && err.message.endsWith(`Unsupported method: ${method}`))
+          return null;
+        throw err;
+      })) as Record<string, unknown> | null;
+      if (!isEmulating(state) || !readOwnedKeys(bundleId).includes(conditionsKey(state))) {
+        fs.rmSync(ownedThrottlePath(bundleId), { force: true });
+        return;
+      }
+      providerCapture.set(bundleId, true);
+      await clearThrottle(bundleId);
+    };
+
+    /**
+     * Sends the bypass and the conditions together, after the new connection,
+     * Network.enable or Network.disable that reset the conditions. The app
+     * reads the two in order. A wait for the bypass reply would leave the app
+     * unthrottled for that round trip.
+     */
     const reapplyThrottle = (bundleId: string, throttle: NetworkThrottle): void => {
-      applyThrottle(bundleId, throttle).catch((err: unknown) => {
+      const reapplying = async (): Promise<void> => {
+        await noteProviderCapture(bundleId);
+        await Promise.all([
+          sendCdpRpc(bundleId, "NativeDevtoolsIos.configure", {
+            bypassPorts: [throttle.metroPort],
+          }),
+          sendCdpRpc(bundleId, "Network.emulateNetworkConditions", { ...throttle.conditions }),
+        ]);
+      };
+      reapplying().catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err);
         process.stderr.write(
           `[native-devtools] could not re-apply network conditions to ${bundleId}: ${reason}\n`
@@ -871,10 +1380,22 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       });
     };
 
-    const sendNetworkSetup = (bundleId: string, socket: net.Socket): void => {
-      if (activatedBundleIds.has(bundleId)) writeActivation(socket);
+    /** A new connection and Network.enable both reset the app's conditions. */
+    const reapplyStoredThrottle = (bundleId: string): void => {
       const throttle = networkConditions.get(bundleId);
       if (throttle) reapplyThrottle(bundleId, throttle);
+    };
+
+    /**
+     * Arms the connection, and sends the app's throttle after the
+     * Network.enable that resets it. A lent agent's capture is only read, so
+     * its conditions stay.
+     */
+    const armOn = (bundleId: string, conn: AppConnection): Promise<boolean> => {
+      const sendsEnable = !lentSocketPath && !conn.armed && !conn.enabling;
+      const arming = enableOn(bundleId, conn);
+      if (sendsEnable) reapplyStoredThrottle(bundleId);
+      return arming;
     };
 
     const storeThrottle = (bundleId: string, throttle: NetworkThrottle | null): void => {
@@ -892,6 +1413,30 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         Promise.all(cleared),
         new Promise((resolve) => setTimeout(resolve, LENT_RELEASE_TIMEOUT_MS).unref()),
       ]);
+    };
+
+    const updateNetworkConditions = async (
+      bundleId: string,
+      throttle: NetworkThrottle | null
+    ): Promise<void> => {
+      const previous = networkConditions.get(bundleId) ?? null;
+      storeThrottle(bundleId, throttle);
+      if (!connections.has(bundleId)) return;
+      if (!throttle && !previous && !unconfirmedThrottles.has(bundleId)) {
+        await clearLeftoverThrottle(bundleId);
+        return;
+      }
+      try {
+        if (throttle) await applyThrottle(bundleId, throttle);
+        else await clearThrottle(bundleId);
+        unconfirmedThrottles.delete(bundleId);
+      } catch (err) {
+        if (throttle) unconfirmedThrottles.add(bundleId);
+        if ((networkConditions.get(bundleId) ?? null) === throttle) {
+          storeThrottle(bundleId, previous);
+        }
+        throw err;
+      }
     };
 
     const settleRpc = (payload: { id: number; result?: unknown; error?: { message: string } }) => {
@@ -920,49 +1465,138 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       }
     }
 
-    // Drives one agent connection: the handshake, the network log it feeds and
-    // the RPC responses it answers with. Same wire protocol whether our dylib
-    // dialled in or we dialled out to a lent socket, so only who connects
+    // Drives one agent connection: the handshake, the network records it feeds
+    // and the RPC responses it answers with. Same wire protocol whether our
+    // dylib dialled in or we dialled out to a lent socket, so only who connects
     // differs.
-    const serveAgentConnection = (socket: net.Socket) => {
+    const serveAgentConnection = (socket: net.Socket, onHandshake?: () => void) => {
       let bundleId: string | null = null;
+      let conn: AppConnection | null = null;
       attachNdjsonReader(socket, {
         onDropped: reportDroppedFrameToStderr(`native-devtools ${udid.slice(0, 8)}`),
         onMessage: (parsed) => {
+          if (socket.destroyed) return;
           const msg = parsed as { type: string; payload: any };
 
           // Handshake: must be the first message.
           if (bundleId === null) {
             if (msg.type !== "Control") return;
-            bundleId = msg.payload.bundleId as string;
+            if (typeof msg.payload !== "object" || msg.payload === null) {
+              socket.destroy();
+              return;
+            }
+            const id = msg.payload.bundleId;
+            // Simulator launchd can inject the agent into Apple apps too. They
+            // aren't targets, and a suspended one won't answer app-state reads.
+            if (typeof id !== "string" || !isInjectableBundleId(id)) {
+              socket.destroy();
+              return;
+            }
+            bundleId = id;
+
+            // An agent that numbers its connections dials again after a close.
+            // A lent agent's connection is its provider's, which keeps today's rules.
+            const handshakePid = lentSocketPath ? undefined : handshakeCount(msg.payload.pid);
+            const dial = lentSocketPath ? undefined : handshakeCount(msg.payload.dial);
+            const reconnects = dial !== undefined && handshakePid !== undefined;
+            const earlier = reconnectingProcesses.get(bundleId);
+            // The same process back: its records keep their number, so the end
+            // of a request from before the drop completes its record. Dial 1 is
+            // a launch, also when the system gave it an earlier process's pid.
+            const sameProcess =
+              reconnects && dial > 1 && earlier?.pid === handshakePid ? earlier : undefined;
 
             // The same app reconnecting (fast restart) supersedes the old socket.
             const existing = connections.get(bundleId);
             if (existing) {
+              closeConnection(bundleId, existing);
               existing.socket.destroy();
             }
+            // Another process took the place of one that could have come back:
+            // the requests that one left open never end.
+            if (earlier && !sameProcess) {
+              networkStores.get(bundleId)?.connectionClosed(earlier.index, { superseded: true });
+              reconnectingProcesses.delete(bundleId);
+            }
 
-            connections.set(bundleId, { socket, networkLog: [] });
-            sendNetworkSetup(bundleId, socket);
+            conn = {
+              socket,
+              index: sameProcess?.index ?? nextConnectionIndex++,
+              cdp: createNdjsonCdpRequester(socket, { label: `native-devtools ${bundleId}` }),
+              armed: false,
+              reconnects,
+              ...(handshakePid !== undefined ? { pid: handshakePid } : {}),
+              ...(sameProcess?.launchRecorded ? { launchRecorded: true } : {}),
+            };
+            connections.set(bundleId, conn);
+            if (reconnects) {
+              reconnectingProcesses.set(bundleId, {
+                pid: handshakePid,
+                index: conn.index,
+                launchRecorded: conn.launchRecorded === true,
+              });
+            }
+            if (!networkStores.has(bundleId)) {
+              const app = bundleId;
+              networkStores.set(
+                app,
+                createIosNetworkRecords(
+                  () => captureState(app),
+                  {
+                    liveConnection: () => connections.get(app)?.index,
+                    request: (index, method, params, timeoutMs) => {
+                      const live = connections.get(app);
+                      return live?.index === index
+                        ? live.cdp.request(method, params, { timeoutMs })
+                        : Promise.reject(closedBeforeRequest(app, method));
+                    },
+                    canReconnect: (index) =>
+                      !disposed && reconnectingProcesses.get(app)?.index === index,
+                  },
+                  () => !stoppedBundleIds.has(app)
+                )
+              );
+            }
+
+            // A lent agent's events reach us from this handshake on whether or
+            // not capture was asked for. A provider that has the app hands it
+            // over as it accepts us, so the app was already running and the
+            // gap is the time before the handshake. One that hands it over
+            // later had no app yet: its agent arrived with the app's launch.
+            if (lentSocketPath && performance.now() - lentConnectedAt < LENT_HANDSHAKE_PROMPT_MS) {
+              captureGaps.add(bundleId);
+            }
+            if (activatedBundleIds.has(bundleId)) {
+              if (!lentSocketPath) {
+                if (dial === undefined || dial === 1) {
+                  // Our own listener hears an app at its launch, so nothing was missed.
+                  captureGaps.delete(bundleId);
+                  conn.launchRecorded = true;
+                  const recorded = reconnectingProcesses.get(bundleId);
+                  if (recorded?.index === conn.index) recorded.launchRecorded = true;
+                } else if (!sameProcess?.launchRecorded) {
+                  // A process that ran before this listener heard it, as after
+                  // a tool-server restart, or one heard at its launch with
+                  // capture off: its launch was not recorded here.
+                  captureGaps.add(bundleId);
+                }
+              }
+              void armOn(bundleId, conn);
+            } else {
+              reapplyStoredThrottle(bundleId);
+            }
+            if (conn.pid === undefined) void readConnectionPid(bundleId, conn);
+            else wakeConnectionWaiters();
+            onHandshake?.();
             return;
           }
 
-          if (msg.type === "CDP") {
+          if (msg.type === "CDP" && conn) {
             const p = msg.payload;
-            if (p.id !== undefined) settleRpc(p);
-            // Unsolicited events have method but no id
-            if (p.method && p.id === undefined) {
-              const conn = connections.get(bundleId);
-              if (conn) {
-                if (conn.networkLog.length >= NATIVE_NETWORK_LOG_LIMIT) {
-                  conn.networkLog.shift();
-                }
-                conn.networkLog.push({
-                  method: p.method,
-                  params: p.params,
-                  timestamp: Date.now(),
-                });
-              }
+            if (conn.cdp.handleResponse(p)) return;
+            // Unsolicited events have a method and no id.
+            if (p && typeof p.method === "string" && p.id === undefined) {
+              networkStores.get(bundleId)?.fold(conn.index, p.method, p.params);
             }
           }
 
@@ -971,11 +1605,9 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       });
 
       socket.on("close", () => {
-        if (bundleId !== null) {
-          // A fast reconnect may have already replaced this socket.
-          if (connections.get(bundleId)?.socket === socket) {
-            connections.delete(bundleId);
-          }
+        // A fast reconnect may have already replaced and closed this one.
+        if (bundleId !== null && conn !== null && connections.get(bundleId) === conn) {
+          closeConnection(bundleId, conn);
         }
       });
 
@@ -987,10 +1619,22 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     // In attach mode nothing dials us, so there is no listener to open.
     const server = lentSocketPath ? null : net.createServer(serveAgentConnection);
     let lentSocket: net.Socket | null = null;
+    /** When we connected to the provider's socket. */
+    let lentConnectedAt = 0;
     /** Our own hang-up must not read as the provider dropping us. */
     let disposed = false;
 
     if (lentSocketPath) {
+      /**
+       * The socket we are dialling or waiting on. Shutdown can land in either
+       * wait and the registry has no instance to dispose until we return, so
+       * hanging up here is what ends the wait. The registry then reports the
+       * teardown rather than the error this causes.
+       */
+      let pending: net.Socket | null = null;
+      const hangUp = () => pending?.destroy(new Error("the service was torn down"));
+      signal?.addEventListener("abort", hangUp, { once: true });
+
       /**
        * Dial the provider's socket, which plays the agent's side. Failing here
        * beats degrading, the descriptor advertised it, so a refusal is worth
@@ -998,6 +1642,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
        */
       lentSocket = await new Promise<net.Socket>((resolve, reject) => {
         const socket = net.connect(lentSocketPath);
+        pending = socket;
 
         const onError = (err: NodeJS.ErrnoException) => {
           socket.destroy();
@@ -1023,9 +1668,58 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
           socket.off("error", onError);
           resolve(socket);
         });
+
+        /** Torn down during the capability check, before we subscribed. */
+        if (signal?.aborted) hangUp();
       });
 
-      serveAgentConnection(lentSocket);
+      const attached = lentSocket;
+      lentConnectedAt = performance.now();
+
+      /**
+       * Hold the factory until the provider's opening `Control` frame puts the
+       * app in `connections`. Accept alone proves only that the provider is
+       * listening and the readiness gate passes attach mode straight through
+       * (`provider_attached`), so the app has to be there before the first RPC.
+       *
+       * @see {@linkcode NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS}
+       */
+      const hungUpBeforeHandshake = await new Promise<boolean>((resolve) => {
+        const finish = (hungUp: boolean) => {
+          clearTimeout(timer);
+          attached.off("close", onClose);
+          resolve(hungUp);
+        };
+
+        const onClose = () => finish(true);
+        const timer = setTimeout(() => finish(false), NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS);
+
+        attached.once("close", onClose);
+        serveAgentConnection(attached, () => finish(false));
+        /** Closed before we got here, so `close` has already fired. */
+        if (attached.destroyed) onClose();
+      });
+
+      signal?.removeEventListener("abort", hangUp);
+
+      /**
+       * Nothing to keep: the registry sets `node.instance` only once the
+       * factory resolves, so a rejection here leaves the next call to attach
+       * afresh, exactly as a hang-up after resolving does.
+       */
+      if (hungUpBeforeHandshake) {
+        throw new FailureError(
+          `${NATIVE_DEVTOOLS_NAMESPACE} lost the agent connection its provider was lending ` +
+            `before the provider named the app it serves. Retry the call to attach again; if it ` +
+            `keeps failing, run list-devices to see what the provider is offering now.`,
+          {
+            error_code: FAILURE_CODES.NATIVE_DEVTOOLS_ATTACH_LOST,
+            error_kind: "network",
+            failure_area: "tool_server",
+            failure_stage: "native_devtools_attach",
+          }
+        );
+      }
 
       /**
        * A provider hangs up when the app it was lending goes away. We are the
@@ -1080,10 +1774,13 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     } else {
       await bindNativeDevtoolsUnixSocket(server!, socketPath);
     }
-    // A process older than this dialed a listener we no longer hold, so it needs
-    // relaunching however well-injected it looks. Stamped after the bind, so no
-    // dial can land before it.
+    // A process older than this dialed a listener we no longer hold: it needs
+    // relaunching however well-injected it looks, unless its agent dials again
+    // (see mayStillDialIn). Stamped after the bind, so no dial can land before it.
     const listeningSince = Date.now();
+    /** Whether a process from before this listener may still reach it. */
+    const mayStillDialIn = (listenerAgeMs: number): boolean =>
+      endpoint.transport === "unix" && listenerAgeMs < NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS;
 
     // Tolerate ensureEnv failure: throwing here would leak `server` — the
     // registry's `_teardown` skips dispose when `node.instance` is never set.
@@ -1102,6 +1799,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       socketPath: lentSocketPath ?? socketPath,
       ensureEnvReady: lentSocketPath ? () => Promise.resolve() : ensureEnvReady,
       reverifyEnv: lentSocketPath ? () => Promise.resolve() : reverifyEnv,
+      retryEnvNow: lentSocketPath ? () => Promise.resolve() : runEnsureEnv,
       armsEnv: !lentSocketPath,
       withdrawEnv: lentSocketPath
         ? () => Promise.resolve()
@@ -1167,13 +1865,25 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
 
         if (!processCarriesInjection(inspection.process.env, endpoint)) return "stale_process";
 
+        // A process this listener heard, whose connection closed moments ago:
+        // its agent is dialing again.
+        const known = reconnectingProcesses.get(bundleId);
+        if (
+          known?.pid === inspection.process.pid &&
+          known.closedAt !== undefined &&
+          Date.now() - known.closedAt < NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS
+        ) {
+          return "connecting";
+        }
+
         // Injected, but against which listener? A process older than this
         // service's socket dialed one that no longer exists (a tool-server
-        // restart rebinds the same per-udid path to a new inode); a relaunch
-        // re-dials the live one.
+        // restart rebinds the same per-udid path to a new inode). Its agent
+        // dials again if it is recent enough; else a relaunch dials the live one.
         const listenerAgeMs = Date.now() - listeningSince;
         const processAgeMs = inspection.process.ageMs;
         if (processAgeMs + NATIVE_DEVTOOLS_AGE_SLOP_MS >= listenerAgeMs) {
+          if (mayStillDialIn(listenerAgeMs)) return "connecting";
           return "stale_process";
         }
         // Inside the grace the dial is plausibly still in flight; past it, it
@@ -1182,37 +1892,202 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         return "unregistered";
       },
 
-      activateNetworkInspection(bundleId) {
-        const alreadyCapturingThrottled =
-          activatedBundleIds.has(bundleId) && networkConditions.has(bundleId);
+      startNetworkCapture(bundleId, metroPort, waitForConnectionMs = 0) {
+        stoppedBundleIds.delete(bundleId);
+        unconfirmedStopBundleIds.delete(bundleId);
+        // Before the enable, so a request during the arming counts.
+        captureMarks.set(bundleId, { lastRecord: lastIosRecordNumber(), metroPort });
+        const startedNow = !activatedBundleIds.has(bundleId);
         activatedBundleIds.add(bundleId);
         const conn = connections.get(bundleId);
-        if (conn && !alreadyCapturingThrottled) sendNetworkSetup(bundleId, conn.socket);
+        if (!conn) {
+          // The handshake sends Network.enable for an app in the set above. An
+          // answer that does not arm the app ends the wait too.
+          return waitForConnection(() => {
+            const next = connections.get(bundleId);
+            return next?.armed === true || next?.enableFailure !== undefined;
+          }, waitForConnectionMs).then(() => connections.get(bundleId)?.armed === true);
+        }
+        // No gap for a process recorded from its launch: a stop before this start keeps that launch.
+        if (startedNow && !lentSocketPath && !conn.launchRecorded) captureGaps.add(bundleId);
+        return armOn(bundleId, conn);
       },
 
-      async setNetworkConditions(bundleId, throttle) {
-        const previous = networkConditions.get(bundleId) ?? null;
-        storeThrottle(bundleId, throttle);
-        if (!connections.has(bundleId)) return;
-        if (!throttle && !previous && !unconfirmedThrottles.has(bundleId)) return;
+      async stopNetworkCapture(bundleId) {
+        stoppedBundleIds.add(bundleId);
+        activatedBundleIds.delete(bundleId);
+        captureGaps.delete(bundleId);
+        const conn = connections.get(bundleId);
+        if (!conn) return { confirmed: true };
+        // The next start sends Network.enable again, whatever became of one on its way now.
+        conn.armed = false;
+        conn.enabling = undefined;
+        delete conn.enableFailure;
+        wakeConnectionWaiters();
+        if (lentSocketPath) {
+          return {
+            confirmed: true,
+            reason:
+              "the device provider keeps its own capture setting for the app; argent records none of its new requests",
+          };
+        }
+        const disabling = conn.cdp.request(
+          "Network.disable",
+          {},
+          { timeoutMs: NETWORK_DISABLE_TIMEOUT_MS }
+        );
+        // Network.disable also ends the app's throttle, which outlasts the capture.
+        // The app reads in order, so the throttle sent now comes after the disable,
+        // also when the app answers the disable late or not at all.
+        reapplyStoredThrottle(bundleId);
         try {
-          if (throttle) await applyThrottle(bundleId, throttle);
-          else await clearThrottle(bundleId);
-          unconfirmedThrottles.delete(bundleId);
+          await disabling;
+          unconfirmedStopBundleIds.delete(bundleId);
+          return { confirmed: true };
         } catch (err) {
-          if (throttle) unconfirmedThrottles.add(bundleId);
-          if ((networkConditions.get(bundleId) ?? null) === throttle) {
-            storeThrottle(bundleId, previous);
-          }
-          throw err;
+          // A process whose connection closed sends nothing more, and its next one is not armed.
+          if (conn.socket.destroyed || disposed) return { confirmed: true };
+          // Not when a start during the wait turned capture on again.
+          if (stoppedBundleIds.has(bundleId)) unconfirmedStopBundleIds.add(bundleId);
+          const timedOut = getFailureSignal(err)?.error_kind === "timeout";
+          const detail = err instanceof Error ? err.message : String(err);
+          return {
+            confirmed: false,
+            reason: `${
+              timedOut
+                ? `the app did not acknowledge Network.disable within ${NETWORK_DISABLE_TIMEOUT_MS / 1000} s`
+                : `the app did not disable capture (${detail})`
+            }; argent records none of its new requests, and its next process starts without capture`,
+          };
         }
       },
 
-      getNetworkLog: (bundleId) => [...(connections.get(bundleId)?.networkLog ?? [])],
+      isNetworkCaptureStarted: (bundleId) => activatedBundleIds.has(bundleId),
+      isNetworkCaptureStopped: (bundleId) => stoppedBundleIds.has(bundleId),
+      networkCaptureMark: (bundleId) => captureMarks.get(bundleId),
 
-      clearNetworkLog: (bundleId) => {
+      async refreshLentNetworkCapture(bundleId) {
+        if (!lentSocketPath || !activatedBundleIds.has(bundleId)) return;
         const conn = connections.get(bundleId);
-        if (conn) conn.networkLog.length = 0;
+        if (conn) await enableOn(bundleId, conn);
+      },
+
+      setNetworkConditions: (bundleId, throttle) =>
+        withKeyedLock(conditionCalls, bundleId, () => updateNetworkConditions(bundleId, throttle)),
+
+      takeCaptureGap: (bundleId) => captureGaps.delete(bundleId),
+
+      networkRecords: (bundleId) => networkStores.get(bundleId),
+
+      async networkCaptureAfterLaunch(bundleId) {
+        if (lentSocketPath) return undefined;
+        const stoppedNote = `native network capture is stopped for ${bundleId} (network-capture-stop); this process runs without it until network-capture-start`;
+        if (stoppedBundleIds.has(bundleId) && !unconfirmedStopBundleIds.has(bundleId)) {
+          return stoppedNote;
+        }
+        if (!activatedBundleIds.has(bundleId) && !unconfirmedStopBundleIds.has(bundleId)) {
+          return undefined;
+        }
+        let closes = connectionCloses;
+        // Without a pid, as when the probe failed, any connection of the app
+        // counts.
+        const inspection = await host.inspectRunningApp(udid, bundleId).catch(() => null);
+        // A dispose during the probe ended the capture, and has already woken the waiters.
+        if (disposed) return undefined;
+        const pid = inspection?.process?.pid;
+        const ofLaunch = (): AppConnection | undefined => {
+          const conn = connections.get(bundleId);
+          return conn && (pid === undefined || conn.pid === pid) ? conn : undefined;
+        };
+        // A launch that only brought to the front the process which did not
+        // acknowledge the stop leaves that process to intercept.
+        const noteWhenStopped = (): string => {
+          const conn = unconfirmedStopBundleIds.has(bundleId) ? ofLaunch() : undefined;
+          if (!conn) return stoppedNote;
+          const pidText = conn.pid !== undefined ? ` (pid ${conn.pid})` : "";
+          return `native network capture is stopped for ${bundleId} (network-capture-stop), but its running process${pidText} has not acknowledged Network.disable, so it may still intercept its requests; argent records none of them, and restart-app starts a process without capture`;
+        };
+        if (stoppedBundleIds.has(bundleId)) return noteWhenStopped();
+        const gone = `native network capture is on for ${bundleId}, but no process of it is running after the launch; its next process is armed when it connects`;
+        // A launched process that already exited, as after a crash at start,
+        // never connects.
+        if (inspection?.running === false) return gone;
+        // A launch of an app that already runs only brings it to the front.
+        // When that process lacks this simulator's injection, or plainly
+        // started before this listener and so dialed one we no longer hold,
+        // no process will connect, so waiting would only stall the launch,
+        // unless the listener is so new that the process may still dial in.
+        const running = inspection?.process;
+        if (running && !ofLaunch()) {
+          if (!processCarriesInjection(running.env, endpoint)) {
+            return `native network capture is on for ${bundleId}, but its running process (pid ${running.pid}) was launched without argent's injection for this simulator, so capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`;
+          }
+          const listenerAgeMs = Date.now() - listeningSince;
+          if (
+            running.ageMs > listenerAgeMs + NATIVE_DEVTOOLS_AGE_SLOP_MS &&
+            !mayStillDialIn(listenerAgeMs)
+          ) {
+            return `native network capture is on for ${bundleId}, but its running process (pid ${running.pid}) started before this tool-server's native-devtools listener, so it never connects and capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`;
+          }
+        }
+        // A launch is a next call too, so it asks again after a failed ask.
+        const asked = ofLaunch();
+        if (asked && !asked.armed && !asked.enabling) void enableOn(bundleId, asked);
+        // When the app's connection closes and none takes its place, the host
+        // tells whether its process exited, as in a crash early in the launch.
+        // A close during the probe above counts too.
+        let exited = false;
+        const watchExit = (): void => {
+          if (closes === connectionCloses) return;
+          closes = connectionCloses;
+          if (connections.has(bundleId)) return;
+          void host
+            .inspectRunningApp(udid, bundleId)
+            .catch(() => null)
+            .then((now) => {
+              if (now?.running !== false) return;
+              exited = true;
+              wakeConnectionWaiters();
+            });
+        };
+        connectionWaiters.add(watchExit);
+        watchExit();
+        try {
+          await waitForConnection(() => {
+            const conn = ofLaunch();
+            return (
+              exited || (conn !== undefined && (conn.armed || conn.enableFailure !== undefined))
+            );
+          }, LAUNCH_ARM_WAIT_MS);
+        } finally {
+          connectionWaiters.delete(watchExit);
+        }
+        if (disposed) return undefined;
+        // A stop during the wait.
+        if (stoppedBundleIds.has(bundleId)) return noteWhenStopped();
+        if (exited) return gone;
+        let launched = ofLaunch();
+        // A process that exits before its first handshake closes no
+        // connection, so only the host tells that it is gone.
+        if (!launched) {
+          const now = await host.inspectRunningApp(udid, bundleId).catch(() => null);
+          if (disposed) return undefined;
+          // A stop during the lookup.
+          if (stoppedBundleIds.has(bundleId)) return noteWhenStopped();
+          if (now?.running === false) return gone;
+          launched = ofLaunch();
+        }
+        const shownPid = pid ?? launched?.pid;
+        const pidText = shownPid !== undefined ? ` (pid ${shownPid})` : "";
+        if (launched?.armed) {
+          return `native network capture is armed for ${bundleId}${pidText}; network-capture-stop ends it`;
+        }
+        if (launched?.enableFailure !== undefined) {
+          return `native network capture is on for ${bundleId}, but its process${pidText} is not armed: ${launched.enableFailure}`;
+        }
+        return launched
+          ? `native network capture is on for ${bundleId}, and its new process${pidText} has not acknowledged Network.enable yet; native-network-logs shows when it is armed`
+          : `native network capture is on for ${bundleId}, and its new process has not connected yet; native-network-logs shows when it is armed`;
       },
 
       async getAppState(bundleId) {
@@ -1272,16 +2147,52 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       },
     };
 
+    const unregisterCaptures = registerIosNetworkCaptures({
+      udid,
+      // A lent agent's capture is its provider's, so argent has none on there.
+      bundleIds: lentSocketPath ? new Set() : activatedBundleIds,
+      startedBundleIds: activatedBundleIds,
+      stoppedBundleIds,
+      unconfirmedStopBundleIds,
+      stores: networkStores,
+    });
+
     return {
       api,
       dispose: async () => {
         disposed = true;
+        unregisterCaptures();
+        wakeConnectionWaiters();
+        /**
+         * Each app argent started or stopped is asked to turn capture off
+         * before its socket closes, so capture ends whatever the agent does
+         * when its connection closes. A stopped app is asked again: its stop
+         * may have gone unanswered. A lent agent's setting is its provider's.
+         */
+        if (!lentSocketPath) {
+          await Promise.all(
+            [...connections]
+              .filter(([app]) => activatedBundleIds.has(app) || stoppedBundleIds.has(app))
+              .map(([, { cdp }]) =>
+                cdp
+                  .request("Network.disable", {}, { timeoutMs: DISPOSE_DISABLE_TIMEOUT_MS })
+                  .catch(() => undefined)
+              )
+          );
+        }
         if (lentSocketPath) await releaseLentThrottles();
-        for (const { socket } of connections.values()) {
+        for (const { socket, cdp } of connections.values()) {
+          cdp.close();
           socket.destroy();
         }
         connections.clear();
         activatedBundleIds.clear();
+        stoppedBundleIds.clear();
+        unconfirmedStopBundleIds.clear();
+        captureMarks.clear();
+        captureGaps.clear();
+        networkStores.clear();
+        wakeConnectionWaiters();
         networkConditions.clear();
         unconfirmedThrottles.clear();
         providerCapture.clear();

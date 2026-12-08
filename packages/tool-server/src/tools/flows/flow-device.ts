@@ -14,6 +14,7 @@ import {
   type FlowRuntimeKind,
   type FlowStep,
 } from "./flow-utils";
+import { DEVICE_BIND_KEYS, DEVICE_BIND_LIST_KEYS } from "./flow-device-keys";
 
 /**
  * The platforms a run can be pointed at — SELECTABLE_PLATFORMS in @argent/registry.
@@ -21,35 +22,6 @@ import {
  * a run can select, never something a flow file names.
  */
 export type FlowPlatform = SelectablePlatform;
-
-/**
- * Arg names that mean "the device to act on". Stripped from every recorded step
- * and re-injected with the resolved run device, so a name here must mean a
- * device id on EVERY tool that declares one — the strip is schema-blind.
- * `device` is `flow-execute`'s own, so a nested flow inherits the run device
- * instead of pinning the one it was recorded on (#607).
- *
- * `platform` is deliberately absent: it is not device-specific on every tool
- * (`react-profiler-analyze` declares its own, which a blind strip would
- * retarget), and it is read only when no device was given, so binding it would
- * change nothing.
- */
-const DEVICE_BIND_KEYS = ["udid", "device_id", "device"] as const;
-
-/**
- * Args keys holding a LIST of device ids. Same treatment as
- * {@link DEVICE_BIND_KEYS}, but rebound to `[deviceId]`, since a run resolves
- * exactly one device and a flow that named several would be naming the
- * recording host's.
- *
- * `stop-all-simulator-servers`' `devices` is the only such key, and it is a
- * scope rather than a target: a recording of the UNSCOPED sweep rebinds to the
- * run device (binding can only narrow, and the replay must not reap devices
- * another agent is mid-session on), while a recorded scope is the flow's own
- * statement of what to reap and is overridden only by an explicit `device` —
- * see {@link bindDeviceArgs}, where the two cases part.
- */
-const DEVICE_BIND_LIST_KEYS = ["devices"] as const;
 
 /**
  * Keys that mean a tool needs a device to act on at all — the TARGET keys, and
@@ -403,8 +375,9 @@ export function stripDeviceKeys(args: Record<string, unknown>): Record<string, u
  * Three of the classifications are worth stating outright:
  *
  * - `when` needs a device whatever its body contains, because the guard itself
- *   reads one — the device's platform, or its view tree. That classifies the
- *   header alone; the body is left to {@link flowRequiresDevice}'s walk.
+ *   reads one — the device's platform, or its view tree — unless the guard
+ *   checks a script's output. That classifies the header alone; the body is
+ *   left to {@link flowRequiresDevice}'s walk.
  * - `idle` needs one despite carrying no selector: it reads the device twice
  *   over, the UI tree and a screenshot of it.
  * - `run` needs one without the fragment being read here: it is resolved at run
@@ -415,10 +388,12 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
     case "echo":
     case "wait":
     case "script":
+    case "output-check":
       return false;
     case "tool":
       return toolRequiresDevice(registry, step.name);
     case "when":
+      return step.condition.kind !== "output";
     case "run":
     case "launch":
     case "tap":
@@ -432,6 +407,7 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
     case "pinch":
     case "rotate":
     case "fold":
+    case "system-settings":
     case "snapshot":
       return true;
     default: {
@@ -446,11 +422,10 @@ export function stepRequiresDevice(registry: Registry, step: FlowStep): boolean 
  * Whether any step in a flow acts on a device - each block header's own
  * classification OR, via {@link blockSteps}, the steps it actually CONTAINS.
  *
- * The child walk answers nothing today: `when`, the only block kind, classifies
- * device-requiring in {@link stepRequiresDevice}. It is what makes a future
- * block kind safe to classify `false` — a flow that is only such a block would
- * otherwise resolve device-free and hard-stop on the first device step in its
- * body.
+ * The child walk is what decides a `when` block whose guard checks a script's
+ * output, which {@link stepRequiresDevice} classifies `false`: a flow that is
+ * only such a block would otherwise resolve device-free and hard-stop on the
+ * first device step in its body.
  */
 export function flowRequiresDevice(registry: Registry, steps: FlowStep[]): boolean {
   return steps.some(
@@ -515,9 +490,22 @@ export function bindDeviceArgs(
   args: Record<string, unknown>,
   deviceIsExplicit = false
 ): Record<string, unknown> {
-  const toolDef = registry.getTool(toolName);
-  const props = (toolDef?.inputSchema as { properties?: Record<string, unknown> } | undefined)
-    ?.properties;
+  return bindDeviceArgsTo(
+    registry.getTool(toolName)?.inputSchema,
+    deviceId,
+    args,
+    deviceIsExplicit
+  );
+}
+
+/** {@link bindDeviceArgs} for a tool with the input schema `inputSchema`. */
+export function bindDeviceArgsTo(
+  inputSchema: unknown,
+  deviceId: string,
+  args: Record<string, unknown>,
+  deviceIsExplicit = false
+): Record<string, unknown> {
+  const props = (inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties;
   const out = stripDeviceKeys(args);
   for (const k of DEVICE_BIND_LIST_KEYS) {
     // Never forward a scope to a tool that does not declare it — a `.strict()`

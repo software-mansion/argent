@@ -120,21 +120,27 @@ async function main() {
     ["ArgentMirroredRow", "ArgentMirrorClicked"],
   ]) {
     const rowLine = beforeText.split("\n").find((line) => line.includes(row));
-    const rowFrame = rowLine
-      ?.match(/\(([\d.]+),([\d.]+),([\d.]+),([\d.]+)\)\s*$/)
-      ?.slice(1)
-      .map(Number);
-    if (!rowFrame) fail(`describe printed no frame for ${row}`, rowLine);
-    const [rx, ry, rw, rh] = rowFrame;
-    await callTool("gesture-tap", { udid, x: rx + rw / 2, y: ry + rh / 2 });
+    const tapMatch = rowLine?.match(/@\(([\d.]+),([\d.]+)\)\s*$/);
+    const frameMatch = rowLine?.match(/\(([\d.]+),([\d.]+),([\d.]+),([\d.]+)\)\s*$/);
+    const tapPoint = tapMatch
+      ? [Number(tapMatch[1]), Number(tapMatch[2])]
+      : frameMatch
+        ? [
+            Number(frameMatch[1]) + Number(frameMatch[3]) / 2,
+            Number(frameMatch[2]) + Number(frameMatch[4]) / 2,
+          ]
+        : null;
+    if (!tapPoint) fail(`describe printed no tap point or frame for ${row}`, rowLine);
+    const [tx, ty] = tapPoint;
+    await callTool("gesture-tap", { udid, x: tx, y: ty });
     const rowTapped = await callTool("await-ui-element", {
       udid,
       condition: "exists",
       selector: { text: clicked },
       timeoutMs: 5000,
     });
-    if (rowTapped?.success !== true) fail(`tap at ${row}'s frame missed it`, rowTapped);
-    console.log(`✓ tap at ${row}'s frame centre clicked it`);
+    if (rowTapped?.success !== true) fail(`tap at ${row}'s tap point missed it`, rowTapped);
+    console.log(`✓ tap at ${row}'s tap point clicked it`);
   }
 
   // 5) gesture-tap dispatches a real click.

@@ -26,10 +26,11 @@ import { reinstallAppTool } from "../../src/tools/reinstall-app";
 import { screenshotDiffTool } from "../../src/tools/screenshot-diff";
 
 // Stub the snapshot differ: the baseline-anchoring test asserts only WHERE the
-// runner points it (root flowsDir + root flow name), not the diffing itself.
+// runner points it (the root flow's baseline directory), not the diffing itself.
 vi.mock("../../src/tools/flows/flow-visual", () => ({
   DEFAULT_MAX_MISMATCH: 0.5,
   runSnapshot: vi.fn(async () => ({ status: "pass", reason: "snapshot stubbed" })),
+  warmSnapshotCapture: vi.fn(async () => {}),
 }));
 
 // Mock the Electron launcher: no test here may legitimately reach it — the
@@ -49,29 +50,8 @@ vi.mock("../../src/tools/devices/boot-electron", () => ({
   killChromiumByPort: vi.fn(),
 }));
 
-// Five tests here drive the launch gate's real 1.5 s settle plus the whole
-// connect wait in fake time, pumping a real event-loop turn between advances so
-// the run's disk I/O can settle. Each pump is a real macrotask, so the cost is
-// the pump count, not the fake duration — under full-suite load it outruns
-// vitest's 5 s default. Widening the advance is NOT the fix: coarser steps
-// starve that I/O and take longer in real time (measured: 1 s steps took the
-// file from 46 s to 52 s). Budget the pumping, and prefer unit-testing the pure
-// message mapping over driving the whole runner once per case.
+// Runner tests here wait out real-time sleeps of several seconds.
 vi.setConfig({ testTimeout: 60_000 });
-
-/**
- * Ceiling on those pumps. The loop has to cover the settle plus the entire
- * connect wait in fake time — one 250 ms advance each — and still have turns
- * spare for the real-async steps interleaved between them, which multiply as
- * parallel workers contend for the disk.
- *
- * Derived from the connect budget rather than fixed, because running out is
- * silent and mimics nothing else: the run never settles, the loop abandons it
- * pending, and the test hangs on `await pending` until the timeout — so it reads
- * as slowness, and no timeout value fixes it. A settled run leaves the loop
- * immediately, so the headroom costs nothing.
- */
-const PUMP_LIMIT = Math.ceil(NATIVE_READY_TIMEOUT_MS / 250) * 10;
 
 const DEVICE = "00000000-0000-0000-0000-0000000000ab";
 let tmpDir: string;
@@ -1317,6 +1297,27 @@ describe("flow composition (run:)", () => {
     expect(result.steps[0]?.reason).toContain("unrecognized step kind");
   });
 
+  it("spells the control characters of a malformed run: target's entry in the step's reason", async () => {
+    await writeFlow("main", {
+      executionPrerequisite: "",
+      steps: [{ kind: "run", flow: "broken.yaml" }],
+    });
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "flows", "broken.yaml"),
+      'steps:\n  - note: "\\x9b[2J\\x7f"\n',
+      "utf8"
+    );
+
+    const result = asRun(
+      await createRunFlowTool(mockRegistry()).execute(
+        {},
+        { name: "main", project_root: tmpDir, device: DEVICE }
+      )
+    );
+
+    expect(result.steps[0]?.reason).toMatch(/: \{"note":"\\u009b\[2J\\u007f"\}$/);
+  });
+
   it("keeps a fragment's YAML error frame in the run step's reason", async () => {
     const dir = path.join(tmpDir, ".argent", "flows", "sub\nx");
     await fs.mkdir(dir, { recursive: true });
@@ -2375,8 +2376,7 @@ describe("flow composition (run:)", () => {
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        flowsDir: path.join(tmpDir, ".argent", "flows"),
-        flowName: "main",
+        baselineDir: path.join(tmpDir, ".argent", "flows", "__baselines__", "main"),
       })
     );
   });
@@ -2561,8 +2561,7 @@ describe("flow composition (run:)", () => {
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        flowsDir: path.join(tmpDir, ".argent", "flows"),
-        flowName: "main",
+        baselineDir: path.join(tmpDir, ".argent", "flows", "__baselines__", "main"),
       })
     );
   });
@@ -2599,13 +2598,13 @@ describe("flow composition (run:)", () => {
     // the two candidate KEYS apart — the vault tests below do that.)
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ flowsDir: sharedFlows, flowName: "visual" })
+      expect.objectContaining({ baselineDir: path.join(sharedFlows, "__baselines__", "visual") })
     );
   });
 
   /**
-   * The baseline store is `<flowsDir>/__baselines__/<flowName>`, and flowsDir
-   * is the CANONICAL root flow's directory — so the key has to name the
+   * The baseline store is `<dir>/__baselines__/<key>`, and `<dir>` is the
+   * CANONICAL root flow's directory — so the key has to name the
    * canonical file too, or the pair identifies no single file. These pin that
    * agreement from both sides: two flows that share an anchor must not share a
    * store, and a flow that is its own real file must not move.
@@ -2651,9 +2650,7 @@ describe("flow composition (run:)", () => {
     // flow the user asked to run. Only the baseline key follows the real file.
     expect([a.flow, b.flow]).toEqual(["smoke", "smoke"]);
 
-    const stores = vi
-      .mocked(runSnapshot)
-      .mock.calls.map(([, opts]) => path.join(opts.flowsDir, "__baselines__", opts.flowName));
+    const stores = vi.mocked(runSnapshot).mock.calls.map(([, opts]) => opts.baselineDir);
     expect(stores).toEqual([
       path.join(vault, "__baselines__", "a-smoke"),
       path.join(vault, "__baselines__", "b-smoke"),
@@ -2680,7 +2677,7 @@ describe("flow composition (run:)", () => {
 
     expect(result.ok).toBe(true);
     const [, opts] = vi.mocked(runSnapshot).mock.calls[0]!;
-    expect(path.join(opts.flowsDir, "__baselines__", opts.flowName)).toBe(
+    expect(opts.baselineDir).toBe(
       path.join(tmpDir, ".argent", "flows", "__baselines__", "checkout")
     );
   });
@@ -2721,7 +2718,7 @@ describe("flow composition (run:)", () => {
     expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["run:pass", "snapshot:pass"]);
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ flowsDir: vault, flowName: "a-smoke" })
+      expect.objectContaining({ baselineDir: path.join(vault, "__baselines__", "a-smoke") })
     );
     // Report attribution is unchanged by the key: the root still reports under
     // the name it was run as, the expanded step under the fragment's.
@@ -3199,19 +3196,15 @@ describe("flow composition (run:)", () => {
       })),
     } as unknown as Registry;
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
     try {
-      const pending = createRunFlowTool(registry).execute(
-        {},
-        { name: "main", project_root: tmpDir, device: DEVICE }
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
       );
-      let settled = false;
-      void pending.then(() => (settled = true));
-      for (let i = 0; i < PUMP_LIMIT && !settled; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.advanceTimersByTimeAsync(250);
-      }
-      const result = asRun(await pending);
 
       expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual([
         "launch:pass",
@@ -3244,19 +3237,15 @@ describe("flow composition (run:)", () => {
       })),
     } as unknown as Registry;
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
     try {
-      const pending = createRunFlowTool(registry).execute(
-        {},
-        { name: "main", project_root: tmpDir, device: DEVICE }
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
       );
-      let settled = false;
-      void pending.then(() => (settled = true));
-      for (let i = 0; i < PUMP_LIMIT && !settled; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.advanceTimersByTimeAsync(250);
-      }
-      const result = asRun(await pending);
 
       expect(result.steps[0].status).toBe("pass");
       expect(appConnectionState).not.toHaveBeenCalled();
@@ -3509,22 +3498,15 @@ describe("flow composition (run:)", () => {
       })),
     } as unknown as Registry;
 
-    // Leave setImmediate real: the run reads the flow off disk between sleeps,
-    // and that I/O needs actual event-loop turns. Pumping one between advances
-    // elapses the 1.5 s settle and 8 s connect wait in fake time.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
     try {
-      const pending = createRunFlowTool(registry).execute(
-        {},
-        { name: "main", project_root: tmpDir, device: DEVICE }
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
       );
-      let settled = false;
-      void pending.then(() => (settled = true));
-      for (let i = 0; i < PUMP_LIMIT && !settled; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.advanceTimersByTimeAsync(250);
-      }
-      const result = asRun(await pending);
 
       expect(result.steps[0].status).toBe("error");
       expect(result.steps[0].reason).toContain(
@@ -3547,14 +3529,62 @@ describe("flow composition (run:)", () => {
     }
   });
 
+  // With native network capture on, restart-app itself waits for the new
+  // process to be armed before the settle and the connect wait start. The
+  // figure the reason quotes must count that time too.
+  it("quotes the time restart-app spent in the launch-to-verdict figure", async () => {
+    await writeFlow("main", {
+      executionPrerequisite: "",
+      steps: [{ kind: "launch", app: "com.acme.app" }],
+    });
+    const CAPTURE_WAIT_MS = 5_000;
+    const registry = {
+      invokeTool: vi.fn(async (id: string) => {
+        if (id === "list-devices") return { devices: [] };
+        if (id === "restart-app") {
+          await new Promise((resolve) => setTimeout(resolve, CAPTURE_WAIT_MS));
+          return {
+            restarted: true,
+            bundleId: "com.acme.app",
+            networkCapture:
+              "native network capture is on for com.acme.app, and its new process has not connected yet; native-network-logs shows when it is armed",
+          };
+        }
+        return { ok: true };
+      }),
+      getTool: vi.fn(() => undefined),
+      resolveService: vi.fn(async () => ({
+        isConnected: () => false,
+        listConnectedBundleIds: () => [],
+        appConnectionState: async () => "unregistered" as const,
+      })),
+    } as unknown as Registry;
+
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
+    try {
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
+      );
+
+      expect(result.steps[0].status).toBe("error");
+      expect(result.steps[0].reason).toContain(`${CAPTURE_WAIT_MS + LAUNCH_TO_VERDICT_MS} ms`);
+      expect(result.steps[0].reason).not.toContain(`${LAUNCH_TO_VERDICT_MS} ms`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // `buildAppStateMessage` is written for a reader who has not launched
   // anything, so "call launch-app (or restart-app)" is the missing step there
   // and the step's own action here — emitted verbatim it hands the flow author
   // back the relaunch that just ran, which re-runs into the identical state.
   //
   // Exercised directly rather than through the runner: it is a pure function of
-  // (bundleId, state), and each runner pass costs ~9 s of pumped fake time. The
-  // end-to-end test above proves the gate reaches it at all.
+  // (bundleId, state). The end-to-end test above proves the gate reaches it at all.
   describe("flowLaunchGateReason", () => {
     it.each([
       // `not_running` is the sharpest: a relaunch is what produced the state
@@ -3614,6 +3644,20 @@ describe("flow composition (run:)", () => {
         expect(reason).not.toContain(`${NATIVE_READY_TIMEOUT_MS} ms`);
       }
     );
+
+    // A launch step passes the time it measured from the start of its
+    // restart-app call, which also counts restart-app's wait for native
+    // network capture. Each remedy that quotes a time quotes that one.
+    it.each(["not_running", "connecting", "unregistered", "provider_attached"] as const)(
+      "quotes the time the step measured in the %s remedy",
+      (state) => {
+        const spentMs = LAUNCH_TO_VERDICT_MS + 5_000;
+        const reason = flowLaunchGateReason("com.acme.app", state, spentMs);
+
+        expect(reason).toContain(`${spentMs} ms`);
+        expect(reason).not.toContain(`${LAUNCH_TO_VERDICT_MS} ms`);
+      }
+    );
   });
 
   // The connection can land between the final poll and the measurement. Without
@@ -3636,19 +3680,15 @@ describe("flow composition (run:)", () => {
       })),
     } as unknown as Registry;
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
     try {
-      const pending = createRunFlowTool(registry).execute(
-        {},
-        { name: "main", project_root: tmpDir, device: DEVICE }
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
       );
-      let settled = false;
-      void pending.then(() => (settled = true));
-      for (let i = 0; i < PUMP_LIMIT && !settled; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.advanceTimersByTimeAsync(250);
-      }
-      const result = asRun(await pending);
 
       expect(result.steps[0].status).toBe("pass");
       expect(result.ok).toBe(true);
@@ -3685,19 +3725,15 @@ describe("flow composition (run:)", () => {
       })),
     } as unknown as Registry;
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
     try {
-      const pending = createRunFlowTool(registry).execute(
-        {},
-        { name: "main", project_root: tmpDir, device: DEVICE }
+      const result = asRun(
+        await createRunFlowTool(registry).execute(
+          {},
+          { name: "main", project_root: tmpDir, device: DEVICE }
+        )
       );
-      let settled = false;
-      void pending.then(() => (settled = true));
-      for (let i = 0; i < PUMP_LIMIT && !settled; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-        await vi.advanceTimersByTimeAsync(250);
-      }
-      const result = asRun(await pending);
 
       expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual([
         "launch:error",
@@ -3900,7 +3936,7 @@ describe("flow validation", () => {
     } catch (err) {
       message = err instanceof Error ? err.message : String(err);
     }
-    expect(message).toContain("first step other than `echo:`/`script:` is a `launch`");
+    expect(message).toContain("first step other than `echo:`, `script:`, `system-settings:`");
     expect(message).not.toMatch(/starts with a launch step|leading launch/i);
   });
 

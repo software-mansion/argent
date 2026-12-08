@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import { homedir } from "node:os";
 import {
+  argentHomeDir,
   getAndroidAdbServerPort,
   isFeatureEnabled,
   isFlagEnabled,
@@ -20,9 +20,11 @@ import {
 import { createHttpApp } from "./http";
 import { attachRegistryEventLogger, createToolServerEventLog } from "./event-log";
 import { createRegistry } from "./utils/setup-registry";
+import { collectHostDepsReport } from "./utils/host-deps-report";
 import { probeArgentToolServer } from "./utils/probe-argent-tool-server";
 import { startSimulatorWatcher } from "./utils/simulator-watcher";
 import { startUpdateChecker } from "./utils/update-checker";
+import { scheduleAutomaticUpdate } from "./tools/system/update-argent";
 import { configuredAdbServerPort } from "./utils/adb-server";
 import { createPreviewWindowManager } from "./utils/preview-window";
 import {
@@ -32,9 +34,25 @@ import {
   type CliSessionStartedStats,
 } from "./utils/variant-proposals";
 import { shutdownOwnedDevices } from "./utils/device-shutdown";
+import { releaseCloudAndroidLeases } from "./utils/cloud-android/leases";
+import { captureCloudAndroidConfig } from "./utils/cloud-android/config";
+import { pauseJsCapturesOf } from "./blueprints/network-inspector";
+import { withCaptureSweep } from "./tools/network/network-capture";
 import { renderFlagGated } from "./utils/flag-gated-text";
+import { settleAgentReaps } from "./utils/android-agent-reap";
 
 const PROCESS_TIMEOUT_MS = 5_000;
+/**
+ * How long the exit waits for a network capture start or stop under way, so
+ * the teardown after it can still end before a stop of the tool-server kills
+ * the process: the launcher sends SIGTERM, then SIGKILL after its
+ * SIGTERM_GRACE_MS (6 s, this file's PROCESS_TIMEOUT_MS plus a buffer).
+ */
+const EXIT_CAPTURE_WAIT_MS = 2_000;
+// Phone sessions reap their on-device screen-sharing agent in the background
+// after dispose (#1161). The exit waits for that, but stays inside the 6 s a
+// `server stop` gives before SIGKILL.
+const EXIT_AGENT_REAP_WAIT_MS = 3_000;
 const DEFAULT_PORT = "3001";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_IDLE_TIMEOUT_MINUTES = "0";
@@ -85,6 +103,8 @@ function initializeStdioTimestampWrapper(): void {
 
 export function start(): void {
   initializeStdioTimestampWrapper();
+  // Before anything spawns: no child process may inherit an Argent Cloud key.
+  captureCloudAndroidConfig();
 
   const adbServerPort = configuredAdbServerPort(process.env, getAndroidAdbServerPort());
   if (adbServerPort !== null) {
@@ -177,7 +197,7 @@ export function start(): void {
   let eventLog: ReturnType<typeof createToolServerEventLog> | null = null;
   if (isFlagEnabled("tool-server-event-log")) {
     const eventLogPath =
-      process.env.ARGENT_EVENT_LOG || path.join(homedir(), ".argent", "tool-server-events.jsonl");
+      process.env.ARGENT_EVENT_LOG || path.join(argentHomeDir(), "tool-server-events.jsonl");
     try {
       eventLog = createToolServerEventLog({ filePath: eventLogPath });
     } catch (err) {
@@ -205,7 +225,7 @@ export function start(): void {
   const warmKeepAlive = setInterval(() => {}, 1_000);
   void identityWarm.finally(() => clearInterval(warmKeepAlive));
   const serverStartedAt = Date.now();
-  const updateChecker = startUpdateChecker();
+  let updateChecker: ReturnType<typeof startUpdateChecker> | undefined;
 
   const { stop: stopWatcher } = startSimulatorWatcher(registry);
 
@@ -308,6 +328,7 @@ export function start(): void {
     // First, before any await: the watcher's simctl calls run in their own
     // process groups, so only this abort reaps them if the exit is cut short.
     stopWatcher();
+    const cloudReleased = releaseCloudAndroidLeases().catch(() => {});
 
     eventLog?.info({
       type: "tool_server.stopping",
@@ -336,17 +357,30 @@ export function start(): void {
     }
 
     previewWindow.dispose();
-    updateChecker.dispose();
+    updateChecker?.dispose();
     httpHandle.dispose();
 
-    // Dispose BEFORE recording toolserver:stop, so a crash escalating mid-teardown
-    // is reflected in the stop event's reason instead of being lost behind an
-    // already-sent reason:"signal". Guarded so a dispose failure cannot skip it.
-    try {
-      await registry.dispose();
-    } catch (err) {
-      process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
-    }
+    // A network capture start or stop under way ends first, as at
+    // stop-all-simulator-servers, but the exit waits for it only briefly.
+    await withCaptureSweep(undefined, { maxMs: EXIT_CAPTURE_WAIT_MS }, async () => {
+      // The JS network interceptor lives in the app, so the dispose below alone
+      // leaves it recording. Pause it and empty its log, as the native layers end
+      // their capture at their dispose, unless another tool-server still captures
+      // the app there. Each runtime gets at most 1 s.
+      await pauseJsCapturesOf(registry, undefined, { atExit: true }).catch(() => {});
+
+      // Dispose BEFORE recording toolserver:stop, so a crash escalating mid-teardown
+      // is reflected in the stop event's reason instead of being lost behind an
+      // already-sent reason:"signal". Guarded so a dispose failure cannot skip it.
+      try {
+        await registry.dispose();
+      } catch (err) {
+        process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
+      }
+    });
+    await cloudReleased;
+    await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);
+
     try {
       await eventLog?.dispose();
     } catch (err) {
@@ -412,15 +446,23 @@ export function start(): void {
   // Bind once the identity warm-up settles, so the accept path never pays for it.
   // Not on the watcher's first poll: on a cold CoreSimulatorService its
   // `simctl list` runs to its 10s timeout, which with process startup can pass
-  // the launcher's 15s ready timeout. What can start an iOS app either arms
-  // injection itself (launch-app, restart-app) or waits for that poll
-  // (firstSimulatorPoll).
+  // the launcher's 15s ready timeout. What can start an iOS app arms injection
+  // on its simulator itself (launch-app, restart-app) or through `armSimulator`.
   identityWarm
     .then(() => {
       if (shuttingDown) return;
-      server = httpHandle.app.listen(PORT, HOST, () => {
+      server = httpHandle.app.listen(PORT, HOST, (err?: Error) => {
+        // Express 5 also calls back with a bind error; the `error` handler below owns it.
+        if (err) return;
         // Past this point a crash is a serving-time fault, not a startup fault.
         listening = true;
+        const serverActivity = {
+          lastToolCallAt: httpHandle.getLastToolCallAt,
+          toolCallsInFlight: httpHandle.getToolCallsInFlight,
+        };
+        updateChecker = startUpdateChecker({
+          onAutoUpdate: (version) => scheduleAutomaticUpdate(version, serverActivity),
+        });
         const addr = server!.address();
         const boundPort = typeof addr === "object" && addr ? addr.port : PORT;
         const origin = formatOrigin(HOST, boundPort);
@@ -443,12 +485,6 @@ export function start(): void {
           /* swallow */
         }
       });
-      // EADDRINUSE means another server owns HOST:PORT; crashing on it feeds a
-      // supervisor respawn → re-bind → crash loop (a real 0.16.0 restart-loop
-      // population). If a healthy argent peer answers there, this instance is
-      // redundant: exit 0 and defer to it. A foreign or wedged holder still
-      // crashes, so a genuinely stuck port stays visible. Every other bind error
-      // is a genuine fault → crashShutdown.
       const bindSignal: FailureSignal = {
         error_code: FAILURE_CODES.ARGENT_UNCLASSIFIED_FAILURE,
         failure_stage: "toolserver_bind",
@@ -475,6 +511,9 @@ export function start(): void {
           crashShutdown(`Failed to bind ${HOST}:${PORT}`, `${code}${err.message}`, bindSignal, err);
         };
 
+        // A healthy tool-server of this Argent home on HOST:PORT means this one is
+        // redundant: exit 0 so a supervisor does not respawn into a bind-crash loop.
+        // Any other holder still crashes, so a stuck port stays visible.
         if (err.code === "EADDRINUSE") {
           void probeArgentToolServer(HOST, PORT).then((isArgentPeer) => {
             if (!isArgentPeer) {
@@ -574,6 +613,7 @@ function usageText(): string {
     "Commands:\n" +
     "  start                        Start the tool server\n" +
     "  -t, --get-available-tools    Print available tools as JSON and exit\n" +
+    "  --check-deps                 Print host toolchain status as JSON and exit\n" +
     "  -h, --help                   Show this menu\n"
   );
 }
@@ -590,6 +630,11 @@ if (require.main === module) {
     start();
   } else if (cmd === "-t" || cmd === "--get-available-tools") {
     writeAndExit(process.stdout, JSON.stringify(getAvailableTools(), null, 2) + "\n", 0);
+  } else if (cmd === "--check-deps") {
+    void collectHostDepsReport().then(
+      (report) => writeAndExit(process.stdout, JSON.stringify(report) + "\n", 0),
+      (err: unknown) => writeAndExit(process.stderr, `${String(err)}\n`, 1)
+    );
   } else if (cmd === "-h" || cmd === "--help") {
     writeAndExit(process.stdout, usageText(), 0);
   } else {

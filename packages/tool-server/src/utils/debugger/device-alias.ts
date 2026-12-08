@@ -10,7 +10,7 @@
  * verbatim (`JsRuntimeDebugger:<port>:<device_id>`), and Metro never sees the
  * UDID, so there is nothing to join the two on synchronously. Without an alias,
  * a caller that forwards the returned logicalDeviceId mints a second URN, and so
- * a second CDPClient, console-log server and log file for one device.
+ * a second CDPClient and log file for one device.
  *
  * The alias is learned at connect — the one place both ids are known at once —
  * and read synchronously, so the tools' `services()` callbacks stay synchronous.
@@ -67,9 +67,9 @@ export function forgetDeviceAlias(logicalDeviceId: string | undefined): void {
  * nothing to record, the two ids being one string.
  *
  * It happens once two or more devices share one Metro: `selectTarget` refuses a
- * serial, or a simulator udid it cannot match to one Metro device by name, and
- * makes the caller re-target with the logicalDeviceId, so that is what the
- * debugger service ends up keyed by.
+ * udid or serial it cannot match to one Metro device by name, and makes the
+ * caller re-target with the logicalDeviceId, so that is what the debugger
+ * service ends up keyed by.
  * Nothing joins such an id back to a device, so a teardown scoped to
  * `list-devices` ids cannot reach the session, and the caller's serial still
  * matches that device's other services, so the miss is invisible.

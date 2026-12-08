@@ -24,14 +24,23 @@ vi.mock("../src/utils/ios-device-sets", async () => {
 });
 
 import * as os from "node:os";
-import type { Registry } from "@argent/registry";
 import { SimctlTimeoutError } from "../src/utils/simctl-exec";
 import { startSimulatorWatcher } from "../src/utils/simulator-watcher";
+import { targetSimulators, watcherRegistry } from "./helpers/watcher-registry";
 
-const registry = {
+const registry = watcherRegistry({
   resolveService: vi.fn(),
   disposeService: vi.fn(async () => {}),
-} as unknown as Registry;
+});
+
+/** A simulator a tool has targeted, so the watcher's interval ticks call simctl. */
+const TARGETED_UDID = "AAAAAAAA-0000-4000-8000-000000000000";
+
+function startTargetedWatcher(): ReturnType<typeof startSimulatorWatcher> {
+  const watcher = startSimulatorWatcher(registry);
+  targetSimulators(registry, TARGETED_UDID);
+  return watcher;
+}
 
 let stderrWrites: string[];
 
@@ -58,7 +67,7 @@ describe("simulator-watcher with a hung simctl", () => {
       .mockResolvedValueOnce('{"devices":{}}')
       .mockImplementation(() => new Promise<string>((resolve) => (finish = resolve)));
 
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(execSimctlMock).toHaveBeenCalledTimes(2);
@@ -76,7 +85,7 @@ describe("simulator-watcher with a hung simctl", () => {
       .mockImplementationOnce(() => new Promise<string>((resolve) => (finishFirst = resolve)))
       .mockResolvedValue('{"devices":{}}');
 
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(execSimctlMock).toHaveBeenCalledTimes(1);
 
@@ -93,7 +102,7 @@ describe("simulator-watcher with a hung simctl", () => {
       new SimctlTimeoutError(["simctl", "list", "devices", "--json"], 10_000)
     );
 
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(30_000);
     stop();
@@ -109,7 +118,7 @@ describe("simulator-watcher with a hung simctl", () => {
       .mockResolvedValueOnce('{"devices":{}}')
       .mockRejectedValue(timeout);
 
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(30_000);
     stop();
@@ -128,7 +137,7 @@ describe("simulator-watcher with a hung simctl", () => {
     });
 
     const start = Date.now();
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     await ready;
     await vi.advanceTimersByTimeAsync(600_000);
     // Gaps of 20 s, 40 s, 80 s, 160 s, then capped at 300 s.
@@ -152,7 +161,7 @@ describe("simulator-watcher with a hung simctl", () => {
       return new Promise<string>((_, reject) => (finishExtraSet = reject));
     });
 
-    const { ready, stop } = startSimulatorWatcher(registry);
+    const { ready, stop } = startTargetedWatcher();
     let settled = false;
     void ready.then(() => (settled = true));
     await vi.advanceTimersByTimeAsync(0);
@@ -171,7 +180,7 @@ describe("simulator-watcher with a hung simctl", () => {
       return new Promise<string>(() => {});
     });
 
-    const { stop } = startSimulatorWatcher(registry);
+    const { stop } = startTargetedWatcher();
     expect(signal?.aborted).toBe(false);
     stop();
     expect(signal?.aborted).toBe(true);

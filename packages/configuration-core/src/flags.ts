@@ -9,7 +9,8 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { homedir } from "node:os";
+import { argentHomeDir } from "./home.js";
+import { writeFileAtomicSync } from "./write-file.js";
 
 export type FlagScope = "global" | "project";
 
@@ -24,6 +25,12 @@ export interface FlagDefinition {
   // Opt-OUT flag: on until explicitly disabled, so `argent disable <name>` persists
   // an explicit `false` instead of unsetting. Only `isFeatureEnabled` applies it.
   readonly defaultEnabled?: boolean;
+  // The flag follows the caller: an argent client sends its own value with every
+  // call, and the tool-server applies it to that call alone, so a linked client's
+  // choice holds on a remote tool-server without changing it for other callers.
+  // A call without the value (an older client) falls back to the tool-server's
+  // own files. Only `isCallerFeatureEnabled` applies it.
+  readonly perCaller?: boolean;
 }
 
 // Adding an entry here is the only change needed for `argent enable <name>` to
@@ -32,6 +39,11 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
   {
     name: "disable-auto-screenshot",
     description: "Disable the automatic screenshot captured after interaction tools.",
+  },
+  {
+    name: "always-auto-screenshot",
+    description:
+      "Always attach an automatic screenshot in MCP responses after every interaction tool. By default, MCP captures a post-action screenshot adaptively when the screen needs visual inspection (unsettled, sparse/unlabeled/degraded tree, unchanged tree after an action, or visual-spatial gestures).",
   },
   {
     name: "disable-auto-describe",
@@ -84,7 +96,16 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
   {
     name: "video-watermark",
     description:
-      "Overlay the argent corner watermark on recorded screen videos. On by default; turn it off with `argent disable video-watermark`.",
+      "Overlay the argent corner watermark on recorded screen videos. On by default; turn it off with `argent disable video-watermark`. " +
+      "Read on the machine that makes the call, so it also holds on a tool-server reached through `argent link`.",
+    defaultEnabled: true,
+    perCaller: true,
+  },
+  {
+    name: "whats-new",
+    description:
+      "After an update, tell the agent the highlights of the new Argent version on its first tool call. " +
+      "On by default; turn it off with `argent disable whats-new`.",
     defaultEnabled: true,
   },
   {
@@ -136,9 +157,8 @@ export function resolveProjectRoot(startDir: string): string {
 }
 
 export function getFlagsPath(scope: FlagScope, options: FlagsPathOptions = {}): string {
-  const home = options.homeDir ?? homedir();
   if (scope === "global") {
-    return path.join(home, ".argent", "flags.json");
+    return path.join(argentHomeDir({ homeDir: options.homeDir }), "flags.json");
   }
   const cwd = options.cwd ?? process.cwd();
   return path.join(resolveProjectRoot(cwd), ".argent", "flags.json");
@@ -183,11 +203,8 @@ function writeFlagsFile(filePath: string, flags: Record<string, boolean>): void 
     return;
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // tmp+rename so a reader never observes a torn payload; concurrent
-  // read-modify-write is still last-writer-wins.
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
-  fs.renameSync(tmp, filePath);
+  // Concurrent read-modify-write is last-writer-wins.
+  writeFileAtomicSync(filePath, JSON.stringify({ flags } satisfies FlagsFile, null, 2) + "\n");
 }
 
 export function readFlags(
@@ -246,4 +263,65 @@ export function isFeatureEnabled(
     ...options,
     default: getFlagDefinition(name, registry)?.defaultEnabled ?? false,
   });
+}
+
+/** The caller's effective value of every `perCaller` flag, to send with a call. */
+export function callerFlagValues(
+  options: FlagsPathOptions = {},
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): Record<string, boolean> {
+  const values: Record<string, boolean> = {};
+  for (const def of registry) {
+    if (def.perCaller) values[def.name] = isFeatureEnabled(def.name, options, registry);
+  }
+  return values;
+}
+
+/** The wire form of the client flags header: `name=1,name=0`. */
+export function encodeClientFlags(values: Readonly<Record<string, boolean>>): string {
+  return Object.entries(values)
+    .map(([name, value]) => `${name}=${value ? 1 : 0}`)
+    .join(",");
+}
+
+/**
+ * Reads the client flags header, keeping only the flags this registry marks
+ * `perCaller`: a newer client may send a flag this tool-server does not know,
+ * and a client must never set a flag the tool-server owns. Throws with the
+ * reason, phrased to follow "The <header> header", when the header is malformed.
+ */
+export function decodeClientFlags(
+  header: string,
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): Record<string, boolean> {
+  const values: Record<string, boolean> = {};
+  if (header.trim() === "") return values;
+  for (const entry of header.split(",")) {
+    const match = /^\s*([^=\s]+)=([01])\s*$/.exec(entry);
+    if (!match) {
+      throw new Error(`must be comma-separated name=1 or name=0 entries, got "${entry.trim()}"`);
+    }
+    if (getFlagDefinition(match[1]!, registry)?.perCaller) values[match[1]!] = match[2] === "1";
+  }
+  return values;
+}
+
+/**
+ * `isFeatureEnabled` for a flag that follows the caller: the value the caller
+ * sent with the call wins, and the tool-server's own files decide otherwise.
+ */
+export function isCallerFeatureEnabled(
+  name: string,
+  clientFlags: Readonly<Record<string, boolean>> | undefined,
+  options: FlagsPathOptions = {},
+  registry: readonly FlagDefinition[] = FLAG_REGISTRY
+): boolean {
+  if (
+    clientFlags &&
+    Object.hasOwn(clientFlags, name) &&
+    getFlagDefinition(name, registry)?.perCaller
+  ) {
+    return clientFlags[name]!;
+  }
+  return isFeatureEnabled(name, options, registry);
 }

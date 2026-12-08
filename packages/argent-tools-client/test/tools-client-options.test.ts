@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { createServer, type Server, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { redirectHomeTo } from "./helpers/home-redirect.js";
@@ -174,6 +182,38 @@ describe("createToolsClient options", () => {
     );
   });
 
+  it("lists the tools once per client only with cacheToolList", async () => {
+    const listings = () => requests.filter((r) => r.method === "GET" && r.url === "/tools").length;
+    const baseUrl = async () => ({ url, token: "t", remote: false });
+    const cached = createToolsClient({ baseUrl, cacheToolList: true });
+    await cached.fetchTools();
+    await cached.fetchTool("slow");
+    expect(listings()).toBe(1);
+
+    const uncached = createToolsClient({ baseUrl });
+    await uncached.fetchTools();
+    await uncached.fetchTools();
+    expect(listings()).toBe(3);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link.json in a home that other users can write before sending anything",
+    async () => {
+      const home = join(TEST_HOME, ".argent");
+      mkdirSync(home, { recursive: true });
+      const link = { url, host: "127.0.0.1", port: 1, createdAt: "2026-12-01T00:00:00.000Z" };
+      writeFileSync(join(home, "link.json"), JSON.stringify(link));
+      chmodSync(home, 0o777);
+      try {
+        await expect(createToolsClient().fetchTools()).rejects.toThrow(/writable by other users/);
+        expect(requests).toEqual([]);
+      } finally {
+        chmodSync(home, 0o700);
+        rmSync(join(home, "link.json"));
+      }
+    }
+  );
+
   it("routes GET /tools and POST /tools/:name through fetchImpl with the tool's longRunning flag", async () => {
     const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
     const { callTool } = createToolsClient({
@@ -297,6 +337,122 @@ describe("createToolsClient options", () => {
       expect(headers["x-argent-e2e-dir"]).toBe("1");
       expect(headers["x-argent-linked"]).toBe(remote ? "1" : undefined);
     }
+  });
+
+  it("declares fetch's own 300 s on a buffered and a streamed call", async () => {
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+    });
+
+    await callTool("slow", {});
+    await callTool("slow", {}, { onProgress: () => {} });
+
+    const sent = fetchImpl.mock.calls
+      .filter(([u]) => u.endsWith("/tools/slow"))
+      .map(([, init]) => init.headers as Record<string, string>);
+    expect(sent.map((headers) => headers.Accept)).toEqual([undefined, "application/x-ndjson"]);
+    for (const headers of sent) expect(headers["x-argent-deadline-ms"]).toBe("300000");
+  });
+
+  it("declares the time left of a withDeadline signal", async () => {
+    const { withDeadline } = await import("../src/auto-capture.js");
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+    });
+
+    await withDeadline(new AbortController().signal, 15_000, (signal) =>
+      callTool("slow", {}, { signal })
+    );
+
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/slow"))![1];
+    const declared = (init.headers as Record<string, string>)["x-argent-deadline-ms"];
+    // The tool-server ignores a value that is not a positive integer.
+    expect(declared).toMatch(/^[1-9]\d*$/);
+    expect(Number(declared)).toBeGreaterThan(14_000);
+    expect(Number(declared)).toBeLessThanOrEqual(15_000);
+  });
+
+  it("sends ARGENT_SESSION as the session header, and a session the caller sets wins", async () => {
+    const sessionOf = async (headers?: () => Record<string, string>) => {
+      const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+      const { callTool } = createToolsClient({
+        baseUrl: async () => ({ url, token: "t", remote: false }),
+        fetchImpl,
+        ...(headers ? { headers } : {}),
+      });
+      await callTool("reinstall-app", {});
+      const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+      return (init.headers as Record<string, string>)["x-argent-session"];
+    };
+    vi.stubEnv("ARGENT_SESSION", "");
+    try {
+      expect(await sessionOf()).toBeUndefined();
+      vi.stubEnv("ARGENT_SESSION", " ci-job-7 ");
+      expect(await sessionOf()).toBe("ci-job-7");
+      expect(await sessionOf(() => ({ "x-argent-session": "mcp-1" }))).toBe("mcp-1");
+      expect(await sessionOf(() => ({ "X-Argent-Session": "mcp-2" }))).toBeUndefined();
+      vi.stubEnv("ARGENT_SESSION", "my job");
+      const baseUrl = vi.fn(async () => ({ url, token: "t", remote: true }));
+      const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+      const { callTool } = createToolsClient({ baseUrl, fetchImpl });
+      const sentBefore = requests.length;
+      await expect(callTool("reinstall-app", { appPath: TEST_HOME })).rejects.toThrow(
+        /ARGENT_SESSION must be/
+      );
+      expect(baseUrl).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(sentBefore);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never sends ARGENT_SESSION with ignoreEnvSession", async () => {
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+      fetchImpl,
+      headers: () => ({}),
+      ignoreEnvSession: true,
+    });
+    vi.stubEnv("ARGENT_SESSION", "my job");
+    try {
+      await callTool("reinstall-app", {});
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+    expect((init.headers as Record<string, string>)["x-argent-session"]).toBeUndefined();
+  });
+
+  it("reads the caller's headers when it sends the call, not when the call starts", async () => {
+    let ended = false;
+    let route = (): void => {};
+    const routed = new Promise<void>((resolve) => (route = resolve));
+    const fetchImpl = vi.fn((u: string, init: RequestInit) => fetch(u, init));
+    const { callTool } = createToolsClient({
+      baseUrl: async () => {
+        await routed;
+        return { url, token: "t", remote: false };
+      },
+      fetchImpl,
+      headers: (): Record<string, string> => (ended ? {} : { "x-argent-session": "mcp-1" }),
+    });
+    vi.stubEnv("ARGENT_SESSION", "ci-job-7");
+    try {
+      const call = callTool("reinstall-app", {});
+      ended = true;
+      route();
+      await call;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const init = fetchImpl.mock.calls.find(([u]) => u.endsWith("/tools/reinstall-app"))![1];
+    expect((init.headers as Record<string, string>)["x-argent-session"]).toBeUndefined();
   });
 
   it("names the proxy body limit when POST /upload refuses a large run: fragment", async () => {
@@ -543,6 +699,58 @@ describe("createToolsClient options", () => {
 
     expect(buffered.outputHint).toBe("image");
     expect(streamed).toEqual({ data: { ok: true }, outputHint: "image" });
+  });
+
+  // JSON.stringify would send each of these as null, which a coerced number reads as 0 (#2074).
+  it("refuses a number that JSON cannot write, before anything is sent", async () => {
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+    });
+
+    // What JSON.parse makes of `{"x":1e999,"points":[1,-1e999],"opts":{"scale":1e999}}`.
+    const call = callTool("slow", { x: Infinity, points: [1, -Infinity], opts: { scale: NaN } });
+
+    await expect(call).rejects.toThrow(
+      "`x`: expected a number, got Infinity; `points.1`: expected a number, got -Infinity; " +
+        "`opts.scale`: expected a number, got NaN. You sent: `x`, `points`, `opts`."
+    );
+    const err = await call.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolInvocationError);
+    expect(err).toMatchObject({
+      errorKind: "validation",
+      issues: [
+        { code: "invalid_type", path: ["x"], message: "expected a number, got Infinity" },
+        { code: "invalid_type", path: ["points", 1], message: "expected a number, got -Infinity" },
+        { code: "invalid_type", path: ["opts", "scale"], message: "expected a number, got NaN" },
+      ],
+    });
+    expect(requests).toEqual([]);
+  });
+
+  it("names a bounded number of them, and leaves a cyclic value to JSON.stringify", async () => {
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+    });
+
+    const flood = await callTool("slow", { nums: new Array(1000).fill(Infinity) }).catch(
+      (e: unknown) => e
+    );
+    expect((flood as { issues: unknown[] }).issues).toHaveLength(12);
+
+    const cyclic: Record<string, unknown> = { x: 1 };
+    cyclic.self = cyclic;
+    await expect(callTool("slow", cyclic)).rejects.toThrow(/circular structure/);
+  });
+
+  it("sends the largest finite number, null, and text that only names Infinity", async () => {
+    const { callTool } = createToolsClient({
+      baseUrl: async () => ({ url, token: "t", remote: false }),
+    });
+    const args = { x: 1.7976931348623157e308, y: null, text: "Infinity", list: [0, -1e308, null] };
+
+    await callTool("slow", args);
+
+    expect(JSON.parse(requests.at(-1)!.body)).toEqual(args);
   });
 });
 

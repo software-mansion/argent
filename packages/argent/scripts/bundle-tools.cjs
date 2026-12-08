@@ -35,6 +35,7 @@ const CONFIGURATION_ENTRY = path.resolve(
   WORKSPACE_ROOT,
   "packages/configuration-core/src/index.ts"
 );
+const UPDATE_CORE_ENTRY = path.resolve(WORKSPACE_ROOT, "packages/update-core/src/index.ts");
 const OUT_FILE = path.resolve(__dirname, "../dist/tool-server.cjs");
 const INSTALLER_OUT_FILE = path.resolve(__dirname, "../dist/installer.mjs");
 const MCP_OUT_FILE = path.resolve(__dirname, "../dist/mcp-server.mjs");
@@ -57,6 +58,7 @@ const ALIASES = {
   "@argent/mcp": MCP_ENTRY,
   "@argent/cli": CLI_ENTRY,
   "@argent/configuration-core": CONFIGURATION_ENTRY,
+  "@argent/update-core": UPDATE_CORE_ENTRY,
   "@argent/telemetry": TELEMETRY_ENTRY,
   "@argent/device-providers": DEVICE_PROVIDERS_ENTRY,
 };
@@ -78,6 +80,11 @@ const TELEMETRY_OTEL_INGEST_TOKEN = process.env.ARGENT_OTEL_INGEST_TOKEN ?? "";
 const TELEMETRY_DEFINE = {
   ARGENT_CLI_VERSION: JSON.stringify(TELEMETRY_CLI_VERSION),
   ARGENT_OTEL_INGEST_TOKEN: JSON.stringify(TELEMETRY_OTEL_INGEST_TOKEN),
+};
+
+const BUILD_DEFINE = {
+  ...TELEMETRY_DEFINE,
+  ARGENT_RELEASE_BUILD: JSON.stringify(process.env.ARGENT_RELEASE_BUILD === "1"),
 };
 
 // Prefer "module" over esbuild's node default ["main","module"]: UMD entries
@@ -467,7 +474,7 @@ function buildBundle({ entry, out, format, label, external = [] }) {
     outfile: out,
     alias: ALIASES,
     mainFields: MAIN_FIELDS,
-    define: TELEMETRY_DEFINE,
+    define: BUILD_DEFINE,
     // ESM bundles need the require() shim and must keep node: builtins external;
     // CJS bundles externalise only what the caller passes.
     ...(format === "esm"
@@ -562,49 +569,7 @@ export const PERFETTO_VERSION = "${version}";
   console.log(`✓ Generated bundled-meta.ts (perfetto=${version})`);
 }
 
-/** The bundles dist/cli.js lazy-imports for its subcommands. */
-const DISPATCHER_ESM_BUNDLES = [
-  { entry: INSTALLER_ENTRY, out: INSTALLER_OUT_FILE, label: "installer" },
-  { entry: MCP_ENTRY, out: MCP_OUT_FILE, label: "MCP server" },
-  // node-pty is a native addon `argent lens` loads at runtime (the agent PTY
-  // proxy); esbuild can't inline a .node. Absent install → loadNodePty() returns
-  // null → lens falls back to a new terminal window.
-  { entry: CLI_ENTRY, out: CLI_OUT_FILE, label: "CLI commands", external: ["node-pty"] },
-];
-
-if (process.argv.includes("--esm-only")) {
-  for (const b of DISPATCHER_ESM_BUNDLES) {
-    buildBundle({ ...b, format: "esm" });
-  }
-  process.exit(0);
-}
-
-// Must run before esbuild, so PERFETTO_VERSION is inlined into the bundles.
-generateBundledMeta();
-
-// Purge artifact directories so stale files don't survive across builds. Derived
-// from the table so it can't drift.
-const PURGE_DIRS = [BIN_DIR, ...ASSETS.filter((a) => a.kind === "dir").map((a) => a.dest)];
-for (const dir of PURGE_DIRS) {
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-}
-
-// The `argent-simulator-server` dispatcher npm's `bin` field publishes; it picks
-// the right per-platform binary at invocation time. Source lives in scripts/ so
-// it isn't entangled with the gitignored bundle output under bin/.
-const DISPATCHER_SRC = path.resolve(__dirname, "argent-simulator-server.cjs");
-const DISPATCHER_DEST = path.resolve(BIN_DIR, "argent-simulator-server.cjs");
-fs.copyFileSync(DISPATCHER_SRC, DISPATCHER_DEST);
-fs.chmodSync(DISPATCHER_DEST, 0o755);
-
-// The Android manifest is a single file under assets/, outside PURGE_DIRS, so
-// remove it explicitly: a stale manifest would fool helperManifest() into
-// pointing at an APK that's no longer present.
-fs.rmSync(ANDROID_MANIFEST_DEST, { force: true });
-
-fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-
+/** The tool-server CJS bundle, shared between full builds and `--tool-server-only`. */
 // tree-sitter / tree-sitter-typescript are native addons (.node) esbuild cannot
 // inline; external so the bundle `require()`s them at runtime from the published
 // package's own dependencies.
@@ -634,10 +599,10 @@ fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
 // alone — but a developer with sharp in node_modules (e.g. installed to test
 // that path) would have the bundle inline its native addon and fail. External
 // keeps the runtime require resolving against whatever the user installed.
-buildBundle({
+const TOOL_SERVER_BUNDLE = {
   entry: TOOLS_ENTRY,
   out: OUT_FILE,
-  format: "cjs",
+  format: /** @type {const} */ ("cjs"),
   label: "tools server",
   external: [
     "tree-sitter",
@@ -648,7 +613,58 @@ buildBundle({
     "dtrace-provider",
     "sharp",
   ],
-});
+};
+
+/** The bundles dist/cli.js lazy-imports for its subcommands. */
+const DISPATCHER_ESM_BUNDLES = [
+  { entry: INSTALLER_ENTRY, out: INSTALLER_OUT_FILE, label: "installer" },
+  { entry: MCP_ENTRY, out: MCP_OUT_FILE, label: "MCP server" },
+  // node-pty is a native addon `argent lens` loads at runtime (the agent PTY
+  // proxy); esbuild can't inline a .node. Absent install → loadNodePty() returns
+  // null → lens falls back to a new terminal window.
+  { entry: CLI_ENTRY, out: CLI_OUT_FILE, label: "CLI commands", external: ["node-pty"] },
+];
+
+if (process.argv.includes("--esm-only")) {
+  for (const b of DISPATCHER_ESM_BUNDLES) {
+    buildBundle({ ...b, format: "esm" });
+  }
+  process.exit(0);
+}
+
+if (process.argv.includes("--tool-server-only")) {
+  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+  buildBundle(TOOL_SERVER_BUNDLE);
+  process.exit(0);
+}
+
+// Must run before esbuild, so PERFETTO_VERSION is inlined into the bundles.
+generateBundledMeta();
+
+// Purge artifact directories so stale files don't survive across builds. Derived
+// from the table so it can't drift.
+const PURGE_DIRS = [BIN_DIR, ...ASSETS.filter((a) => a.kind === "dir").map((a) => a.dest)];
+for (const dir of PURGE_DIRS) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+// The `argent-simulator-server` dispatcher npm's `bin` field publishes; it picks
+// the right per-platform binary at invocation time. Source lives in scripts/ so
+// it isn't entangled with the gitignored bundle output under bin/.
+const DISPATCHER_SRC = path.resolve(__dirname, "argent-simulator-server.cjs");
+const DISPATCHER_DEST = path.resolve(BIN_DIR, "argent-simulator-server.cjs");
+fs.copyFileSync(DISPATCHER_SRC, DISPATCHER_DEST);
+fs.chmodSync(DISPATCHER_DEST, 0o755);
+
+// The Android manifest is a single file under assets/, outside PURGE_DIRS, so
+// remove it explicitly: a stale manifest would fool helperManifest() into
+// pointing at an APK that's no longer present.
+fs.rmSync(ANDROID_MANIFEST_DEST, { force: true });
+
+fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+
+buildBundle(TOOL_SERVER_BUNDLE);
 
 // The remaining bundles are ESM so that:
 //   - installer: import.meta.dirname works at runtime (the dispatcher
@@ -688,7 +704,7 @@ buildBundle({
 });
 
 // Require the darwin binary only when bundling ON darwin (the publish pipeline):
-// a Linux contributor running `npm run pack` can't produce the macOS binary, so
+// a Linux contributor running `bun run pack` can't produce the macOS binary, so
 // don't block them on its absence.
 for (const platform of SUPPORTED_HOST_PLATFORMS) {
   const binaryFile = simulatorServerFileName(platform);
@@ -743,9 +759,9 @@ if (fs.existsSync(apkSrc)) {
 }
 
 // The network inspector agent is optional at runtime: without it,
-// native-network-logs reports the Android app as not attachable and points to
-// the JS layer. So a local build without it only warns; publish-npm.yml fails a
-// release that lacks it.
+// network-capture-start reports the Android native layer as unavailable. So a
+// local build without it only warns; publish-npm.yml fails a release that
+// lacks it.
 const NETWORK_INSPECTOR_SRC = path.join(ANDROID_APK_SRC_DIR, "network-inspector");
 if (fs.existsSync(NETWORK_INSPECTOR_SRC)) {
   fs.cpSync(NETWORK_INSPECTOR_SRC, path.join(BIN_DIR, "network-inspector"), { recursive: true });

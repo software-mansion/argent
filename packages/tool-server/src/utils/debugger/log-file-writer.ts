@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as os from "node:os";
+import { argentHomeDir } from "@argent/configuration-core";
 
 export interface RichLogEntry {
   marker: string;
@@ -29,6 +29,13 @@ export interface MessageCluster {
   sourceLine?: number;
 }
 
+export interface RecentLogEntry {
+  id: number;
+  timestamp: string;
+  level: string;
+  message: string;
+}
+
 export interface LogStats {
   file: string;
   totalEntries: number;
@@ -50,13 +57,12 @@ const MAX_ENTRIES = 50_000;
 const STALE_LOG_MS = 24 * 60 * 60 * 1000;
 const CLUSTER_KEY_LENGTH = 80;
 const SOURCE_EXT = /\.(tsx?|jsx?|mjs|cjs)$/;
-
-// [L:<id>] <timestamp> <LEVEL> <source> | <message>
-const LINE_RE = /^\[L:(\d+)\] (\S+) (\S+)\s+(\S+) \| (.*)$/;
-// CDP console types that lowercasing the uppercase LEVEL column cannot restore
-const CAMEL_LEVELS = ["startGroup", "startGroupCollapsed", "endGroup", "profileEnd", "timeEnd"];
+export const RECENT_PER_LEVEL = 100;
+const RECENT_MESSAGE_CHARS = 300;
 
 const liveLogFiles = new Set<string>();
+// Two sessions on one Metro can start within the same millisecond.
+let lastTimestamp = 0;
 
 export class LogFileWriter {
   private filePath: string;
@@ -67,12 +73,13 @@ export class LogFileWriter {
   private midLine = false;
   private levelCounts: Record<string, number> = {};
   private clusters = new Map<string, ClusterState>();
+  private recent = new Map<string, RecentLogEntry[]>();
   private ready = false;
   private closed = false;
 
   constructor(port: number) {
-    const timestamp = Date.now();
-    const dir = path.join(os.homedir(), ".argent", "tmp");
+    const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
+    const dir = path.join(argentHomeDir(), "tmp");
     try {
       fs.mkdirSync(dir, { recursive: true });
     } catch {
@@ -110,15 +117,15 @@ export class LogFileWriter {
     const source =
       sourceFile !== undefined && sourceLine !== undefined ? `${sourceFile}:${sourceLine}` : "-";
 
-    // The flat format is one line per entry
+    // One line per entry: [L:<id>] <timestamp> <LEVEL> <source> | <message>
     const flatMessage = entry.message.replace(/\n/g, " ");
     // Pad for alignment but never truncate: CDP types such as "warning" and
-    // "assert" exceed 5 chars and must round-trip back through parseFlatLine.
+    // "assert" exceed 5 chars, and a grep for the full level must find them.
     const levelDisplay = entry.level.toUpperCase().padEnd(5);
     const line = `[L:${entry.id}] ${entry.timestamp} ${levelDisplay} ${source} | ${flatMessage}\n`;
 
-    // Nothing reopens the file, and readAll() serves it alone, so a line with
-    // no file has no reader: the entry lives on only in the counts and clusters.
+    // Nothing reopens the file, so a line with no open file is lost: the entry
+    // survives only in memory (counts, clusters, getRecent).
     if (this.ready && this.fd !== null) {
       try {
         const bytes = Buffer.from(this.midLine ? `\n${line}` : line);
@@ -140,6 +147,7 @@ export class LogFileWriter {
     this.entryCount++;
 
     this.levelCounts[entry.level] = (this.levelCounts[entry.level] || 0) + 1;
+    this.remember(entry);
 
     // Clusters are in-memory only, never persisted to the log file
     const key = entry.message.slice(0, CLUSTER_KEY_LENGTH);
@@ -160,6 +168,27 @@ export class LogFileWriter {
     }
 
     return rich;
+  }
+
+  private remember(entry: Omit<RichLogEntry, "marker">): void {
+    const ring = this.recent.get(entry.level) ?? [];
+    ring.push({
+      id: entry.id,
+      timestamp: entry.timestamp,
+      level: entry.level,
+      message: cutMessage(entry.message),
+    });
+    if (ring.length > RECENT_PER_LEVEL) ring.shift();
+    this.recent.set(entry.level, ring);
+  }
+
+  /** The newest `limit` entries, oldest first. Exact only up to RECENT_PER_LEVEL. */
+  getRecent(limit: number, levels?: readonly string[]): RecentLogEntry[] {
+    const wanted = levels ? new Set(levels) : null;
+    const pool = [...this.recent]
+      .filter(([level]) => !wanted || wanted.has(level))
+      .flatMap(([, ring]) => ring);
+    return pool.sort((a, b) => a.id - b.id).slice(-limit);
   }
 
   /** A torn line past " | " would parse as a whole entry with its message cut. */
@@ -206,33 +235,6 @@ export class LogFileWriter {
       sourceFile: c.sourceFile,
       sourceLine: c.sourceLine,
     }));
-  }
-
-  readAll(): RichLogEntry[] {
-    if (this.closed || !this.ready) return [];
-    try {
-      const content = fs.readFileSync(this.filePath, "utf-8");
-      return content
-        .split("\n")
-        .filter((line) => line.length > 0)
-        .map(parseFlatLine)
-        .filter((entry): entry is RichLogEntry => entry !== null);
-    } catch {
-      return [];
-    }
-  }
-
-  readFiltered(opts: { level?: string; limit?: number }): {
-    entries: RichLogEntry[];
-    total: number;
-  } {
-    const all = this.readAll();
-    let filtered = opts.level ? all.filter((e) => e.level === opts.level) : all;
-    const total = filtered.length;
-    if (opts.limit) {
-      filtered = filtered.slice(-opts.limit);
-    }
-    return { entries: filtered, total };
   }
 
   /** `keepFile` leaves the log to the sweep, 24h after the close. */
@@ -306,17 +308,18 @@ function cleanSourceUrl(url: string): string | null {
   }
 }
 
-function parseFlatLine(line: string): RichLogEntry | null {
-  const match = LINE_RE.exec(line);
-  if (!match) return null;
-  const [, idStr, timestamp, levelRaw, , message] = match;
-  const level = CAMEL_LEVELS.find((l) => l.toUpperCase() === levelRaw) ?? levelRaw.toLowerCase();
-  return {
-    marker: `[L:${idStr}]`,
-    id: parseInt(idStr, 10),
-    timestamp,
-    level,
-    message,
-    // stackTrace is not stored in the flat file
-  };
+function cutMessage(message: string): string {
+  if (message.length <= RECENT_MESSAGE_CHARS) return message;
+  let end = RECENT_MESSAGE_CHARS - 1;
+  if (isHighSurrogate(message.charCodeAt(end - 1))) end--;
+  return detachedCopy(message.slice(0, end)) + "…";
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/** A `slice` can keep the whole original string alive; a byte copy holds only the cut. */
+export function detachedCopy(text: string): string {
+  return Buffer.from(text, "utf16le").toString("utf16le");
 }

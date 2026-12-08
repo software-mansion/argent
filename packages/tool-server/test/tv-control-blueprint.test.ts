@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "node:events";
-import type { DeviceInfo } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, type DeviceInfo } from "@argent/registry";
 
 // The Apple TV blueprint's respawn coalescing (`axRespawn` single-flight,
 // unlink-and-rebind, exit-during-respawn) is the most concurrency-sensitive code
@@ -21,6 +21,11 @@ const h = vi.hoisted(() => {
   // The ax daemons spawned, so a test can make one exit.
   const axProcs: Array<{ emit: (event: string, ...args: unknown[]) => boolean }> = [];
   const unlinked: string[] = [];
+  // The in-sim readers `simctl spawn` starts. Killing the spawn process does not
+  // kill its reader; only `pkill` does. A reader that idles out unlinks its
+  // socket path, as the real one does on `--timeout`. `cmd` is the command line
+  // `pkill -f` sees, the ax reader's unless set.
+  const readers: Array<{ sock: string; alive: boolean; cmd?: string }> = [];
   // When set, the host HID daemon spawn fails to ever bind its socket and exits,
   // so the factory's waitForSocket(hidSock) rejects and the error/cleanup path
   // runs. Lets a test exercise the half-up-daemon teardown without a 15s wait.
@@ -34,14 +39,30 @@ const h = vi.hoisted(() => {
     // binding or exiting — the case waitForSocket must surface fast.
     hidSpawnError: false,
     axConnectHook: null as null | (() => void),
+    // Fires once when an ax request is written, before the reader replies.
+    axWriteHook: null as null | (() => void),
+    // When set, the HID daemon answers every request with this body.
+    hidReply: null as null | string,
   };
+  // Every line written to the HID daemon socket, in order.
+  const hidLines: string[] = [];
 
   function socketArg(args: string[]): string | undefined {
     const i = args.indexOf("--socket");
     return i >= 0 ? args[i + 1] : undefined;
   }
 
-  return { liveSockets, execFileCalls, killedProcs, axProcs, unlinked, socketArg, state };
+  return {
+    liveSockets,
+    execFileCalls,
+    killedProcs,
+    axProcs,
+    unlinked,
+    readers,
+    socketArg,
+    state,
+    hidLines,
+  };
 });
 
 class FakeProc extends EventEmitter {
@@ -61,8 +82,25 @@ vi.mock("node:child_process", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   return {
     ...actual,
-    execFile: (cmd: string, args: string[]) => {
+    execFile: (cmd: string, args: string[], cb?: (err: Error | null) => void) => {
       h.execFileCalls.push({ cmd, args });
+      if (cmd === "pkill") {
+        // Lands after the call returns, like the real pkill, so a caller that
+        // doesn't await it would kill the reader it spawns next on that path.
+        const pattern = new RegExp(args[args.length - 1]!);
+        setImmediate(() => {
+          for (const r of h.readers) {
+            if (
+              r.alive &&
+              pattern.test(r.cmd ?? `/fake/tvos-ax-service --socket ${r.sock} --timeout 3600`)
+            ) {
+              r.alive = false;
+            }
+          }
+          cb?.(null);
+        });
+        return new FakeProc();
+      }
       const proc = new FakeProc();
       // The HID daemon runs its own host binary; the ax daemon runs via `xcrun
       // simctl spawn`. Tag by cmd so kill-signal assertions can tell them apart.
@@ -85,6 +123,7 @@ vi.mock("node:child_process", async () => {
       // respawn but the new daemon has not yet rebound it.
       const sock = h.socketArg(args);
       if (sock) setTimeout(() => h.liveSockets.add(sock), 0);
+      if (sock && !isHid) h.readers.push({ sock, alive: true });
       return proc;
     },
   };
@@ -112,17 +151,29 @@ vi.mock("node:net", async () => {
       destroy: () => void;
     };
     sock.destroy = () => {};
+    // A killed reader closes the connection without replying.
+    const reader = h.readers.findLast((r) => r.sock === path && r.alive);
     sock.write = (line: string) => {
+      if (path.includes("-ax-") && h.state.axWriteHook) {
+        const hook = h.state.axWriteHook;
+        h.state.axWriteHook = null;
+        hook();
+      }
+      const isHid = path.includes("-hid-");
+      if (isHid) h.hidLines.push(line.trimEnd());
       // `describe` expects a JSON body; navigate/type tolerate an empty reply.
-      const reply = line.startsWith("describe")
-        ? JSON.stringify({
-            bundleId: "com.example.tvapp",
-            focused: { label: "Home", isFocused: true },
-            focusable: [{ label: "Home", isFocused: true }, { label: "Movies" }],
-          })
-        : "";
+      const reply =
+        isHid && h.state.hidReply !== null
+          ? h.state.hidReply
+          : line.startsWith("describe")
+            ? JSON.stringify({
+                bundleId: "com.example.tvapp",
+                focused: { label: "Home", isFocused: true },
+                focusable: [{ label: "Home", isFocused: true }, { label: "Movies" }],
+              })
+            : "";
       setImmediate(() => {
-        sock.emit("data", Buffer.from(reply, "utf8"));
+        if (!reader || reader.alive) sock.emit("data", Buffer.from(reply, "utf8"));
         sock.emit("end");
       });
     };
@@ -168,7 +219,7 @@ vi.mock("../src/utils/ios-devices", () => ({
 }));
 
 import { tvControlBlueprint, typeTimeoutMs } from "../src/blueprints/tv-control";
-import { UnsupportedOperationError } from "../src/utils/capability";
+import { InvalidToolInputError, UnsupportedOperationError } from "../src/utils/capability";
 
 const UDID = "DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD";
 const DEVICE: DeviceInfo = { id: UDID, platform: "ios", kind: "simulator" };
@@ -189,9 +240,13 @@ beforeEach(() => {
   h.killedProcs.length = 0;
   h.axProcs.length = 0;
   h.unlinked.length = 0;
+  h.readers.length = 0;
   h.state.failHidSpawn = false;
   h.state.hidSpawnError = false;
   h.state.axConnectHook = null;
+  h.state.axWriteHook = null;
+  h.state.hidReply = null;
+  h.hidLines.length = 0;
   xcodePending.value = false;
   listIosSimulatorsMock.mockReset();
   cacheSimulatorRuntimeKindMock.mockReset();
@@ -272,6 +327,128 @@ describe("tvControlBlueprint — ax respawn coalescing", () => {
     await instance.dispose();
   });
 
+  it("retries describe() on the new reader when a recycle reaps the one answering it", async () => {
+    const instance = await buildService();
+
+    // The reap SIGKILLs the reader mid-request, so it closes without a reply.
+    let recycling: Promise<void> | undefined;
+    h.state.axWriteHook = () => {
+      recycling = instance.api.recycleAx();
+    };
+
+    const res = await instance.api.describe();
+    await recycling;
+
+    expect(res.bundleId).toBe("com.example.tvapp");
+    expect(res.focusable).toHaveLength(2);
+    expect(axSpawnCount()).toBe(2);
+    await instance.dispose();
+  });
+
+  it("keeps a reply that lands while a recycle is pending", async () => {
+    const instance = await buildService();
+
+    // The reply beats the reap: the reader answering it is out of pkill's reach.
+    const order: string[] = [];
+    let recycling: Promise<void> | undefined;
+    h.state.axWriteHook = () => {
+      h.readers[h.readers.length - 1]!.cmd = "/fake/other-reader";
+      recycling = instance.api.recycleAx().then(() => {
+        order.push("recycle");
+      });
+    };
+
+    const res = await instance.api.describe();
+    order.push("describe");
+    await recycling;
+
+    expect(res.bundleId).toBe("com.example.tvapp");
+    expect(order).toEqual(["describe", "recycle"]);
+    await instance.dispose();
+  });
+
+  it("reads a reader that dies mid-request with no recycle pending as an empty focus view", async () => {
+    const instance = await buildService();
+
+    // describeTv retries and recycles on an empty view; an error would skip that.
+    h.state.axWriteHook = () => {
+      h.readers[h.readers.length - 1]!.alive = false;
+    };
+
+    await expect(instance.api.describe()).resolves.toEqual({
+      bundleId: undefined,
+      focused: null,
+      focusable: [],
+    });
+    await instance.dispose();
+  });
+
+  it("reaps daemons a dead tool-server with the same pid left on its socket paths", async () => {
+    // A SIGKILLed tool-server never disposes, so its daemons keep these paths
+    // until their idle exit unlinks them.
+    const axPath = `/tmp/argent-tv-ax-DDDDDDDD-${process.pid}.sock`;
+    const hidPath = `/tmp/argent-tv-hid-DDDDDDDD-${process.pid}.sock`;
+    const staleAx = { sock: axPath, alive: true };
+    const staleHid = {
+      sock: hidPath,
+      alive: true,
+      cmd: `/fake/tvos-hid-daemon --udid ${UDID} --socket ${hidPath} --timeout 3600`,
+    };
+    h.readers.push(staleAx, staleHid);
+    h.liveSockets.add(axPath);
+    h.liveSockets.add(hidPath);
+
+    const instance = await buildService();
+
+    expect(staleAx.alive).toBe(false);
+    expect(staleHid.alive).toBe(false);
+    expect(axSpawnCount()).toBe(1);
+    await instance.dispose();
+  });
+
+  it("reaps the replaced in-sim reader on recycle, so its idle exit can't unlink the new socket", async () => {
+    const instance = await buildService();
+    await instance.api.recycleAx();
+
+    // A replaced reader still alive idles out and unlinks the shared path.
+    for (const r of h.readers.slice(0, -1)) {
+      if (r.alive) h.liveSockets.delete(r.sock);
+    }
+
+    const res = await instance.api.describe();
+    expect(res.bundleId).toBe("com.example.tvapp");
+    expect(h.readers.filter((r) => r.alive)).toEqual([h.readers[h.readers.length - 1]]);
+    // SIGKILL: on SIGTERM the reader runs its own unlink of the path.
+    const pkills = h.execFileCalls.filter((c) => c.cmd === "pkill");
+    expect(pkills.length).toBeGreaterThan(0);
+    expect(pkills.every((c) => c.args[0] === "-KILL")).toBe(true);
+    await instance.dispose();
+    expect(h.readers.filter((r) => r.alive)).toHaveLength(0);
+  });
+
+  it("leaves another tool-server's daemons for the same Apple TV alive and reachable", async () => {
+    const realPid = process.pid;
+    const setPid = (value: number) => Object.defineProperty(process, "pid", { value });
+    try {
+      setPid(1001);
+      const a = await buildService();
+      setPid(1002);
+      const b = await buildService();
+
+      await a.api.recycleAx();
+      await a.dispose();
+
+      expect(h.readers.filter((r) => r.alive).map((r) => r.sock)).toEqual([
+        "/tmp/argent-tv-ax-DDDDDDDD-1002.sock",
+      ]);
+      expect((await b.api.describe()).bundleId).toBe("com.example.tvapp");
+      await expect(b.api.navigate("down")).resolves.toBeUndefined();
+      await b.dispose();
+    } finally {
+      setPid(realPid);
+    }
+  });
+
   it("dispose() kills both daemons and removes their sockets", async () => {
     const instance = await buildService();
     await instance.dispose();
@@ -279,9 +456,8 @@ describe("tvControlBlueprint — ax respawn coalescing", () => {
     expect(h.killedProcs.length).toBeGreaterThanOrEqual(2);
     expect(h.unlinked.some((p) => p.includes("ax"))).toBe(true);
     expect(h.unlinked.some((p) => p.includes("hid"))).toBe(true);
-    // The in-sim ax daemon (simctl spawn) must be SIGKILLed — SIGTERM doesn't
-    // propagate through `simctl spawn` and would orphan it; the host hid daemon
-    // takes SIGTERM.
+    // `simctl spawn` is SIGKILLed: a forwarded SIGTERM would make the reader
+    // unlink the socket path. The host hid daemon takes SIGTERM.
     expect(h.killedProcs.find((p) => p.tag === "ax")?.signal).toBe("SIGKILL");
     expect(h.killedProcs.find((p) => p.tag === "hid")?.signal).toBe("SIGTERM");
   });
@@ -289,9 +465,8 @@ describe("tvControlBlueprint — ax respawn coalescing", () => {
   it("SIGKILLs the in-sim ax daemon and clears sockets when the factory fails mid-startup", async () => {
     // The hid daemon never binds its socket, so waitForSocket(hidSock) rejects
     // and the factory throws. The ax daemon may already be up — its in-sim
-    // process must be SIGKILLed (not SIGTERMed, which `simctl spawn` swallows,
-    // orphaning it) and any bound socket unlinked so the next attempt can't see
-    // a stale false-ready file.
+    // reader must be reaped and any bound socket unlinked so the next attempt
+    // can't see a stale false-ready file.
     h.state.failHidSpawn = true;
     await expect(buildService()).rejects.toThrow();
 
@@ -299,6 +474,7 @@ describe("tvControlBlueprint — ax respawn coalescing", () => {
     const hid = h.killedProcs.find((p) => p.tag === "hid");
     expect(ax?.signal).toBe("SIGKILL");
     expect(hid?.signal).toBe("SIGTERM");
+    expect(h.readers.filter((r) => r.alive)).toHaveLength(0);
     // No socket survives the failed factory.
     expect([...h.liveSockets]).toHaveLength(0);
     expect(h.unlinked.some((p) => p.includes("ax"))).toBe(true);
@@ -334,6 +510,7 @@ describe("tvControlBlueprint — ax respawn coalescing", () => {
     expect(h.killedProcs.length).toBe(axSpawnCount() + 1);
     // And the ax socket is gone, not left re-bound by a surviving daemon.
     expect([...h.liveSockets].some((p) => p.includes("ax"))).toBe(false);
+    expect(h.readers.filter((r) => r.alive)).toHaveLength(0);
   });
 });
 
@@ -367,6 +544,58 @@ describe("tvControlBlueprint — type() timeout scaling", () => {
     await expect(instance.api.type("foo\rbar")).rejects.toThrow(/newline/i);
     // A newline-free string still types fine.
     await expect(instance.api.type("foobar")).resolves.toBeUndefined();
+    await instance.dispose();
+  });
+
+  // The daemon's `type` skips non-ASCII yet replies ok, so "é" reported typed
+  // while nothing landed.
+  it("types an accented letter as an Option dead key, not through the daemon's type", async () => {
+    const instance = await buildService();
+    await instance.api.type("café É");
+    expect(h.hidLines).toEqual([
+      "type caf",
+      // Option + e, then e: é
+      "key_down 226",
+      "key_down 8",
+      "key_up 8",
+      "key_up 226",
+      "key_down 8",
+      "key_up 8",
+      // The daemon trims a trailing space off its line, so the space is a key.
+      "key_down 44",
+      "key_up 44",
+      // Option + e, then Shift + e: É
+      "key_down 226",
+      "key_down 8",
+      "key_up 8",
+      "key_up 226",
+      "key_down 225",
+      "key_down 8",
+      "key_up 8",
+      "key_up 225",
+    ]);
+    await instance.dispose();
+  });
+
+  it("rejects a character with no key sequence before typing anything", async () => {
+    const instance = await buildService();
+    const err = await instance.api.type("ok 中").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InvalidToolInputError);
+    expect((err as Error).message).toContain("U+4E2D");
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED);
+    // The acute dead key types "´y" on tvOS, not "ý".
+    await expect(instance.api.type("ý")).rejects.toBeInstanceOf(InvalidToolInputError);
+    expect(h.hidLines).toEqual([]);
+    await instance.dispose();
+  });
+
+  it("fails when the HID daemon refuses a request instead of reporting success", async () => {
+    const instance = await buildService();
+    h.state.hidReply = JSON.stringify({ ok: false, error: "unknown command" });
+    await expect(instance.api.type("secret")).rejects.toThrow(
+      'tvOS HID daemon refused "type": unknown command'
+    );
+    await expect(instance.api.navigate("up")).rejects.toThrow(/refused "navigate"/);
     await instance.dispose();
   });
 });
@@ -431,6 +660,7 @@ describe("tvControlBlueprint - a respawn refused while Xcode's install is pendin
 
     expect(h.killedProcs).toEqual([]);
     expect(h.unlinked).toEqual([]);
+    expect(h.readers.map((r) => r.alive)).toEqual([true]);
     const res = await instance.api.describe();
     expect(res.bundleId).toBe("com.example.tvapp");
     expect(axSpawnCount()).toBe(1);

@@ -2,12 +2,12 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { scheduleGroupSigkill, signalGroupThenPid } from "../process-kill";
 import { sleep } from "../timing";
+import { argentHomeDir } from "@argent/configuration-core";
 
 const execFileAsync = promisify(execFile);
 
@@ -16,11 +16,11 @@ const execFileAsync = promisify(execFile);
  */
 
 function logsRoot(): string {
-  return path.join(os.homedir(), ".argent", "ios-device-runner", "logs");
+  return path.join(argentHomeDir(), "ios-device-runner", "logs");
 }
 
 function resultsRoot(): string {
-  return path.join(os.homedir(), ".argent", "ios-device-runner", "results");
+  return path.join(argentHomeDir(), "ios-device-runner", "results");
 }
 
 /**
@@ -73,6 +73,7 @@ export async function launchRunner(opts: {
   udid: string;
   xctestrunPath: string;
   derivedDataPath: string;
+  tunnelAddress?: string;
 }): Promise<LaunchedRunner> {
   const logDir = logsRoot();
   const resultsDir = resultsRoot();
@@ -121,6 +122,11 @@ export async function launchRunner(opts: {
     {
       detached: true,
       stdio: ["ignore", logFd, logFd],
+      env: {
+        ...process.env,
+        // Xcode strips TEST_RUNNER_ before passing this non-secret address to XCTest.
+        TEST_RUNNER_ARGENT_RUNNER_ADDRESS: opts.tunnelAddress ?? "",
+      },
     }
   );
 
@@ -159,7 +165,7 @@ const LISTENING_LINE_RE = /ARGENT_RUNNER_LISTENING port=(\d+)/;
 const LISTENING_POLL_INTERVAL_MS = 250;
 
 /**
- * Poll the launch log until the runner reports the loopback port it bound on
+ * Poll the launch log until the runner reports the port it bound on
  * the device. The port is the runner's to choose (a probe on the Mac cannot
  * tell what is free on the phone), and the log is the only channel back
  * before the first command.

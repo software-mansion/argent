@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import { isFeatureEnabled, writeFileAtomicSync } from "@argent/configuration-core";
 import {
   FAILURE_CODES,
   FailureError,
@@ -27,6 +27,8 @@ import {
 } from "./device-info";
 import { trackedMacosAppsFile, type MacosAppKind } from "./macos-app-kind";
 import { PS_BIN } from "./vega-process";
+import { argentHomeDir } from "@argent/configuration-core";
+import { argentHomeId } from "./argent-home-id";
 
 const execFileAsync = promisify(execFile);
 
@@ -85,32 +87,55 @@ export function assertLaunchTargetsDevice(bundleId: string, device: DeviceInfo):
   );
 }
 
-/** `~/.argent/macos`: listening sockets, app logs and the staged library. Private to the user (0700). */
-function macosArgentDir(): string {
-  return path.join(os.homedir(), ".argent", "macos");
+export function macosAppLogPath(bundleId: string): string {
+  return path.join(argentHomeDir(), "macos", "logs", `${bundleId}.log`);
 }
 
-export function macosAppLogPath(bundleId: string): string {
-  return path.join(macosArgentDir(), "logs", `${bundleId}.log`);
+/**
+ * The staged library and the listening sockets stay out of the Argent home: the
+ * app reads and binds them itself, and a home in a privacy-protected folder
+ * (`~/Desktop`, `~/Documents`, iCloud Drive) would block it on a privacy prompt.
+ */
+function macosLibraryRoot(): string {
+  return path.join(os.homedir(), "Library", "Caches", "com.swmansion.argent", "macos-lib");
+}
+
+/**
+ * One directory per Argent home in the user's cache directory of macOS,
+ * `/var/folders/<2>/<28>/C`: private to the user, 48 bytes whatever HOME and
+ * TMPDIR are, so every socket path fits sun_path, and outside what agent
+ * sandboxes may write. Null when macOS does not name one.
+ */
+function macosSocketDir(): string | null {
+  try {
+    const cache = execFileSync("/usr/bin/getconf", ["DARWIN_USER_CACHE_DIR"], {
+      encoding: "utf8",
+      timeout: 5_000,
+    }).trim();
+    return cache ? path.join(cache, `argent-${argentHomeId()}`) : null;
+  } catch {
+    return null;
+  }
 }
 
 const BOOTSTRAP_NAME = "libArgentInjectionBootstrap.dylib";
 const LIBRARY_NAME = "libNativeDevtoolsMacos.dylib";
 
 /**
- * Copies the bootstrap and the library to `~/.argent/macos/lib/<hash>/`, or to
+ * Copies the bootstrap and the library to `<library root>/<hash>/`, or to
  * `<hash>-<teamId>/` for a copy the user signs with that team, and returns the
  * copied bootstrap, the value for `--insert-library`.
  *
- * dyld reads the bootstrap as the app, and the app may not read a
- * privacy-protected folder (`~/Desktop`, `~/Documents`, iCloud Drive), where
- * argent can be installed or built; `~/.argent` is not protected. Both files
+ * dyld reads the bootstrap as the app, so it is copied out of a
+ * privacy-protected folder where argent can be installed or built. Both files
  * share a directory because the bootstrap loads the library from its own.
  *
  * The directory is named after the files' contents, so a new release gets a
  * new directory and a running app keeps the files it has mapped. The files of
- * a complete directory are never written again: it is built under a temporary
- * name and renamed into place, and an incomplete one is moved aside. Its
+ * a complete directory are never written again or moved: it is built under a
+ * temporary name and renamed into place. When an incomplete directory holds the
+ * name, the files go to `<name>.2`, then `<name>.3`, so a copy that another
+ * tool-server staged at the same time is used as it is. Its
  * {@link SOURCES_NAME} file lists the installs that staged it, and the
  * directory goes once none of them ships these files and no app maps them
  * ({@link removeUnusedLibraries}).
@@ -124,34 +149,50 @@ export function stageMacosLibraries(
   const library = fs.readFileSync(libraryPath);
   const hash = libraryHash(bootstrap, library);
   const name = teamId ? `${hash}-${teamId}` : hash;
-  const libRoot = path.join(macosArgentDir(), "lib");
-  const target = path.join(libRoot, name);
-  const staged = path.join(target, BOOTSTRAP_NAME);
-  const isComplete = () => fs.existsSync(staged) && fs.existsSync(path.join(target, LIBRARY_NAME));
+  const libRoot = macosLibraryRoot();
+  const targets = STAGED_NAME_SUFFIXES.map((suffix) => path.join(libRoot, name + suffix));
 
   fs.mkdirSync(libRoot, { recursive: true, mode: 0o700 });
-  fs.chmodSync(macosArgentDir(), 0o700);
   void removeUnusedLibraries(libRoot, hash);
+  void removeUnusedLibraries(path.join(argentHomeDir(), "macos", "lib"), undefined, hash);
   const source = JSON.stringify([path.resolve(bootstrapPath), path.resolve(libraryPath)]);
-  if (isComplete()) {
-    recordLibrarySource(target, source);
-    return staged;
-  }
-  if (fs.existsSync(target)) {
-    fs.renameSync(target, path.join(libRoot, `.damaged-${name}-${process.pid}-${Date.now()}`));
-  }
+  const reuse = (dir: string) => {
+    recordLibrarySource(dir, source);
+    return path.join(dir, BOOTSTRAP_NAME);
+  };
+  const complete = targets.find(isCompleteCopy);
+  if (complete) return reuse(complete);
 
   const temp = fs.mkdtempSync(path.join(libRoot, `.tmp-${name}-`));
   try {
     fs.writeFileSync(path.join(temp, BOOTSTRAP_NAME), bootstrap, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, LIBRARY_NAME), library, { mode: 0o755 });
     fs.writeFileSync(path.join(temp, SOURCES_NAME), `${source}\n`, { mode: 0o600 });
-    fs.renameSync(temp, target);
-  } catch (err) {
+    for (const target of targets) {
+      if (tryRename(temp, target)) return path.join(target, BOOTSTRAP_NAME);
+      if (isCompleteCopy(target)) return reuse(target);
+    }
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
-    throw err;
   }
-  return staged;
+  throw new Error(`${targets.join(", ")} hold incomplete copies of the library`);
+}
+
+const STAGED_NAME_SUFFIXES = ["", ".2", ".3"];
+
+function isCompleteCopy(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, BOOTSTRAP_NAME)) && fs.existsSync(path.join(dir, LIBRARY_NAME))
+  );
+}
+
+function tryRename(from: string, to: string): boolean {
+  try {
+    fs.renameSync(from, to);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** In a staged directory: one JSON line `[bootstrap, library]` per install that staged it. */
@@ -219,12 +260,19 @@ async function librarySourceInstalled(dir: string, name: string): Promise<boolea
 }
 
 /**
- * Removes the staged directories in `libRoot` of builds other than `keep`
- * (another release) that no process maps, as `lsof` reports, and that no
+ * Removes the staged directories in `libRoot` that no process maps, as `lsof`
+ * reports: an incomplete one of the `keep` build, and one of another build that no
  * argent install still ships: another installed version keeps its directory,
- * which the user may have signed. Never fails.
+ * which the user may have signed. A directory of the `superseded` build, which
+ * now stages elsewhere, goes once no process maps it. A temporary directory
+ * goes once it is {@link STAGING_TEMP_MAX_AGE_MS} old: another tool-server may
+ * still write it. Never fails.
  */
-export async function removeUnusedLibraries(libRoot: string, keep: string): Promise<void> {
+export async function removeUnusedLibraries(
+  libRoot: string,
+  keep?: string,
+  superseded?: string
+): Promise<void> {
   try {
     const root = fs.realpathSync(libRoot);
     let open: string;
@@ -246,15 +294,35 @@ export async function removeUnusedLibraries(libRoot: string, keep: string): Prom
         .map((line) => line.slice(root.length + 2).split("/")[0])
     );
     for (const name of fs.readdirSync(root)) {
-      if (name.startsWith(keep) || used.has(name)) continue;
       const dir = path.join(root, name);
-      if (!name.startsWith(".") && (await librarySourceInstalled(dir, name))) continue;
+      const current = keep !== undefined && name.startsWith(keep);
+      if (used.has(name) || (current && isCompleteCopy(dir))) continue;
+      const temporary = name.startsWith(".");
+      if (temporary && isRecent(dir)) continue;
+      const restaged = superseded !== undefined && name.startsWith(superseded);
+      if (!current && !temporary && !restaged && (await librarySourceInstalled(dir, name))) {
+        continue;
+      }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   } catch {
     // The directory is gone, or a removal failed: the next start tries again.
   }
 }
+
+const STAGING_TEMP_MAX_AGE_MS = 10 * 60_000;
+
+function isRecent(dir: string): boolean {
+  return Date.now() - fs.lstatSync(dir).mtimeMs < STAGING_TEMP_MAX_AGE_MS;
+}
+
+/**
+ * Closes a refusal of a hardened Debug build. A Release build that Xcode signs for
+ * development carries get-task-allow and runs like Debug; only an exported one is out.
+ */
+const EXPORTED_RELEASE_NOTE =
+  "An exported or notarized Release build with the hardened runtime cannot be driven " +
+  "without extra entitlements.";
 
 /** The team of a file's code signature, from `codesign -dv`. */
 async function signatureTeam(file: string): Promise<string | undefined> {
@@ -287,7 +355,7 @@ export async function stageLibraryFor(
     bootstrap = stageMacosLibraries(shipped.bootstrap, shipped.library, teamId);
   } catch (err) {
     throw macosFailure(
-      `Could not copy the argent library to ~/.argent/macos/lib: ${errorMessage(err)}`,
+      `Could not copy the argent library to ${macosLibraryRoot()}: ${errorMessage(err)}`,
       FAILURE_CODES.MACOS_APP_LIBRARY_STAGE_FAILED,
       "macos_app_stage_library",
       "unknown",
@@ -309,7 +377,7 @@ export async function stageLibraryFor(
       `codesign --force --sign "<identity of team ${teamId}>" ` +
       `${files.map((file) => `"${file}"`).join(" ")}\n` +
       `then start the app again. Signing uses the keychain, so the user runs this command, ` +
-      `not the agent.${debug ? " A Release build with the hardened runtime cannot be driven." : ""}`,
+      `not the agent.${debug ? ` ${EXPORTED_RELEASE_NOTE}` : ""}`,
     FAILURE_CODES.MACOS_APP_HARDENED_RUNTIME,
     "macos_app_launch",
     "unsupported"
@@ -325,9 +393,9 @@ const MAX_SOCKET_PATH_BYTES = 103;
  *
  * A sandboxed app can only listen inside its container, so it gets the literal
  * `CONTAINER`, which the library expands to its container's `Data/tmp/argent-nd.sock`.
- * A plain app listens in `~/.argent/macos/`, named after the bundle id, or
- * after its hash when the path would not fit. Null when even that is too long:
- * the app then has only the inherited channel.
+ * A plain app listens in {@link macosSocketDir}, named after the bundle id, or
+ * after its hash when the path would not fit. Null when even that is too long,
+ * or macOS names no cache directory: the app then has only the inherited channel.
  */
 export function macosListenSocket(
   bundleId: string,
@@ -345,11 +413,31 @@ export function macosListenSocket(
     );
     return fitsSocketPath(containerPath) ? { env: "CONTAINER", path: containerPath } : null;
   }
-  const named = path.join(macosArgentDir(), `${bundleId}.sock`);
+  const dir = macosSocketDir();
+  if (!dir) return null;
+  const named = path.join(dir, `${bundleId}.sock`);
   if (fitsSocketPath(named)) return { env: named, path: named };
   const hash = createHash("sha256").update(bundleId).digest("hex").slice(0, 16);
-  const hashed = path.join(macosArgentDir(), `${hash}.sock`);
+  const hashed = path.join(dir, `${hash}.sock`);
   return fitsSocketPath(hashed) ? { env: hashed, path: hashed } : null;
+}
+
+/**
+ * Creates the socket's directory. Refuses a directory another user owns or can
+ * open: the socket gives full control of the app.
+ */
+export function prepareSocketDir(socketPath: string): void {
+  const dir = path.dirname(socketPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+    throw macosFailure(
+      `${dir} belongs to another user or others can open it, so argent cannot keep the app's socket private there.`,
+      FAILURE_CODES.MACOS_APP_SPAWN_FAILED,
+      "macos_app_listen_socket",
+      "validation"
+    );
+  }
 }
 
 function fitsSocketPath(p: string): boolean {
@@ -444,10 +532,7 @@ export function recordTrackedMacosApp(app: TrackedMacosApp): void {
   const file = trackedMacosAppsFile();
   const others = readTrackedApps().filter((a) => a.bundleId !== app.bundleId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // tmp+rename so a reader never sees a torn file, also after a crash mid-write.
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify([...others, app], null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, JSON.stringify([...others, app], null, 2) + "\n");
 }
 
 /**
@@ -1019,8 +1104,7 @@ export function hardenedRuntimeRefusal(info: MacosAppInfo): string | null {
     `${info.bundleId} is a Debug build with the hardened runtime, so macOS does not load the ` +
     `argent library into it. Build it without the hardened runtime (ENABLE_HARDENED_RUNTIME = ` +
     `NO in the Debug configuration), or add the entitlement ` +
-    `com.apple.security.cs.disable-library-validation to the Debug build. A Release build ` +
-    `with the hardened runtime cannot be driven.`
+    `com.apple.security.cs.disable-library-validation to the Debug build. ${EXPORTED_RELEASE_NOTE}`
   );
 }
 

@@ -20,6 +20,14 @@ export enum ServiceState {
 export const LINKED_CALL_HEADER = "x-argent-linked";
 
 /**
+ * The request header the argent clients set on every tool call: the
+ * milliseconds the caller waits for the next byte of the answer, the first
+ * included, before it hangs up. The tool-server reads a hang-up at that point
+ * as the caller's timeout, not as a cancel.
+ */
+export const CALLER_DEADLINE_HEADER = "x-argent-deadline-ms";
+
+/**
  * The request header the argent tools client sets to `1` on every call, to say
  * it writes client files under `.argent/e2e/`. The tool-server reads its absence
  * as {@link InvokeToolOptions.legacyE2eDir}. Remove one release after the rename,
@@ -33,6 +41,93 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
  * it as {@link InvokeToolOptions.clientSecrets}.
  */
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
+
+/**
+ * The request header that carries the caller's values of the flags that
+ * follow the caller (`perCaller` in the flag registry): comma-separated
+ * `name=1` or `name=0`. The tool-server reads it as
+ * {@link InvokeToolOptions.clientFlags}.
+ */
+export const CLIENT_FLAGS_HEADER = "x-argent-client-flags";
+
+/**
+ * The request header an argent client sets to `off` on every call while its
+ * user has opted out of telemetry. The tool-server then records no telemetry
+ * for that call.
+ */
+export const CLIENT_TELEMETRY_HEADER = "x-argent-client-telemetry";
+
+/**
+ * The request header that names the caller's session: one per MCP connection,
+ * or `ARGENT_SESSION` for the CLI and the SDK. The tool-server reads it as
+ * {@link InvokeToolOptions.session}.
+ */
+export const SESSION_HEADER = "x-argent-session";
+
+/**
+ * Request header set to `1` by post-action auto-describe callers so `describe`
+ * may reuse the tree `await-screen-idle` just settled on instead of doing a
+ * duplicate live dump. Deliberate agent `describe` calls omit it and always
+ * read live.
+ */
+export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
+
+/**
+ * UI element roles representing opaque graphical surfaces whose contents are not
+ * exposed in the accessibility tree (shared by the `describe` formatter and the
+ * adaptive post-action screenshot evaluator).
+ */
+export const OPAQUE_VISUAL_ROLES: ReadonlySet<string> = new Set([
+  "Canvas",
+  "canvas",
+  "iframe",
+  "Map",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+  "VideoView",
+  "Video",
+  "video",
+  "XComponent",
+]);
+
+/** A usable session id: 1 to 128 printable ASCII characters without spaces. */
+export function isValidSession(session: string): boolean {
+  return /^[\x21-\x7e]{1,128}$/.test(session);
+}
+
+/**
+ * The request header in which an argent client on this machine describes the
+ * secret sources it looked names up in: base64 of a JSON array of
+ * `{ label, kind, present, names, needsPrefix? }`, names only, never values.
+ * An unknown-name error lists them in place of the tool-server's own.
+ */
+export const CLIENT_SECRET_SOURCES_HEADER = "x-argent-client-secret-sources";
+
+/** One secret source of a client, as {@link CLIENT_SECRET_SOURCES_HEADER} carries it. */
+export interface ClientSecretSourceSummary {
+  label: string;
+  kind: "env" | "file" | "client";
+  present: boolean;
+  names: string[];
+  needsPrefix?: boolean;
+}
+
+/**
+ * The secrets an argent client sent with one call: values by name, from
+ * {@link CLIENT_SECRETS_HEADER}. `exclusive` is set on a call that did not come
+ * over a link: the client runs on this machine, in the project and environment
+ * the call belongs to, so its values are the only ones a placeholder resolves
+ * against. The tool-server's own sources are wherever it happened to start,
+ * which belongs to no call. `sources` are the client's sources, for the error
+ * an unknown name gets.
+ */
+export interface ClientSecrets extends ReadonlyMap<string, string> {
+  readonly exclusive?: boolean;
+  readonly sources?: readonly ClientSecretSourceSummary[];
+}
 
 /**
  * True when a node holds (or is acquiring) a real process to tear down. ERROR
@@ -62,10 +157,21 @@ export interface ServiceBlueprint<T = unknown, C = unknown> {
   namespace: string;
   getURN(context: C): URN;
   getDependencies?(context: C): Record<string, string>;
+  /**
+   * `signal` aborts when the service is torn down before the factory resolves,
+   * e.g. on tool-server shutdown. A factory that waits on something outside the
+   * process should stop waiting then and release what it holds, because the
+   * registry has no instance to dispose yet. The signal is never already
+   * aborted when the factory is called: a service torn down while its
+   * dependencies resolve rejects with the terminating error instead, without
+   * calling the factory. It can abort during any `await` in the factory, so a
+   * factory that subscribes after one should check `signal.aborted` too.
+   */
   factory(
     deps: Record<string, unknown>,
     context: C,
-    options?: Record<string, unknown>
+    options?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<ServiceInstance<T>>;
   /**
    * Whether an error thrown by a tool that used this instance means the instance
@@ -85,6 +191,8 @@ export interface ServiceNode<T = unknown> {
   blueprint: ServiceBlueprint<T, unknown>;
   state: ServiceState;
   instance: ServiceInstance<T> | null;
+  /** Aborts the factory in flight; set only while the node is STARTING. */
+  initAbort: AbortController | null;
   initPromise: Promise<T> | null;
   dependents: Set<string>;
 }
@@ -137,11 +245,31 @@ export interface InvokeToolOptions {
    */
   legacyE2eDir?: boolean;
   /**
+   * True when the call came over HTTP with `x-argent-reuse-settled-tree: 1`
+   * (post-action auto-describe), permitting `describe` to consume the tree
+   * `await-screen-idle` just settled on.
+   */
+  reuseSettledTree?: boolean;
+  /**
    * Secret values by name from the header `x-argent-client-secrets`, which
-   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources.
+   * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
+   * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
+   * as the same object, so a sub-tool keeps the call's mode.
+   */
+  clientSecrets?: ClientSecrets;
+  /**
+   * The caller's values of the flags that follow the caller, from the header
+   * `x-argent-client-flags`, limited to the flags this tool-server marks
+   * `perCaller`. A flag absent here falls back to the tool-server's own files.
    * Forwarded to every sub-tool call.
    */
-  clientSecrets?: ReadonlyMap<string, string>;
+  clientFlags?: Readonly<Record<string, boolean>>;
+  /**
+   * True when the caller opted out of telemetry (header
+   * `x-argent-client-telemetry: off`): a tool records no telemetry of its own
+   * for the call. Forwarded to every sub-tool call.
+   */
+  telemetryOff?: boolean;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
@@ -154,6 +282,30 @@ export interface InvokeToolOptions {
    * passes it on as it does {@link flowStack}. The HTTP route never sets it.
    */
   flowSecret?: { typed?: boolean };
+  /** The caller's session from the header `x-argent-session`. Absent for a caller without one. */
+  session?: string;
+  /**
+   * Internal: the output document of a recording, which the recorder shares
+   * with an e2e test it runs to record as a `run:` step, so the scripts of
+   * that test read and set it as a replay's would. Only the call that sets it
+   * carries it: a sub-tool call never passes it on. The run leaves `doc` as
+   * its steps left it, since a replay runs that test's `shutdown:` at its own
+   * end, and puts the document after its shutdown in `shutdownDoc`. With
+   * `deferShutdown`, the run does not run its queued `shutdown:` blocks: it
+   * sets `deferredShutdown`, which runs them later, in the call it is given,
+   * against the document it is given, and appends their step reports to
+   * `reports`, numbered on from those already there.
+   */
+  flowOutput?: {
+    doc: Record<string, unknown>;
+    shutdownDoc?: Record<string, unknown>;
+    deferShutdown?: boolean;
+    deferredShutdown?: (
+      ctx: ToolContext | undefined,
+      output: { doc: Record<string, unknown> },
+      reports: object[]
+    ) => Promise<void>;
+  };
 }
 
 /**
@@ -316,6 +468,19 @@ export interface ToolDefinition<TParams = void, TResult = unknown> {
    * Claude Code runs them without a prompt in plan mode.
    */
   readOnly?: boolean;
+  /**
+   * Sets the MCP `destructiveHint` annotation. For tools that, with any of their
+   * params, can delete or overwrite data, quit or reload an app, close a tab, shut
+   * down a device, or stop a server or another session, and for tools that run
+   * recorded steps or scripts. It shouldn't be used together with `readOnly`.
+   */
+  destructive?: boolean;
+  /**
+   * Sets the MCP `openWorldHint` annotation. For tools that can reach any
+   * destination outside the user's devices and apps, such as any URL, or run
+   * code that can.
+   */
+  openWorld?: boolean;
   /**
    * Gates this tool behind a flag name in @argent/configuration-core's
    * FLAG_REGISTRY. Enforced in TWO places, both re-checked per request so

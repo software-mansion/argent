@@ -40,17 +40,7 @@ export async function assertChromiumWindowVisible(
   chromium: ChromiumCdpApi,
   action: "tap" | "drag" | "scroll"
 ): Promise<void> {
-  let value: unknown;
-  try {
-    const raw = (await chromium.cdp.send("Runtime.evaluate", {
-      expression: "document.visibilityState",
-      returnByValue: true,
-    })) as { result?: { value?: unknown } };
-    value = raw.result?.value;
-  } catch {
-    return;
-  }
-  if (value === "hidden") {
+  if (await isChromiumWindowHidden(chromium)) {
     throw new FailureError(
       `Cannot ${action}: the Chromium window is hidden (minimized or fully occluded), so the renderer will not process mouse input. Bring the window to the foreground and retry.`,
       {
@@ -60,5 +50,18 @@ export async function assertChromiumWindowVisible(
         error_kind: "validation",
       }
     );
+  }
+}
+
+/** False when the probe throws, since a failed probe proves nothing. */
+export async function isChromiumWindowHidden(chromium: ChromiumCdpApi): Promise<boolean> {
+  try {
+    const raw = (await chromium.cdp.send("Runtime.evaluate", {
+      expression: "document.visibilityState",
+      returnByValue: true,
+    })) as { result?: { value?: unknown } };
+    return raw.result?.value === "hidden";
+  } catch {
+    return false;
   }
 }
