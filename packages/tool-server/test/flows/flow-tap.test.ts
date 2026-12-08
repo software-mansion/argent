@@ -703,6 +703,13 @@ describe("a target that cannot take the touch", () => {
     expect(sent(result.calls)).toEqual([]);
   });
 
+  it("taps a Chromium control disabled by aria-disabled alone, which still gets the click", async () => {
+    serveReads(() => screen([save({ disabled: true, ariaDisabled: true })]));
+    const result = await runOn(CHROMIUM, [{ kind: "tap", selector: SAVE }]);
+    expect(result.steps[0]!.status).toBe("pass");
+    expect(sent(result.calls)).toEqual(["gesture-tap"]);
+  });
+
   // Elsewhere `disabled` comes from accessibility data, which an app can set on
   // a control that still acts.
   it("taps a disabled element on a Mac app", async () => {

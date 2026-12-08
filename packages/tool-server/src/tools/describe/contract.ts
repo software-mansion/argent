@@ -82,6 +82,10 @@ export interface DescribeNode {
   checkable?: boolean;
   checked?: boolean;
   disabled?: boolean;
+  // With `disabled`: only `aria-disabled` makes it so, and a click still
+  // reaches the control, so an e2e tap goes ahead. Set by the Chromium runner
+  // read only; the describe tool leaves it unset.
+  ariaDisabled?: boolean;
   password?: boolean;
   // Children dropped for falling fully outside an ancestor scroll's clip rect
   // — the agent should swipe before tapping.
@@ -162,6 +166,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       checkable: z.boolean().optional(),
       checked: z.boolean().optional(),
       disabled: z.boolean().optional(),
+      ariaDisabled: z.boolean().optional(),
       password: z.boolean().optional(),
       scrollHidden: z.number().int().nonnegative().optional(),
       focused: z.boolean().optional(),

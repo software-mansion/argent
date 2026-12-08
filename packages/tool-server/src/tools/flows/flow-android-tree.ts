@@ -266,6 +266,7 @@ function projectAndroidNode(
       if (actions !== undefined) leaf.canScroll = scrollActions(actions);
       if (attrs.checkable === "true") leaf.checkable = true;
       if (attrs.checked === "true") leaf.checked = true;
+      if (attrs.selected === "true") leaf.selected = true;
       if (attrs.enabled === "false") leaf.disabled = true;
       if (isPassword) leaf.password = true;
       if (isFocused) leaf.focused = true;

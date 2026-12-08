@@ -115,6 +115,92 @@ describe("describeSelector", () => {
   });
 });
 
+// ── selector states ──────────────────────────────────────────────────
+
+describe("selector states: parse, serialize, print", () => {
+  const assertStep = (selector: string) =>
+    `version: 2\nsteps:\n  - assert: { visible: ${selector} }\n`;
+  const selectorOf = (yaml: string) => (parseFlow(yaml).steps[0] as { selector: unknown }).selector;
+
+  it("parses selected, checked and disabled in a selector and in its scopes", () => {
+    expect(
+      selectorOf(
+        assertStep(
+          "{ role: Switch, checked: false, next: { text: Airplane mode, disabled: false } }"
+        )
+      )
+    ).toEqual({ role: "Switch", checked: false, next: { text: "Airplane mode", disabled: false } });
+    expect(selectorOf(assertStep("{ id: tab-home, selected: true }"))).toEqual({
+      identifier: "tab-home",
+      selected: true,
+    });
+  });
+
+  it("takes a state with `any: true` and a scope, since a state names no element", () => {
+    expect(selectorOf(assertStep("{ any: true, checked: true, within: { id: list } }"))).toEqual({
+      any: true,
+      checked: true,
+      within: { identifier: "list" },
+    });
+  });
+
+  it("refuses a state that is not a YAML boolean", () => {
+    expect(() => parseFlow(assertStep('{ id: wifi, checked: "true" }'))).toThrow(
+      /`checked` takes true or false/
+    );
+  });
+
+  it("refuses a state with no field that names the element", () => {
+    expect(() => parseFlow(assertStep("{ checked: true }"))).toThrow(
+      /needs at least one of text, identifier, or role/
+    );
+    expect(() => parseFlow(assertStep("{ checked: true, next: { text: Wi-Fi } }"))).toThrow(
+      /still needs its own text\/id\/role/
+    );
+  });
+
+  it("refuses a state in a version 1 file, whose iOS runner would ignore it", () => {
+    expect(() =>
+      parseFlow("steps:\n  - assert: { visible: { id: wifi, checked: true } }\n")
+    ).toThrow(/`selected`\/`checked`\/`disabled` needs `version: 2`/);
+    expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
+  });
+
+  it("round-trips states through serializeFlow, and keeps a state off the bare string", () => {
+    const flow: FlowFile = {
+      executionPrerequisite: "",
+      steps: [
+        {
+          kind: "assert",
+          condition: "visible",
+          selector: { any: true, checked: true, next: { text: "Wi-Fi", loose: true } },
+        },
+        { kind: "tap", selector: { text: "Save", disabled: false } },
+      ],
+    };
+    const yaml = serializeFlow(flow);
+    expect(yaml).toContain("any: true");
+    expect(yaml).toContain("checked: true");
+    expect(yaml).toContain("disabled: false");
+    expect(parseFlow(yaml).steps).toEqual(flow.steps);
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [{ kind: "tap", selector: { text: "Save", loose: true, checked: true } }],
+      })
+    ).toThrow(/incompatible fields: checked/);
+  });
+
+  it("prints a state bare in describeSelector", () => {
+    expect(describeSelector({ role: "Switch", checked: true, next: { text: "Wi-Fi" } })).toBe(
+      'role="Switch" checked=true next (text="Wi-Fi")'
+    );
+    expect(describeSelector({ any: true, selected: false, within: { identifier: "tabs" } })).toBe(
+      '* selected=false within (id="tabs")'
+    );
+  });
+});
+
 // ── parseFlow ────────────────────────────────────────────────────────
 
 describe("parseFlow", () => {

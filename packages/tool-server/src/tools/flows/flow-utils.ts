@@ -871,6 +871,20 @@ export type FlowSelector = Omit<Selector, "within" | "after" | "next"> & {
 };
 
 /**
+ * The state fields of a selector map, in the order a selector prints them. A
+ * state narrows which matches count; it does not name an element.
+ */
+export const SELECTOR_STATES = ["selected", "checked", "disabled"] as const;
+type SelectorState = (typeof SELECTOR_STATES)[number];
+
+/**
+ * Set by {@link parseSelector} when a selector carries a state: parseFlow
+ * clears it, parses, and reads it, all synchronously, to refuse states in a
+ * version 1 file (its iOS simulator runner would ignore them).
+ */
+let parsedSelectorStates = false;
+
+/**
  * The selector itself plus every selector nested in its relation tree. Used by
  * whole-chain checks (the `when` guard's secret-placeholder scan) so a
  * constraint buried in a scope is treated exactly like one in the target's own
@@ -1423,6 +1437,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ||
       sel.role !== undefined ||
       sel.any !== undefined ||
+      SELECTOR_STATES.some((state) => sel[state] !== undefined) ||
       SELECTOR_RELATIONS.some((relation) => sel[relation] !== undefined))
   ) {
     const incompatible = [
@@ -1430,6 +1445,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
       sel.identifier !== undefined ? "identifier" : undefined,
       sel.role !== undefined ? "role" : undefined,
       sel.any !== undefined ? "any" : undefined,
+      ...SELECTOR_STATES.map((state) => (sel[state] !== undefined ? state : undefined)),
       ...SELECTOR_RELATIONS.map((relation) => (sel[relation] !== undefined ? relation : undefined)),
     ].filter((field): field is string => field !== undefined);
     throw new Error(
@@ -1451,12 +1467,28 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // YAML spells the identifier field `id` (parseSelector maps it back), and the
   // internal `textMatches` field spells `text: { matches }`. A relational scope
   // recurses — each level keeps its own bare-string/map spelling.
-  const { loose: _loose, any, identifier, textMatches, within, after, next, ...rest } = sel;
+  const {
+    loose: _loose,
+    any,
+    identifier,
+    textMatches,
+    selected,
+    checked,
+    disabled,
+    within,
+    after,
+    next,
+    ...rest
+  } = sel;
+  const states = { selected, checked, disabled };
   const scopes = { within, after, next };
   const out: Exclude<YamlSelector, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
   if (identifier !== undefined) out.id = identifier;
+  for (const state of SELECTOR_STATES) {
+    if (states[state] !== undefined) out[state] = states[state];
+  }
   for (const relation of SELECTOR_RELATIONS) {
     const scope = scopes[relation];
     if (scope !== undefined) out[relation] = selectorToYaml(scope);
@@ -1497,7 +1529,8 @@ export function escapeInline(value: string): string {
 export function describeSelector(s: FlowSelector): string {
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, within, after, next, ...rest } = s;
+  const { loose: _loose, any, selected, checked, disabled, within, after, next, ...rest } = s;
+  const states = { selected, checked, disabled };
   const scopes = { within, after, next };
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
@@ -1512,6 +1545,10 @@ export function describeSelector(s: FlowSelector): string {
   // The universal selector prints as CSS spells it, so a relation-only target
   // never renders as an empty string.
   const parts = [any ? "*" : undefined, fields || undefined].filter((p) => p !== undefined);
+  // A state is a boolean, which prints bare: `checked=true`.
+  for (const state of SELECTOR_STATES) {
+    if (states[state] !== undefined) parts.push(`${state}=${states[state]}`);
+  }
   // Each scope renders after the fields, parenthesized so a nested scope's own
   // fields can't be misread as the target's, and labelled with the YAML key.
   for (const relation of SELECTOR_RELATIONS) {
@@ -2124,6 +2161,7 @@ const SELECTOR_KEYS: readonly string[] = [
   "identifier",
   "role",
   "any",
+  ...SELECTOR_STATES,
   ...SELECTOR_RELATIONS,
 ];
 
@@ -2137,6 +2175,9 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   role: true,
   any: true,
   loose: true,
+  selected: true,
+  checked: true,
+  disabled: true,
   within: true,
   after: true,
   next: true,
@@ -2184,6 +2225,7 @@ function parseSelector(
   // nothing: it only narrows WHERE to look, so the selector still needs its own
   // fields, or the explicit `any: true` universal marker.
   const scopes: { [K in SelectorRelation]?: FlowSelector } = {};
+  const states: { [K in SelectorState]?: boolean } = {};
   let universal = false;
   let fieldsRaw = raw;
   if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
@@ -2196,6 +2238,17 @@ function parseSelector(
       scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
       delete restRaw[relation];
     }
+    // A state only narrows which match counts, like a scope: it is not a field
+    // that names the element, so it is split off before the `any` rule.
+    for (const state of SELECTOR_STATES) {
+      if (!(state in restRaw)) continue;
+      if (typeof restRaw[state] !== "boolean") {
+        badEntry(raw, `${where}: \`${state}\` takes true or false`);
+      }
+      states[state] = restRaw[state] as boolean;
+      delete restRaw[state];
+    }
+    if (Object.keys(states).length > 0) parsedSelectorStates = true;
     if ("any" in restRaw) {
       if (restRaw.any !== true) {
         badEntry(
@@ -2231,7 +2284,7 @@ function parseSelector(
     }
     fieldsRaw = restRaw;
   }
-  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...scopes });
+  const attachScopes = (sel: FlowSelector): FlowSelector => ({ ...sel, ...states, ...scopes });
   if (universal) return attachScopes({ any: true });
   // Map form: `id` is the YAML spelling of the internal `identifier` field.
   // `identifier` still parses as an alias (existing flow files), but a map
@@ -4813,6 +4866,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
 
   if (!("steps" in parsed) || !Array.isArray(parsed.steps)) throw notAFlow();
+  parsedSelectorStates = false;
 
   // Same strictness as step bodies: a misspelled top-level key must not be silently dropped.
   const topKeys: readonly string[] = [
@@ -4879,6 +4933,18 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   if (version < FLOW_FILE_VERSION && fromIn([...steps, ...shutdown])) {
     throw new FailureError(
       "Invalid e2e test file: scroll-to.from needs `version: 2` at the top of the file",
+      {
+        error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+        failure_stage: "flow_file_parse",
+        failure_area: "tool_server",
+        error_kind: "validation",
+      }
+    );
+  }
+  // Selector states came with version 2 too.
+  if (version < FLOW_FILE_VERSION && parsedSelectorStates) {
+    throw new FailureError(
+      `Invalid e2e test file: a selector's ${SELECTOR_STATES.map((k) => `\`${k}\``).join("/")} needs \`version: 2\` at the top of the file`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",

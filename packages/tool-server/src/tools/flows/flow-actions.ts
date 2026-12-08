@@ -823,7 +823,9 @@ function touchBlock(
   if (node.coveredBy !== undefined) {
     return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
   }
-  if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
+  if (node.disabled === true && node.ariaDisabled !== true && env.device.platform === "chromium") {
+    return { kind: "disabled" };
+  }
   const missing = data.hitCheckMissing;
   if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
     return { kind: "no-library", missing };

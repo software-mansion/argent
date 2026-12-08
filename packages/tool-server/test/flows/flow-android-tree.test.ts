@@ -1274,6 +1274,24 @@ describe("a view Android reports as hidden from the user", () => {
   });
 });
 
+describe("the selected state of an Android view", () => {
+  const xml = (attrs: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,2400]">
+    <node index="0" class="android.widget.FrameLayout" resource-id="com.example:id/tab_clock" content-desc="Clock" clickable="true" bounds="[0,2200][270,2400]"${attrs} />
+  </node>
+</hierarchy>`;
+  const tab = (attrs: string) =>
+    adaptFullAndroidHierarchyToDescribeResult(xml(attrs), 1080, 2400).children.find(
+      (c) => c.identifier === "com.example:id/tab_clock"
+    )!;
+
+  it('gives a view with selected="true" `selected`, and others none', () => {
+    expect(tab(' selected="true"').selected).toBe(true);
+    expect(tab(' selected="false"')).not.toHaveProperty("selected");
+  });
+});
+
 describe("the scroll actions an Android scroller offers", () => {
   const xml = (attrs: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <hierarchy rotation="0">
