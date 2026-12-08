@@ -1,0 +1,159 @@
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// What the `argent-cloud` package answers.
+const bundled = vi.hoisted(() => ({ binaryPath: vi.fn<() => string>() }));
+vi.mock("argent-cloud", () => bundled);
+
+import { argentCloudChecks, daemonSocket, probeArgentCloud } from "../src/doctor-cloud.js";
+
+describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () => {
+  let dir: string;
+  let saved: { home?: string; bin?: string };
+  let server: net.Server | null;
+
+  /** A client that prints its version and answers `status` with `status`'s script. */
+  function fakeClient(file: string, status: string): string {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `#!/bin/sh\ncase "$1" in\n  --version) echo "argent-cloud 1.5.3";;\n  status) touch "${dir}/status-ran"; ${status};;\nesac\n`,
+      { mode: 0o755 }
+    );
+    return file;
+  }
+
+  async function listen(): Promise<void> {
+    server = net.createServer((c) => c.end());
+    await new Promise<void>((resolve) =>
+      server!.listen(path.join(dir, "home", ".sim-remote-daemon.sock"), resolve)
+    );
+  }
+
+  beforeEach(() => {
+    // A short path: a Unix socket path has a length limit.
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adc-")));
+    fs.mkdirSync(path.join(dir, "home"));
+    saved = { home: process.env.HOME, bin: process.env.ARGENT_CLOUD_BIN };
+    process.env.HOME = path.join(dir, "home");
+    delete process.env.ARGENT_CLOUD_BIN;
+    server = null;
+    bundled.binaryPath.mockReset();
+  });
+
+  afterEach(async () => {
+    if (server) await new Promise((resolve) => server!.close(resolve));
+    if (saved.home === undefined) delete process.env.HOME;
+    else process.env.HOME = saved.home;
+    if (saved.bin === undefined) delete process.env.ARGENT_CLOUD_BIN;
+    else process.env.ARGENT_CLOUD_BIN = saved.bin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reports the bundled client and its version, and asks a running daemon for the login", async () => {
+    const bin = fakeClient(path.join(dir, "pkg", "bin", "argent-cloud"), "echo '{}'");
+    bundled.binaryPath.mockReturnValue(bin);
+    await listen();
+
+    const checks = argentCloudChecks(await probeArgentCloud());
+
+    expect(checks).toEqual([
+      {
+        status: "ok",
+        label: "Argent Cloud client v1.5.3, bundled with Argent",
+        detail: bin,
+      },
+      { status: "ok", label: "Argent Cloud: logged in" },
+    ]);
+  });
+
+  it("reports a logged-out client as info", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        "echo 'error: not logged in' >&2; echo '  hint: Run: argent-cloud login' >&2; exit 1"
+      )
+    );
+    await listen();
+
+    const checks = argentCloudChecks(await probeArgentCloud());
+
+    expect(checks[1]).toEqual({
+      status: "info",
+      label: "Argent Cloud: not logged in",
+      detail: "Run `argent cloud login` to use hosted simulators and emulators",
+    });
+  });
+
+  it("starts no client daemon to read the login", async () => {
+    bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
+
+    const probe = await probeArgentCloud();
+
+    expect(probe.login).toEqual({ state: "not-running" });
+    expect(fs.existsSync(path.join(dir, "status-ran"))).toBe(false);
+    expect(argentCloudChecks(probe)[1]?.label).toBe("Argent Cloud login: not checked");
+  });
+
+  it("asks the daemon of the client's named session", () => {
+    const home = path.join(dir, "home");
+    expect(daemonSocket({})).toBe(path.join(home, ".sim-remote-daemon.sock"));
+    expect(daemonSocket({ SIM_REMOTE_SESSION: "b" })).toBe(
+      path.join(home, ".sim-remote-daemon-b.sock")
+    );
+    expect(daemonSocket({ ARGENT_CLOUD_SESSION: "a", SIM_REMOTE_SESSION: "b" })).toBe(
+      path.join(home, ".sim-remote-daemon-a.sock")
+    );
+    expect(daemonSocket({ ARGENT_CLOUD_SESSION: "" })).toBe(
+      path.join(home, ".sim-remote-daemon.sock")
+    );
+  });
+
+  it("names the ARGENT_CLOUD_BIN override", async () => {
+    bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
+    process.env.ARGENT_CLOUD_BIN = fakeClient(path.join(dir, "dev", "argent-cloud"), "exit 0");
+
+    const checks = argentCloudChecks(await probeArgentCloud());
+
+    expect(checks[0]).toEqual({
+      status: "ok",
+      label: "Argent Cloud client v1.5.3 from ARGENT_CLOUD_BIN",
+      detail: process.env.ARGENT_CLOUD_BIN,
+    });
+  });
+
+  it("gives binaryPath()'s reason when there is no client", async () => {
+    const message = "argent-cloud has no build for win32-x64. Use WSL.";
+    bundled.binaryPath.mockImplementation(() => {
+      throw Object.assign(new Error(message), {
+        name: "ArgentCloudBinaryError",
+        code: "UNSUPPORTED_PLATFORM",
+      });
+    });
+    expect(argentCloudChecks(await probeArgentCloud())).toEqual([
+      {
+        status: "info",
+        label: "Argent Cloud client: not available on this platform",
+        detail: message,
+      },
+    ]);
+
+    bundled.binaryPath.mockImplementation(() => {
+      throw Object.assign(new Error("@swmansion/argent-cloud-darwin-arm64 is not installed."), {
+        name: "ArgentCloudBinaryError",
+        code: "BINARY_NOT_INSTALLED",
+      });
+    });
+    expect(argentCloudChecks(await probeArgentCloud())).toEqual([
+      {
+        status: "warn",
+        label: "Argent Cloud client cannot run",
+        detail: "@swmansion/argent-cloud-darwin-arm64 is not installed.",
+        fix: "Reinstall Argent, with optional dependencies",
+      },
+    ]);
+  });
+});
