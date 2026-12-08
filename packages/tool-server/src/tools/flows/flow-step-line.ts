@@ -377,10 +377,7 @@ function baselineSentences(writes: StagedBaselineWrite[]): string[] {
   }
   for (const w of writes) {
     if (!wasWritten(w)) {
-      sentences.push(
-        `Baseline not written: ${path.basename(w.path)} (${w.error}). A replay fails at this ` +
-          `snapshot until a run with updateBaselines writes it.`
-      );
+      sentences.push(`Baseline not written: ${path.basename(w.path)} (${w.error}).`);
     }
   }
   return sentences;

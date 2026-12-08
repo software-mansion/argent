@@ -319,38 +319,105 @@ describe("a snapshot step line", () => {
     expect(await exists(baselinePath("moved-line"))).toBe(false);
   });
 
-  it("leaves a replay's baselines to updateBaselines", async () => {
+  it("leaves a replay without updateBaselines comparing", async () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "replayed.yaml"),
       "version: 2\nsteps:\n  - snapshot: home\n",
       "utf8"
     );
-    const replay = async (updateBaselines?: boolean) =>
-      (await createRunFlowTool(registry()).execute(
-        {},
-        {
-          name: "replayed",
-          project_root: tmpDir,
-          device: DEVICE,
-          ...(updateBaselines ? { updateBaselines } : {}),
-        },
-        ctx()
-      )) as FlowRunResult;
-
-    const compared = await replay();
+    const compared = (await createRunFlowTool(registry()).execute(
+      {},
+      { name: "replayed", project_root: tmpDir, device: DEVICE },
+      ctx()
+    )) as FlowRunResult;
     expect(compared.steps[0]).toMatchObject({
       status: "fail",
       reason: expect.stringMatching(/^no baseline for "home"/),
     });
     expect(await exists(baselinePath("replayed"))).toBe(false);
+  });
 
-    const updated = await replay(true);
-    expect(updated.steps[0]).toMatchObject({
-      status: "pass",
-      reason: `baseline written (${KEY}.png)`,
-    });
-    expect(await exists(baselinePath("replayed"))).toBe(true);
+  it("writes the baseline of a snapshot in a when: block", async () => {
+    await start("branch");
+
+    const result = await addStep(
+      "branch",
+      "when: { platform: android }\nsteps:\n  - snapshot: home"
+    );
+
+    expect(result.message).toMatch(
+      new RegExp(`^Recorded step 1\\. Baseline written: ${KEY}\\.png\\.`)
+    );
+    expect(await exists(baselinePath("branch"))).toBe(true);
+  });
+
+  it("names the file when a directory stands at the baseline path", async () => {
+    await fs.mkdir(baselinePath("dir"), { recursive: true });
+    await start("dir");
+
+    const result = await addStep("dir", "snapshot: home");
+
+    expect(result.message).toContain(`Not recorded: ${baselinePath("dir")}`);
+  });
+
+  it("lists every baseline that one step line wrote", async () => {
+    await fs.mkdir(e2eDir(), { recursive: true });
+    await fs.writeFile(
+      path.join(e2eDir(), "both.yaml"),
+      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n" +
+        "  - snapshot: { name: home, cropOn: { id: header } }\n",
+      "utf8"
+    );
+    await start("both-line");
+
+    const result = await addStep("both-line", "run: both.yaml");
+
+    expect(result.message).toMatch(
+      new RegExp(
+        `^Recorded step 1\\. Baselines written: ${KEY}\\.png, ${KEY}-crop-[0-9a-f]{8}\\.png\\. ` +
+          "Examine the images before you commit them\\.$"
+      )
+    );
+    expect(result.baselines).toHaveLength(2);
+  });
+
+  it("says which baseline it could not write after the save", async () => {
+    // A file where the baseline directory must go.
+    await fs.mkdir(path.join(e2eDir(), "__baselines__"), { recursive: true });
+    await fs.writeFile(path.join(e2eDir(), "__baselines__", "blocked"), "", "utf8");
+    await start("blocked");
+
+    const result = await addStep("blocked", "snapshot: home");
+
+    expect(result.message).toMatch(
+      new RegExp(`^Recorded step 1\\. Baseline not written: ${KEY}\\.png \\(.+\\)\\.$`)
+    );
+    expect(result).not.toHaveProperty("baselines");
+    // The key did not join the recording: the next take writes it.
+    await fs.rm(path.join(e2eDir(), "__baselines__", "blocked"));
+    expect((await addStep("blocked", "snapshot: home")).message).toMatch(/Baseline written:/);
+  });
+
+  it("compares a snapshot in the deferred shutdown of a recorded fragment", async () => {
+    await fs.mkdir(e2eDir(), { recursive: true });
+    await fs.writeFile(
+      path.join(e2eDir(), "with-cleanup.yaml"),
+      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - echo: hi\n" +
+        "shutdown:\n  - snapshot: cleanup\n",
+      "utf8"
+    );
+    await start("deferred");
+
+    await addStep("deferred", "run: with-cleanup.yaml");
+    const finished = await flowFinishRecordingTool.execute(
+      {},
+      { name: "deferred", project_root: tmpDir },
+      ctx()
+    );
+
+    expect(JSON.stringify(finished)).toContain('no baseline for \\"cleanup\\"');
+    expect(await exists(path.join(e2eDir(), "__baselines__"))).toBe(false);
   });
 
   it("does not make a nested e2e-execute update its own baselines", async () => {

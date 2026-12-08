@@ -239,12 +239,7 @@ export async function runSnapshot(
     name: string;
     maxMismatch: number;
     updateBaselines: boolean;
-    /**
-     * A recording's step line (flow-run's `ExecState.recordingSnapshots`): the keys
-     * whose baselines the recording already wrote. A key not in it writes its
-     * baseline, which `project` holds until the step is saved, and joins it;
-     * a key in it compares.
-     */
+    /** A recording's step line: flow-run's `ExecState.recordingSnapshots`. */
     recorded?: Set<string>;
     cropOn?: FlowSelector;
     /** The app this capture is taken from (flow-run's `snapshotAppIdentity` shape). */
@@ -368,7 +363,7 @@ export async function runSnapshot(
   let baselineCopyDir: string | undefined;
   let keepBaselineCopy = false;
   const hostBaseline = async (bytes: Buffer): Promise<string> => {
-    // A recording's baseline may be held, and the file is then an older take.
+    // A recording may compare with held bytes that are not on disk.
     if (!onClient && opts.recorded === undefined) return baselinePath;
     baselineCopyDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-baseline-"));
     const copy = path.join(baselineCopyDir, key);
@@ -498,7 +493,7 @@ export async function runSnapshot(
         reason:
           `no baseline for "${opts.name}" on this device class — expected ${baselinePath}, ` +
           `nothing was compared. Run with updateBaselines (--update-baselines) to adopt the ` +
-          `current screen, then review and commit it${again}`,
+          `current screen, then review and commit it`,
         snapshotKey,
         artifacts: { current: await currentArtifact() },
       };

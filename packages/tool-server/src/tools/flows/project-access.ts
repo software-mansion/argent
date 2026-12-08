@@ -225,7 +225,15 @@ export class StagedBaselines implements ProjectAccess {
   }
 
   async writeBaseline(filePath: string, bytes: Buffer): Promise<{ replaced: boolean }> {
-    const replaced = this.held.has(filePath) || (await this.inner.readFile(filePath)) !== null;
+    const replaced =
+      this.held.has(filePath) ||
+      (await this.inner.readFile(filePath).catch((err: unknown) => {
+        // A host read error (a directory there) need not name the file.
+        const message = err instanceof Error ? err.message : String(err);
+        throw message.includes(filePath)
+          ? err
+          : new Error(`${filePath}: ${message}`, { cause: err });
+      })) !== null;
     this.held.set(filePath, bytes);
     return { replaced };
   }

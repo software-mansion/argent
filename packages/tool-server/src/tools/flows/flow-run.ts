@@ -1353,8 +1353,8 @@ export async function runRecordingStep(
     if (!passed) run.chromiumLaunched = launched;
     await teardownOwned(state);
   }
-  // A fragment's deferred shutdown runs after the step was saved, or at once
-  // when it was not, so its snapshots compare, as a replay's do.
+  // A fragment's deferred shutdown runs outside this line's staging, so its
+  // snapshots compare.
   const { recordingSnapshots: _, ...replayed } = state;
   return {
     reports: state.reports,
