@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { Registry, ToolCapability, ToolDefinition } from "@argent/registry";
 import { resolveDevice } from "../../utils/device-info";
+import { assertSupported } from "../../utils/capability";
+import { ensureDeps } from "../../utils/check-deps";
+import { iosRequires } from "../describe/platforms/ios";
+import { androidRequires } from "../describe/platforms/android";
+import { vegaRequires } from "../describe/platforms/vega";
 import { fetchFlowTree } from "./flow-tree";
 import { renderFlowTree } from "./flow-tree-text";
 
@@ -33,6 +38,9 @@ Returns { tree }. Fails if the device has no runner tree or the read fails.`,
     zodSchema,
     capability,
     readOnly: true,
+    // An Android dump or a physical iPhone read can outlast the MCP adapter's
+    // per-attempt timeout, which would abort and re-send the call.
+    longRunning: true,
     interaction: {
       startedMsg: () => "Reading e2e runner tree",
       completedMsg: () => "Read e2e runner tree",
@@ -42,6 +50,13 @@ Returns { tree }. Fails if the device has no runner tree or the read fails.`,
     services: () => ({}),
     async execute(_services, params) {
       const device = resolveDevice(params.udid);
+      // The HTTP gate checks this too; a direct invoke must not fall through
+      // to a read that refuses with another tool's name or a plain error.
+      assertSupported("e2e-tree", capability, device);
+      if (device.platform === "ios") await ensureDeps(iosRequires);
+      else if (device.platform === "ios-remote") await ensureDeps(["sim-remote"]);
+      else if (device.platform === "android") await ensureDeps(androidRequires);
+      else if (device.platform === "vega") await ensureDeps(vegaRequires);
       return { tree: renderFlowTree(await fetchFlowTree(registry, device), device.id) };
     },
   };
