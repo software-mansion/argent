@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import {
   canonicalToolId,
@@ -33,6 +34,7 @@ import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
 import { walkSteps } from "./flow-preflight";
 import {
   newRecordingRunState,
+  restoreLaunch,
   runRecordingStep,
   SCREEN_READING_STEPS,
   type RecordingRunState,
@@ -42,6 +44,7 @@ import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
 import { elementLine, renderFlowTree } from "./flow-tree-text";
 import { toolStepUploadIssue } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
+import type { StagedBaselineWrite } from "./project-access";
 
 /** What a step line matched for one selector: `matched` is absent when nothing did. */
 interface ResolvedSelector {
@@ -54,6 +57,11 @@ interface ResolvedSelector {
 /** The answer of a step line. */
 export interface StepLineResult {
   message: string;
+  /**
+   * The snapshot baselines the saved step wrote. `replaced`: a file was there
+   * before, from an older take.
+   */
+  baselines?: { path: string; replaced: boolean }[];
   /** The saved step as the finish summary writes it. Absent when nothing was saved. */
   recorded?: string;
   stepCount?: number;
@@ -252,7 +260,6 @@ export async function addStepLine(
     session.runner ??= { state: newRecordingRunState(device, session.flow), ranSeq: 0 };
     stepLineRan(session);
     const run = session.runner.state;
-    const launched = run.chromiumLaunched;
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
@@ -260,6 +267,7 @@ export async function addStepLine(
     let saved: { savedTo: FlowSavedTo; stepCount: number } | undefined;
     let result: Awaited<ReturnType<typeof runRecordingStep>>;
     let failed: StepReport | undefined;
+    let writes: StagedBaselineWrite[] = [];
     try {
       result = await runRecordingStep(registry, ctx, {
         run,
@@ -288,7 +296,7 @@ export async function addStepLine(
           saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
         } catch (err) {
           // The file has no launch: a launch sent again must not be refused.
-          run.chromiumLaunched = launched;
+          restoreLaunch(run, result.launch.before, result.launch.after);
           const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
           if (at >= 0) {
             session.deferredShutdown!.splice(at, 1);
@@ -304,6 +312,8 @@ export async function addStepLine(
         keepRecordingOutput(session, block, result.output, ranAgainst);
         // What a replay of the saved file has seen: a failed snapshot is not in it.
         for (const [key, app] of result.snapshotChanges) run.snapshotApps.set(key, app);
+        // The step is saved, so its baselines are written.
+        writes = await result.baselines.apply();
       } else if (result.deferredShutdown) {
         // No step was saved, so a replay has no `run:` step to run it for.
         notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
@@ -325,8 +335,9 @@ export async function addStepLine(
         : {};
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
     const what = block === "shutdown" ? "shutdown step" : "step";
+    const written = writes.filter(wasWritten);
     const message = saved
-      ? [`Recorded ${what} ${saved.stepCount}.`]
+      ? [`Recorded ${what} ${saved.stepCount}.`, ...baselineSentences(writes, block)]
       : [
           `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`,
           "The e2e test file did not change.",
@@ -351,11 +362,54 @@ export async function addStepLine(
       result.reports[0]?.result !== undefined
         ? { toolResult: result.reports[0].result }
         : {}),
+      ...(written.length > 0 ? { baselines: written } : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
       ...(tree.text !== undefined ? { tree: tree.text } : {}),
     };
   });
+}
+
+function wasWritten(
+  write: StagedBaselineWrite
+): write is Extract<StagedBaselineWrite, { replaced: boolean }> {
+  return !("error" in write);
+}
+
+/** What the message of a saved step says about the baselines its snapshots wrote. */
+function baselineSentences(writes: StagedBaselineWrite[], block: RecordedBlock): string[] {
+  const names = (list: StagedBaselineWrite[]) => list.map((w) => path.basename(w.path)).join(", ");
+  const sentences: string[] = [];
+  const ok = writes.filter(wasWritten);
+  for (const [replaced, verb] of [
+    [false, "written"],
+    [true, "updated"],
+  ] as const) {
+    const these = ok.filter((w) => w.replaced === replaced);
+    if (these.length > 0) {
+      sentences.push(`${these.length === 1 ? "Baseline" : "Baselines"} ${verb}: ${names(these)}.`);
+    }
+  }
+  if (ok.length > 0) {
+    sentences.push(
+      ok.length === 1
+        ? "Examine the image before you commit it."
+        : "Examine the images before you commit them."
+    );
+  }
+  const failed = writes.flatMap((w) => ("error" in w ? [w] : []));
+  for (const w of failed) {
+    sentences.push(`Baseline not written: ${path.basename(w.path)} (${w.error}).`);
+  }
+  if (failed.length > 0) {
+    sentences.push(
+      "The step is saved, so a replay fails on it until the file exists. Fix the cause, then " +
+        `send the snapshot step again${block === "shutdown" ? " with shutdown: true" : ""}, ` +
+        "which writes the file, or replay the e2e test once with " +
+        "updateBaselines (--update-baselines)."
+    );
+  }
+  return sentences;
 }
 
 /**

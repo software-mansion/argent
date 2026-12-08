@@ -53,6 +53,7 @@ Use a visual check after a change to the layout, the spacing, the colors, the ty
 A `snapshot` step captures the screen and compares it with the baseline of the step.
 
 - The step fails when no baseline exists. Run the e2e test with `--update-baselines` to write the baselines.
+- When the agent records a snapshot step, Argent writes the baseline from the current screen. Review it before you commit it.
 - The step fails when the difference is above a tolerance. You can set the tolerance for each step.
 - The step can compare one element only instead of the full screen.
 - Before the capture, the step waits until the screen stops changing.

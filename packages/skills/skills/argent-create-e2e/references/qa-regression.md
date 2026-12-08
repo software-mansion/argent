@@ -69,7 +69,7 @@ The initial Light check establishes the selector used by the later `hidden` chec
 
 Follow `argent-create-e2e`'s start order and live-authoring cycle. Record each structural contract check when its state appears.
 
-A snapshot has no recorder form. Inspect its stable state during the walkthrough, then add the planned snapshot during polish. If direct recovery changes state, re-record the affected behavior. A recovered walkthrough is not proof.
+Record a planned snapshot as a `snapshot:` step when its stable state shows, or add it during polish. A recorded snapshot writes its baseline; examine the image. If direct recovery changes state, re-record the affected behavior. A recovered walkthrough is not proof.
 
 ## 3. Make evidence discriminating
 

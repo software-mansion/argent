@@ -1787,7 +1787,8 @@ const zodSchema = z.object({
     .describe(
       "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
         "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
-        "selector matches several elements fails, and the answer lists the matches."
+        "selector matches several elements fails, and the answer lists the matches. A saved " +
+        "`snapshot:` step writes its baseline."
     ),
   udid: z.string().optional().describe("The device that the step runs on."),
   tree: z
@@ -1862,7 +1863,7 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params
     {
       id: "e2e-add-step",
       description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
-Returns { message, recorded, stepCount, savedTo, resolved, tree }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`tree\` is the screen after the step, so an alert it opened shows there. It also comes after a failed step that changed the screen.
+Returns { message, recorded, stepCount, savedTo, resolved, tree, baselines }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`tree\` is the screen after the step, so an alert it opened shows there. It also comes after a failed step that changed the screen. \`baselines\` lists the snapshot baselines the saved step wrote; a write that failed is only in \`message\`.
 Call recording tools, including \`e2e-add-script\`, directly.`,
       zodSchema,
       aliases: ["flow-add-step"],

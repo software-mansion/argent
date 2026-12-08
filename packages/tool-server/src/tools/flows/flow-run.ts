@@ -67,6 +67,7 @@ import {
   ClientProjectAccess,
   clientBaselineDir,
   HostProjectAccess,
+  StagedBaselines,
   type ProjectAccess,
 } from "./project-access";
 import {
@@ -1215,6 +1216,34 @@ function keepRunState(
   }
 }
 
+/**
+ * Put back what an unsaved step's `launch` changed: the file has no such
+ * launch. With `left` (the fields as the step itself left them), only while
+ * both still hold those values: a fragment shutdown drained meanwhile keeps
+ * what it set, and the two fields stay a pair.
+ */
+export function restoreLaunch(
+  run: RecordingRunState,
+  before: LaunchFields,
+  left?: LaunchFields
+): void {
+  if (
+    left &&
+    (run.chromiumLaunched !== left.chromiumLaunched || run.attachedAppPath !== left.attachedAppPath)
+  )
+    return;
+  run.chromiumLaunched = before.chromiumLaunched;
+  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+  else run.attachedAppPath = before.attachedAppPath;
+}
+
+/** The run state that a `launch` changes. */
+function launchFields(run: LaunchFields): LaunchFields {
+  return { chromiumLaunched: run.chromiumLaunched, attachedAppPath: run.attachedAppPath };
+}
+
+type LaunchFields = Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">;
+
 /** Where a step line runs: the recording's file and what its steps read. */
 export interface RecordingStepInput {
   run: RecordingRunState;
@@ -1253,6 +1282,16 @@ export interface RecordingStepResult {
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
    */
   deferredShutdown?: ReturnType<typeof deferShutdown>;
+  /**
+   * The baselines the step's snapshots wrote, held until the caller saves the
+   * step and applies them.
+   */
+  baselines: StagedBaselines;
+  /**
+   * The launch fields right before the step's were written back (with what a
+   * fragment shutdown drained during the step set), and as the step left them.
+   */
+  launch: { before: LaunchFields; after: LaunchFields };
 }
 
 /**
@@ -1269,6 +1308,8 @@ export async function runRecordingStep(
   const since = runStateFields(run);
   const snapshotsBefore = new Map(run.snapshotApps);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
+  const project = input.linked ? new ClientProjectAccess({}) : new HostProjectAccess();
+  const baselines = new StagedBaselines(project);
   const state: ExecState = {
     registry,
     ctx,
@@ -1283,7 +1324,7 @@ export async function runRecordingStep(
     ...(input.onResolve ? { onResolve: input.onResolve } : {}),
     flowsDir: path.dirname(canonicalPath),
     viaUpload: false,
-    project: input.linked ? new ClientProjectAccess({}) : new HostProjectAccess(),
+    project: baselines,
     baselineDir: input.linked
       ? ""
       : baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
@@ -1321,6 +1362,10 @@ export async function runRecordingStep(
     recording: true,
   };
   let threw = true;
+  // What an unsaved step's launch is put back to: the run's values right
+  // before the step's are written back, so a fragment shutdown drained while
+  // the step ran keeps what it set.
+  let launched: LaunchFields;
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
@@ -1333,14 +1378,16 @@ export async function runRecordingStep(
     threw = false;
   } finally {
     // The device as the step left it, for the next step line.
-    const launched = run.chromiumLaunched;
+    launched = launchFields(run);
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
       !threw &&
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
-    if (!passed) run.chromiumLaunched = launched;
+    // Nor the app that a launch named for the attached instance, which is
+    // what the recording's snapshots are keyed to.
+    if (!passed) restoreLaunch(run, launched);
     await teardownOwned(state);
   }
   return {
@@ -1352,8 +1399,16 @@ export async function runRecordingStep(
       [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
     ),
     ...(!input.shutdown && canDeferShutdown(state, false)
-      ? { deferredShutdown: deferShutdown(state, run) }
+      ? {
+          deferredShutdown: deferShutdown(
+            // Outside this line's staging, so its snapshots compare.
+            { ...state, project },
+            run
+          ),
+        }
       : {}),
+    baselines,
+    launch: { before: launched, after: launchFields(state) },
   };
 }
 
@@ -3377,6 +3432,8 @@ async function execLeafStep(
           name: step.name,
           maxMismatch: step.maxMismatch ?? DEFAULT_MAX_MISMATCH,
           updateBaselines: state.updateBaselines,
+          // Only a recording's step line holds its writes until the step is saved.
+          recording: state.project instanceof StagedBaselines,
           cropOn: step.cropOn,
           appIdentity: snapshotAppIdentity(state),
           seenKeys: state.snapshotApps,
