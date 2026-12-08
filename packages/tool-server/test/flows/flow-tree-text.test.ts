@@ -14,9 +14,11 @@ import {
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 import {
   MACOS_DEVICE_ID,
+  findWireNode,
   fakeMacosLibrary,
   macosRegistry,
   probeTree,
+  windowRoot,
 } from "../helpers/macos-tree-fixture";
 
 const ANDROID = "emulator-5554";
@@ -548,6 +550,24 @@ describe("renderFlowTree on a Mac app", () => {
     expect(lines.some((l) => l.startsWith('AXButton "Tap me" id=appkit.button  ('))).toBe(true);
     expect(lines.some((l) => l.startsWith("AXWindow"))).toBe(false);
     expect(lines.some((l) => l.startsWith("AXScrollBar"))).toBe(false);
+  });
+
+  it("marks what the open menu covers and names the menu once", async () => {
+    const tree = probeTree();
+    for (const identifier of ["appkit.button", "appkit.checkbox"]) {
+      const node = findWireNode(windowRoot(tree), (n) => n.identifier === identifier)!;
+      node.coveredBy = { window: { kind: "menu", title: "" } };
+    }
+    const read = await queryMacosTree(
+      macosRegistry(fakeMacosLibrary({ trees: [tree] }).api),
+      device
+    );
+    const lines = renderFlowTree(read, MACOS_DEVICE_ID).split("\n");
+    expect(lines[2]).toBe("covered by the open menu: 2 elements");
+    expect(lines.filter((l) => l.startsWith("covered by"))).toHaveLength(1);
+    expect(lines.find((l) => l.includes("id=appkit.button"))).toMatch(/ covered {2}\(/);
+    expect(lines.find((l) => l.includes("id=appkit.checkbox"))).toMatch(/ covered unchecked {2}\(/);
+    expect(lines.find((l) => l.includes('"Red"'))).not.toContain("covered");
   });
 
   it("puts the read's hint after the cut line", async () => {
