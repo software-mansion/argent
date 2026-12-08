@@ -101,7 +101,7 @@ In CI (`CI` set) or without a terminal, for example in a script or an agent, `lo
 
 ## Use with Argent
 
-Argent uses your `argent-cloud` login automatically. Use Argent Cloud CLI 1.3.2 or newer. Argent 0.36.0 and newer find `argent-cloud`. Older Argent releases look only for `sim-remote`.
+Argent includes the Argent Cloud client, so you do not need this installation for Argent. Run `argent cloud login` and `argent cloud acquire --platform ios` instead. Argent and an `argent-cloud` that you install here use the same client daemon, so they share its login and session.
 
 Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent. See [Argent](/docs/cloud/integrations/argent).
 
