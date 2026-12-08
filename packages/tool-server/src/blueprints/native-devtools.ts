@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { withKeyedLock } from "../utils/keyed-lock";
+import { argentHomeId } from "../utils/argent-home-id";
 import {
   attachNdjsonReader,
   createNdjsonCdpRequester,
@@ -107,8 +108,18 @@ export const NON_INJECTABLE_RECOVERY =
   "or `screenshot` (then interact by coordinate). " +
   NON_INJECTABLE_NATIVE_WARNING;
 
-// Max consecutive init failures per service instance before it stops retrying.
+// Consecutive init failures per service instance before it backs off.
 export const MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS = 3;
+
+/**
+ * How long a service that has given up waits between background retries of
+ * the env setup. Without retries a given-up service stays failed until it is
+ * disposed, so fixing the cause (booting the simulator, restarting
+ * CoreSimulatorService) changes nothing; with no limit at all, a persistently
+ * broken simulator would cost several simctl round-trips on every call and
+ * every watcher poll.
+ */
+export const NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS = 30_000;
 
 /**
  * Why an app has no live devtools connection — and so what, if anything,
@@ -130,7 +141,9 @@ export const MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS = 3;
  *
  * `connecting` is that same process within {@link
  * NATIVE_DEVTOOLS_CONNECT_BUDGET_MS} of exec, so its silence is not yet
- * evidence. Kept apart from `indeterminate` because a relaunch resets the age
+ * evidence. It is also an injected process older than a listener that came up
+ * within {@link NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS}: its agent dials again
+ * after a lost connection, so it may still reach the new listener. Kept apart from `indeterminate` because a relaunch resets the age
  * this verdict reads, so obeying "restart" never terminates.
  *
  * `indeterminate` is the absence of a reading — the process could not be
@@ -176,6 +189,20 @@ export const NATIVE_DEVTOOLS_CONNECT_BUDGET_MS = 15_000;
 const LENT_RELEASE_TIMEOUT_MS = 1_000;
 
 /**
+ * How long attach mode waits, after the provider's socket accepts us, for the
+ * `Control` frame that names the app it is lending. Until that frame lands
+ * nothing is in `connections` and every RPC answers "not connected".
+ *
+ * A provider re-serving a live agent connection has the bundle id in hand and
+ * sends it straight after accept, so this only needs to cover a loaded host's
+ * scheduling, not an app's cold start. Past it the factory resolves anyway, so
+ * a provider that is slow or has no app on offer yet still attaches, the tool's
+ * own not-connected error names the bundle and the app is adopted once the
+ * provider names it.
+ */
+export const NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS = 2_000;
+
+/**
  * The agent-facing remedy for each measured state. `connected` is excluded at
  * the type level so an unhandled future state is a compile error rather than a
  * silent fall-through to the least specific advice.
@@ -200,12 +227,14 @@ export function buildAppStateMessage(
       return (
         `The running ${bundleId} process cannot reach this simulator's native-devtools endpoint — ` +
         `it was launched either before argent's instrumentation was in place or against an earlier ` +
-        `tool-server's listener. A fresh process picks up the current one: call restart-app then retry.`
+        `tool-server's listener, and it has not dialed this one. A fresh process picks up the current ` +
+        `one: call restart-app then retry.`
       );
     case "unregistered":
       // The escape is what stops the remedies closing into a ring: a
       // tool-server restart rebinds the listener, so the same never-dialing
-      // process reads `stale_process` next (it now predates the listener), whose
+      // process reads `stale_process` next (it now predates the listener; for
+      // the first seconds it reads `connecting`, as one that dials again would), whose
       // remedy is a relaunch, which makes it `connecting`, which becomes this
       // state again. Nothing distinguishes the first landing from the second, so
       // the message has to hand the reader the test.
@@ -223,10 +252,11 @@ export function buildAppStateMessage(
     case "connecting":
       return (
         `${bundleId} is running with argent's native devtools injected and pointed at this ` +
-        `simulator's devtools endpoint, and it launched moments ago — its connection has not ` +
-        `finished being established. Wait a few seconds and retry the same call. Do NOT restart ` +
-        `the app: launching it is what starts the connection, so a relaunch discards the one in ` +
-        `progress and returns you to this same state.`
+        `simulator's devtools endpoint, and it launched moments ago, or this tool-server started ` +
+        `moments ago and the app is reconnecting — its connection has not finished being ` +
+        `established. Wait a few seconds and retry the same call. Do NOT restart the app: ` +
+        `launching it is what starts the connection, so a relaunch discards the one in progress ` +
+        `and returns you to this same state.`
       );
     case "indeterminate":
       return (
@@ -253,6 +283,11 @@ export function buildAppStateMessage(
 export interface NativeDevtoolsInitFailure {
   attempts: number;
   lastError: string;
+  /**
+   * The attempts reached {@link MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS}. Until a
+   * setup succeeds, calls answer at once and the setup runs in the background,
+   * at most once per {@link NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS}.
+   */
   givenUp: boolean;
 }
 
@@ -264,14 +299,22 @@ export interface NativeDevtoolsInitFailedResult {
 
 export function buildInitFailedResult(
   udid: string,
-  failure: NativeDevtoolsInitFailure
+  failure: NativeDevtoolsInitFailure,
+  { afterBoot = false }: { afterBoot?: boolean } = {}
 ): NativeDevtoolsInitFailedResult {
   return {
     status: "init_failed",
     message:
       `Native devtools failed to initialize for ${udid} after ${failure.attempts} attempts. ` +
       `Last error: ${failure.lastError}. ` +
-      `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`,
+      // boot-device has just booted the simulator and retried, so its own
+      // answer must not send the agent back to boot-device: that would loop.
+      (afterBoot
+        ? `boot-device already retried the setup on the booted simulator, so calling it again does not help on its own. Restart CoreSimulatorService, then call boot-device again.`
+        : `Try shutting down and re-booting the simulator, or restart CoreSimulatorService.`) +
+      (failure.givenUp
+        ? ` Argent retries the setup in the background at most every ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000} s, and a later call picks up a success.`
+        : ""),
     attempts: failure.attempts,
   };
 }
@@ -351,6 +394,19 @@ export function nonInjectableError(bundleId: string): FailureError {
   );
 }
 
+/** Past the dylib's 3 s redial ceiling, so one redial lands inside it. */
+const CONNECT_PENDING_WAIT_MS = 4_000;
+const CONNECT_PENDING_POLL_MS = 100;
+
+async function waitForAppConnection(api: NativeDevtoolsApi, bundleId: string): Promise<boolean> {
+  const deadline = Date.now() + CONNECT_PENDING_WAIT_MS;
+  while (!api.isConnected(bundleId)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, CONNECT_PENDING_POLL_MS));
+  }
+  return true;
+}
+
 export async function precheckNativeDevtools(
   api: NativeDevtoolsApi,
   udid: string
@@ -381,7 +437,12 @@ export async function precheckNativeDevtools(
   }
 
   const existing = api.getInitFailure();
-  if (existing?.givenUp) return buildInitFailedResult(udid, existing);
+  if (existing?.givenUp) {
+    // Starts the background retry once the cooldown has ended. The call does
+    // not wait for it: on a hung simctl that would take up to 20 s.
+    void api.ensureEnvReady().catch(() => {});
+    return buildInitFailedResult(udid, existing);
+  }
 
   try {
     await api.ensureEnvReady();
@@ -421,6 +482,7 @@ export async function precheckNativeDevtools(
   // so let the call through and leave the tool's own not-connected error — the
   // one that names the bundle id — to say what is wrong.
   if (state === "provider_attached") return null;
+  if (state === "connecting" && (await waitForAppConnection(api, bundleId))) return null;
   return {
     // Neither `unregistered` (a relaunch provably cannot fix it) nor
     // `connecting` (a relaunch aborts the handshake and resets the age the
@@ -475,6 +537,11 @@ const WAITING_FOR_CAPTURE_STATE = "waiting for the agent to say whether capture 
 export const PROVIDER_CAPTURE_OFF =
   "the device provider has capture off for the app; argent does not turn it on, because that resets the provider's network settings: turn capture on in the provider";
 
+/** simctl's refusal to spawn into a simulator that is shut down or still booting. */
+function simulatorNotBooted(message: string): boolean {
+  return /device is not booted|current state:\s*(shutdown|booting)/i.test(message);
+}
+
 /** How the requester rejects a request on a connection that closed. */
 function closedBeforeRequest(bundleId: string, method: string): FailureError {
   return new FailureError(
@@ -520,6 +587,12 @@ export interface NativeDevtoolsApi {
    * idempotent, so this is a cheap no-op when the env is already correct.
    */
   reverifyEnv(): Promise<void>;
+  /**
+   * Run an `ensureEnv` pass now and wait for it, even while a given-up
+   * service is in its retry cooldown. For boot-device, whose boot is the
+   * remedy `init_failed` prescribes.
+   */
+  retryEnvNow(): Promise<void>;
   /**
    * Whether this service arms the simulator's injection itself. False in attach
    * mode, where a device provider armed it and lends us its agent, so the
@@ -624,16 +697,57 @@ interface AppConnection {
   enabling?: Promise<boolean>;
   /** Why the last Network.enable did not arm this connection. */
   enableFailure?: string;
-  /** The app process behind the connection, once the host read it. */
+  /** The app process behind the connection: from the handshake, or once the host read it. */
   pid?: number;
   /** Capture was on at the handshake, so the requests of the process's launch were recorded. */
   launchRecorded?: boolean;
+  /**
+   * The agent numbers its connections in the handshake and dials again after
+   * a close, so the same process can come back on a later connection.
+   */
+  reconnects: boolean;
 }
 
-function getNativeDevtoolsSocketPath(udid: string): string {
-  // Deterministic and short: 28 chars, well under the 104-char macOS Unix
-  // socket limit.
-  return `/tmp/argent-nd-${udid.slice(0, 8)}.sock`;
+/**
+ * The latest process of an app whose agent dials again: a later handshake
+ * with its pid is the same process back, and its records keep their number.
+ */
+interface ReconnectingProcess {
+  pid: number;
+  index: number;
+  launchRecorded: boolean;
+  /** When its connection closed, while it has not dialed back. */
+  closedAt?: number;
+}
+
+/**
+ * Within this long of the unix listener's start, an injected app that ran
+ * before it may still be dialling in: its agent dials again at most 3 s after
+ * a failed dial, and the ps age slop applies on top. A TCP listener has a new
+ * port each run, which an earlier process never dials.
+ */
+const NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS = 6_000;
+
+/** A positive safe integer from the handshake, or undefined. */
+function handshakeCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * One per simulator and Argent home, so tool-servers of two homes on one Mac
+ * keep their own listeners. Well under the 104-char macOS socket path limit.
+ */
+export function getNativeDevtoolsSocketPath(udid: string): string {
+  return `/tmp/argent-nd-${udid.slice(0, 8)}-${argentHomeId()}.sock`;
+}
+
+/**
+ * `simctl launch` env that points the new process at this service's socket.
+ * The simulator-wide endpoint names whichever tool-server armed it last.
+ */
+export function nativeDevtoolsLaunchEnv(api: NativeDevtoolsApi | undefined): NodeJS.ProcessEnv {
+  if (!api) return process.env;
+  return { ...process.env, SIMCTL_CHILD_NATIVE_DEVTOOLS_IOS_CDP_SOCKET: api.socketPath };
 }
 
 /**
@@ -700,7 +814,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     return nativeDevtoolsRef(device).urn;
   },
 
-  async factory(_deps, _payload, options) {
+  async factory(_deps, _payload, options, signal) {
     const opts = options as unknown as NativeDevtoolsFactoryOptions | undefined;
     if (!opts?.device) {
       throw new FailureError(
@@ -774,6 +888,8 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     const endpoint: IosEndpoint =
       transport === "tcp" ? { transport: "tcp" } : { transport: "unix", socketPath };
     const connections = new Map<string, AppConnection>();
+    /** Per app, its latest process whose agent dials again. Own listener only. */
+    const reconnectingProcesses = new Map<string, ReconnectingProcess>();
     let nextConnectionIndex = 1;
     /** One per app from its first connection until dispose, so history survives relaunches. */
     const networkStores = new Map<string, IosNetworkRecordStore>();
@@ -784,6 +900,11 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     let nextRpcId = 1;
     let envSetup = false;
     let initFailure: NativeDevtoolsInitFailure | null = null;
+    /**
+     * When a given-up service may retry the env setup, on the monotonic clock
+     * so a change of the host clock does not stretch or cut the cooldown.
+     */
+    let initRetryAt = 0;
     let inFlight: Promise<void> | null = null;
     /**
      * Set once {@linkcode NativeDevtoolsApi.withdrawEnv} starts, never cleared.
@@ -830,12 +951,16 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
        */
       if (err instanceof XcodeFirstLaunchPendingError) return;
       const lastError = err instanceof Error ? err.message : String(err);
-      const attempts = (initFailure?.attempts ?? 0) + 1;
+      // A tool call can target a simulator before it boots, and booting it ends this refusal.
+      const counted =
+        initFailure && !simulatorNotBooted(initFailure.lastError) ? initFailure.attempts : 0;
+      const attempts = simulatorNotBooted(lastError) ? 1 : counted + 1;
       const givenUp = attempts >= MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS;
       initFailure = { attempts, lastError, givenUp };
+      if (givenUp) initRetryAt = performance.now() + NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS;
 
       const message = givenUp
-        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts: ${lastError}\n`
+        ? `[native-devtools] giving up on ${udid} after ${attempts} attempts, retrying in ${NATIVE_DEVTOOLS_INIT_RETRY_COOLDOWN_MS / 1000}s: ${lastError}\n`
         : `[native-devtools] init attempt ${attempts}/${MAX_NATIVE_DEVTOOLS_INIT_ATTEMPTS} failed for ${udid}: ${lastError}\n`;
       process.stderr.write(message);
     };
@@ -868,18 +993,29 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       return inFlight;
     };
 
+    /**
+     * A given-up service never makes its caller wait: it starts a background
+     * attempt once the cooldown has ended and resolves at once, so the caller
+     * reads the failure that is still on record. A later call sees the result.
+     */
+    const retryInBackground = (): Promise<void> => {
+      if (!inFlight && performance.now() >= initRetryAt) void runEnsureEnv().catch(() => {});
+      return Promise.resolve();
+    };
+
     // Hot path: skip the simctl round-trips once the env has been applied
-    // successfully (or we've given up).
+    // successfully.
     const ensureEnvReady = (): Promise<void> => {
-      if (envSetup || initFailure?.givenUp) return Promise.resolve();
+      if (envSetup) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
     // Recovery path: re-apply the env even when the latch says it's already
     // set, so a sim reboot that cleared DYLD_INSERT_LIBRARIES is repaired.
-    // Still honours the give-up guard so a hard-failed sim doesn't spin.
+    // Still honours the cooldown so a hard-failed sim doesn't spin.
     const reverifyEnv = (): Promise<void> => {
-      if (initFailure?.givenUp) return Promise.resolve();
+      if (initFailure?.givenUp) return retryInBackground();
       return runEnsureEnv();
     };
 
@@ -1043,30 +1179,45 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     };
 
     /**
-     * A closed connection never comes back for the same process, so its open
-     * requests fail now: with the process-ended reason when one host check
-     * finds the process gone or replaced, and as not reconnected otherwise.
-     * The same check tells a later body read of the connection's requests
-     * whether their process ended.
+     * Settles the open requests of a closed connection: with the process-ended
+     * reason when one host check finds the process gone or replaced. Otherwise
+     * an agent that dials again can bring the same process back, so they stay
+     * open to an end that comes later; one that does not fails them as not
+     * reconnected. The same check tells a later body read of the connection's
+     * requests whether their process ended.
      */
     const settleClosedConnection = async (bundleId: string, conn: AppConnection): Promise<void> => {
       const store = networkStores.get(bundleId);
       if (lentSocketPath || disposed || !store) return;
+      // The same process came back, on a connection that took this one's number.
+      const reconnected = (): boolean => connections.get(bundleId)?.index === conn.index;
+      const superseded = (): boolean => {
+        const live = connections.get(bundleId);
+        return live !== undefined && live !== conn;
+      };
       if (!store.holdsRecordsOf(conn.index)) {
         // No host probe, but the store learns of the connection: its process
         // is newer than that of each earlier connection.
-        const live = connections.get(bundleId);
-        store.connectionClosed(conn.index, { superseded: live !== undefined && live !== conn });
+        store.connectionClosed(conn.index, {
+          superseded: superseded(),
+          reconnects: conn.reconnects,
+        });
         return;
       }
+      // Before the check: a request can end while the agent is away, and that
+      // end is lost, so the request cannot wait as open for the check. A later
+      // end completes it.
+      if (conn.reconnects) {
+        store.connectionClosed(conn.index, { superseded: superseded(), reconnects: true });
+      }
       const inspection = await host.inspectRunningApp(udid, bundleId).catch(() => null);
-      if (disposed) return;
-      const live = connections.get(bundleId);
+      if (disposed || reconnected()) return;
       store.connectionClosed(conn.index, {
-        superseded: live !== undefined && live !== conn,
+        superseded: superseded(),
         ...(inspection ? { running: inspection.running } : {}),
         ...(inspection?.process ? { runningPid: inspection.process.pid } : {}),
         ...(conn.pid !== undefined ? { connectionPid: conn.pid } : {}),
+        reconnects: conn.reconnects,
       });
     };
 
@@ -1077,6 +1228,8 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         connections.delete(bundleId);
         unconfirmedStopBundleIds.delete(bundleId);
       }
+      const known = reconnectingProcesses.get(bundleId);
+      if (known?.index === conn.index) known.closedAt = Date.now();
       connectionCloses += 1;
       wakeConnectionWaiters();
       void settleClosedConnection(bundleId, conn);
@@ -1316,18 +1469,42 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     // and the RPC responses it answers with. Same wire protocol whether our
     // dylib dialled in or we dialled out to a lent socket, so only who connects
     // differs.
-    const serveAgentConnection = (socket: net.Socket) => {
+    const serveAgentConnection = (socket: net.Socket, onHandshake?: () => void) => {
       let bundleId: string | null = null;
       let conn: AppConnection | null = null;
       attachNdjsonReader(socket, {
         onDropped: reportDroppedFrameToStderr(`native-devtools ${udid.slice(0, 8)}`),
         onMessage: (parsed) => {
+          if (socket.destroyed) return;
           const msg = parsed as { type: string; payload: any };
 
           // Handshake: must be the first message.
           if (bundleId === null) {
             if (msg.type !== "Control") return;
-            bundleId = msg.payload.bundleId as string;
+            if (typeof msg.payload !== "object" || msg.payload === null) {
+              socket.destroy();
+              return;
+            }
+            const id = msg.payload.bundleId;
+            // Simulator launchd can inject the agent into Apple apps too. They
+            // aren't targets, and a suspended one won't answer app-state reads.
+            if (typeof id !== "string" || !isInjectableBundleId(id)) {
+              socket.destroy();
+              return;
+            }
+            bundleId = id;
+
+            // An agent that numbers its connections dials again after a close.
+            // A lent agent's connection is its provider's, which keeps today's rules.
+            const handshakePid = lentSocketPath ? undefined : handshakeCount(msg.payload.pid);
+            const dial = lentSocketPath ? undefined : handshakeCount(msg.payload.dial);
+            const reconnects = dial !== undefined && handshakePid !== undefined;
+            const earlier = reconnectingProcesses.get(bundleId);
+            // The same process back: its records keep their number, so the end
+            // of a request from before the drop completes its record. Dial 1 is
+            // a launch, also when the system gave it an earlier process's pid.
+            const sameProcess =
+              reconnects && dial > 1 && earlier?.pid === handshakePid ? earlier : undefined;
 
             // The same app reconnecting (fast restart) supersedes the old socket.
             const existing = connections.get(bundleId);
@@ -1335,14 +1512,30 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
               closeConnection(bundleId, existing);
               existing.socket.destroy();
             }
+            // Another process took the place of one that could have come back:
+            // the requests that one left open never end.
+            if (earlier && !sameProcess) {
+              networkStores.get(bundleId)?.connectionClosed(earlier.index, { superseded: true });
+              reconnectingProcesses.delete(bundleId);
+            }
 
             conn = {
               socket,
-              index: nextConnectionIndex++,
+              index: sameProcess?.index ?? nextConnectionIndex++,
               cdp: createNdjsonCdpRequester(socket, { label: `native-devtools ${bundleId}` }),
               armed: false,
+              reconnects,
+              ...(handshakePid !== undefined ? { pid: handshakePid } : {}),
+              ...(sameProcess?.launchRecorded ? { launchRecorded: true } : {}),
             };
             connections.set(bundleId, conn);
+            if (reconnects) {
+              reconnectingProcesses.set(bundleId, {
+                pid: handshakePid,
+                index: conn.index,
+                launchRecorded: conn.launchRecorded === true,
+              });
+            }
             if (!networkStores.has(bundleId)) {
               const app = bundleId;
               networkStores.set(
@@ -1357,6 +1550,8 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
                         ? live.cdp.request(method, params, { timeoutMs })
                         : Promise.reject(closedBeforeRequest(app, method));
                     },
+                    canReconnect: (index) =>
+                      !disposed && reconnectingProcesses.get(app)?.index === index,
                   },
                   () => !stoppedBundleIds.has(app)
                 )
@@ -1372,16 +1567,27 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
               captureGaps.add(bundleId);
             }
             if (activatedBundleIds.has(bundleId)) {
-              // Our own listener hears an app at its launch, so nothing was missed.
               if (!lentSocketPath) {
-                captureGaps.delete(bundleId);
-                conn.launchRecorded = true;
+                if (dial === undefined || dial === 1) {
+                  // Our own listener hears an app at its launch, so nothing was missed.
+                  captureGaps.delete(bundleId);
+                  conn.launchRecorded = true;
+                  const recorded = reconnectingProcesses.get(bundleId);
+                  if (recorded?.index === conn.index) recorded.launchRecorded = true;
+                } else if (!sameProcess?.launchRecorded) {
+                  // A process that ran before this listener heard it, as after
+                  // a tool-server restart, or one heard at its launch with
+                  // capture off: its launch was not recorded here.
+                  captureGaps.add(bundleId);
+                }
               }
               void armOn(bundleId, conn);
             } else {
               reapplyStoredThrottle(bundleId);
             }
-            void readConnectionPid(bundleId, conn);
+            if (conn.pid === undefined) void readConnectionPid(bundleId, conn);
+            else wakeConnectionWaiters();
+            onHandshake?.();
             return;
           }
 
@@ -1420,12 +1626,23 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
 
     if (lentSocketPath) {
       /**
+       * The socket we are dialling or waiting on. Shutdown can land in either
+       * wait and the registry has no instance to dispose until we return, so
+       * hanging up here is what ends the wait. The registry then reports the
+       * teardown rather than the error this causes.
+       */
+      let pending: net.Socket | null = null;
+      const hangUp = () => pending?.destroy(new Error("the service was torn down"));
+      signal?.addEventListener("abort", hangUp, { once: true });
+
+      /**
        * Dial the provider's socket, which plays the agent's side. Failing here
        * beats degrading, the descriptor advertised it, so a refusal is worth
        * saying out loud rather than surfacing later as empty results.
        */
       lentSocket = await new Promise<net.Socket>((resolve, reject) => {
         const socket = net.connect(lentSocketPath);
+        pending = socket;
 
         const onError = (err: NodeJS.ErrnoException) => {
           socket.destroy();
@@ -1451,10 +1668,58 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
           socket.off("error", onError);
           resolve(socket);
         });
+
+        /** Torn down during the capability check, before we subscribed. */
+        if (signal?.aborted) hangUp();
       });
 
+      const attached = lentSocket;
       lentConnectedAt = performance.now();
-      serveAgentConnection(lentSocket);
+
+      /**
+       * Hold the factory until the provider's opening `Control` frame puts the
+       * app in `connections`. Accept alone proves only that the provider is
+       * listening and the readiness gate passes attach mode straight through
+       * (`provider_attached`), so the app has to be there before the first RPC.
+       *
+       * @see {@linkcode NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS}
+       */
+      const hungUpBeforeHandshake = await new Promise<boolean>((resolve) => {
+        const finish = (hungUp: boolean) => {
+          clearTimeout(timer);
+          attached.off("close", onClose);
+          resolve(hungUp);
+        };
+
+        const onClose = () => finish(true);
+        const timer = setTimeout(() => finish(false), NATIVE_DEVTOOLS_ATTACH_HANDSHAKE_TIMEOUT_MS);
+
+        attached.once("close", onClose);
+        serveAgentConnection(attached, () => finish(false));
+        /** Closed before we got here, so `close` has already fired. */
+        if (attached.destroyed) onClose();
+      });
+
+      signal?.removeEventListener("abort", hangUp);
+
+      /**
+       * Nothing to keep: the registry sets `node.instance` only once the
+       * factory resolves, so a rejection here leaves the next call to attach
+       * afresh, exactly as a hang-up after resolving does.
+       */
+      if (hungUpBeforeHandshake) {
+        throw new FailureError(
+          `${NATIVE_DEVTOOLS_NAMESPACE} lost the agent connection its provider was lending ` +
+            `before the provider named the app it serves. Retry the call to attach again; if it ` +
+            `keeps failing, run list-devices to see what the provider is offering now.`,
+          {
+            error_code: FAILURE_CODES.NATIVE_DEVTOOLS_ATTACH_LOST,
+            error_kind: "network",
+            failure_area: "tool_server",
+            failure_stage: "native_devtools_attach",
+          }
+        );
+      }
 
       /**
        * A provider hangs up when the app it was lending goes away. We are the
@@ -1509,10 +1774,13 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
     } else {
       await bindNativeDevtoolsUnixSocket(server!, socketPath);
     }
-    // A process older than this dialed a listener we no longer hold, so it needs
-    // relaunching however well-injected it looks. Stamped after the bind, so no
-    // dial can land before it.
+    // A process older than this dialed a listener we no longer hold: it needs
+    // relaunching however well-injected it looks, unless its agent dials again
+    // (see mayStillDialIn). Stamped after the bind, so no dial can land before it.
     const listeningSince = Date.now();
+    /** Whether a process from before this listener may still reach it. */
+    const mayStillDialIn = (listenerAgeMs: number): boolean =>
+      endpoint.transport === "unix" && listenerAgeMs < NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS;
 
     // Tolerate ensureEnv failure: throwing here would leak `server` — the
     // registry's `_teardown` skips dispose when `node.instance` is never set.
@@ -1531,6 +1799,7 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
       socketPath: lentSocketPath ?? socketPath,
       ensureEnvReady: lentSocketPath ? () => Promise.resolve() : ensureEnvReady,
       reverifyEnv: lentSocketPath ? () => Promise.resolve() : reverifyEnv,
+      retryEnvNow: lentSocketPath ? () => Promise.resolve() : runEnsureEnv,
       armsEnv: !lentSocketPath,
       withdrawEnv: lentSocketPath
         ? () => Promise.resolve()
@@ -1596,13 +1865,25 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
 
         if (!processCarriesInjection(inspection.process.env, endpoint)) return "stale_process";
 
+        // A process this listener heard, whose connection closed moments ago:
+        // its agent is dialing again.
+        const known = reconnectingProcesses.get(bundleId);
+        if (
+          known?.pid === inspection.process.pid &&
+          known.closedAt !== undefined &&
+          Date.now() - known.closedAt < NATIVE_DEVTOOLS_RECONNECT_WINDOW_MS
+        ) {
+          return "connecting";
+        }
+
         // Injected, but against which listener? A process older than this
         // service's socket dialed one that no longer exists (a tool-server
-        // restart rebinds the same per-udid path to a new inode); a relaunch
-        // re-dials the live one.
+        // restart rebinds the same per-udid path to a new inode). Its agent
+        // dials again if it is recent enough; else a relaunch dials the live one.
         const listenerAgeMs = Date.now() - listeningSince;
         const processAgeMs = inspection.process.ageMs;
         if (processAgeMs + NATIVE_DEVTOOLS_AGE_SLOP_MS >= listenerAgeMs) {
+          if (mayStillDialIn(listenerAgeMs)) return "connecting";
           return "stale_process";
         }
         // Inside the grace the dial is plausibly still in flight; past it, it
@@ -1734,13 +2015,18 @@ export const nativeDevtoolsBlueprint: ServiceBlueprint<NativeDevtoolsApi, Device
         // A launch of an app that already runs only brings it to the front.
         // When that process lacks this simulator's injection, or plainly
         // started before this listener and so dialed one we no longer hold,
-        // no process will connect, so waiting would only stall the launch.
+        // no process will connect, so waiting would only stall the launch,
+        // unless the listener is so new that the process may still dial in.
         const running = inspection?.process;
         if (running && !ofLaunch()) {
           if (!processCarriesInjection(running.env, endpoint)) {
             return `native network capture is on for ${bundleId}, but its running process (pid ${running.pid}) was launched without argent's injection for this simulator, so capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`;
           }
-          if (running.ageMs > Date.now() - listeningSince + NATIVE_DEVTOOLS_AGE_SLOP_MS) {
+          const listenerAgeMs = Date.now() - listeningSince;
+          if (
+            running.ageMs > listenerAgeMs + NATIVE_DEVTOOLS_AGE_SLOP_MS &&
+            !mayStillDialIn(listenerAgeMs)
+          ) {
             return `native network capture is on for ${bundleId}, but its running process (pid ${running.pid}) started before this tool-server's native-devtools listener, so it never connects and capture cannot be armed in it; call restart-app to start a process that is armed, then network-capture-start again, since a relaunch ends the JS layer's capture`;
           }
         }

@@ -12,6 +12,7 @@ import type {
 import type { MoqClient } from "./moq-client";
 import { assertAllowedSimServerEndpoint } from "./external-devices";
 import { captureOnDemandDropped } from "./profiling-devices";
+import { releaseHeldTouch, withTouchLock } from "./held-touch";
 import { resolveLivePanel, screenLabel, unresolvedPanelNote, type FoldablePanel } from "./foldable";
 import { isIosSimulator, resolveDevice } from "./device-info";
 import {
@@ -113,6 +114,8 @@ interface Connection {
    * order. Released on this socket when it is dropped (`releaseHeldKeys`).
    */
   heldKeys: number[];
+  /** Every api that sent on this socket: instances that share an apiUrl share the socket. */
+  apis: Set<SimulatorServerApi>;
 }
 
 const connections = new Map<string, Connection>();
@@ -200,6 +203,21 @@ function transportError(cmd: string, apiUrl: string, detail: string): FailureErr
   );
 }
 
+function connectionRefusedError(cmd: string, api: SimulatorServerApi): FailureError {
+  const next = api.external
+    ? `Check that the provider's simulator-server at ${api.apiUrl} is running.`
+    : "The next call connects to a new simulator-server.";
+  return new FailureError(
+    `simulator-server did not accept the '${cmd}' command: the connection was refused. ` +
+      `The command was NOT delivered to the device. ${next}`,
+    { ...COMMAND_TRANSPORT_FAILURE, failure_stage: "simulator_command_connection_refused" }
+  );
+}
+
+function isConnectionRefused(err: Error): boolean {
+  return (err as NodeJS.ErrnoException).code === "ECONNREFUSED";
+}
+
 /**
  * The MoQ twin of `transportError`: the send itself rejected, so the input was
  * never written to the remote simulator.
@@ -223,6 +241,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
     existing &&
     (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING)
   ) {
+    existing.apis.add(api);
     return existing;
   }
   /**
@@ -233,7 +252,7 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
    */
   const { host } = new URL(api.apiUrl);
   const ws = new WebSocket(`ws://${host}/ws`);
-  const conn: Connection = { ws, pending: new Map(), heldKeys: [] };
+  const conn: Connection = { ws, pending: new Map(), heldKeys: [], apis: new Set([api]) };
 
   ws.on("message", (data: WebSocket.RawData) => {
     const text = Buffer.isBuffer(data)
@@ -290,6 +309,11 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
   // their ack timeout instead of failing at once.
   ws.on("error", (err: Error) => {
     connections.delete(key);
+    if (isConnectionRefused(err)) {
+      failAllPending(conn, (cmd) => connectionRefusedError(cmd, api));
+      for (const user of conn.apis) user.onConnectionRefused?.();
+      return;
+    }
     failAllPending(conn, (cmd) => transportError(cmd, key, err.message));
   });
   ws.on("close", () => {
@@ -326,7 +350,37 @@ function getOrCreateConnection(api: SimulatorServerApi): Connection {
 export async function sendCommand(
   api: SimulatorServerApi,
   cmd: Record<string, unknown>,
-  options: { ackTimeoutMs?: number } = {}
+  options: {
+    ackTimeoutMs?: number;
+    /**
+     * The caller already holds the device's touch lock (utils/held-touch.ts)
+     * and has lifted any held finger itself, so a Down skips both.
+     */
+    touchLockHeld?: boolean;
+  } = {}
+): Promise<SendCommandOutcome> {
+  // One touch sequence at a time: a new Down waits for a gesture-custom train
+  // in flight, then lifts a finger such a train left down, and is sent only
+  // if that lift succeeded (utils/held-touch.ts).
+  const deviceId = api.deviceId;
+  if (
+    (cmd.cmd === "touch" || cmd.cmd === "edgeTouch") &&
+    cmd.type === "Down" &&
+    deviceId &&
+    !options.touchLockHeld
+  ) {
+    return withTouchLock(deviceId, async () => {
+      await releaseHeldTouch(deviceId);
+      return sendCommandUnlocked(api, cmd, options);
+    });
+  }
+  return sendCommandUnlocked(api, cmd, options);
+}
+
+async function sendCommandUnlocked(
+  api: SimulatorServerApi,
+  cmd: Record<string, unknown>,
+  options: { ackTimeoutMs?: number }
 ): Promise<SendCommandOutcome> {
   const cmdName = typeof cmd.cmd === "string" ? cmd.cmd : "unknown";
   // The UI turns with the device, and a button (home, app switcher, lock) can
@@ -341,8 +395,9 @@ export async function sendCommand(
     await sendViaTransport(api.transport, native, cmdName);
     return turnWarning !== undefined ? { warning: turnWarning } : {};
   }
-  const conn = getOrCreateConnection(api);
   const { cmd: targeted, warning: screenWarning } = await withActiveScreen(api, native);
+  // Only after the panel query: a refusal that lands during it has no command to fail.
+  const conn = getOrCreateConnection(api);
   const warning =
     turnWarning !== undefined && screenWarning !== undefined
       ? `${screenWarning} ${turnWarning}`

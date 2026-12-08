@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { FAILURE_CODES, describeParamIssues, getFailureSignal } from "@argent/registry";
 import type { InvokeToolOptions, Registry, ResolvedFileInput, ToolContext } from "@argent/registry";
+import {
+  deviceIdForInvalidation,
+  invalidateSettledTree,
+  shouldInvalidateSettledTree,
+} from "./settled-tree-cache";
 
 /**
  * Dispatch a tool as a child of the current orchestrator invocation.
@@ -18,8 +23,10 @@ import type { InvokeToolOptions, Registry, ResolvedFileInput, ToolContext } from
  * The abort `signal` is forwarded on both paths so a client disconnect cancels a
  * sub-tool that would otherwise poll on to its own timeout, and so are
  * `flowStack`, the chain of enclosing flow runs a nested `flow-execute` checks
- * itself against, `flowSecret`, the secret holder it shares with them, and
- * `clientSecrets`, which a nested `type:` step resolves against. `extra` is
+ * itself against, `flowSecret`, the secret holder it shares with them,
+ * `clientSecrets`, which a nested `type:` step resolves against,
+ * `clientFlags`, the caller's flag values a nested tool reads, and
+ * `telemetryOff`, the caller's telemetry opt-out. `extra` is
  * what a dispatcher decided for this one call, and a key in it wins over the
  * same key of `ctx`: `fileInputs`, the outcome of the file boundary it applied
  * to `args` itself (a `tool:` step's file arguments, read from the client or,
@@ -38,6 +45,7 @@ export async function invokeSubTool<T = unknown>(
     fileInputs?: Record<string, ResolvedFileInput>;
     flowStack?: InvokeToolOptions["flowStack"];
     flowSecret?: InvokeToolOptions["flowSecret"];
+    flowOutput?: InvokeToolOptions["flowOutput"];
   }
 ): Promise<T> {
   const signal = ctx?.signal;
@@ -48,12 +56,25 @@ export async function invokeSubTool<T = unknown>(
     ...(extra?.fileInputs ? { fileInputs: extra.fileInputs } : {}),
     ...(flowStack ? { flowStack } : {}),
     ...(flowSecret ? { flowSecret } : {}),
+    ...(extra?.flowOutput ? { flowOutput: extra.flowOutput } : {}),
     ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
+    ...(ctx?.clientFlags ? { clientFlags: ctx.clientFlags } : {}),
+    ...(ctx?.telemetryOff ? { telemetryOff: true } : {}),
+    ...(ctx?.session ? { session: ctx.session } : {}),
   };
+  const subDef = typeof registry.getTool === "function" ? registry.getTool(toolId) : undefined;
+  const invalidatesTree = shouldInvalidateSettledTree(subDef?.id ?? toolId);
+  const invalidationTarget = invalidatesTree ? deviceIdForInvalidation(args) : undefined;
+  if (invalidatesTree) invalidateSettledTree(invalidationTarget);
+
   if (!recordChildInvocation) {
-    return signal || Object.keys(forwarded).length > 0
-      ? registry.invokeTool<T>(toolId, args, { ...(signal ? { signal } : {}), ...forwarded })
-      : registry.invokeTool<T>(toolId, args);
+    try {
+      return await (signal || Object.keys(forwarded).length > 0
+        ? registry.invokeTool<T>(toolId, args, { ...(signal ? { signal } : {}), ...forwarded })
+        : registry.invokeTool<T>(toolId, args));
+    } finally {
+      if (invalidatesTree) invalidateSettledTree(invalidationTarget);
+    }
   }
 
   const toolInvocationId = randomUUID();
@@ -66,6 +87,7 @@ export async function invokeSubTool<T = unknown>(
       ...forwarded,
     });
   } finally {
+    if (invalidatesTree) invalidateSettledTree(invalidationTarget);
     release();
   }
 }

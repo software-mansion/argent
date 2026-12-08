@@ -1,7 +1,9 @@
 ---
 name: argent-metro-debugger
-description: Debug JavaScript with Argent in React Native apps on iOS, Android, Vega, and macOS, or in Chromium and Electron over CDP. Use when connecting to a runtime, inspecting React components, reading console logs, evaluating JavaScript, or inspecting and checking an app's HTTP requests.
+description: Develop and debug React Native apps and JS runtimes (Metro, console logs, React trees, JS eval, HTTP). Use when building/debugging RN or inspecting JS/CDP runtimes.
 ---
+
+For starting or building a React Native app, fixing native builds, or running tests on iOS/Android, read [React Native app workflow](references/react-native-app-workflow.md) first.
 
 ## 1. Prerequisites
 
@@ -9,7 +11,7 @@ Physical iPhone: not supported; every `debugger-*` tool rejects `kind: "device"`
 
 - **React Native (iOS / Android)**: Metro running (default `localhost:8081`) and the app connected to it. Verify with `debugger-status`.
 - **Android**: a physical device, a TV emulator, or a dev client that loads from `localhost` needs `adb -s <serial> reverse tcp:<port> tcp:<port>` (default 8081). If `list-devices` returns a note about the adb server, prefix the command as the note shows. Run it again after a reboot or an adb restart; Argent doesn't restore it. A bare RN app on a phone emulator uses `10.0.2.2` and doesn't need it; `react-native run-android` and `expo run:android` set it up themselves.
-- **Vega (Fire TV)**: a **Debug `.vpkg`** (a Release build never attaches) and Metro reachable from the device (`vega device start-port-forwarding --port 8081 --forward false`). `debugger-component-tree`, `debugger-inspect-element`, `debugger-reload-metro` and the `react-profiler-*` / `profiler-*` tools are unavailable there; see `references/vega.md` of the `argent-tv-interact` skill.
+- **Vega (Fire TV)**: a **Debug `.vpkg`** (a Release build never attaches) and Metro reachable from the device (`vega device start-port-forwarding --port 8081 --forward false`). `debugger-component-tree`, `debugger-inspect-element`, `debugger-reload-metro` and the `react-profiler-*` / `profiler-*` tools are unavailable there; see `references/vega.md` of the `argent-targets` skill.
 - **Chromium (CDP)**: an Electron app booted with `boot-device` `electronAppPath`, or a Chromium browser exposing a CDP port (`list-devices` finds it). Pass its `chromium-cdp-<port>` id as `device_id`. Only `debugger-connect`, `debugger-status`, `debugger-evaluate`, `debugger-log-registry`, `view-network-logs` and `view-network-request-details` work there; the other debugger and profiler tools are React Native only.
 
 ## 2. Tools
@@ -43,9 +45,9 @@ If `debugger-reload-metro` fails to reload the Mac app, use `restart-app` for an
 ### Inspect network requests
 
 1. Choose the log. Use `view-network-logs` for JavaScript or the active Chromium tab and `native-network-logs` for OkHttp or URLSession. The two logs can show the same request.
-2. Start before triggering the request. On iOS simulators, Android, and Mac apps, call `network-capture-start`. Select `layer: "js"` or `layer: "native"` when you only need one. Check that the layer you need is armed. On Vega, read the JS log to start. On Chromium, read the log to attach or call start if you need a window for a request check.
-3. After the action, use `await-network-request` to check for a specific request or read the logs to explore traffic. On Vega, use the log. On Chromium, use a valid placeholder bundle ID such as `argent.capture` for start, stop, and wait. The log includes traffic outside the window. For redirects, Chromium waits match the final URL and method. Other layers match the URL the app requested.
-4. For an `unmet` wait, check the action and matcher against the near misses. For `unreadable`, follow the layer notes before repeating the action. A wait can restore recording while a JS window is active, but may miss requests sent before it reconnects.
+2. Open the capture window with `network-capture-start`. Start before the action to include its requests, or after it to check only later traffic. Allow earlier native requests to reach capture first in that case. Select `layer: "js"` or `layer: "native"` if you need only one, and check that it armed. On Vega, read the JS log to start capture. On Chromium, use a placeholder bundle ID such as `argent.capture` for start, stop, and wait. Read the log directly to attach without a window.
+3. Use `await-network-request` to check for a match, or set `absent: true` to check that none appears. Add a body or request header check when the URL and status alone cannot identify the expected call. For Chromium redirects, match the final URL and method. On Vega or when exploring traffic, read the log. Chromium logs include traffic outside the window.
+4. For `unmet`, check `nearMisses` for a missing match or `match` for a forbidden request. For `unreadable`, use `note` to find what Argent could not verify. If capture had a gap, start a new window once capture is ready and repeat the check. A JavaScript reconnection can resume capture with a gap.
 5. Pass an ID from the log or wait to `view-network-request-details`. Read Android native bodies you need before stopping. Stop the capture you started with `network-capture-stop`. Check `armed` and `reason` to confirm what stopped. On Chromium, a stop closes the window and leaves tab logging active.
 
 Keep the original `udid` for start, wait, stop, and native reads. On iOS simulators and Android, if shared Metro requires a logical ID, use it as `logicalDeviceId` on start and stop and as `device_id` on JS reads. For Mac apps, keep `macos-app-<bundle id>` for capture and JS reads, even on shared Metro. Check the project's Metro start script if the port is unclear. Pass the same port throughout when it differs from the device default. The wait reuses the target from start.
@@ -60,7 +62,7 @@ After a JavaScript reload or relaunch, start JS capture again before repeating t
 
 What the `guidance` does not tell you:
 
-- **Metro not running**: start it yourself unless the user asked you not to, in the background, with the project's own start script (see `argent-react-native-app-workflow`). Wait until it is ready, then retry once. If you cannot determine the project root, ask the user. A non-Metro process on the port lands here too; the `got:` text in `detail` shows what answered.
+- **Metro not running**: start it yourself unless the user asked you not to, in the background, with the project's own start script (see [React Native app workflow](references/react-native-app-workflow.md)). Wait until it is ready, then retry once. If you cannot determine the project root, ask the user. A non-Metro process on the port lands here too; the `got:` text in `detail` shows what answered.
 - **No app connected**: relaunch with `restart-app`. `debugger-reload-metro` cannot fix this; it needs an attached app too.
 - **Was connected, then tools fail**: the app may have crashed or closed. `restart-app`, then `debugger-connect` again; if you were using a `logicalDeviceId`, use the fresh one it returns.
 - **`projectRoot` is `""` and source lookups report no file:line**: not a failure. Legacy Metro (RN 0.72 and older, e.g. Vega) sends no project root. `debugger-evaluate`, console logs and the network inspector still work; do not restart Metro to "fix" it.

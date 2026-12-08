@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { chromiumIdFromPort } from "./device-info";
 import { ensureCdpReachable, discoverPrimaryPage } from "../blueprints/chromium-cdp";
+import { argentHomeDir } from "@argent/configuration-core";
 
 export interface ChromiumDevice {
   platform: "chromium";
@@ -11,9 +11,9 @@ export interface ChromiumDevice {
   id: string;
   /** CDP debugging port. */
   port: number;
-  /** Title of the primary page target. */
+  /** Title of the primary page target; empty when every tab or window is closed. */
   title: string;
-  /** URL of the primary page target. */
+  /** URL of the primary page target; empty when every tab or window is closed. */
   url: string;
   /** Browser version string from /json/version. */
   browser: string | null;
@@ -49,8 +49,7 @@ const TRACKED_PORTS = new Set<number>();
  */
 function portsFilePath(): string {
   return (
-    process.env.ARGENT_CHROMIUM_PORTS_FILE ??
-    path.join(os.homedir(), ".argent", "chromium-cdp-ports.json")
+    process.env.ARGENT_CHROMIUM_PORTS_FILE ?? path.join(argentHomeDir(), "chromium-cdp-ports.json")
   );
 }
 
@@ -99,26 +98,35 @@ export function getCandidateChromiumPorts(): number[] {
   return Array.from(new Set([9222, ...fromEnv, ...TRACKED_PORTS, ...loadPersistedPorts()]));
 }
 
+async function discoverPageOrNone(port: number, signal: AbortSignal) {
+  try {
+    return await discoverPrimaryPage(port, signal);
+  } catch (err) {
+    if (getFailureSignal(err)?.failure_stage === "chromium_cdp_discover_page_none") return null;
+    throw err;
+  }
+}
+
 async function probePort(port: number, timeoutMs: number): Promise<ChromiumDevice | null> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const version = await ensureCdpReachable(port, ctrl.signal);
-    const target = await discoverPrimaryPage(port, ctrl.signal);
+    const target = await discoverPageOrNone(port, ctrl.signal);
     return {
       platform: "chromium",
       id: chromiumIdFromPort(port),
       port,
-      title: target.title ?? "",
-      url: target.url ?? "",
+      title: target?.title ?? "",
+      url: target?.url ?? "",
       browser: version.Browser ?? null,
       state: "Running",
     };
   } catch (err) {
     // Drop the port only when nothing answers on it. Any other failure means
-    // something is still listening: an Electron app whose last window closed
-    // answers /json/version but lists no page target, and pruning it there
-    // hides a running app from list-devices for good.
+    // something is still listening, for example an app showing only
+    // devtools:// pages, and pruning it there hides a running app from
+    // list-devices for good.
     if (getFailureSignal(err)?.error_code === FAILURE_CODES.CHROMIUM_CDP_UNREACHABLE) {
       TRACKED_PORTS.delete(port);
       // Only touch the file when this port was persisted — a failed probe of
@@ -134,8 +142,8 @@ async function probePort(port: number, timeoutMs: number): Promise<ChromiumDevic
 }
 
 /**
- * Probe candidate CDP ports in parallel; ports that fail to answer with a
- * usable page target are silently omitted.
+ * Probe candidate CDP ports in parallel; ports that do not answer, or show
+ * only devtools:// pages, are silently omitted.
  */
 export async function discoverChromiumDevices(options?: {
   timeoutMs?: number;

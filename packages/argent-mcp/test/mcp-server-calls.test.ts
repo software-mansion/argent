@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -10,7 +18,7 @@ import { runInNewContext } from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ToolsServerPaths } from "@argent/tools-client";
-import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "../src/auto-capture.js";
+import { AUTO_DESCRIBE_HEADER, getAutoScreenshotDelayMs } from "@argent/tools-client";
 import { treeDiffHeader, unchangedTreeNote } from "../src/unchanged-tree.js";
 import { screenshotIdLine, unchangedScreenshotNote } from "../src/unchanged-screenshot.js";
 import {
@@ -234,7 +242,7 @@ async function startStub({
                 id: 1,
                 timestamp: "2026-11-25T08:00:00.000Z",
                 level: "error",
-                message: "Boom",
+                message: "\u001b[31mBoom\u001b[0m",
               },
             ],
           },
@@ -449,7 +457,7 @@ describe("startMcpServer tool calls", () => {
     );
   });
 
-  it("renders native-network-logs and debugger-log-registry in their short text forms", async () => {
+  it("renders native-network-logs and debugger-log-registry in their short text forms, with control characters escaped", async () => {
     const net = await client.callTool({ name: "native-network-logs", arguments: {} });
     expect(net.isError).toBeFalsy();
     expect(net.content).toHaveLength(1);
@@ -472,7 +480,7 @@ describe("startMcpServer tool calls", () => {
         "[x1] error #1 App.tsx:9 | Boom",
         "",
         "Recent entries (1, oldest first):",
-        "[L:1] 2026-11-25T08:00:00.000Z error | Boom",
+        "[L:1] 2026-11-25T08:00:00.000Z error | \\u001b[31mBoom\\u001b[0m",
       ].join("\n")
     );
   });
@@ -492,6 +500,49 @@ describe("startMcpServer tool calls", () => {
     expect(sent.appPath.__argentFileInput).toBe(true);
     expect(sent.appPath.uploadId).toBe("u-1");
     expect(posts[0]!.headers["x-argent-ai-client"]).toBe("other");
+  });
+
+  it("sends one session id per connection and releases its devices when the connection closes", async () => {
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+    const session = requests.find((r) => r.url === "/tools/gesture-tap")?.headers[
+      "x-argent-session"
+    ];
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-session"]).toBe(session);
+    });
+  });
+
+  it("sends this caller's preferences with the release", async () => {
+    vi.stubEnv("DO_NOT_TRACK", "1");
+    await client.callTool({ name: "gesture-tap", arguments: { udid: "u", x: 0.5, y: 0.5 } });
+
+    await client.close();
+    await vi.waitFor(() => {
+      const release = requests.find((r) => r.url === "/tools/release-device");
+      expect(release?.headers["x-argent-client-telemetry"]).toBe("off");
+      expect(release?.headers["x-argent-client-flags"]).toMatch(/^video-watermark=[01]$/);
+    });
+  });
+
+  it("leaves the host process's ARGENT_SESSION in place", async () => {
+    vi.stubEnv("ARGENT_SESSION", "host-job");
+    const second = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+    expect(process.env.ARGENT_SESSION).toBe("host-job");
+    await second.close();
+  });
+
+  it("sends no release for a connection that made no tool call", async () => {
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests.some((r) => r.url === "/tools/release-device")).toBe(false);
   });
 
   it("keeps uploading after the link is removed mid-session", async () => {
@@ -561,9 +612,7 @@ describe("startMcpServer tool calls", () => {
     const result = await client.callTool({ name: "noted", arguments: {} });
 
     expect(result.isError).toBeFalsy();
-    const content = result.content as Array<{ type: string; text?: string }>;
-    expect(content[0]).toEqual({ type: "text", text: "a note" });
-    expect(textOf(result)).toContain('"ok":true');
+    expect(result.content).toEqual([{ type: "text", text: 'a note\n{"ok":true}' }]);
   });
 
   it("tells the agent what is new on the first call after an update, and only then", async () => {
@@ -573,14 +622,43 @@ describe("startMcpServer tool calls", () => {
       const first = await client.callTool({ name: "noted", arguments: {} });
       const second = await client.callTool({ name: "noted", arguments: {} });
 
-      const firstContent = first.content as Array<{ type: string; text?: string }>;
-      expect(firstContent.at(-1)?.text).toMatch(
-        new RegExp(`^Argent was updated to v${version} before this session\\.`)
-      );
-      expect(textOf(second)).not.toContain("Argent was updated");
+      expect(first.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(
+            `a note\n{"ok":true}\nArgent was updated to v${version} before this session.`
+          ),
+        },
+      ]);
+      expect(second.content).toEqual([{ type: "text", text: 'a note\n{"ok":true}' }]);
       expect(getWhatsNewSeenVersion()).toBe(version);
     } finally {
       setWhatsNewSeenVersion(version);
+    }
+  });
+
+  it("leaves a newer installed version's highlights for the adapter that ships them", async () => {
+    const previous = "0.33.0";
+    vi.stubGlobal("ARGENT_CLI_VERSION", previous);
+    setWhatsNewSeenVersion(previous);
+    try {
+      const old = await connect({
+        bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+        simulatorServerDir: "",
+        nativeDevtoolsDir: "",
+      });
+      try {
+        expect(old.getServerVersion()?.version).toBe(getInstalledVersion());
+        expect(textOf(await old.callTool({ name: "noted", arguments: {} }))).not.toContain(
+          "Argent was updated"
+        );
+        expect(getWhatsNewSeenVersion()).toBe(previous);
+      } finally {
+        await old.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      setWhatsNewSeenVersion(getInstalledVersion());
     }
   });
 
@@ -602,6 +680,31 @@ describe("startMcpServer tool calls", () => {
     } finally {
       unsetFlag("whats-new", "global", { homeDir: TEST_HOME });
       setWhatsNewSeenVersion(version);
+    }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent home", () => {
+  it("refuses before it follows a link.json", async () => {
+    const stub = await startStub();
+    const home = join(TEST_HOME, ".argent");
+    mkdirSync(home, { recursive: true });
+    const link = { url: stub.url, host: "127.0.0.1", port: stub.port, createdAt: "2026-12-01" };
+    writeFileSync(join(home, "link.json"), JSON.stringify(link));
+    chmodSync(home, 0o777);
+    try {
+      await expect(
+        connect({
+          bundlePath: join(TEST_HOME, "missing.cjs"),
+          simulatorServerDir: "",
+          nativeDevtoolsDir: "",
+        })
+      ).rejects.toThrow(/writable by other users/);
+      expect(stub.requests).toEqual([]);
+    } finally {
+      chmodSync(home, 0o700);
+      rmSync(join(home, "link.json"));
+      await stub.close();
     }
   });
 });
@@ -678,6 +781,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   const CAPTURE_LISTING = {
     tools: [
       "gesture-tap",
+      "gesture-pinch",
       "tv-remote",
       "await-ui-element",
       "await-screen-idle",
@@ -741,6 +845,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     stub = await startStub({
       routes: {
         "/tools/gesture-tap": (res) => send(res, 200, { data: { tapped: true } }),
+        "/tools/gesture-pinch": (res) => send(res, 200, { data: { pinched: true } }),
         "/tools/tv-remote": (res) => send(res, 200, { data: { pressed: ["down"], count: 1 } }),
         "/tools/await-ui-element": (res) => send(res, 200, { data: waitResult }),
         "/tools/await-screen-idle": (res) => {
@@ -818,9 +923,13 @@ describe("startMcpServer screen capture after an interaction", () => {
       arguments: { udid, condition: "visible", selector: { text: "Settings" } },
     });
   const describeScreen = (udid = "u") => client.callTool({ name: "describe", arguments: { udid } });
-  /** The last text block: the element tree after an action, or the note. */
-  const lastText = (result: Result) =>
-    (result.content as Array<{ type: string; text?: string }>).at(-1)!.text!;
+  /** The end of the text, from its header on: the element tree after an action, or the note. */
+  const lastText = (result: Result) => {
+    const text = textOf(result);
+    const header = text.lastIndexOf(AUTO_DESCRIBE_HEADER);
+    expect(header).toBeGreaterThanOrEqual(0);
+    return text.slice(header);
+  };
   /** The id the result gives its full tree, as the agent reads it. */
   const treeId = (result: Result) => {
     const id = /^Tree id: (\S+)$/m.exec(textOf(result))?.[1];
@@ -846,6 +955,15 @@ describe("startMcpServer screen capture after an interaction", () => {
       .filter((entry) => entry.event === "auto_describe");
   const toolCalls = () =>
     stub.requests.filter((r) => r.url.startsWith("/tools/")).map((r) => r.url);
+
+  it("gives the caller's `out` to the screenshot renderer", async () => {
+    const out = join(TEST_HOME, "kept.png");
+
+    const result = await client.callTool({ name: "screenshot", arguments: { udid: "u", out } });
+
+    const text = (result.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    expect(text).toContain(`Could not save to ${out}:`);
+  });
 
   it("appends the screenshot, then the element tree, after the tool result", async () => {
     const result = await tap();
@@ -877,6 +995,16 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(text).toContain('"pressed"');
     expect(text).toContain("--- Screen after action ---");
     expect(text).toContain(AUTO_DESCRIBE_HEADER);
+  });
+
+  it("escapes control characters in the element tree", async () => {
+    describeText = 'button "Pay\u001b[8mnow\u009b" (0.1,0.2,0.3,0.1)';
+
+    const result = await tap();
+
+    expect(lastText(result)).toBe(
+      fullTree(result, 'button "Pay\\u001b[8mnow\\u009b" (0.1,0.2,0.3,0.1)')
+    );
   });
 
   it("keeps describe's hint with the element tree", async () => {
@@ -911,6 +1039,49 @@ describe("startMcpServer screen capture after an interaction", () => {
     const content = second.content as Array<{ type: string; text?: string }>;
     expect(content.some((c) => c.type === "image")).toBe(false);
     expect(textOf(second)).toContain(unchangedScreenshotNote(screenshotId(first), "gesture-tap"));
+  });
+
+  it("sends a result without an image as one text block, one part per line", async () => {
+    const tapped = await tap();
+    const shotNote = unchangedScreenshotNote(screenshotId(tapped), "gesture-tap");
+
+    const described = await describeScreen();
+    const waited = await wait();
+
+    // Claude Code shows the blocks of such a result with nothing between them.
+    expect(described.content).toEqual([
+      {
+        type: "text",
+        text: [
+          '{"description":"button Done (0.1,0.2,0.3,0.1)"}',
+          `Tree id: ${treeId(described)}`,
+        ].join("\n"),
+      },
+    ]);
+    expect(waited.content).toEqual([
+      {
+        type: "text",
+        text: [
+          '{"success":true,"elapsed":120}',
+          "--- Screen after action ---",
+          shotNote,
+          note(treeId(described), "describe"),
+        ].join("\n"),
+      },
+    ]);
+  });
+
+  it("skips tree memory on describe({ raw: true }) so later pruned auto-describes keep the last pruned base", async () => {
+    const pruned = await describeScreen();
+    const prunedId = treeId(pruned);
+
+    describeText = "ROOT AXGroup (0,0,1,1)\n  button Done (0.1,0.2,0.3,0.1)";
+    const raw = await client.callTool({ name: "describe", arguments: { udid: "u", raw: true } });
+    expect(textOf(raw)).not.toContain("Tree id:");
+
+    describeText = "button Done (0.1,0.2,0.3,0.1)";
+    const followUp = await wait();
+    expect(lastText(followUp)).toBe(note(prunedId, "describe"));
   });
 
   it("still sends a changed screenshot when the tree is identical", async () => {
@@ -991,14 +1162,10 @@ describe("startMcpServer screen capture after an interaction", () => {
 
     const described = await describeScreen();
 
-    // Right after the tree, before the screenshot of the describe call.
-    const blocks = (described.content as Array<{ type: string; text?: string }>).map((c) =>
-      c.type === "image" ? "image" : c.text!.split("\n")[0]
-    );
-    expect(blocks.slice(0, 3)).toEqual([
+    // `describe` returns only the tree and its id (no auto-screenshot or idle wait).
+    expect(textOf(described).split("\n")).toEqual([
       '{"description":"button Done (0.1,0.2,0.3,0.1)"}',
       `Tree id: ${treeId(described)}`,
-      "--- Screen after action ---",
     ]);
     expect(textOf(described)).toContain("button Done");
     expect(treeId(described)).not.toBe(treeId(tapped));
@@ -1117,10 +1284,117 @@ describe("startMcpServer screen capture after an interaction", () => {
     }
   });
 
-  it("captures the screenshot and the tree at the same time once the screen settled", async () => {
+  it("declares the capture budget as the deadline of each capture call", async () => {
     await tap();
 
+    const deadline = (url: string) =>
+      Number(stub.requests.find((r) => r.url === url)!.headers["x-argent-deadline-ms"]);
+    expect(deadline("/tools/gesture-tap")).toBe(30_000);
+    const idleBudget = getAutoScreenshotDelayMs("gesture-tap") + CAPTURE_MS;
+    expect(deadline("/tools/await-screen-idle")).toBeGreaterThan(idleBudget - 500);
+    expect(deadline("/tools/await-screen-idle")).toBeLessThanOrEqual(idleBudget);
+    for (const url of ["/tools/screenshot", "/tools/describe"]) {
+      expect(deadline(url)).toBeGreaterThan(0);
+      expect(deadline(url)).toBeLessThanOrEqual(CAPTURE_MS);
+    }
+  });
+
+  it("reads the tree first in adaptive mode once settled, then takes a screenshot only when needed", async () => {
+    // Default stub tree has 1 line (sparse), so adaptive mode reads describe first, then captures screenshot.
+    await tap();
+    expect(events).toEqual([
+      "describe start",
+      "describe end",
+      "screenshot start",
+      "screenshot end",
+    ]);
+  });
+
+  it("skips the screenshot on a rich settled tree and triggers one when a follow-up tap leaves the tree unchanged", async () => {
+    const logPath = join(TEST_HOME, "mcp-calls.log");
+    const logStart = readFileSync(logPath, "utf8").length;
+    const richTree = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      ...Array.from(
+        { length: 12 },
+        (_, i) => `  AXButton "Row ${i}" @(0.5,${(0.1 + i * 0.05).toFixed(2)})`
+      ),
+    ].join("\n");
+    describeText = richTree;
+
+    // First tap onto a rich settled tree: no screenshot needed.
+    const first = await tap();
+    expect(textOf(first)).not.toContain("--- Screen after action ---");
+    expect(textOf(first)).toContain(AUTO_DESCRIBE_HEADER);
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(0);
+
+    // Second tap changes one row (diff): still rich & changed, so no screenshot needed.
+    describeText = richTree.replace('"Row 2"', '"Row 2" value="1"');
+    const second = await tap();
+    expect(textOf(second)).not.toContain("--- Screen after action ---");
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(0);
+
+    // Third tap leaves the post-diff tree identical (e.g. visual-only / occluded / missed tap):
+    // adaptive mode must immediately capture a screenshot.
+    const third = await tap();
+    expect(textOf(third)).toContain("--- Screen after action ---");
+    expect(toolCalls().filter((u) => u === "/tools/screenshot")).toHaveLength(1);
+
+    const logEntries = readFileSync(logPath, "utf8")
+      .slice(logStart)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(logEntries.filter((e) => e.event === "auto_screenshot_skipped")).toHaveLength(2);
+    expect(logEntries.find((e) => e.event === "auto_screenshot")?.reason).toBe("tree-unchanged");
+  });
+
+  it("still captures a screenshot for visual-spatial gestures even on a rich settled tree", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Photos" @(0.5,0.08)',
+      '  AXButton "Back" @(0.1,0.08)',
+      '  AXButton "Share" @(0.9,0.08)',
+      '  AXButton "Delete" @(0.9,0.92)',
+    ].join("\n");
+
+    const result = await client.callTool({
+      name: "gesture-pinch",
+      arguments: { udid: "u", x: 0.5, y: 0.5, scale: 2 },
+    });
+
+    expect(textOf(result)).toContain("--- Screen after action ---");
     expect(events.slice(0, 2).sort()).toEqual(["describe start", "screenshot start"]);
+  });
+
+  it("captures the screenshot and the tree in parallel when always-auto-screenshot is enabled", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Settings" @(0.2,0.12)',
+      '  AXButton "General" @(0.5,0.36)',
+      '  AXButton "Accessibility" @(0.5,0.42)',
+      '  AXButton "Camera" @(0.5,0.5)',
+    ].join("\n");
+    setFlag("always-auto-screenshot", true, "global");
+    const alwaysClient = await connect(
+      {
+        bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+        simulatorServerDir: "",
+        nativeDevtoolsDir: "",
+      },
+      { captureTimeoutMs: CAPTURE_MS }
+    );
+    try {
+      const result = await alwaysClient.callTool({
+        name: "gesture-tap",
+        arguments: { udid: "u", x: 0.5, y: 0.5 },
+      });
+      expect(textOf(result)).toContain("--- Screen after action ---");
+      expect(events.slice(0, 2).sort()).toEqual(["describe start", "screenshot start"]);
+    } finally {
+      await alwaysClient.close();
+      unsetFlag("always-auto-screenshot", "global");
+    }
   });
 
   it("captures the tree after the screenshot when the screen did not settle", async () => {

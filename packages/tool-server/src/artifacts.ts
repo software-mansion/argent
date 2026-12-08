@@ -65,6 +65,8 @@ export function makeArtifactRoute(registry: Registry) {
         .json({ error: `Artifact "${id}" file no longer exists on the tool-server host` });
       return;
     }
+    // "close" has fired already for a client gone during the await.
+    if (res.destroyed) return;
 
     // Archive a directory bundle (e.g. a `.trace`) on demand: only a remote
     // download pays for zipping, since local clients use the directory in place
@@ -80,11 +82,20 @@ export function makeArtifactRoute(registry: Registry) {
 
     const stream = createReadStream(entry.path);
     stream.on("error", () => {
-      if (!res.headersSent) res.status(500).json({ error: `Failed to read artifact "${id}"` });
+      if (!res.headersSent) sendDownloadError(res, `Failed to read artifact "${id}"`);
       else res.destroy();
     });
+    // pipe() leaves the file open when the client aborts mid-download.
+    res.on("close", () => stream.destroy());
     stream.pipe(res);
   };
+}
+
+// Drops the download headers first: `res.json` keeps an existing Content-Type.
+function sendDownloadError(res: Response, error: string): void {
+  res.removeHeader("Content-Type");
+  res.removeHeader("Content-Disposition");
+  res.status(500).json({ error });
 }
 
 /** Express handler for `GET /artifacts`: the inventory, minus host paths. */
@@ -117,13 +128,11 @@ function streamDirectoryAsArchive(
   // tar's "file changed as we read it" on a live trace) and deadlock the child.
   const child = spawn("tar", createTarArgs(entry.path), {
     stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
   });
   child.on("error", (err) => {
     if (!res.headersSent) {
-      // The answer is an error now, not the archive the headers above name.
-      res.removeHeader("Content-Disposition");
-      res.type("json");
-      res.status(500).json({ error: `Failed to archive artifact "${id}": ${err.message}` });
+      sendDownloadError(res, `Failed to archive artifact "${id}": ${err.message}`);
     } else {
       res.destroy();
     }

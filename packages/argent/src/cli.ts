@@ -11,7 +11,7 @@ import type * as Installer from "@argent/installer";
 import type * as Mcp from "@argent/mcp";
 import type * as Cli from "@argent/cli";
 import { BUNDLED_RUNTIME_PATHS } from "./bundled-paths.js";
-import { installFatalHandlers } from "./fatal-handlers.js";
+import { argentHomeDir, installFatalHandlers } from "./fatal-handlers.js";
 import {
   INSTALLER_COMMAND_META,
   installerHelpRequested,
@@ -96,6 +96,31 @@ async function loadCli(): Promise<typeof Cli> {
   return (await import("./cli-cmds.mjs" as any)) as typeof Cli;
 }
 
+/**
+ * Creates a missing Argent home as 0700 before any command writes to it, so a
+ * home made under umask 002 is not refused as shared.
+ */
+function createPrivateArgentHome(): void {
+  const home = argentHomeDir();
+  try {
+    fs.mkdirSync(path.dirname(home), { recursive: true });
+    fs.mkdirSync(home, { mode: 0o700 });
+  } catch {
+    // Already there, or reported by whatever later needs the directory.
+  }
+}
+
+const LEAVES_HOME_ALONE = new Set([
+  "",
+  "doctor",
+  "uninstall",
+  "remove",
+  "--help",
+  "-h",
+  "--version",
+  "-v",
+]);
+
 async function main(): Promise<void> {
   // The installers forward argv to side-effecting functions that ignore
   // `--help` (so `argent uninstall --help` would run the real, destructive
@@ -108,11 +133,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (!LEAVES_HOME_ALONE.has(command ?? "")) createPrivateArgentHome();
+
   switch (command) {
     case "mcp": {
       const mcp = await loadMcp();
       /**
-       * Best-effort heal of `~/.argent/cli.json`, off the startup path. A
+       * Best-effort heal of `<argent-home>/cli.json`, off the startup path. A
        * committed local install (`npm install` only) never runs
        * `init`/`update` and device providers need the record to find a CLI. The
        * CLI path comes from `bundlePath` so it stays on the version-stable
@@ -182,7 +209,12 @@ async function main(): Promise<void> {
   }
 }
 
+// Matched by name: this file imports only node builtins.
+function isUnsafeArgentHomeError(err: unknown): err is Error {
+  return err instanceof Error && err.name === "UnsafeArgentHomeError";
+}
+
 main().catch((err) => {
-  console.error(err);
+  console.error(isUnsafeArgentHomeError(err) ? `argent: ${err.message}` : err);
   process.exit(1);
 });

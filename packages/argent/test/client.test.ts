@@ -171,7 +171,11 @@ describe("createArgentClient", () => {
     const fetchTools = vi.fn(async () => []);
     createToolsClient.mockReturnValue({ fetchTools });
     expect(await argent.stopServer()).toBe(true);
-    expect(killToolServer).toHaveBeenCalledWith(expect.stringMatching(/tool-server\.cjs$/));
+    // The shared server: this process has no Argent Cloud credential.
+    expect(killToolServer).toHaveBeenCalledWith(
+      expect.stringMatching(/tool-server\.cjs$/),
+      undefined
+    );
     await argent.listTools();
     expect(fetchTools).toHaveBeenCalledOnce();
 

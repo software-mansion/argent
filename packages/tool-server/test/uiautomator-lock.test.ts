@@ -77,8 +77,7 @@ describe("a dump the system killed", () => {
     dumpOutput = undefined;
   });
 
-  const remedy =
-    /Killed\. Another UiAutomation client .*adb -s emulator-5554 shell am force-stop com\.argent\.androiddevtools/;
+  const remedy = /Killed\. Another UiAutomation client .*Call the tool again/;
 
   it("names the UiAutomation holder on a phone describe", async () => {
     const err = await describeAndroid(undefined, "emulator-5554", undefined, false).catch(

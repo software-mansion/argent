@@ -19,7 +19,7 @@
  */
 
 import { randomInt } from "node:crypto";
-import { normalizeToolName } from "./auto-capture.js";
+import { isEffectivelyUnchangedTree, normalizeToolName } from "@argent/tools-client";
 
 /**
  * Short results (unchanged notes or diffs) sent in a row for one full tree
@@ -60,6 +60,8 @@ interface PriorDiffLines {
 interface SentTree {
   id: string;
   tree: string;
+  /** The exact tree observed on the immediately previous turn for this device. */
+  lastTree: string;
   /** The tool whose result carried the full tree. */
   tool: string;
   sentAt: number;
@@ -81,6 +83,8 @@ interface AfterAction {
   mode: TreeRenderMode;
   /** The tree is the one last sent in full for the device, whether or not a note replaced it. */
   identical: boolean;
+  /** The tree matched the immediately previous turn's tree (ignoring a single trailing newline). */
+  unchangedFromPrevious: boolean;
   /** An unchanged note replaced the tree. */
   note: boolean;
 }
@@ -281,11 +285,14 @@ function renderHunks(ops: readonly EditOp[]): string[] {
   return out;
 }
 
+function stripTrailingNewline(tree: string): string {
+  return tree.endsWith("\n") ? tree.slice(0, -1) : tree;
+}
+
 function splitTreeLines(tree: string): string[] {
   // Drop a single trailing newline so the last content line is not followed by a
   // phantom empty line, while preserving interior blank lines and exact order.
-  const trimmed = tree.endsWith("\n") ? tree.slice(0, -1) : tree;
-  return trimmed.split("\n");
+  return stripTrailingNewline(tree).split("\n");
 }
 
 interface TreeDiffResult {
@@ -364,6 +371,7 @@ export function createTreeMemory(
     lastSent.set(udid, {
       id,
       tree,
+      lastTree: tree,
       tool: normalizeToolName(toolName),
       sentAt: now(),
       shortResults: 0,
@@ -376,7 +384,9 @@ export function createTreeMemory(
     sent,
     afterAction(udid, tree, toolName) {
       const last = lastSent.get(udid);
-      const identical = last !== undefined && last.tree === tree;
+      const identical =
+        last !== undefined && stripTrailingNewline(last.tree) === stripTrailingNewline(tree);
+      const unchangedFromPrevious = isEffectivelyUnchangedTree(last?.lastTree, tree);
       const canShorten =
         last !== undefined &&
         last.shortResults < MAX_UNCHANGED_IN_A_ROW &&
@@ -389,10 +399,12 @@ export function createTreeMemory(
           // note so the agent never assumes the earlier diff still applies.
           if (last.priorDiff === null) {
             last.shortResults += 1;
+            last.lastTree = tree;
             return {
               text: unchangedTreeNote(last.id, last.tool),
               mode: "unchanged",
               identical: true,
+              unchangedFromPrevious,
               note: true,
             };
           }
@@ -402,10 +414,12 @@ export function createTreeMemory(
             if (diff.mode === "unchanged") {
               if (last.priorDiff === null) {
                 last.shortResults += 1;
+                last.lastTree = tree;
                 return {
                   text: diff.text,
                   mode: "unchanged",
                   identical: true,
+                  unchangedFromPrevious,
                   note: true,
                 };
               }
@@ -416,11 +430,13 @@ export function createTreeMemory(
                   isMultisetSubset(last.priorDiff.added, diff.added));
               if (monotonic) {
                 last.shortResults += 1;
+                last.lastTree = tree;
                 last.priorDiff = { removed: diff.removed, added: diff.added };
                 return {
                   text: diff.text,
                   mode: "diff",
                   identical: false,
+                  unchangedFromPrevious,
                   note: false,
                 };
               }
@@ -430,25 +446,16 @@ export function createTreeMemory(
       }
 
       const id = sent(udid, tree, toolName);
-      return { text: `${treeIdLine(id)}\n${tree}`, mode: "full", identical, note: false };
+      return {
+        text: `${treeIdLine(id)}\n${tree}`,
+        mode: "full",
+        identical,
+        unchangedFromPrevious,
+        note: false,
+      };
     },
     forget(udid) {
       lastSent.delete(udid);
     },
   };
-}
-
-/**
- * The tree of a `describe` result as the agent reads it after an action: the
- * hint line, then the tree. Undefined when the result has no tree.
- */
-export function describedTree(result: unknown): string | undefined {
-  const { description, hint } =
-    (result as { description?: unknown; hint?: unknown } | null | undefined) ?? {};
-  if (typeof description !== "string" || description.length === 0) return undefined;
-  // The agent reads this tree in place of describe, so it needs describe's warnings too
-  // (the TV description already carries its hint).
-  const hintLine =
-    typeof hint === "string" && hint && !description.includes(hint) ? `Hint: ${hint}\n` : "";
-  return `${hintLine}${description}`;
 }

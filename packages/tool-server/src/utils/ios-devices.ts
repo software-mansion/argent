@@ -70,13 +70,40 @@ export function simulatorRuntimeKind(runtimeId: string): "mobile" | "tv" | undef
 }
 
 /**
+ * The listing of each device set that is still running, by set path (`""` for
+ * the default set).
+ */
+const inFlightSetListings = new Map<string, Promise<IosSimulatorScan>>();
+
+/**
  * List one device set's iOS/tvOS simulators; none on any failure but the refusal
  * while Xcode's component install is pending. Read as an empty set, it would
  * make a simulator's type lookup answer "not tvOS, not foldable".
  *
+ * Callers that ask for the same set while its listing is still running share
+ * that one `simctl` call, such as the foldable checks of several simulators an
+ * external provider lends from one set. Each caller gets its own copies.
+ *
  * @throws XcodeFirstLaunchPendingError
  */
 async function listDeviceSetSimulators(deviceSet: DeviceSetPath): Promise<IosSimulatorScan> {
+  const key = deviceSet ?? "";
+  let listing = inFlightSetListings.get(key);
+
+  if (!listing) {
+    const started = readDeviceSetSimulators(deviceSet).finally(() => {
+      if (inFlightSetListings.get(key) === started) inFlightSetListings.delete(key);
+    });
+    listing = started;
+    inFlightSetListings.set(key, listing);
+  }
+
+  const { simulators, timedOut } = await listing;
+  return { simulators: simulators.map((simulator) => ({ ...simulator })), timedOut };
+}
+
+/** @throws XcodeFirstLaunchPendingError */
+async function readDeviceSetSimulators(deviceSet: DeviceSetPath): Promise<IosSimulatorScan> {
   // simctl materializes a missing `--set` directory as a side effect, so a
   // config typo would leave a stray directory on disk.
   if (deviceSet && !fs.existsSync(deviceSet)) return { simulators: [], timedOut: false };
@@ -163,6 +190,7 @@ export async function scanIosSimulators(): Promise<IosSimulatorScan> {
 // A simulator's runtime kind is fixed at creation, so memoize per-UDID and keep
 // the hot describe/screenshot path off `simctl list`.
 const runtimeKindCache = new Map<string, "mobile" | "tv">();
+const runtimeKindLookups = new Map<string, Promise<"mobile" | "tv" | undefined>>();
 
 /**
  * Runtime kind of an iOS-shaped simulator UDID, or undefined when it isn't a
@@ -175,22 +203,42 @@ const runtimeKindCache = new Map<string, "mobile" | "tv">();
 export async function getSimulatorRuntimeKind(udid: string): Promise<"mobile" | "tv" | undefined> {
   const cached = runtimeKindCache.get(udid);
   if (cached) return cached;
+  const inFlight = runtimeKindLookups.get(udid);
+  if (inFlight) return inFlight;
+  const lookup = lookUpRuntimeKind(udid).finally(() => runtimeKindLookups.delete(udid));
+  runtimeKindLookups.set(udid, lookup);
+  return lookup;
+}
+
+async function lookUpRuntimeKind(udid: string): Promise<"mobile" | "tv" | undefined> {
   const kind = (await findIosSimulator(udid))?.runtimeKind;
   if (kind) runtimeKindCache.set(udid, kind);
   return kind;
 }
 
 export async function findIosSimulator(udid: string): Promise<IosSimulator | undefined> {
+  return (await lookUpIosSimulator(udid)).found;
+}
+
+/**
+ * {@link findIosSimulator}, plus whether a listing that could have held the
+ * UDID timed out, so a miss is not evidence that the simulator is gone.
+ */
+async function lookUpIosSimulator(
+  udid: string
+): Promise<{ found: IosSimulator | undefined; timedOut: boolean }> {
   /**
    * An external provider's simulator is not in any configured set, so the
    * all-sets listing cannot see it. Scope to the set the provider declared and
    * match on the native UDID.
    */
-  const listing = isExternalId(udid)
-    ? (await listDeviceSetSimulators(await deviceSetForUdid(udid))).simulators
-    : await listIosSimulators();
+  const { simulators, timedOut } = isExternalId(udid)
+    ? await listDeviceSetSimulators(await deviceSetForUdid(udid))
+    : await scanIosSimulators();
+
   const native = externalNativeId(udid);
-  return listing.find((s) => s.udid === native);
+
+  return { found: simulators.find((s) => s.udid === native), timedOut };
 }
 
 /** True when the given iOS-shaped UDID is actually a tvOS (Apple TV) simulator. */
@@ -220,12 +268,15 @@ export function getCachedSimulatorRuntimeKind(udid: string): "mobile" | "tv" | u
   return runtimeKindCache.get(udid);
 }
 
-/** Test-only: clear the iOS runtime-kind memo so cases don't leak verdicts. */
+/** Test-only: clear the iOS memos and in-flight set listings so cases don't leak verdicts. */
 export function __resetSimulatorRuntimeKindCacheForTesting(): void {
   runtimeKindCache.clear();
+  inFlightSetListings.clear();
+  runtimeKindLookups.clear();
   foldableCache.clear();
   deviceTypeFoldableCache.clear();
   deviceTypeBundlePaths = null;
+  deviceTypeReread = null;
 }
 
 // ─── Foldable simulators ───────────────────────────────────────────────
@@ -234,9 +285,11 @@ export function __resetSimulatorRuntimeKindCacheForTesting(): void {
  * Whether a device type is foldable, memoized by identifier: the profile is
  * static for the selected Xcode, and `list-devices` is called often.
  */
-const deviceTypeFoldableCache = new Map<string, boolean>();
+const deviceTypeFoldableCache = new Map<string, Promise<boolean>>();
 /** Device-type identifier → `.simdevicetype` bundle path, from `simctl list devicetypes`. */
 let deviceTypeBundlePaths: Promise<Map<string, string>> | null = null;
+/** The re-read under way for identifiers the listing did not know. */
+let deviceTypeReread: Promise<Map<string, string>> | null = null;
 /** Per-UDID verdict, filled by every listing and by {@link isFoldableSimulator}. */
 const foldableCache = new Map<string, boolean>();
 
@@ -266,14 +319,21 @@ async function listDeviceTypeBundlePaths(): Promise<Map<string, string>> {
  * The bundle path of a device type. The listing is memoized for the process,
  * and re-read once for an identifier it does not know — a device type added
  * by an Xcode switch since the first listing — before that type is given up on.
+ * Identifiers that miss while a re-read is under way share it.
  */
 async function deviceTypeBundlePath(identifier: string): Promise<string | undefined> {
   deviceTypeBundlePaths ??= listDeviceTypeBundlePaths();
-  let paths = await deviceTypeBundlePaths;
+  const paths = await deviceTypeBundlePaths;
   if (paths.has(identifier)) return paths.get(identifier);
-  deviceTypeBundlePaths = listDeviceTypeBundlePaths();
-  paths = await deviceTypeBundlePaths;
-  return paths.get(identifier);
+  if (!deviceTypeReread) {
+    const reread = listDeviceTypeBundlePaths();
+    deviceTypeReread = reread;
+    deviceTypeBundlePaths = reread;
+    void reread.finally(() => {
+      if (deviceTypeReread === reread) deviceTypeReread = null;
+    });
+  }
+  return (await deviceTypeReread).get(identifier);
 }
 
 /**
@@ -302,15 +362,32 @@ async function countIntegratedDisplays(bundlePath: string): Promise<number> {
  * Whether a device type is foldable: its profile lists more than one
  * integrated display. False for any type whose profile cannot be read, so an
  * unreadable profile degrades to the single-panel behaviour every device had
- * before there were foldables.
+ * before there were foldables. Asked once per type: callers that ask while
+ * the answer is on its way wait for the same one.
  */
-export async function isFoldableDeviceType(identifier: string): Promise<boolean> {
-  const cached = deviceTypeFoldableCache.get(identifier);
-  if (cached !== undefined) return cached;
-  const bundlePath = await deviceTypeBundlePath(identifier);
-  const foldable = bundlePath ? (await countIntegratedDisplays(bundlePath)) > 1 : false;
-  deviceTypeFoldableCache.set(identifier, foldable);
+export function isFoldableDeviceType(identifier: string): Promise<boolean> {
+  let foldable = deviceTypeFoldableCache.get(identifier);
+  if (!foldable) {
+    foldable = deviceTypeBundlePath(identifier).then(async (bundlePath) =>
+      bundlePath ? (await countIntegratedDisplays(bundlePath)) > 1 : false
+    );
+    deviceTypeFoldableCache.set(identifier, foldable);
+  }
   return foldable;
+}
+
+/**
+ * The device types known to be foldable, for a remote simulator. Its profile
+ * is on the runner, and the runner's listing does not say whether the type is
+ * foldable. This machine's Xcode may not know the type, or not be there at all.
+ */
+export const KNOWN_FOLDABLE_DEVICE_TYPES: ReadonlySet<string> = new Set([
+  "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo",
+]);
+
+/** Whether a remote simulator of this device type is foldable, as far as this machine can tell. */
+export async function isRemoteFoldableDeviceType(identifier: string): Promise<boolean> {
+  return KNOWN_FOLDABLE_DEVICE_TYPES.has(identifier) || (await isFoldableDeviceType(identifier));
 }
 
 /**
@@ -320,14 +397,24 @@ export async function isFoldableDeviceType(identifier: string): Promise<boolean>
  * False for a UDID no listing knows.
  */
 export async function isFoldableSimulator(udid: string): Promise<boolean> {
+  return (await checkFoldableSimulator(udid)) === true;
+}
+
+/**
+ * {@linkcode isFoldableSimulator} or `"timed-out"` when the UDID was not found
+ * because a `simctl list` that could have held it timed out. The answer is
+ * then unknown, not "not foldable".
+ */
+export async function checkFoldableSimulator(udid: string): Promise<boolean | "timed-out"> {
   const device = resolveDevice(udid);
   if (device.platform !== "ios" || device.kind !== "simulator") return false;
   const cached = foldableCache.get(udid);
   if (cached !== undefined) return cached;
-  const found = await findIosSimulator(udid);
-  const foldable = found?.foldable === true;
+  const { found, timedOut } = await lookUpIosSimulator(udid);
   // A listing that did not see the UDID at all is not evidence about it;
   // memoize only what a listing answered.
-  if (found) foldableCache.set(udid, foldable);
+  if (!found) return timedOut ? "timed-out" : false;
+  const foldable = found.foldable === true;
+  foldableCache.set(udid, foldable);
   return foldable;
 }

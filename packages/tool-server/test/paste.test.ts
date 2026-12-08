@@ -3,6 +3,9 @@ import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { createPasteTool } from "../src/tools/paste";
 import { InvalidToolInputError, UnsupportedOperationError } from "../src/utils/capability";
 import { charToKeyPress } from "../src/tools/keyboard/key-codes";
+import { PASTE_MISMATCH_WARNING } from "../src/tools/paste/platforms/ios";
+import { READBACK_MISMATCH_WARNING } from "../src/tools/keyboard/ios-readback";
+import type { AXTreeNode } from "../src/blueprints/ax-service";
 
 vi.mock("../src/utils/check-deps", () => ({ ensureDeps: vi.fn(async () => {}) }));
 vi.mock("../src/utils/ios-devices", async (importOriginal) => {
@@ -38,6 +41,32 @@ function fakeApi() {
       apiUrl: API_URL,
       pressKey: (direction: string, code: number) => keys.push([direction, code]),
     },
+  };
+}
+
+/** One API for simulator-server and ax-service: ⌘V puts `landed` in the empty focused field. */
+function emptyFieldScreen(landed: string | undefined) {
+  const field: AXTreeNode = {
+    index: 0,
+    elementType: 49,
+    frame: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 },
+    value: "Email",
+    hintShowing: true,
+    traits: ["isEditing"],
+  };
+  return {
+    apiUrl: API_URL,
+    degraded: false,
+    pressKey: (direction: string, code: number) => {
+      if (landed !== undefined && direction === "Up" && code === 0xe3) {
+        Object.assign(field, { value: landed, hintShowing: false });
+      }
+    },
+    tree: async () => ({ alertVisible: false, nodes: [field], truncated: false }),
+    fill: async (text: string) => ({
+      focused: true,
+      verified: !field.hintShowing && field.value === text,
+    }),
   };
 }
 
@@ -214,6 +243,23 @@ describe("paste tool", () => {
         expect(JSON.stringify(result)).not.toContain("Ab1!");
       });
 
+      it("warns as keyboard does when the typed secret does not land in the empty field", async () => {
+        vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "Ab1!");
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, REFUSED));
+
+        const result = await toolFor(emptyFieldScreen(undefined)).execute(
+          {},
+          { udid: IOS_UDID, text: "{{secret:APP_PASSWORD}}" }
+        );
+
+        expect(result).toEqual({
+          pasted: true,
+          via: "keyboard",
+          verified: false,
+          warning: READBACK_MISMATCH_WARNING,
+        });
+      });
+
       it("is not typed at all when the keyboard cannot type one of its characters", async () => {
         vi.stubEnv("ARGENT_SECRET_APP_PASSWORD", "pässwort");
         fetchMock.mockResolvedValueOnce(jsonResponse(200, REFUSED));
@@ -279,6 +325,24 @@ describe("paste tool", () => {
       );
       expect(resolveService).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    describe("reading the field back", () => {
+      it("verifies a paste that lands in the empty field", async () => {
+        const api = emptyFieldScreen("user@example.com");
+
+        const result = await toolFor(api).execute({}, { udid: IOS_UDID, text: "user@example.com" });
+
+        expect(result).toEqual({ pasted: true, verified: true });
+      });
+
+      it("warns when the field stays empty, as when the app refuses paste", async () => {
+        const api = emptyFieldScreen(undefined);
+
+        const result = await toolFor(api).execute({}, { udid: IOS_UDID, text: "user@example.com" });
+
+        expect(result).toEqual({ pasted: true, verified: false, warning: PASTE_MISMATCH_WARNING });
+      });
     });
   });
 
@@ -363,5 +427,21 @@ describe("paste tool", () => {
     expect(paste).toHaveBeenCalledWith("abc");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(api.pressKey).not.toHaveBeenCalled();
+  });
+
+  it("warns when a paste on an ios-remote simulator leaves the field empty", async () => {
+    const api = { ...emptyFieldScreen(undefined), transport: { paste: vi.fn(async () => {}) } };
+    vi.doMock("../src/utils/sim-remote", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("../src/utils/sim-remote")>();
+      return { ...actual, isRemoteTvOsSimulator: vi.fn(async () => false) };
+    });
+    const { createPasteTool: create } = await import("../src/tools/paste");
+    const tool = create({ resolveService: vi.fn(async () => api) } as any);
+
+    await expect(tool.execute({}, { udid: `remote:${IOS_UDID}`, text: "abc" })).resolves.toEqual({
+      pasted: true,
+      verified: false,
+      warning: PASTE_MISMATCH_WARNING,
+    });
   });
 });

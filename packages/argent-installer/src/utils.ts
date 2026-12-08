@@ -128,6 +128,22 @@ export const LEGACY_ARGENT_SKILL_NAMES: readonly string[] = [
   "argent-simulator-interact",
   "argent-simulator-setup",
   "argent-ios-profiler",
+  "argent-device-interact",
+  "argent-ios-simulator-setup",
+  "argent-android-emulator-setup",
+  "argent-ios-device-setup",
+  "argent-ios-device-interact",
+  "argent-macos-app-interact",
+  "argent-tv-interact",
+  "argent-qa-e2e",
+  "argent-test-ui-flow",
+  "argent-screenshot-diff",
+  "argent-screen-recording",
+  "argent-settings-permissions",
+  "argent-react-native-optimization",
+  "argent-react-native-profiler",
+  "argent-native-profiler",
+  "argent-react-native-app-workflow",
 ];
 
 export interface RetiredBundledPath {
@@ -766,22 +782,6 @@ export function npxChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   }
   childEnv.GIT_CONFIG_COUNT = String(count);
   return childEnv;
-}
-
-// `cwd`: where the `skills` command will run - `npx --no-install` resolves a
-// project-local bin from it.
-export function isSkillsCliAvailable(cwd?: string): boolean {
-  try {
-    execSync("npx --force --no-install skills --version", {
-      env: npxChildEnv(),
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: PROBE_TIMEOUT_MS,
-      ...(cwd ? { cwd } : {}),
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export async function isOnline(timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {

@@ -18,7 +18,8 @@ const telemetryMock = vi.hoisted(() => ({
   track: vi.fn(),
 }));
 
-vi.mock("@argent/tools-client", () => ({
+vi.mock("@argent/tools-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/tools-client")>()),
   createToolsClient: vi.fn(() => toolsClientMock),
 }));
 
@@ -53,6 +54,7 @@ const flowAddStepMeta = {
       command: { type: "string" },
       args: { type: "string" },
       delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
+      shutdown: { type: "boolean" },
     },
     required: ["name", "project_root", "command"],
   },
@@ -70,6 +72,21 @@ const gestureTapMeta = {
       y: { type: "number" },
     },
     required: ["udid", "x", "y"],
+  },
+};
+
+const screenshotMeta = {
+  name: "screenshot",
+  description: "Capture a screenshot",
+  outputHint: "image",
+  inputSchema: {
+    type: "object",
+    properties: {
+      udid: { type: "string" },
+      includeImageInContext: { type: "boolean" },
+      out: { type: "string" },
+    },
+    required: ["udid"],
   },
 };
 
@@ -118,6 +135,49 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     // removes the whole-payload hatch without hiding the field itself.
     expect(help).toContain("--args <value>");
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
+  });
+
+  it("lists `--out` once when the tool has its own `out` property", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(screenshotMeta);
+
+    await run(["screenshot", "--help"], { paths: {} as never });
+
+    const help = capturedHelp();
+    const outRows = help.split("\n").filter((l) => /^\s*--out(\s|=|$)/.test(l));
+    expect(outRows).toHaveLength(1);
+    expect(outRows[0]).toContain("outranks a payload `out`");
+    expect(help).not.toContain("--capture");
+    expect(help).toContain("--udid <value>");
+    expect(help).toContain("--includeImageInContext");
+  });
+
+  it("advertises --capture and --out only on tools that support them", async () => {
+    toolsClientMock.fetchTool.mockResolvedValue(gestureTapMeta);
+    await run(["gesture-tap", "--help"], { paths: {} as never });
+    const tapHelp = capturedHelp();
+    expect(tapHelp).toContain("--capture");
+    expect(tapHelp).toContain("--out <path>");
+
+    logSpy.mockClear();
+    toolsClientMock.fetchTool.mockResolvedValue(flowAddStepMeta);
+    await run(["flow-add-step", "--help"], { paths: {} as never });
+    const nonCaptureHelp = capturedHelp();
+    expect(nonCaptureHelp).not.toContain("--capture");
+    expect(nonCaptureHelp).not.toContain("--out <path>");
+
+    logSpy.mockClear();
+    toolsClientMock.fetchTool.mockResolvedValue({
+      name: "custom-tool",
+      description: "Tool with an out field but no image outputHint",
+      inputSchema: {
+        type: "object",
+        properties: { out: { type: "string" } },
+      },
+    });
+    await run(["custom-tool", "--help"], { paths: {} as never });
+    const nonImageOutHelp = capturedHelp();
+    expect(nonImageOutHelp).not.toContain("--capture");
+    expect(nonImageOutHelp).not.toContain("--out <path>");
   });
 
   it("renders each required flag with the (required) marker and leaves the optionals unmarked", async () => {

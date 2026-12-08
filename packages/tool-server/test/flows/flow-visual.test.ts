@@ -156,8 +156,7 @@ async function pngPixel(file: string, x: number, y: number): Promise<[number, nu
 
 function opts(overrides: Partial<Parameters<typeof runSnapshot>[1]> = {}) {
   return {
-    flowsDir: tmpDir,
-    flowName: "checkout",
+    baselineDir: path.join(tmpDir, "__baselines__", "checkout"),
     name: "home",
     maxMismatch: 0.5,
     updateBaselines: false,
@@ -208,6 +207,17 @@ describe("runSnapshot baselines", () => {
 
     const plain = await runSnapshot(env, opts());
     expect(plain).not.toHaveProperty("warning");
+  });
+
+  it("captures at full resolution, kept out of the agent context", async () => {
+    // The baseline key carries the capture's WxH, so any other scale misses
+    // every baseline committed at full resolution.
+    vi.mocked(invokeOnDevice).mockClear();
+    await runSnapshot(env, opts());
+    expect(vi.mocked(invokeOnDevice)).toHaveBeenCalledWith(env, "screenshot", {
+      scale: 1.0,
+      includeImageInContext: false,
+    });
   });
 
   it("fails a missing baseline without seeding one", async () => {

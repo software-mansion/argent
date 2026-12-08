@@ -331,14 +331,20 @@ describe("launchSimulatorApp", () => {
     expect(fs.existsSync(path.join(home, ".argent", "simulator-app-launch.json"))).toBe(false);
   });
 
-  it("swaps the record in with a rename, leaving no temporary file", async () => {
-    const rename = vi.spyOn(fs, "renameSync");
+  it("does not write through a link planted at the old temp name", async () => {
     const file = path.join(home, ".argent", "simulator-app-launch.json");
+    const victim = path.join(home, "victim");
+    fs.writeFileSync(victim, "untouched");
+    fs.mkdirSync(path.dirname(file));
+    fs.symlinkSync(victim, `${file}.${process.pid}.tmp`);
 
     await run();
-    expect(rename).toHaveBeenCalledWith(`${file}.${process.pid}.tmp`, file);
-    expect(fs.readdirSync(path.dirname(file))).toEqual(["simulator-app-launch.json"]);
-    rename.mockRestore();
+    expect(fs.readFileSync(victim, "utf8")).toBe("untouched");
+    expect(Object.values(verdicts())).toEqual(["crashes"]);
+    expect(fs.readdirSync(path.dirname(file)).sort()).toEqual([
+      "simulator-app-launch.json",
+      `simulator-app-launch.json.${process.pid}.tmp`,
+    ]);
   });
 
   it("still reports the launch when the record cannot be written", async () => {

@@ -30,33 +30,10 @@ import { CDPClient, type ConsoleAPICalledParams } from "../utils/debugger/cdp-cl
 import { createSourceResolver, type SourceResolver } from "../utils/debugger/source-resolver";
 import { SourceMapsRegistry } from "../utils/debugger/source-maps";
 import { DISABLE_LOGBOX_SCRIPT } from "../utils/debugger/scripts/disable-logbox";
-import { LogFileWriter } from "../utils/debugger/log-file-writer";
+import { LogFileWriter, type RichLogEntry } from "../utils/debugger/log-file-writer";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
-import { WebSocketServer, WebSocket } from "ws";
-import * as http from "node:http";
 
 export const JS_RUNTIME_DEBUGGER_NAMESPACE = "JsRuntimeDebugger";
-
-export interface ConsoleLogEntry {
-  id: number;
-  level: string;
-  args: Array<{ type: string; value?: unknown; description?: string }>;
-  message: string;
-  timestamp: number;
-  stackTrace?: {
-    callFrames: Array<{
-      functionName: string;
-      scriptId: string;
-      url: string;
-      lineNumber: number;
-      columnNumber: number;
-    }>;
-  };
-}
-
-export type ConsoleLogEvents = {
-  log: (entry: ConsoleLogEntry) => void;
-};
 
 /**
  * A target picked by the device's name, or by a pin from an earlier match,
@@ -118,56 +95,6 @@ function formatConsoleArgs(params: ConsoleAPICalledParams): string {
     .join(" ");
 }
 
-function createConsoleLogServer(
-  consoleEvents: TypedEventEmitter<ConsoleLogEvents>,
-  logWriter: LogFileWriter
-): Promise<{ url: string; close: () => Promise<void> }> {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer();
-    const wss = new WebSocketServer({ server });
-
-    wss.on("connection", (ws) => {
-      for (const entry of logWriter.readAll()) {
-        ws.send(JSON.stringify(entry));
-      }
-
-      const onLog = (entry: ConsoleLogEntry) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify(entry));
-        }
-      };
-      consoleEvents.on("log", onLog);
-      ws.on("close", () => consoleEvents.off("log", onLog));
-    });
-
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        reject(
-          new FailureError("Failed to bind console log server", {
-            error_code: FAILURE_CODES.JS_RUNTIME_CONSOLE_SERVER_BIND_FAILED,
-            failure_stage: "js_runtime_console_server_bind",
-            failure_area: "tool_server",
-            error_kind: "network",
-          })
-        );
-        return;
-      }
-      const url = `ws://127.0.0.1:${addr.port}`;
-      resolve({
-        url,
-        close: () =>
-          new Promise<void>((res) => {
-            wss.clients.forEach((c) => c.close());
-            wss.close(() => server.close(() => res()));
-          }),
-      });
-    });
-
-    server.on("error", reject);
-  });
-}
-
 /**
  * What a React Native runtime says about itself in
  * `ReactNativeApplication.metadataUpdated`, its answer to the enable sent at
@@ -194,9 +121,10 @@ export interface JsRuntimeDebuggerApi {
   sourceResolver: SourceResolver;
   sourceMaps: SourceMapsRegistry;
   logWriter: LogFileWriter;
-  consoleEvents: TypedEventEmitter<ConsoleLogEvents>;
-  consoleSocketUrl: string;
 }
+
+const BEFORE_THAT = " Before that: ";
+const KEPT_AT = " is kept at ";
 
 function cdpDisconnectedError() {
   return new FailureError("CDP disconnected", {
@@ -388,31 +316,18 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
     // answers `Runtime.enable`, so the listener must be in place before the
     // setup below, or the startup logs of an app that launched earlier are lost.
     const logWriter = new LogFileWriter(port);
-    const consoleEvents = new TypedEventEmitter<ConsoleLogEvents>();
     let nextLogId = 0;
 
-    cdp.events.on("consoleAPICalled", (params) => {
-      const entry: ConsoleLogEntry = {
-        id: nextLogId++,
-        level: params.type,
-        args: params.args.map((a) => ({
-          type: a.type,
-          value: a.value,
-          description: a.description,
-        })),
-        message: formatConsoleArgs(params),
-        timestamp: params.timestamp,
-        stackTrace: params.stackTrace as ConsoleLogEntry["stackTrace"],
-      };
+    const onConsoleAPI = (params: ConsoleAPICalledParams) => {
       logWriter.write({
-        id: entry.id,
-        timestamp: consoleTimestampToIso(entry.timestamp),
-        level: entry.level,
-        message: entry.message,
-        stackTrace: entry.stackTrace,
+        id: nextLogId++,
+        timestamp: consoleTimestampToIso(params.timestamp),
+        level: params.type,
+        message: formatConsoleArgs(params),
+        stackTrace: params.stackTrace as RichLogEntry["stackTrace"],
       });
-      consoleEvents.emit("log", entry);
-    });
+    };
+    cdp.events.on("consoleAPICalled", onConsoleAPI);
 
     const logicalDeviceId = selected.target.reactNative?.logicalDeviceId;
 
@@ -423,6 +338,7 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
      * ids, since `forgetDeviceAlias` drops the only join between them.
      */
     const closeLog = ({ breadcrumb }: { breadcrumb: boolean }) => {
+      cdp.events.off("consoleAPICalled", onConsoleAPI);
       const captured = logWriter.getStats().totalEntries;
       const connectionLost = !cdp.isConnected();
       // Past a file-size limit or on a full disk the file can exist yet hold nothing.
@@ -435,18 +351,19 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
           "This registry holds only what the runtime replayed or logged since, so earlier " +
           "entries may be missing.";
         const salvage = keepFile
-          ? `The log file with ${inFile < captured ? `${inFile} of its` : "its"} ${entries} is kept at ${logWriter.getFilePath()}. ` +
+          ? `The log file with ${inFile < captured ? `${inFile} of its` : "its"} ${entries}${KEPT_AT}${logWriter.getFilePath()}. ` +
             "If the app kept running, the current registry may repeat these entries, replayed by the runtime."
           : stored
             ? `The ${entries} went with it: the log file is deleted on teardown. ${since}`
             : `The ${entries} went with it: no log file held them. ${since}`;
         const kind = `js-runtime-debugger:${port}` as const;
         const ids = [deviceId, logicalDeviceId];
-        const earlier = takeReapedSessionAnyId(kind, ids)?.salvage;
+        const earlier = takeReapedSessionAnyId(kind, ids)?.salvage?.split(BEFORE_THAT);
+        const before = earlier?.findLast((note) => note.includes(KEPT_AT)) ?? earlier?.at(-1);
         recordReapedSession(
           kind,
           ids,
-          earlier ? `${salvage} Before that: ${earlier}` : salvage,
+          before ? `${salvage}${BEFORE_THAT}${before}` : salvage,
           connectionLost
         );
       }
@@ -518,8 +435,6 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
 
       const sourceResolver = createSourceResolver(port, metro.projectRoot);
 
-      const consoleServer = await createConsoleLogServer(consoleEvents, logWriter);
-
       const api: JsRuntimeDebuggerApi = {
         port,
         projectRoot: metro.projectRoot,
@@ -532,8 +447,6 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
         sourceResolver,
         sourceMaps,
         logWriter,
-        consoleEvents,
-        consoleSocketUrl: consoleServer.url,
       };
 
       // Connect is the only place both ids are known at once; the alias keeps a
@@ -558,7 +471,6 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
         dispose: async () => {
           forgetDeviceAlias(api.logicalDeviceId);
           forgetLogicalKeyedDevice(deviceId);
-          await consoleServer.close();
           closeLog({ breadcrumb: true });
           await cdp.disconnect();
         },
