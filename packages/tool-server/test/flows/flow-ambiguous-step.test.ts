@@ -225,6 +225,25 @@ describe("a recorded action whose selector names several elements", () => {
     );
   });
 
+  it("fails a swipe or a scroll-to whose from several elements match, with no swipe sent", async () => {
+    const handle = (y: number) =>
+      n({ role: "View", identifier: "handle", frame: { x: 0.4, y, width: 0.2, height: 0.05 } });
+    serve([handle(0.3), handle(0.6)]);
+
+    const swipe = await record("swipe: { from: { id: handle }, direction: up }", "swipe");
+    const scroll = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, from: { id: handle } }",
+      "scroll"
+    );
+
+    for (const { message, changed } of [swipe, scroll]) {
+      expect(message).toMatch(
+        /^Not recorded: id="handle" matches 2 elements, so no swipe was sent/
+      );
+      expect(changed).toBe(false);
+    }
+  });
+
   it("says that a cut tree can hold more matches", async () => {
     serve(BOARD.slice(0, 4));
     truncated = true;
