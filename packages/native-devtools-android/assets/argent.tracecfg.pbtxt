@@ -32,7 +32,8 @@ buffers: {
 
 # ----------------------------------------------------------------------------
 # Data source 1: CPU callstack sampling (the Time Profiler equivalent)
-# Removed between the ARGENT_CPU_SAMPLING markers where perfetto rejects its fields.
+# capture.ts removes the section between the ARGENT_CPU_SAMPLING markers on Android 10
+# and 11, whose perfetto does not know its fields.
 # ----------------------------------------------------------------------------
 # Outputs perf_sample rows we GROUP BY callsite + thread in queries/cpu-hotspots.sql.
 # target_cmdline restricts sampling to the user's app — system-wide noise is
@@ -48,6 +49,7 @@ data_sources: {
         # Adjust higher (e.g. 1000) for tight CPU-bound investigations.
         counter: SW_CPU_CLOCK
         frequency: 100
+        # capture.ts removes this line on Android 12 and 12L, whose perfetto does not know it.
         timestamp_clock: PERF_CLOCK_MONOTONIC
       }
       callstack_sampling: {

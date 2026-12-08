@@ -23,10 +23,11 @@ Mirrors `utils/ios-profiler/IOS_PROFILER_REFERENCE.md` for the iOS branch.
 ```
 ADB shell                                 device
    │                                        │
-   │ adb shell `perfetto --help`            │  (choose the background flag)
+   │ adb shell `getprop                     │
+   │   ro.build.version.sdk`                │  (choose the config and background flag)
    │ adb push <cfg> /data/local/tmp/argent-<ts>-<rand>.pbtxt
    │ spawn `cat <that path> | perfetto --txt -c -
-   │        --background-wait                         (--background on Android 11 and older)
+   │        --background-wait                         (--background on Android 12 and older)
    │        -o /data/misc/perfetto-traces/argent-<ts>.pftrace`
    │                                        │
    │ <───  PID prints on stdout
@@ -45,9 +46,18 @@ ADB shell                                 device
 Live constraints to remember:
 
 - The config is pushed to `/data/local/tmp/` and piped into perfetto by the on-device shell. perfetto cannot open it there (SELinux), `shell:s0` cannot write `/data/misc/perfetto-traces/`, and `/data/misc/perfetto-configs/` only exists from Android 12. Piping from the host instead (`adb shell perfetto -c -` with the config on adb's stdin) needs adb to deliver end of input, which takes the `shell_v2` protocol: over a transport that does not advertise it, perfetto waits for more config forever.
-- `--background-wait` prints the PID once all data sources are running. Android 11 and older only have `--background`, which prints it straight away, so a trace there can miss the first moments, and the capture checks that the daemon is still alive shortly afterwards. Tolerate warnings preceding the PID by taking the _last_ non-empty stdout line.
-- Android 11 and older reject the `linux.perf` fields in the config, and one unknown field fails the whole config. When perfetto answers `No field named`, the capture retries without the section between the `ARGENT_CPU_SAMPLING` markers, so those traces have no CPU callstacks. The start result and the analysis report say so.
-- Below Android 10 perfetto has no `--txt`, so native profiling fails with `NATIVE_PROFILER_PERFETTO_UNSUPPORTED`.
+- The capture fits the config and the flags to the device's API level, because perfetto fails the whole config on one unknown field:
+
+  | Android      | API    | Config                                                   | Background flag     |
+  | ------------ | ------ | -------------------------------------------------------- | ------------------- |
+  | 9 and older  | ≤ 28   | none: no `--txt`, `NATIVE_PROFILER_PERFETTO_UNSUPPORTED` | —                   |
+  | 10, 11       | 29, 30 | without the `ARGENT_CPU_SAMPLING` section                | `--background`      |
+  | 12, 12L      | 31, 32 | without `timestamp_clock`                                | `--background`      |
+  | 13 and newer | ≥ 33   | whole                                                    | `--background-wait` |
+
+- `--background-wait` prints the PID once all data sources are running. `--background` prints it straight away, so a trace there can miss the first moments, and the capture checks that the daemon is still alive shortly afterwards. Tolerate warnings preceding the PID by taking the _last_ non-empty stdout line.
+- Android 10 and 11 traces have no CPU samples and no frame timeline (SurfaceFlinger has it from Android 12), so no CPU hotspots and no UI hangs. The start result and the analysis report say so. The API level is saved in the metadata sidecar, so `profiler-load` restores it with the trace.
+- Android 10 does not let `shell` delete files in `/data/misc/perfetto-traces/`, so its traces stay on the device. The stop checks that the trace is gone and warns when it is not.
 
 ---
 

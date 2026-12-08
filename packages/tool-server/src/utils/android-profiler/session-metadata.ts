@@ -5,6 +5,8 @@ interface AndroidNativeProfilerMetadata {
   platform: "android";
   appProcess: string;
   wallClockStartMs: number | null;
+  /** Null in sidecars written before the API level was stored. */
+  apiLevel: number | null;
 }
 
 export function androidNativeProfilerMetadataPath(pftracePath: string): string {
@@ -55,7 +57,8 @@ export async function readAndroidNativeProfilerMetadata(
     parsed.platform !== "android" ||
     typeof parsed.appProcess !== "string" ||
     parsed.appProcess.trim() === "" ||
-    (parsed.wallClockStartMs !== null && typeof parsed.wallClockStartMs !== "number")
+    (parsed.wallClockStartMs !== null && typeof parsed.wallClockStartMs !== "number") ||
+    (parsed.apiLevel != null && typeof parsed.apiLevel !== "number")
   ) {
     throw new FailureError(`Invalid Android profiler metadata sidecar at ${metadataPath}`, {
       error_code: FAILURE_CODES.PROFILER_NATIVE_METADATA_INVALID,
@@ -69,5 +72,6 @@ export async function readAndroidNativeProfilerMetadata(
     platform: "android",
     appProcess: parsed.appProcess,
     wallClockStartMs: parsed.wallClockStartMs,
+    apiLevel: parsed.apiLevel ?? null,
   };
 }

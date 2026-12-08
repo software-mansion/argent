@@ -52,6 +52,7 @@ describe("profiler-load Android load_native restore", () => {
         platform: "android",
         appProcess: "com.example.app",
         wallClockStartMs: 1710000000000,
+        apiLevel: 30,
       }),
       "utf8"
     );
@@ -68,11 +69,14 @@ describe("profiler-load Android load_native restore", () => {
     expect(api.exportedFiles).toEqual({ pftrace });
     expect(api.appProcess).toBe("com.example.app");
     expect(api.wallClockStartMs).toBe(1710000000000);
+    expect(api.androidApiLevel).toBe(30);
     expect(api.parsedData).toBeNull();
   });
 
   it("loads an old Android trace when app_process is supplied", async () => {
     const api = await buildAndroidSession();
+    // Left by an earlier recording on this device; it must not describe the loaded trace.
+    api.androidApiLevel = 30;
     const pftrace = await writeTrace();
 
     await profilerLoadTool.execute({ session: api } as never, {
@@ -87,6 +91,7 @@ describe("profiler-load Android load_native restore", () => {
     expect(api.exportedFiles).toEqual({ pftrace });
     expect(api.appProcess).toBe("com.legacy.app");
     expect(api.wallClockStartMs).toBeNull();
+    expect(api.androidApiLevel).toBeNull();
   });
 
   it("fails with an actionable error for old Android traces without app_process", async () => {

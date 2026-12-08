@@ -123,12 +123,14 @@ export async function runAndroidProfilerPipeline(
     exportErrors.rss = msg;
   });
 
-  if (options.cpuSampling === false) {
-    exportErrors.cpu =
-      `This trace has no CPU samples: perfetto on this device cannot sample CPU callstacks ` +
-      `(Android 11 and older). Rebuilding the app will not change that. Profile on Android 12 ` +
-      `or newer for CPU hotspots.`;
-  } else if (cpuRows.length === 0 && hangRows.length === 0 && !exportErrors.cpu) {
+  // Without CPU sampling no build of the app has samples, so the advice below
+  // would mislead. The caller explains the missing data instead.
+  if (
+    options.cpuSampling !== false &&
+    cpuRows.length === 0 &&
+    hangRows.length === 0 &&
+    !exportErrors.cpu
+  ) {
     exportErrors.cpu =
       `No CPU samples were captured for cmdline \`${appPackage}\`. ` +
       `The trace contains no perf_sample rows for a process with that name, so no CPU ` +

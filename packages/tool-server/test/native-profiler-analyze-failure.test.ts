@@ -111,7 +111,7 @@ async function buildSessionWithTrace(): Promise<{
     recordingExitedUnexpectedly: false,
     lastExitInfo: null,
     androidOnDeviceTracePath: null,
-    androidCpuSampling: true,
+    androidApiLevel: null,
   };
 
   return {
@@ -174,6 +174,36 @@ describe("native-profiler-analyze: status + exportErrors envelope (Bug 4)", () =
         "All clear — no CPU hotspots, UI hangs, or memory issues detected."
       );
       expect(result.report).not.toContain("Analysis failed");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("status=ok with a missing-data note for an Android 11 trace that finds nothing", async () => {
+    const { session, cleanup } = await buildSessionWithTrace();
+    try {
+      // Android 11 records no CPU samples and no frame timeline, so both
+      // queries come back empty whatever the app did.
+      session.androidApiLevel = 30;
+      routeQueries({
+        "trace-bounds.sql": [{ start_ts: 0 }],
+        "cpu-hotspots.sql": [],
+        "ui-hangs.sql": [],
+        "memory-rss.sql": [],
+      });
+
+      const result = await nativeProfilerAnalyzeTool.execute(
+        { session },
+        { device_id: "emulator-5554" },
+        { artifacts: new ArtifactStore() }
+      );
+
+      expect(result.status).toBe("ok");
+      expect(result.exportErrors).toEqual({});
+      expect(result.report).toContain("**Missing data:** On Android 10 and 11");
+      expect(result.report).toContain("but this trace can miss them");
+      expect(result.report).not.toContain("Analysis failed");
+      expect(result.report).not.toContain("profileable");
     } finally {
       await cleanup();
     }

@@ -3,7 +3,12 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { NativeProfilerSessionApi } from "../../../../blueprints/native-profiler-session";
 import { describeReapedSession, takeReapedSession } from "../../../../utils/reaped-sessions";
 import { getDebugDir } from "../../../../utils/react-profiler/debug/dump";
-import { startPerfetto, stopPerfetto } from "../../../../utils/android-profiler/capture";
+import {
+  hasCpuSampling,
+  missingTraceData,
+  startPerfetto,
+  stopPerfetto,
+} from "../../../../utils/android-profiler/capture";
 import {
   detectAndroidRunningApp,
   validateAndroidAppProcess,
@@ -62,7 +67,7 @@ export async function startNativeProfilerAndroid(
   // prior capture's recovery flags and traceFile intact, or the partial trace
   // it could still recover via native-profiler-stop is silently burned. (Same
   // contract as the iOS start path.)
-  const { pid, onDeviceTracePath, child, cpuSampling } = await startPerfetto({
+  const { pid, onDeviceTracePath, child, apiLevel, warning } = await startPerfetto({
     serial: params.device_id,
     appPackage,
     timestamp,
@@ -101,7 +106,7 @@ export async function startNativeProfilerAndroid(
   api.capturePid = pid;
   api.captureProcess = child;
   api.androidOnDeviceTracePath = onDeviceTracePath;
-  api.androidCpuSampling = cpuSampling;
+  api.androidApiLevel = apiLevel;
   api.profilingActive = true;
   api.wallClockStartMs = Date.now();
   // This capture's own stop will succeed, so an earlier teardown breadcrumb
@@ -129,13 +134,7 @@ export async function startNativeProfilerAndroid(
     status: "recording",
     pid,
     traceFile: hostTracePath,
-    ...(cpuSampling
-      ? {}
-      : {
-          warning:
-            "perfetto on this device cannot sample CPU callstacks (Android 11 and older), so " +
-            "this trace will have no CPU hotspots.",
-        }),
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -232,6 +231,7 @@ export async function stopNativeProfilerAndroid(
       platform: "android",
       appProcess: api.appProcess,
       wallClockStartMs: api.wallClockStartMs,
+      apiLevel: api.androidApiLevel,
     });
   }
 
@@ -257,11 +257,12 @@ export async function analyzeNativeProfilerAndroid(
 
   const hostTracePath = api.exportedFiles.pftrace;
   const appPackage = api.appProcess ?? "";
+  const missingData = api.androidApiLevel === null ? null : missingTraceData(api.androidApiLevel);
 
   let pipelineResult: Awaited<ReturnType<typeof runAndroidProfilerPipeline>>;
   try {
     pipelineResult = await runAndroidProfilerPipeline(hostTracePath, appPackage, {
-      cpuSampling: api.androidCpuSampling,
+      cpuSampling: api.androidApiLevel === null || hasCpuSampling(api.androidApiLevel),
     });
   } catch (err) {
     // Bundled WASM engine failed to load: return a prominent banner instead,
@@ -297,7 +298,14 @@ export async function analyzeNativeProfilerAndroid(
     exportErrors: pipelineResult.exportErrors,
     // Recording start time, persisted in the metadata sidecar and restored by
     // profiler-load, so a large gap to "now" means an earlier session's trace.
-    freshnessNote: formatTraceFreshness(api.wallClockStartMs, Date.now()) ?? undefined,
+    freshnessNote:
+      [
+        formatTraceFreshness(api.wallClockStartMs, Date.now()),
+        missingData ? `> ⚠️ **Missing data:** ${missingData}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n\n") || undefined,
+    mayMissFindings: missingData !== null,
     // Explains an absent CPU section when samples exist but carry no stacks.
     cpuDiagnostic: pipelineResult.cpuDiagnostic,
   });

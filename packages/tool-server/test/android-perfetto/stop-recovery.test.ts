@@ -35,6 +35,7 @@ function primeActiveSession(api: NativeProfilerSessionApi): void {
   api.traceFile = "/tmp/native-profiler-x.pftrace";
   api.appProcess = "com.example.app";
   api.wallClockStartMs = 1710000000000;
+  api.androidApiLevel = 30;
   api.recordingTimedOut = false;
   api.recordingExitedUnexpectedly = false;
   api.lastExitInfo = { code: null, signal: "SIGTERM" };
@@ -94,6 +95,7 @@ describe("stopNativeProfilerAndroid — session-state reset (stability #2)", () 
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs: 1710000000000,
+      apiLevel: 30,
     });
     expect(api.profilingActive).toBe(false);
     expect(api.capturePid).toBeNull();

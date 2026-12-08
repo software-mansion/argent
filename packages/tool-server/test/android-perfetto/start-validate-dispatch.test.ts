@@ -64,6 +64,8 @@ describe("startNativeProfilerAndroid — app_process dispatch (fail-fast validat
         pid: 4242,
         onDeviceTracePath: "/data/misc/perfetto-traces/argent-x.pftrace",
         child: { kill: () => true },
+        apiLevel: 30,
+        warning: "this trace has no CPU hotspots and no UI hangs",
       };
     });
 
@@ -79,7 +81,9 @@ describe("startNativeProfilerAndroid — app_process dispatch (fail-fast validat
     expect(api.appProcess).toBe("com.example.app");
     expect(api.profilingActive).toBe(true);
     expect(api.wallClockStartMs).toBeGreaterThanOrEqual(before);
+    expect(api.androidApiLevel).toBe(30);
     expect(result.status).toBe("recording");
+    expect(result.warning).toBe("this trace has no CPU hotspots and no UI hangs");
     if (api.recordingTimeout) clearTimeout(api.recordingTimeout);
   });
 

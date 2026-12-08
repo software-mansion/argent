@@ -166,8 +166,12 @@ export interface NativeProfilerSessionApi {
   lastExitInfo: { code: number | null; signal: string | null } | null;
   /** Android-only: path of the .pftrace on the device. */
   androidOnDeviceTracePath: string | null;
-  /** False when the capture ran without the CPU sampling data source. */
-  androidCpuSampling: boolean;
+  /**
+   * Android-only: API level of the device that recorded the trace, which decides
+   * the data it can contain. Null when unknown: a loaded trace whose metadata
+   * sidecar predates it.
+   */
+  androidApiLevel: number | null;
 }
 
 // Dispose runs on process shutdown and on `stop-all-simulator-servers`, so an
@@ -298,7 +302,7 @@ export const nativeProfilerSessionBlueprint: ServiceBlueprint<
       recordingExitedUnexpectedly: false,
       lastExitInfo: null,
       androidOnDeviceTracePath: null,
-      androidCpuSampling: true,
+      androidApiLevel: null,
     };
 
     const events = new TypedEventEmitter<ServiceEvents>();

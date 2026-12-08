@@ -80,25 +80,21 @@ Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns when the de
     // Dispatch on the session's platform, not the udid shape: tests pair a
     // synthetic platform with a fake udid that fails the iOS-UDID regex.
     let started: Awaited<ReturnType<typeof startNativeProfilerAndroid>>;
-    let captureWarning: string | undefined;
+    let networkWarning: string | undefined;
     if (api.platform === "ios") {
       await ensureDeps(["xcrun"]);
       started = await startNativeProfilerIos(api, params);
-      captureWarning = nativeNetworkCaptureWarning(params.device_id);
+      networkWarning = nativeNetworkCaptureWarning(params.device_id);
     } else if (api.platform === "macos") {
       await ensureDeps(["xcrun"]);
-      ({ warning: captureWarning, ...started } = await startNativeProfilerMacos(
-        api,
-        services.macosApp as MacosAppApi,
-        params
-      ));
+      started = await startNativeProfilerMacos(api, services.macosApp as MacosAppApi, params);
     } else {
       await ensureDeps(["adb"]);
       started = await startNativeProfilerAndroid(api, params);
-      captureWarning = nativeNetworkCaptureWarning(params.device_id);
+      networkWarning = nativeNetworkCaptureWarning(params.device_id);
     }
     trackProfilingRun(device.id, api);
-    const warning = [started.warning, captureWarning].filter(Boolean).join(" ");
+    const warning = [started.warning, networkWarning].filter(Boolean).join(" ");
     return warning ? { ...started, warning } : started;
   },
 };

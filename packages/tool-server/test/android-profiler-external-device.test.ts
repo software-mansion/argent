@@ -54,11 +54,12 @@ const fakeAdb = vi.hoisted(() => () => {
 vi.mock("child_process", () => ({
   execFile: (
     _file: string,
-    _args: string[],
+    args: string[],
     _options: unknown,
     callback: (err: Error | null, result: { stdout: string; stderr: string }) => void
   ) => {
-    callback(null, { stderr: "", stdout: "" });
+    const stdout = args.at(-1) === "getprop ro.build.version.sdk" ? "34\n" : "";
+    callback(null, { stderr: "", stdout });
   },
   spawn: (file: string, args: string[]) => {
     rec.spawned.push({ args, file });

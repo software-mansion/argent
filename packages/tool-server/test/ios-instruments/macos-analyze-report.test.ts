@@ -80,7 +80,7 @@ function makeApi(platform: "ios" | "macos"): NativeProfilerSessionApi {
     recordingExitedUnexpectedly: false,
     lastExitInfo: null,
     androidOnDeviceTracePath: null,
-    androidCpuSampling: true,
+    androidApiLevel: null,
   };
 }
 

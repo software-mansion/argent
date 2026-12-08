@@ -79,7 +79,7 @@ describe("native-profiler-analyze: missing trace file", () => {
         recordingExitedUnexpectedly: false,
         lastExitInfo: null,
         androidOnDeviceTracePath: null,
-        androidCpuSampling: true,
+        androidApiLevel: null,
       };
 
       const result = await nativeProfilerAnalyzeTool.execute(

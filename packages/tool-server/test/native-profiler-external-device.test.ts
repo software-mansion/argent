@@ -132,7 +132,7 @@ function publishDescriptor(): void {
 function newSession(): NativeProfilerSessionApi {
   return {
     androidOnDeviceTracePath: null,
-    androidCpuSampling: true,
+    androidApiLevel: null,
     appProcess: null,
     capturePid: null,
     captureProcess: null,
