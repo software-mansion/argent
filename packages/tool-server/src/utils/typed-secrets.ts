@@ -115,23 +115,20 @@ export function redactTypedSecrets(deviceId: string, text: string): string {
 export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
+  // Exact values first, so that a value holding a quote is never split below.
+  const redacted = redactTypedSecrets(deviceId, name);
   // From the label's opening quote to the last quote of the name: an id after
   // the label can hold a quote too, and is then withheld with it.
-  const open = name.indexOf('"');
-  const close = name.lastIndexOf('"');
-  if (open >= 0 && close > open) {
-    const quoted = name.slice(open + 1, close + 1);
-    const joined = (value: string) => {
-      const j = value.replace(/\s+/g, " ").trim();
-      return j !== value && j.length > 0 && quoted.includes(j);
-    };
-    if (quoted.includes('..."') || [...values.keys()].some(joined)) {
-      const head = redactTypedSecrets(deviceId, name.slice(0, open));
-      const tail = redactTypedSecrets(deviceId, name.slice(close + 1));
-      return `${head}"${WITHHELD_INPUT_TEXT}"${tail}`;
-    }
-  }
-  return redactTypedSecrets(deviceId, name);
+  const open = redacted.indexOf('"');
+  const close = redacted.lastIndexOf('"');
+  if (open < 0 || close <= open) return redacted;
+  const quoted = redacted.slice(open + 1, close + 1);
+  const joined = (value: string) => {
+    const j = value.replace(/\s+/g, " ").trim();
+    return j !== value && j.length > 0 && quoted.includes(j);
+  };
+  if (!quoted.includes('..."') && ![...values.keys()].some(joined)) return redacted;
+  return `${redacted.slice(0, open)}"${WITHHELD_INPUT_TEXT}"${redacted.slice(close + 1)}`;
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */

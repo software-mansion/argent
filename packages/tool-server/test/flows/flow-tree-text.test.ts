@@ -408,6 +408,7 @@ describe("renderFlowTree with covered elements", () => {
     noteTypedSecrets(ANDROID, [
       { name: "KEY", value: long },
       { name: "PHRASE", value: "two  words" },
+      { name: "QUOTED", value: 'pa"ssword1' },
     ]);
     const behind = (y: number, coveredBy: string) =>
       n({ role: "TextView", frame: f(0, y, 1, 0.05), coveredBy });
@@ -428,6 +429,14 @@ describe("renderFlowTree with covered elements", () => {
       // An id with a quote is withheld from that quote on.
       `covered by dialog "${WITHHELD_INPUT_TEXT}"1: 1 element`,
     ]);
+    // A value with a quote is redacted before the label is found.
+    const quoted = data(
+      [behind(0, `textbox "${"x".repeat(40)}..." id=pa"ssword1`)],
+      "android-devtools"
+    );
+    expect(renderFlowTree(quoted, ANDROID).split("\n")[2]).toBe(
+      `covered by textbox "${WITHHELD_INPUT_TEXT}" id={{secret:QUOTED}}: 1 element`
+    );
   });
 });
 
