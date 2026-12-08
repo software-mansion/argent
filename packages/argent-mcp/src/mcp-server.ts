@@ -570,8 +570,13 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (treeUdid !== undefined && signal.aborted) trees.forget(treeUdid);
       if (screenshotUdid !== undefined && signal.aborted) screenshots.forget(screenshotUdid);
 
+      // Marked an error only when it holds no image: some clients (Claude Code)
+      // pass only the text of an error result to the model, and the screen is
+      // what the agent needs to recover from a failed test or an unmet wait.
+      // The `Failed: ` line still leads the result either way.
+      const marksError = failure !== undefined && content.every((block) => block.type === "text");
       return {
-        ...(failure !== undefined ? { isError: true } : {}),
+        ...(marksError ? { isError: true } : {}),
         content: joinTextOnlyContent(content),
       };
     } catch (err) {
