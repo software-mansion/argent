@@ -437,6 +437,7 @@ describe("renderFlowTree with covered elements", () => {
     const covers = [
       'AXButton "Saved" id=toast-tok-review-4242',
       'AXButton "Saved tok-review-42"',
+      'AXButton "Copied tok-r…"',
       `AXStaticText "${long}"`,
     ];
     const behind = (y: number, coveredBy: string) =>
@@ -445,11 +446,11 @@ describe("renderFlowTree with covered elements", () => {
     const tree = data(nodes, "ax-service", { quotableTree: data(nodes, "ax-service").tree });
     const text = renderFlowTree(tree, IOS);
     expect(text.split("\n").slice(2, 5)).toEqual([
+      `covered by ${WITHHELD_INPUT_TEXT}: 2 elements`,
       'covered by AXButton "Saved" id=toast-{{secret:TOKEN}}: 1 element',
       `covered by AXStaticText "${long}": 1 element`,
-      `covered by ${WITHHELD_INPUT_TEXT}: 1 element`,
     ]);
-    expect(text).not.toContain("tok-review");
+    expect(text).not.toContain("tok-r");
   });
 });
 
