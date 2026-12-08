@@ -2339,7 +2339,8 @@ function fieldTextReason(env: ActionEnv, sel: FlowSelector, missed: string): str
 }
 
 /**
- * Why a selector step found no element: the stale reason when one shows (a
+ * Why a selector step found no element: on a whole tree, that the element
+ * shows in another state when it does, else the stale reason when one shows (a
  * cover the last read found among them), else, when the tree the miss was
  * judged on was cut at a size limit (`cut`), that the element can be past the
  * cut, else the scroll-to hint. When that tree was read without the app's
@@ -2355,8 +2356,9 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  // The element shows in another state: no cover or stale id explains that.
-  const state = stateMissReason(env, sel);
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  const state = cut ? undefined : stateMissReason(env, sel);
   if (state !== undefined) return { ok: false, reason: withNoLibraryControls(state, missing) };
   const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
   if (stale === "aborted") return ABORTED_OUTCOME;
