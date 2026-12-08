@@ -118,17 +118,18 @@ function replaceValues(
  * to quote, as {@link redactTypedSecrets} gives it. A label in a cover's name
  * can be cut (by `coverName`, or before it by a platform's own limit) and has
  * its runs of white space joined, so a typed value in it may no longer match.
- * On a device a secret was typed on, such a name is withheld whole: one with a
- * cut label (`..."` or `…"`), one that holds a typed value with its white
- * space joined, and one that, with its whole values redacted, still shows a
- * piece of one {@link MIN_FRAGMENT} characters or longer. With `labelRedacted`
- * (the iOS quotable tree redacts a label before `coverName` cuts it), only an
- * app's cut (`…"`) is a reason to withhold, not the cut of `coverName`.
+ * On a device a secret was typed on, such a name is withheld whole: one that
+ * holds a typed value with its white space joined, one that, with its whole
+ * values redacted, still shows a piece of one {@link MIN_FRAGMENT} characters
+ * or longer, and one cut (`..."` or `…"`) right after the first
+ * {@link MIN_FRAGMENT} or more characters of one. A label that only ends in an
+ * ellipsis, such as `"Loading…"`, is not withheld.
  */
-export function redactCoverName(deviceId: string, name: string, labelRedacted = false): string {
+export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
   const redacted = replaceValues(values, name, (placeholder) => placeholder);
+  const cuts = [...name.matchAll(/(?:\.\.\.|…)"/g)].map((mark) => name.slice(0, mark.index));
   const holdsPiece = (value: string) => {
     const joined = value.replace(/\s+/g, " ").trim();
     if (joined !== value && joined.length > 0 && name.includes(joined)) return true;
@@ -136,12 +137,13 @@ export function redactCoverName(deviceId: string, name: string, labelRedacted = 
       for (let i = 0; i + MIN_FRAGMENT <= form.length; i++) {
         if (redacted.includes(form.slice(i, i + MIN_FRAGMENT))) return true;
       }
+      for (let n = MIN_FRAGMENT; n < form.length; n++) {
+        if (cuts.some((before) => before.endsWith(form.slice(0, n)))) return true;
+      }
       return false;
     });
   };
-  const cut = (labelRedacted ? /…"/ : /(\.\.\.|…)"/).test(name);
-  if (cut || [...values.keys()].some(holdsPiece)) return WITHHELD_INPUT_TEXT;
-  return redacted;
+  return [...values.keys()].some(holdsPiece) ? WITHHELD_INPUT_TEXT : redacted;
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
@@ -179,6 +181,32 @@ export function quotedText(
   if (!data.quotableTree) return redactTypedSecrets(deviceId, read(node));
   const twin = twinOf(data.tree, data.quotableTree, node);
   return twin ? read(twin) : WITHHELD_INPUT_TEXT;
+}
+
+/**
+ * {@link quotedText} for many nodes of one tree. Each node is paired with its
+ * quotable twin once, where `quotedText` walks the tree for every node.
+ */
+export function textQuoter(
+  data: DescribeTreeData,
+  deviceId: string
+): (node: DescribeNode, read: (node: DescribeNode) => string) => string {
+  const quotable = data.quotableTree;
+  if (!quotable) return (node, read) => redactTypedSecrets(deviceId, read(node));
+  const twins = new Map<DescribeNode, DescribeNode>();
+  // In the order `twinOf` walks, so a node that shows up twice keeps its first twin.
+  const pair = (node: DescribeNode, twin: DescribeNode): void => {
+    if (!twins.has(node)) twins.set(node, twin);
+    node.children.forEach((child, i) => {
+      const childTwin = twin.children[i];
+      if (childTwin) pair(child, childTwin);
+    });
+  };
+  pair(data.tree, quotable);
+  return (node, read) => {
+    const twin = twins.get(node);
+    return twin ? read(twin) : WITHHELD_INPUT_TEXT;
+  };
 }
 
 /** @internal The values outlive a run on purpose, so tests clear them. */

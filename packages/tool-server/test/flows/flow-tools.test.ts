@@ -88,7 +88,7 @@ const UDID = "00000000-0000-0000-0000-0000000000ab";
 
 /** The params of a step line: `step` is one e2e test step as YAML. */
 function stepLine(name: string, step: string, projectRoot: string = tmpDir) {
-  return { name, project_root: projectRoot, udid: UDID, step };
+  return { name, project_root: projectRoot, udid: UDID, step, tree: false };
 }
 
 // ── Setup / teardown ─────────────────────────────────────────────────

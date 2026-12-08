@@ -2538,6 +2538,11 @@ export const buildDescribeDomScript = ({
     const text = invisibleSelf || closed || skipsContent(el, style) ? "" : ownText(el, style);
     const name = invisibleSelf ? null : accessibleName(el);
     const clickable = invisibleSelf ? false : isInteractive(el);
+    // A state the runner read gives (STATES): the wrapper that holds it is not pruned.
+    const stateful =
+      STATES &&
+      !invisibleSelf &&
+      (toggleState(el) !== null || getAttr.call(el, "aria-selected") === "true");
     const role = nodeRole(el);
     // getAttribute, not el.id: like .title, a named form control can clobber the .id
     // property to a DOM node, which would then break JSON.stringify of the tree.
@@ -2597,6 +2602,7 @@ export const buildDescribeDomScript = ({
         !name &&
         !text &&
         !id &&
+        !stateful &&
         childResults.length === 1 &&
         (role === "div" || invisibleSelf)
       ) {
@@ -2654,6 +2660,7 @@ export const buildDescribeDomScript = ({
       !text &&
       !id &&
       !scrollable &&
+      !stateful &&
       role === "div"
     ) {
       if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
@@ -2677,6 +2684,15 @@ export const buildDescribeDomScript = ({
       if (cut) cuts.push({ ...cut, node });
     }
     if (name) node.label = name;
+    else if (stateful && !text) {
+      // Named by the text inside it, as Chrome names a button or a tab from its
+      // content. The text stays on the child too, which a text check takes first.
+      const inner = labelText(el, null).replace(/\\s+/g, " ").trim();
+      if (inner) {
+        node.label = inner.slice(0, NAME_MAX);
+        node.borrowedLabel = true;
+      }
+    }
     // A form control shows its current value, not its child text; its name stays the label.
     const field = invisibleSelf ? null : formValue(el);
     const value = field !== null ? field : text;
@@ -2989,7 +3005,15 @@ export const buildDescribeDomScript = ({
   function addressable(node) {
     const f = node.frame;
     if (!(f.width > 0 && f.height > 0)) return false;
-    return Boolean(node.identifier || node.label || node.value || node.clickable || node.focused);
+    return Boolean(
+      node.identifier ||
+        node.label ||
+        node.value ||
+        node.clickable ||
+        node.focused ||
+        node.checkable ||
+        node.selected
+    );
   }
   function stampCover(el, node) {
     const f = node.frame;
