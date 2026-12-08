@@ -862,9 +862,10 @@ export type GestureTarget = { selector: FlowSelector } | { x: number; y: number 
  * on this flow-side type and is dropped before the engine sees the selector
  * (see `selectorAlternatives`).
  */
-export type FlowSelector = Omit<Selector, "within" | "after" | "next"> & {
+export type FlowSelector = Omit<Selector, "has" | "within" | "after" | "next"> & {
   loose?: boolean;
   any?: boolean;
+  has?: FlowSelector;
   within?: FlowSelector;
   after?: FlowSelector;
   next?: FlowSelector;
@@ -878,11 +879,18 @@ export const SELECTOR_STATES = ["selected", "checked", "disabled"] as const;
 type SelectorState = (typeof SELECTOR_STATES)[number];
 
 /**
- * Set by {@link parseSelector} when a selector carries a state: parseFlow
- * clears it, parses, and reads it, all synchronously, to refuse states in a
- * version 1 file (its iOS simulator runner would ignore them).
+ * The selector keys that came with version 2. The iOS simulator runner of a
+ * version 1 file (`version-1/`) would drop them and match another element.
  */
-let parsedSelectorStates = false;
+const VERSION_2_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
+type Version2SelectorKey = (typeof VERSION_2_SELECTOR_KEYS)[number];
+
+/**
+ * Filled by {@link parseSelector} with the version 2 keys its selectors carry:
+ * parseFlow clears it, parses, and reads it, all synchronously, to refuse them
+ * in a version 1 file.
+ */
+let parsedVersion2Keys = new Set<Version2SelectorKey>();
 
 /**
  * The selector itself plus every selector nested in its relation tree. Used by
@@ -1199,6 +1207,9 @@ export function chromiumLaunchSpec(
  * the CSS combinators (flow trees are flat — see the `Selector` type), each
  * taking a full nested selector (bare-string sugar included) that may nest
  * further:
+ *   - `has: <selector>` — CSS `:has()`: the element's frame holds the frame of
+ *     a distinct element matching the scope, e.g.
+ *     `{ id: task-row, has: { text: "Buy milk" } }`. Version 2 files only.
  *   - `within: <selector>` — CSS descendant: the element's frame sits inside
  *     the frame of a distinct element matching the scope,
  *     e.g. `{ text: "Delete", within: { id: "settings-card" } }`.
@@ -1212,10 +1223,11 @@ export function chromiumLaunchSpec(
  */
 type YamlSelector =
   | string
-  | (Omit<Selector, "identifier" | "text" | "textMatches" | "within" | "after" | "next"> & {
+  | (Omit<Selector, "identifier" | "text" | "textMatches" | "has" | "within" | "after" | "next"> & {
       id?: string;
       any?: boolean;
       text?: string | { matches: string };
+      has?: YamlSelector;
       within?: YamlSelector;
       after?: YamlSelector;
       next?: YamlSelector;
@@ -1410,8 +1422,11 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     if (scopeCount === 0) {
       throw new Error(
         "Cannot serialize e2e test selector: `any` matches every element on screen, so it needs a " +
-          `scope (${SELECTOR_RELATIONS.join("/")}) to narrow what it selects.`
+          `scope (${ANY_SCOPES}) to narrow what it selects.`
       );
+    }
+    if (sel.has !== undefined) {
+      throw new Error(`Cannot serialize e2e test selector: ${ANY_HAS_REFUSAL}.`);
     }
   } else if (
     scopeCount > 0 &&
@@ -1423,7 +1438,7 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     throw new Error(
       `Cannot serialize e2e test selector: a scope (${SELECTOR_RELATIONS.join("/")}) only narrows ` +
         "where to look — the selector still needs its own text/id/role naming what to find " +
-        "there, or `any: true` for any element."
+        (sel.has === undefined ? "there, or `any: true` for any element." : "there.")
     );
   }
 
@@ -1475,13 +1490,14 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
     selected,
     checked,
     disabled,
+    has,
     within,
     after,
     next,
     ...rest
   } = sel;
   const states = { selected, checked, disabled };
-  const scopes = { within, after, next };
+  const scopes = { has, within, after, next };
   const out: Exclude<YamlSelector, string> = { ...rest };
   if (any) out.any = true;
   if (textMatches !== undefined) out.text = { matches: textMatches };
@@ -1529,9 +1545,9 @@ export function escapeInline(value: string): string {
 export function describeSelector(s: FlowSelector): string {
   // Split off the non-string members before Object.entries so the remaining
   // values are all strings; the scopes render separately below.
-  const { loose: _loose, any, selected, checked, disabled, within, after, next, ...rest } = s;
+  const { loose: _loose, any, selected, checked, disabled, has, within, after, next, ...rest } = s;
   const states = { selected, checked, disabled };
-  const scopes = { within, after, next };
+  const scopes = { has, within, after, next };
   const fields = Object.entries(rest)
     // `identifier` is spelled `id` in flow YAML — print the spelling the flow
     // file uses. A regex matcher prints in /slashes/ so it can't be misread as
@@ -2178,6 +2194,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
   selected: true,
   checked: true,
   disabled: true,
+  has: true,
   within: true,
   after: true,
   next: true,
@@ -2186,7 +2203,7 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
 /**
  * Total scopes one selector may carry, counted across its whole relation TREE
  * rather than down a single branch. A size bound, not a depth bound, because
- * each level can open three branches: capping depth alone still admits 3^depth
+ * each level can open four branches: capping depth alone still admits 4^depth
  * scopes, and the runner's loose-alternative expansion is exponential in the
  * number of bare-string scopes (`selectorAlternatives`), so a few hundred bytes
  * of YAML could exhaust the heap before a single tree read. Bounding the count
@@ -2195,6 +2212,16 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
  * object. Hand-authored selectors carry one or two scopes.
  */
 const MAX_SELECTOR_SCOPES = 6;
+
+// Each element around the anchor holds it (the screen, the list, the row), and
+// `any` takes the first in reading order: the outermost, which the several-
+// matches check counts as one with the row inside it.
+const ANY_HAS_REFUSAL =
+  "`any: true` with `has` matches every element around the anchor, the screen and the " +
+  "list too — name the container by its id, text, or role instead";
+
+// The scopes an `any: true` selector can take.
+const ANY_SCOPES = SELECTOR_RELATIONS.filter((relation) => relation !== "has").join("/");
 
 function parseSelector(
   raw: unknown,
@@ -2233,8 +2260,9 @@ function parseSelector(
     const present = SELECTOR_RELATIONS.filter((relation) => relation in restRaw);
     for (const relation of present) {
       // One shared budget across the whole tree: sibling branches spend from it
-      // too, so three-way nesting cannot multiply.
+      // too, so four-way nesting cannot multiply.
       budget.scopes--;
+      if (relation === "has") parsedVersion2Keys.add("has");
       scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
       delete restRaw[relation];
     }
@@ -2247,8 +2275,8 @@ function parseSelector(
       }
       states[state] = restRaw[state] as boolean;
       delete restRaw[state];
+      parsedVersion2Keys.add(state);
     }
-    if (Object.keys(states).length > 0) parsedSelectorStates = true;
     if ("any" in restRaw) {
       if (restRaw.any !== true) {
         badEntry(
@@ -2270,16 +2298,15 @@ function parseSelector(
       if (present.length === 0) {
         badEntry(
           raw,
-          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${SELECTOR_RELATIONS.join(
-            "/"
-          )}) so it selects something specific`
+          `${where}: \`any: true\` matches every element on screen — pair it with a scope (${ANY_SCOPES}) so it selects something specific`
         );
       }
+      if (scopes.has !== undefined) badEntry(raw, `${where}: ${ANY_HAS_REFUSAL}`);
       universal = true;
     } else if (present.length > 0 && Object.keys(restRaw).length === 0) {
       badEntry(
         raw,
-        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there (or \`any: true\` for any element)`
+        `${where}: a selector's \`${present.join("`/`")}\` only scopes where to look — the selector still needs its own text/id/role naming what to find there${present.includes("has") ? "" : " (or `any: true` for any element)"}`
       );
     }
     fieldsRaw = restRaw;
@@ -4733,12 +4760,30 @@ export function flowFormatVersion(flow: FlowFile): number {
   return olderFormatVersions.get(flow) ?? FLOW_FILE_VERSION;
 }
 
-/** Flows parseFlow read with a selector state, beside the flow like {@link olderFormatVersions}. */
-const flowsWithSelectorStates = new WeakSet<FlowFile>();
+/**
+ * The version 2 selector keys of the flows parseFlow read, as a phrase for
+ * {@link version2SelectorUse}, beside the flow like {@link olderFormatVersions}.
+ */
+const version2SelectorUses = new WeakMap<FlowFile, string>();
 
-/** Whether a selector in `flow` (as parseFlow read it) has `selected`, `checked`, or `disabled`. */
-export function usesSelectorStates(flow: FlowFile): boolean {
-  return flowsWithSelectorStates.has(flow);
+/** "a selector's `checked` and `has`": the keys of the set, in their fixed order. */
+function version2UsePhrase(keys: ReadonlySet<Version2SelectorKey>): string | undefined {
+  const named = VERSION_2_SELECTOR_KEYS.filter((key) => keys.has(key)).map((key) => `\`${key}\``);
+  if (named.length === 0) return undefined;
+  const list =
+    named.length <= 2
+      ? named.join(" and ")
+      : `${named.slice(0, -1).join(", ")}, and ${named.at(-1)}`;
+  return `a selector's ${list}`;
+}
+
+/**
+ * The selector keys of `flow` (as parseFlow read it) that need version 2 — a
+ * state (`selected`, `checked`, `disabled`) or `has` — as a phrase such as
+ * "a selector's `has`". Undefined when it has none.
+ */
+export function version2SelectorUse(flow: FlowFile): string | undefined {
+  return version2SelectorUses.get(flow);
 }
 
 /**
@@ -4874,7 +4919,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
 
   if (!("steps" in parsed) || !Array.isArray(parsed.steps)) throw notAFlow();
-  parsedSelectorStates = false;
+  parsedVersion2Keys = new Set();
 
   // Same strictness as step bodies: a misspelled top-level key must not be silently dropped.
   const topKeys: readonly string[] = [
@@ -4949,10 +4994,11 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
       }
     );
   }
-  // Selector states came with version 2 too.
-  if (version < FLOW_FILE_VERSION && parsedSelectorStates) {
+  // Selector states and `has` came with version 2 too.
+  const version2Use = version2UsePhrase(parsedVersion2Keys);
+  if (version < FLOW_FILE_VERSION && version2Use !== undefined) {
     throw new FailureError(
-      `Invalid e2e test file: a selector's ${SELECTOR_STATES.map((k) => `\`${k}\``).join("/")} needs \`version: 2\` at the top of the file`,
+      `Invalid e2e test file: ${version2Use} ${parsedVersion2Keys.size > 1 ? "need" : "needs"} \`version: 2\` at the top of the file`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
@@ -4962,7 +5008,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     );
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
-  if (parsedSelectorStates) flowsWithSelectorStates.add(flow);
+  if (version2Use !== undefined) version2SelectorUses.set(flow, version2Use);
   return flow;
 }
 

@@ -793,7 +793,7 @@ function roleOnlySelectorWarning(selector: Selector): string | undefined {
   if (selector.role === undefined || selector.identifier !== undefined) return undefined;
   if (selector.text !== undefined || selector.textMatches !== undefined) return undefined;
   // A scope singled the element out on this screen.
-  if (selector.within || selector.next || selector.after) return undefined;
+  if (selector.has || selector.within || selector.next || selector.after) return undefined;
   return (
     `selector ${describeSelector(selector)} matches by role alone (the tapped element has no id ` +
     `or visible text) — replay takes whichever element of that role ranks first, so re-record ` +

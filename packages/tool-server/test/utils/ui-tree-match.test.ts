@@ -1063,6 +1063,157 @@ describe("within (descendant) scoping", () => {
   });
 });
 
+describe("has (content) scoping", () => {
+  // A task list: each row is an empty container with one repeated id, its
+  // title and its Delete button are leaves inside it (the flat flow tree).
+  const row = (title: string, y: number): DescribeNode[] => [
+    node({ role: "listitem", identifier: "task-row", frame: { x: 0, y, width: 1, height: 0.1 } }),
+    node({ role: "text", label: title, frame: { x: 0.05, y: y + 0.03, width: 0.5, height: 0.04 } }),
+    node({
+      role: "button",
+      label: "Delete",
+      identifier: "row-delete",
+      frame: { x: 0.85, y: y + 0.03, width: 0.1, height: 0.04 },
+    }),
+  ];
+  const board = node({
+    role: "Screen",
+    frame: { x: 0, y: 0, width: 1, height: 1 },
+    children: [
+      node({
+        role: "heading",
+        label: "Tasks",
+        frame: { x: 0.05, y: 0.02, width: 0.3, height: 0.05 },
+      }),
+      ...row("Buy milk", 0.1),
+      ...row("Fix login", 0.2),
+      ...row("Ship it", 0.3),
+    ],
+  });
+  const ys = (ns: DescribeNode[]): number[] => ns.map((n) => n.frame.y);
+
+  it("keeps the container that holds a match and drops the others", () => {
+    expect(ys(findAll(board, { identifier: "task-row", has: { text: "Fix login" } }))).toEqual([
+      0.2,
+    ]);
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "row-delete",
+          within: { identifier: "task-row", has: { text: "Fix login" } },
+        })
+      )
+    ).toEqual([0.23]);
+    expect(findAll(board, { identifier: "task-row", has: { text: "No such task" } })).toEqual([]);
+  });
+
+  it("needs a different element: a node does not hold itself", () => {
+    expect(findAll(board, { text: "Fix login", has: { text: "Fix login" } })).toEqual([]);
+    // Two nodes with one frame hold each other (an iOS twin): each matches.
+    const twins = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+      ],
+    });
+    expect(findAll(twins, { text: "Save", has: { text: "Save" } })).toHaveLength(2);
+  });
+
+  it("does not count an anchor with no area, which marks no place on screen", () => {
+    // A title clamped to the bottom edge with no height, and a row cut off at
+    // that edge: the row must not hold it, with few anchors and in the grid.
+    const clamped = (count: number) =>
+      node({
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node({ identifier: "task-row", frame: { x: 0, y: 0.9, width: 1, height: 0.1 } }),
+          node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } }),
+          ...Array.from({ length: count }, () =>
+            node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } })
+          ),
+        ],
+      });
+    for (const count of [0, 40]) {
+      expect(
+        findAll(clamped(count), { identifier: "task-row", has: { text: "Write release notes" } })
+      ).toEqual([]);
+    }
+  });
+
+  it("applies before next: the row after the heading that holds the title", () => {
+    // `next` first would keep the nearest row (Buy milk), which does not hold
+    // "Ship it", and leave nothing.
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "task-row",
+          next: { text: "Tasks" },
+          has: { text: "Ship it" },
+        })
+      )
+    ).toEqual([0.3]);
+  });
+
+  it("agrees with a naive scan when it indexes many anchors", () => {
+    // Above CONTAINMENT_GRID_MIN anchors, `has` reads them from a grid. Half the
+    // leaves hang a hair (within the slack) off a container's top-left corner,
+    // which puts their corner in the cell before the container's.
+    let seed = 987654321;
+    const rand = (): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const frame = () => ({
+      x: rand() * 0.8,
+      y: rand() * 0.8,
+      width: 0.1 + rand() * 0.15,
+      height: 0.1 + rand() * 0.15,
+    });
+    const containers = Array.from({ length: 80 }, () => node({ role: "AXGroup", frame: frame() }));
+    const leaves = Array.from({ length: 150 }, (_, i) => {
+      const c = containers[i % 80]!.frame;
+      const f =
+        i % 2 === 0
+          ? { x: c.x - 0.004, y: c.y - 0.004, width: 0.02, height: 0.02 }
+          : { x: rand() * 0.95, y: rand() * 0.95, width: 0.03, height: 0.03 };
+      return node({ label: "leaf", frame: f });
+    });
+    const tree = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [...containers, ...leaves],
+    });
+    const eps = 0.005;
+    const holds = (outer: DescribeNode["frame"], inner: DescribeNode["frame"]): boolean =>
+      inner.x >= outer.x - eps &&
+      inner.y >= outer.y - eps &&
+      inner.x + inner.width <= outer.x + outer.width + eps &&
+      inner.y + inner.height <= outer.y + outer.height + eps;
+
+    const expected = containers.filter((c) => leaves.some((l) => holds(c.frame, l.frame)));
+    expect(expected.length).toBeGreaterThan(40);
+    expect(findAll(tree, { role: "AXGroup", has: { text: "leaf" } })).toEqual(expected);
+  });
+
+  it("keeps each container that holds the match, nested ones too", () => {
+    const nested = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.1, width: 1, height: 0.5 } }),
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+        node({ label: "Hotspot", frame: { x: 0.1, y: 0.22, width: 0.3, height: 0.05 } }),
+      ],
+    });
+    expect(ys(findAll(nested, { role: "LinearLayout", has: { text: "Hotspot" } }))).toEqual([
+      0.1, 0.2,
+    ]);
+  });
+});
+
 describe("after / next (sibling) scoping", () => {
   // A settings list: three rows, each a label plus a switch to its right. The
   // switches are taller than their labels and therefore sit a hair HIGHER — the

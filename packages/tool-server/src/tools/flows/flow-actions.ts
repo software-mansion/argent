@@ -454,7 +454,7 @@ export function probeWhenCondition(
  * matches a `testID="foo"` as well as visible text. Explicit `{ text }` /
  * `{ id }` selectors carry no flag and match strictly.
  *
- * Every relational scope (`within`/`after`/`next`) expands recursively and
+ * Every relational scope (`has`/`within`/`after`/`next`) expands recursively and
  * cross-combines, identifier-first at every level. No `loose` flag survives at
  * any depth.
  *
@@ -462,14 +462,14 @@ export function probeWhenCondition(
  * bounds it: only a bare string is loose, a bare string carries no scope of its
  * own, and the parser caps a selector's whole relation tree at
  * MAX_SELECTOR_SCOPES. (That cap is a tree-SIZE bound for exactly this reason:
- * a depth bound alone would admit 3^depth loose leaves.)
+ * a depth bound alone would admit 4^depth loose leaves.)
  *
  * `any` is dropped here: a field-less selector is already what the match engine
  * reads as "every element".
  */
 function selectorAlternatives(sel: FlowSelector): Selector[] {
-  const { loose, any: _any, within, after, next, ...own } = sel;
-  const scopes = { within, after, next };
+  const { loose, any: _any, has, within, after, next, ...own } = sel;
+  const scopes = { has, within, after, next };
   let alts: Selector[] =
     loose && own.text !== undefined ? [{ identifier: own.text }, { text: own.text }] : [own];
   for (const relation of SELECTOR_RELATIONS) {
@@ -622,7 +622,7 @@ const CUT_SCROLL_END =
  * part of the picked node's label or value: an exact match can be past the
  * cut. Only the text fields of the alternative that gave the node count
  * ({@link matchesWholeText}), so a selector with no text gets none. The same
- * for a scope of the selector (`within`, `after`, `next`) that found the node
+ * for a scope of the selector (`has`, `within`, `after`, `next`) that found the node
  * only through such a part match ({@link partScopeAnchor}).
  */
 function partMatchWarning(
@@ -2147,9 +2147,11 @@ function selectorRole(
 ): string | undefined {
   if (sel === undefined) return undefined;
   if (sel.role !== undefined && test(sel.role.toLowerCase())) return sel.role;
-  return (
-    selectorRole(sel.within, test) ?? selectorRole(sel.after, test) ?? selectorRole(sel.next, test)
-  );
+  for (const relation of SELECTOR_RELATIONS) {
+    const role = selectorRole(sel[relation], test);
+    if (role !== undefined) return role;
+  }
+  return undefined;
 }
 
 /** A role anywhere in the selector that the iOS simulator tree never gives a node. */
@@ -2543,7 +2545,7 @@ function ambiguousReason(
     `Send the step again with a selector that matches only the one you mean: ` +
       (selector.any
         ? `use a scope that leaves one element, such as next.`
-        : `add within, next, or a role.`),
+        : `add within, next, has, or a role.`),
   ].join("\n");
 }
 

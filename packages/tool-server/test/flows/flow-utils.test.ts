@@ -162,7 +162,7 @@ describe("selector states: parse, serialize, print", () => {
   it("refuses a state in a version 1 file, whose iOS runner would ignore it", () => {
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { id: wifi, checked: true } }\n")
-    ).toThrow(/`selected`\/`checked`\/`disabled` needs `version: 2`/);
+    ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 2` at the top");
     expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
   });
 
@@ -198,6 +198,64 @@ describe("selector states: parse, serialize, print", () => {
     expect(describeSelector({ any: true, selected: false, within: { identifier: "tabs" } })).toBe(
       '* selected=false within (id="tabs")'
     );
+  });
+});
+
+// ── has scope ────────────────────────────────────────────────────────
+
+describe("the has scope: parse, serialize, version", () => {
+  const tapStep = (selector: string, version = "version: 2\n") =>
+    `${version}steps:\n  - tap: ${selector}\n`;
+
+  it("round-trips in a version 2 file, a bare string inside staying loose", () => {
+    const yaml = tapStep("{ id: row-delete, within: { id: task-row, has: Fix login } }");
+    const selector = { identifier: "task-row", has: { text: "Fix login", loose: true } };
+    expect(parseFlow(yaml).steps).toEqual([
+      { kind: "tap", selector: { identifier: "row-delete", within: selector } },
+    ]);
+    const out = serializeFlow(parseFlow(yaml));
+    expect(out).toContain("has: Fix login");
+    expect(parseFlow(out).steps).toEqual(parseFlow(yaml).steps);
+    expect(describeSelector({ identifier: "task-row", has: { text: "Fix login" } })).toBe(
+      'id="task-row" has (text="Fix login")'
+    );
+  });
+
+  it("refuses `any: true` with `has`, which would take the outermost container", () => {
+    expect(() => parseFlow(tapStep("{ any: true, has: { text: Fix login } }"))).toThrow(
+      /`any: true` with `has` matches every element around the anchor/
+    );
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [{ kind: "tap", selector: { any: true, has: { text: "Fix login" } } }],
+      })
+    ).toThrow(/`any: true` with `has`/);
+    expect(() =>
+      parseFlow(
+        tapStep("{ id: row-delete, within: { id: task-row, has: { any: true, within: x } } }")
+      )
+    ).not.toThrow();
+  });
+
+  it("does not offer `any: true` to a selector that has only a `has` scope", () => {
+    expect(() => parseFlow(tapStep("{ has: { text: Fix login } }"))).toThrow(
+      /naming what to find there\): /
+    );
+    expect(() => parseFlow(tapStep("{ within: { text: Fix login } }"))).toThrow(
+      /naming what to find there \(or `any: true` for any element\)\): /
+    );
+  });
+
+  it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
+    expect(() => parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", ""))).toThrow(
+      "Invalid e2e test file: a selector's `has` needs `version: 2` at the top of the file"
+    );
+    expect(() =>
+      parseFlow(
+        "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
+      )
+    ).toThrow("a selector's `checked` and `has` need `version: 2`");
   });
 });
 
@@ -2545,7 +2603,7 @@ describe("sibling selector scopes and the universal selector", () => {
   });
 
   it("bounds a selector's whole scope TREE, not just its depth", async () => {
-    // Three relations per level means a depth cap alone still admits 3^depth
+    // Four relations per level means a depth cap alone still admits 4^depth
     // scopes — and the runner expands one alternative per combination of
     // bare-string scopes, so a few hundred bytes of YAML would exhaust the heap
     // before any tree is ever read. Six scopes down one branch is fine; the
@@ -2682,7 +2740,7 @@ describe("sibling selector scopes and the universal selector", () => {
 
   it("when guards reject a {{secret:…}} placeholder hidden in ANY scope", async () => {
     // Every relation, so no branch of the walk can be skipped unnoticed.
-    for (const scope of ["within", "after", "next"]) {
+    for (const scope of ["has", "within", "after", "next"]) {
       expect(() =>
         parseFlow(
           [

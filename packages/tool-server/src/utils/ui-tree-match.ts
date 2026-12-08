@@ -87,6 +87,14 @@ export type Selector = z.infer<typeof selectorSchema> & {
   checked?: boolean;
   disabled?: boolean;
   /**
+   * Flow-only content scope (`{ id: row, has: { text: "Buy milk" } }` in flow
+   * YAML) — Playwright's `has`, CSS `:has()`: the node's frame must hold the
+   * frame of a DISTINCT element matching this selector (the reverse of
+   * {@link within}, with the same frame test). Names a row by a text inside it
+   * when the row repeats. Resolved by {@link findAll}.
+   */
+  has?: Selector;
+  /**
    * Flow-only container scope (`{ text: "Delete", within: { id: "card" } }` in
    * flow YAML): the node's frame must sit inside the frame of a DISTINCT
    * element matching this selector. Geometric, not tree-ancestry: the flow
@@ -299,7 +307,7 @@ export function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean
 // on a flow tree of up to 12k nodes — and findAll re-runs on every settle/poll.
 // Above a small container count, index the containers in a coarse uniform grid
 // so a candidate only tests the containers registered in its own top-left cell.
-// Only a `within` selector ever builds this.
+// Only a `within` or `has` selector ever builds this.
 const CONTAINMENT_GRID_N = 16; // cells per axis over the normalized [0,1]² frame
 const CONTAINMENT_GRID_MIN = 32; // fewer containers than this: a direct scan wins
 
@@ -345,6 +353,37 @@ function containmentTester(containers: DescribeNode[]): (node: DescribeNode) => 
     return (
       bucket !== undefined && bucket.some((c) => c !== node && frameWithin(node.frame, c.frame))
     );
+  };
+}
+
+/**
+ * The `has` side of {@link containmentTester}: a predicate `holds(node)`, true
+ * when a DISTINCT element of `anchors` sits inside the node's frame. Above
+ * {@link CONTAINMENT_GRID_MIN} anchors, each is registered in the cell of its
+ * top-left corner, and a node reads only the cells its frame covers, padded
+ * by {@link WITHIN_EPS}: an anchor inside the frame has its corner there.
+ */
+function holderTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
+  const inside = (node: DescribeNode) => (a: DescribeNode) =>
+    a !== node && frameWithin(a.frame, node.frame);
+  if (anchors.length < CONTAINMENT_GRID_MIN) return (node) => anchors.some(inside(node));
+  const cells = new Map<number, DescribeNode[]>();
+  for (const a of anchors) {
+    const key = gridCell(a.frame.y) * CONTAINMENT_GRID_N + gridCell(a.frame.x);
+    const bucket = cells.get(key);
+    if (bucket) bucket.push(a);
+    else cells.set(key, [a]);
+  }
+  return (node) => {
+    const f = node.frame;
+    const colEnd = gridCell(f.x + f.width + WITHIN_EPS);
+    const rowEnd = gridCell(f.y + f.height + WITHIN_EPS);
+    for (let row = gridCell(f.y - WITHIN_EPS); row <= rowEnd; row++) {
+      for (let col = gridCell(f.x - WITHIN_EPS); col <= colEnd; col++) {
+        if (cells.get(row * CONTAINMENT_GRID_N + col)?.some(inside(node))) return true;
+      }
+    }
+    return false;
   };
 }
 
@@ -498,8 +537,8 @@ function allNodes(root: DescribeNode): DescribeNode[] {
 }
 
 /**
- * When `node` matches `selector` only through a scope (`within`, `after`,
- * `next`) whose text matched a part of a label or value: that scope, its
+ * When `node` matches `selector` only through a scope (`has`, `within`,
+ * `after`, `next`) whose text matched a part of a label or value: that scope, its
  * relation, and the anchor it matched when one can be named. Undefined when `node` also matches
  * with each scope's text matched whole ({@link matchesWholeText}).
  */
@@ -565,7 +604,7 @@ function wholeAnchors(all: DescribeNode[], scope: Selector): DescribeNode[] {
  * serializer and loose-alternative expansion so the layers cannot drift on
  * which keys are relations.
  */
-export const SELECTOR_RELATIONS = ["within", "after", "next"] as const;
+export const SELECTOR_RELATIONS = ["has", "within", "after", "next"] as const;
 
 export type SelectorRelation = (typeof SELECTOR_RELATIONS)[number];
 
@@ -593,8 +632,8 @@ function preferInner(
 }
 
 /**
- * How each scope narrows a match set. `within` and `after` are per-node
- * predicates; `next` reduces the SET, which is why the order above applies it
+ * How each scope narrows a match set. `has`, `within`, and `after` are
+ * per-node predicates; `next` reduces the SET, which is why the order above applies it
  * last — `{ any: true, next: X, within: Y }` means "the first element inside Y
  * that follows X", not "the first element after X, if it is inside Y".
  *
@@ -605,6 +644,9 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
+  // An anchor with no area marks no place: a frame clamped to a screen edge
+  // with no height would be held by any frame that reaches that edge.
+  has: (matches, scope) => matches.filter(holderTester(scope.filter(isVisible))),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
   after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
   next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),

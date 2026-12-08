@@ -97,7 +97,7 @@ On Android and Chromium, an id absent from `describe` can still resolve in an e2
 
 For the recorder's cross-tree warning on a recorded wait, see [Live waits and checks](live-authoring.md#live-waits-and-checks). On iOS and Vega both read the same source, so a mismatch usually means the screen changed or a `text` check selected a different element. On iOS and Android it also means the wait matched only a key of the on-screen keyboard, which conditions do not see.
 
-Each runner tree read stops at a size limit (for example 12,000 nodes on Android and Chromium). If a step has the warning "The UI tree was cut", do not trust an absence: add `await: { visible: ... }` for an element of the next screen. In an action and in a scope (`within:`, `after:`, `next:`), use the full text or the id. A miss on a cut tree says so in its reason; reduce what the screen shows (close a long list or web page) instead of adding a `scroll-to`.
+Each runner tree read stops at a size limit (for example 12,000 nodes on Android and Chromium). If a step has the warning "The UI tree was cut", do not trust an absence: add `await: { visible: ... }` for an element of the next screen. In an action and in a scope (`has:`, `within:`, `after:`, `next:`), use the full text or the id. A miss on a cut tree says so in its reason; reduce what the screen shows (close a long list or web page) instead of adding a `scroll-to`.
 
 On an iOS simulator, each tree read after a `launch:` expects the launched app in the foreground. If another app is in front, the step fails and names it. When the switch is intended, add a `tool: launch-app` step before that step. Later reads then expect the app that step started. A `launch:` step restarts the app.
 
@@ -111,22 +111,25 @@ With the on-screen keyboard up, its keys, prediction bar and other buttons are i
 
 When several nodes match, the directive decides:
 
-- **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: an app element beats a keyboard key, then an element the user sees beats one Android reports as hidden, then exact text/id beats substring, then an uncovered element beats a covered one, then the smallest frame, then reading order. While recording, an action fails and lists the matches when the element it presses matches several: the target of `tap`, `long-press`, `pinch`, and `rotate`, the `into` of `type`, and the `from` or `within` of `swipe` and `scroll-to` (not the `scroll-to` target). Add `within`, `next`, or a role.
+- **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: an app element beats a keyboard key, then an element the user sees beats one Android reports as hidden, then exact text/id beats substring, then an uncovered element beats a covered one, then the smallest frame, then reading order. While recording, an action fails and lists the matches when the element it presses matches several: the target of `tap`, `long-press`, `pinch`, and `rotate`, the `into` of `type`, and the `from` or `within` of `swipe` and `scroll-to` (not the `scroll-to` target). Add `within`, `next`, `has`, or a role.
 - **Conditions** (`await`, `assert`, `when:`) do not rank, and do not see the keyboard. `exists`/`visible` hold if any match qualifies and `hidden` only if none does; `text` reads the first visible match in reading order. On Android, an element Android reports as hidden from the user (transparent, or behind another window such as the keyboard) exists but is not visible. The runner ignores that mark on a tappable, named control drawn outside a parent with no height or no width (see the table above); another window over it still hides it.
 
 A container that aggregates a child's text therefore splits them: `tap` hits the leaf while `text.in` reads the container, so `equals` fails against correct UI. Use an `id` or a [relational scope](#relational-scopes) when an action and a check must agree, and a stricter selector when ranking can still choose the wrong element.
 
 ### Relational scopes
 
-YAML selectors support frame-based `within`, `after`, and `next` in every selector slot. Live `await-ui-element` does not support them.
+YAML selectors support frame-based `has`, `within`, `after`, and `next` in every selector slot. Live `await-ui-element` does not support them.
 
 ```yaml
 - tap: { text: Delete, within: { id: profile-card } } # inside a container
+- tap: { id: row-delete, within: { id: task-row, has: { text: Fix login } } } # the row that holds a text
 - assert: { visible: { role: Button, after: { text: Danger zone } } } # any follower
 - tap: { role: Switch, next: { text: Wi-Fi } } # nearest matching follower
 ```
 
-`within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `within`, `after`, or `next` anchor. The synthetic root never counts.
+`within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `has`, `within`, `after`, or `next` anchor. The synthetic root never counts.
+
+`has` keeps an element whose frame holds a distinct match of its anchor. When rows repeat their ids and controls, name the row by a text inside it. Name the row by an id or a label, not a role alone: a role also matches the list around the row. `any: true` does not take `has`. `has` needs `version: 2`.
 
 `next` finds the nearest matching follower and skips non-matches. It can therefore reach the next row when the intended row lacks a control. Prefer a stable row container with `within`, or assert the row-local control first.
 
