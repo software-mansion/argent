@@ -1,6 +1,6 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, textQuoter } from "../../utils/typed-secrets";
 import { readingRows } from "../../utils/ui-tree-match";
 import { TREE_CUT } from "./flow-actions";
 
@@ -23,7 +23,8 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
   if (nodes.length > 0) lines.push(frameNote(data));
   if (data.truncated) lines.push(`${TREE_CUT}. An element past the cut is not in this list.`);
   if (data.hint) lines.push(data.hint);
-  for (const node of nodes) lines.push(elementLine(data, deviceId, node));
+  const quote = textQuoter(data, deviceId);
+  for (const node of nodes) lines.push(lineOf(node, quote));
   return lines.join("\n");
 }
 
@@ -32,8 +33,12 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
  * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`.
  */
 export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
-  const label = quotedText(data, deviceId, node, (n) => n.label ?? "");
-  const value = quotedText(data, deviceId, node, (n) => n.value ?? "");
+  return lineOf(node, (n, read) => quotedText(data, deviceId, n, read));
+}
+
+function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): string {
+  const label = quote(node, (n) => n.label ?? "");
+  const value = quote(node, (n) => n.value ?? "");
   const parts = [node.role];
   if (label) parts.push(`"${escapeForLine(label)}"`);
   if (value && value !== label) parts.push(`value="${escapeForLine(value)}"`);
