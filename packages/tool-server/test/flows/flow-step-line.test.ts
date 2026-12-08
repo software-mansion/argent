@@ -1423,9 +1423,9 @@ describe("a step line with what can go wrong around its run", () => {
   });
 
   it.each([
-    // The step launched nothing; a finish drained the queue (attaching ./b) before the append failed.
+    // The step launched nothing; a `shutdown: true` drain attached ./b before the append failed.
     ["while a failed append waited", { chromiumLaunched: false, attachedAppPath: undefined }],
-    // A `shutdown: true` drain began with the step's attach of ./a and wrote back after it.
+    // A `shutdown: true` drain began before the step attached ./a and wrote back ./b after it.
     [
       "across the write-back of a step that attached",
       { chromiumLaunched: true, attachedAppPath: "/app/a" },

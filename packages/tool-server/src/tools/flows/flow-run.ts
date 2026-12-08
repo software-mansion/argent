@@ -1218,9 +1218,9 @@ function keepRunState(
 
 /**
  * Put back what an unsaved step's `launch` changed: the file has no such
- * launch. With `left` (what the step itself left, from `before`), only while
- * both fields still hold the step's values: a fragment shutdown drained
- * meanwhile keeps what it set, and the two fields stay a pair.
+ * launch. With `left` (the fields as the step itself left them), only while
+ * both still hold those values: a fragment shutdown drained meanwhile keeps
+ * what it set, and the two fields stay a pair.
  */
 export function restoreLaunch(
   run: RecordingRunState,
@@ -1287,7 +1287,10 @@ export interface RecordingStepResult {
    * step and applies them.
    */
   baselines: StagedBaselines;
-  /** The run state that the step's own `launch` steps changed, from and to. */
+  /**
+   * The launch fields right before the step's were written back (with what a
+   * fragment shutdown drained during the step set), and as the step left them.
+   */
   launch: { before: LaunchFields; after: LaunchFields };
 }
 
