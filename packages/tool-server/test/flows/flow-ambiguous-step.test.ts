@@ -425,27 +425,6 @@ describe("countedMatches", () => {
     expect(count([row, hidden], { text: "Delete" })).toEqual([row, hidden]);
   });
 
-  it("counts the covered text a row borrowed its label from as that row", () => {
-    const row = n({
-      role: "LinearLayout",
-      label: "Inbox",
-      borrowedLabel: true,
-      tapOnly: true,
-      clickable: true,
-      frame: { x: 0, y: 0.5, width: 1, height: 0.08 },
-    });
-    const title = n({
-      role: "TextView",
-      label: "Inbox",
-      coveredBy: "Snackbar",
-      frame: at(0.52, 0.2, 0.04, 0.05),
-    });
-    const button = n({ ...title, role: "Button", clickable: true });
-
-    expect(count([row, title], { text: "Inbox" })).toEqual([row]);
-    expect(count([row, button], { text: "Inbox" })).toEqual([row, button]);
-  });
-
   it("counts a view with the pick's id as its row, and a view without it on its own", () => {
     const cell = n({
       role: "Cell",

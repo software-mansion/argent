@@ -1311,9 +1311,7 @@ export function selectorToNode(
  * button, or an element the tree lists two times): of each nest only the
  * smallest counts, and nothing that holds `pick`. A smaller match inside
  * `pick` counts: `pick` is the larger one only because the smaller one is
- * covered or hidden, and the smaller one takes the action once it shows.
- * Unless it takes no tap of its own inside a row that borrowed its label
- * (`borrowedLabel`): a tap there reaches the row. A match inside a
+ * covered or hidden, and the smaller one takes the action once it shows. A match inside a
  * larger one with its id is that one (SwiftUI gives a row's id to the views
  * inside it), and counts as it. `matchFieldValues` is as in {@link findAll}.
  *
@@ -1379,11 +1377,7 @@ export function countedMatches(
     .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
   for (const n of rest) {
     const o = owner(n);
-    // A row that borrowed its label from the views inside it takes their taps
-    // when they take none of their own.
-    const sameControl = (c: DescribeNode) =>
-      c.borrowedLabel === true && o.clickable !== true && holds(c, o);
-    if (!counted.some((c) => c === o || holds(o, c) || sameControl(c))) counted.push(o);
+    if (!counted.some((c) => c === o || holds(o, c))) counted.push(o);
   }
   return readingRows(counted).flat();
 }
