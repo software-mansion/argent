@@ -624,6 +624,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
+  const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
   state.treeTarget = undefined;
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
@@ -656,6 +657,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // terminate and the launch — so the app was never started, and the gate
   // would wait the whole budget for it.
   if (isNativeDevtoolsBlockResult("restart-app", restart)) {
+    // Nothing was stopped, so the app in front is the one before.
+    state.treeTarget = before.treeTarget;
+    state.appStarted = before.appStarted;
     return { ok: false, reason: `restart-app did not start ${bundleId}: ${restart.message}` };
   }
   refreshMacosDeviceKind(state);
@@ -1105,15 +1109,6 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * Chromium instance fails, and a failed step says what it changed (`acted`).
    */
   recordingLine: boolean;
-  /**
-   * Set only for a recording's step line: the snapshot keys whose baselines
-   * the recording's saved steps wrote, and those this line wrote. A snapshot
-   * whose key is not in it writes its baseline through {@link project}, which
-   * holds the write until the step is saved; one whose key is in it compares,
-   * as a replay does. {@link updateBaselines} stays false, so a nested
-   * `tool: e2e-execute` run keeps its own baselines.
-   */
-  recordingSnapshots?: Set<string>;
 }
 
 /** The `acted` of a failed report: only a recording line says what a failed step did. */
@@ -1134,8 +1129,6 @@ export interface RecordingRunState {
   treeOutage: NonNullable<ActionEnv["treeOutage"]>;
   lastRead: NonNullable<ActionEnv["lastRead"]>;
   snapshotApps: Map<string, string>;
-  /** The keys of the snapshot baselines that the saved steps wrote. */
-  snapshotKeys: Set<string>;
   networkCaptureNoted: Map<string, string>;
   chromiumLaunched: boolean;
   attachedAppPath?: string;
@@ -1167,7 +1160,6 @@ export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): Record
     treeOutage: {},
     lastRead: {},
     snapshotApps: new Map(),
-    snapshotKeys: new Set(),
     networkCaptureNoted: new Map(),
     chromiumLaunched: launch !== undefined && device.platform === "chromium",
     appStarted:
@@ -1222,6 +1214,34 @@ function keepRunState(
   }
 }
 
+/**
+ * Put back what an unsaved step's `launch` changed: the file has no such
+ * launch. With `left` (the fields as the step itself left them), only while
+ * both still hold those values: a fragment shutdown drained meanwhile keeps
+ * what it set, and the two fields stay a pair.
+ */
+export function restoreLaunch(
+  run: RecordingRunState,
+  before: LaunchFields,
+  left?: LaunchFields
+): void {
+  if (
+    left &&
+    (run.chromiumLaunched !== left.chromiumLaunched || run.attachedAppPath !== left.attachedAppPath)
+  )
+    return;
+  run.chromiumLaunched = before.chromiumLaunched;
+  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+  else run.attachedAppPath = before.attachedAppPath;
+}
+
+/** The run state that a `launch` changes. */
+function launchFields(run: LaunchFields): LaunchFields {
+  return { chromiumLaunched: run.chromiumLaunched, attachedAppPath: run.attachedAppPath };
+}
+
+type LaunchFields = Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">;
+
 /** Where a step line runs: the recording's file and what its steps read. */
 export interface RecordingStepInput {
   run: RecordingRunState;
@@ -1253,6 +1273,8 @@ export interface RecordingStepResult {
   output: FlowOutput;
   /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
   typedSecret: boolean;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
   /**
    * The `shutdown:` blocks of the fragments that the step's `run:` steps
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
@@ -1263,6 +1285,11 @@ export interface RecordingStepResult {
    * step and applies them.
    */
   baselines: StagedBaselines;
+  /**
+   * The launch fields right before the step's were written back (with what a
+   * fragment shutdown drained during the step set), and as the step left them.
+   */
+  launch: { before: LaunchFields; after: LaunchFields };
 }
 
 /**
@@ -1277,6 +1304,7 @@ export async function runRecordingStep(
 ): Promise<RecordingStepResult> {
   const { run } = input;
   const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
   const project = input.linked ? new ClientProjectAccess({}) : new HostProjectAccess();
   const baselines = new StagedBaselines(project);
@@ -1304,7 +1332,8 @@ export async function runRecordingStep(
     owned: [],
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
-    snapshotApps: run.snapshotApps,
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
     // Per step: a step line that types a secret returns no tree. A step line
     // that a replay runs shares that replay's taint, both ways.
     secret: ctx?.flowSecret ?? {},
@@ -1320,7 +1349,6 @@ export async function runRecordingStep(
     inShutdown: false,
     appStarted: run.appStarted,
     recordingLine: true,
-    recordingSnapshots: new Set(run.snapshotKeys),
   };
   const scope: StepScope = {
     runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
@@ -1330,6 +1358,11 @@ export async function runRecordingStep(
     legacyPoints: false,
     recording: true,
   };
+  let threw = true;
+  // What an unsaved step's launch is put back to: the run's values right
+  // before the step's are written back, so a fragment shutdown drained while
+  // the step ran keeps what it set.
+  let launched: LaunchFields;
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
@@ -1339,29 +1372,40 @@ export async function runRecordingStep(
     } else {
       await execSteps(state, [input.step], scope);
     }
+    threw = false;
   } finally {
     // The device as the step left it, for the next step line.
-    const launched = run.chromiumLaunched;
+    launched = launchFields(run);
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
+      !threw &&
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
-    if (!passed) run.chromiumLaunched = launched;
+    // Nor the app that a launch named for the attached instance, which is
+    // what the recording's snapshots are keyed to.
+    if (!passed) restoreLaunch(run, launched);
     await teardownOwned(state);
   }
-  // A fragment's deferred shutdown runs outside this line's staging, so its
-  // snapshots compare.
-  const { recordingSnapshots: _, ...replayed } = state;
   return {
     reports: state.reports,
     aborted: state.signal?.aborted === true,
     output: state.output.doc,
     typedSecret: state.secret.typed === true,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
     ...(!input.shutdown && canDeferShutdown(state, false)
-      ? { deferredShutdown: deferShutdown({ ...replayed, project }, run) }
+      ? {
+          deferredShutdown: deferShutdown(
+            // Outside this line's staging, so its snapshots compare.
+            { ...state, project },
+            run
+          ),
+        }
       : {}),
     baselines,
+    launch: { before: launched, after: launchFields(state) },
   };
 }
 
@@ -2756,6 +2800,7 @@ function deferShutdown(
       ...rest,
       // A step line's fragment: on the device as the later step lines left it.
       ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
@@ -3206,7 +3251,7 @@ async function runFold(
 async function runSystemSettings(
   state: ExecState,
   step: Extract<FlowStep, { kind: "system-settings" }>
-): Promise<DirectiveOutcome> {
+): Promise<DirectiveOutcome & { result?: unknown }> {
   const { registry, ctx, signal } = state;
   const device = deviceEnv(state).device;
   if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3239,6 +3284,7 @@ async function runSystemSettings(
       ok: true,
       reason: `${changed}${notes}`,
       ...(warning !== undefined ? { warning } : {}),
+      result,
     };
   } catch (err) {
     if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3374,6 +3420,8 @@ async function execLeafStep(
         status: r.ok ? "pass" : "fail",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        // A recording returns the map that puts the device back.
+        ...(state.recordingLine && r.result !== undefined ? { result: r.result } : {}),
       };
     }
 
@@ -3385,7 +3433,8 @@ async function execLeafStep(
           name: step.name,
           maxMismatch: step.maxMismatch ?? DEFAULT_MAX_MISMATCH,
           updateBaselines: state.updateBaselines,
-          ...(state.recordingSnapshots ? { recorded: state.recordingSnapshots } : {}),
+          // Only a recording's step line holds its writes until the step is saved.
+          recording: state.project instanceof StagedBaselines,
           cropOn: step.cropOn,
           appIdentity: snapshotAppIdentity(state),
           seenKeys: state.snapshotApps,
@@ -3432,6 +3481,8 @@ async function execLeafStep(
       // `hidden` check pass on whichever app is in front. A relaunch is the
       // repair a proven tree outage asks for by name - the same clear
       // `runLaunch` makes for the directive spelling.
+      // Put back when the tool ran nothing.
+      const appStartedBefore = state.appStarted;
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
         if (step.name !== "button") state.appStarted = true;
         if (state.treeOutage) state.treeOutage.proven = undefined;
@@ -3449,11 +3500,11 @@ async function execLeafStep(
       // the flow a nested `flow-execute` names, which gets the files the client
       // sent with the call for its own steps.
       let prepared: PreparedToolStep | undefined;
-      // The tool got the call, so it may have changed the device, unless it only reads.
+      // The tool got the call, so it may have changed the device, unless it only
+      // reads or does not exist.
       let invoked = false;
-      const ranTool = registry.getTool(step.name)?.readOnly
-        ? undefined
-        : `ran the tool ${step.name}`;
+      const known = registry.getTool(step.name);
+      const ranTool = !known || known.readOnly ? undefined : `ran the tool ${step.name}`;
       try {
         // `Registry.invokeTool` does not assert capabilities (only the HTTP edge
         // does), and most tools pick their backend by elimination: on a Mac app
@@ -3487,6 +3538,10 @@ async function execLeafStep(
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
         if (verdict) {
+          // A precheck that stopped the tool before its work: it did nothing
+          // on the device.
+          const blocked = isNativeDevtoolsBlockResult(step.name, result);
+          if (blocked) state.appStarted = appStartedBefore;
           return {
             ...base,
             status: verdict.status,
@@ -3495,7 +3550,7 @@ async function execLeafStep(
             result,
             outputHint,
             args,
-            ...actedOf(state, ranTool),
+            ...actedOf(state, blocked ? undefined : ranTool),
           };
         }
         // The two tools whose args name the app they just started re-pin to
@@ -3538,13 +3593,20 @@ async function execLeafStep(
           step.args ?? {}
         );
         const reason = reframed ?? errMsg(err);
+        // An argument the tool refused, by its schema or before its work, ran
+        // nothing. A finer input code (a character the keyboard cannot type)
+        // may come after a part of the work.
+        const ranNothing =
+          !invoked ||
+          reframed !== undefined ||
+          getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID;
+        if (ranNothing) state.appStarted = appStartedBefore;
         return {
           ...base,
           status: "error",
           tool: step.name,
           reason: prepared ? withClientPaths(prepared, reason) : reason,
-          // An argument the tool refused ran nothing.
-          ...actedOf(state, invoked && !reframed ? ranTool : undefined),
+          ...actedOf(state, ranNothing ? undefined : ranTool),
         };
       } finally {
         await prepared?.cleanup();

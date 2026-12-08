@@ -5890,18 +5890,23 @@ async function afterDeferredShutdown<R extends { message: string }>(
 /**
  * A recorder whose `shutdown: true` calls first run the deferred fragment
  * shutdown ({@link afterDeferredShutdown}): a replay runs it before the test's
- * own shutdown steps, and what it returns reaches them.
+ * own shutdown steps, and what it returns reaches them. `refuse` runs before
+ * it, so a call it refuses runs nothing.
  */
 export function deferredShutdownFirst<
   P extends { name: string; project_root: string; shutdown?: boolean | undefined },
   R extends { message: string; fragmentShutdown?: FragmentShutdownReport },
->(tool: ToolDefinition<P, R>): ToolDefinition<P, R> {
+>(
+  tool: ToolDefinition<P, R>,
+  refuse?: (session: RecordingSession, params: P, ctx: ToolContext | undefined) => Promise<void>
+): ToolDefinition<P, R> {
   const record = tool.execute.bind(tool);
   return {
     ...tool,
     async execute(services, params, ctx) {
       if (!params.shutdown) return record(services, params, ctx);
       const session = await requireRecordingSession(params.project_root, params.name);
+      await refuse?.(session, params, ctx);
       return afterDeferredShutdown(session, ctx, () => record(services, params, ctx));
     },
   };

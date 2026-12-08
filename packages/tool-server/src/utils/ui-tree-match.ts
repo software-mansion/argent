@@ -644,7 +644,9 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
-  has: (matches, scope) => matches.filter(holderTester(scope)),
+  // An anchor with no area marks no place: a frame clamped to a screen edge
+  // with no height would be held by any frame that reaches that edge.
+  has: (matches, scope) => matches.filter(holderTester(scope.filter(isVisible))),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
   after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
   next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),
@@ -1340,15 +1342,18 @@ export function selectorToNode(
  * names one element. More: an action takes `pick` by a rule the test does not
  * state (the smallest frame, reading order, free before covered, shown before
  * hidden, the front layer), and a change of the screen can make it take
- * another. The nest of `pick` always counts.
+ * another. `pick` always counts (as the larger match with its id that holds it,
+ * if any: see below).
  *
  * A match counts when it has a frame and ties `pick` on the rules a test does
  * state: as many of the selector's fields matched exactly (`{ text: Task }`
  * names "Task", not "Tasks" beside it), and a key of the keyboard only beside
  * a key. Covered and hidden matches count: they take the action when the one
  * shown goes. Matches that hold one another are one place (a row and its
- * button, or an element the tree lists two times): `pick` stands for its
- * nest, and of any other nest only the smallest counts. A match inside a
+ * button, or an element the tree lists two times): of each nest only the
+ * smallest counts, and nothing that holds `pick`. A smaller match inside
+ * `pick` counts: `pick` is the larger one only because the smaller one is
+ * covered or hidden, and the smaller one takes the action once it shows. A match inside a
  * larger one with its id is that one (SwiftUI gives a row's id to the views
  * inside it), and counts as it. `matchFieldValues` is as in {@link findAll}.
  *
@@ -1414,7 +1419,7 @@ export function countedMatches(
     .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
   for (const n of rest) {
     const o = owner(n);
-    if (!counted.some((c) => c === o || holds(o, c) || holds(c, o))) counted.push(o);
+    if (!counted.some((c) => c === o || holds(o, c))) counted.push(o);
   }
   return readingRows(counted).flat();
 }

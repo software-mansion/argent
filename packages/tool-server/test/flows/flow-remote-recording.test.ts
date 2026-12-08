@@ -144,6 +144,7 @@ describe("flow recording with a remote client (probe miss)", () => {
         project_root: CLIENT_ROOT,
         udid: DEVICE,
         step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
       }
     );
 
@@ -258,6 +259,7 @@ describe("flow recording with a remote client (probe miss)", () => {
         project_root: CLIENT_ROOT,
         udid: DEVICE,
         step: "launch: com.acme.app",
+        tree: false,
       },
       remoteCtx()
     );
@@ -268,6 +270,7 @@ describe("flow recording with a remote client (probe miss)", () => {
         project_root: CLIENT_ROOT,
         udid: DEVICE,
         step: "{ tool: tap, args: { x: 0.5, y: 0.3 } }",
+        tree: false,
       },
       remoteCtx()
     );
@@ -321,6 +324,7 @@ describe("flow recording with a remote client (probe miss)", () => {
           project_root: CLIENT_ROOT,
           udid: DEVICE,
           step: "tap: { x: 250, y: 400 }",
+          tree: false,
         }
       )
     ).rejects.toThrow("not pixels");
@@ -335,6 +339,7 @@ describe("flow recording with a remote client (probe miss)", () => {
           project_root: CLIENT_ROOT,
           udid: DEVICE,
           step: "launch: com.example.app",
+          tree: false,
         }
       )
     ).rejects.toThrow("must not declare executionPrerequisite");
@@ -405,6 +410,7 @@ describe("flow recording with a remote client (probe miss)", () => {
         project_root: OTHER_CLIENT_ROOT,
         udid: OTHER_DEVICE,
         step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
       }
     );
 
@@ -1055,6 +1061,7 @@ describe("concurrent recordings against a remote client", () => {
             project_root: CLIENT_ROOT,
             udid: DEVICE,
             step: `{ tool: tap, args: { x: 0.${i} } }`,
+            tree: false,
           }
         )
       )
@@ -1150,6 +1157,7 @@ describe("concurrent recordings against a remote client", () => {
         project_root: CLIENT_ROOT,
         udid: DEVICE,
         step: "{ tool: tap, args: { x: 0.5 } }",
+        tree: false,
       }
     );
     await reached; // parked in the live step, session already resolved

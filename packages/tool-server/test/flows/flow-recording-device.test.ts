@@ -112,7 +112,8 @@ function addStep(reg: Registry, name: string, udid: string, step: string) {
     Record<string, unknown>,
     { message: string; recorded?: string }
   >;
-  return tool.execute({}, { name, project_root: root, udid, step });
+  // No tree after the step: its read waits on timers that some tests fake.
+  return tool.execute({}, { name, project_root: root, udid, step, tree: false });
 }
 
 describe("e2e-start-recording takes its device", () => {

@@ -1059,6 +1059,17 @@ describe("macOS states in the flow tree", () => {
     expect(leaf(flow, byId("appkit.mixed-described"))).not.toHaveProperty("checkable");
   });
 
+  it("hoists a toggle's label, not its 0/1 state, onto its container", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXGroup", rect(0.6, 0.3, 0.3, 0.05), { identifier: "wrap" }, [
+        axNode("AXCheckBox", rect(0.61, 0.31, 0.2, 0.03), { title: "Wrapped", value: "1" }),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
+  });
+
   it("keeps the state of a web radio whose form value is 2", async () => {
     const web = probeWeb();
     (web.items as Json[]).push(

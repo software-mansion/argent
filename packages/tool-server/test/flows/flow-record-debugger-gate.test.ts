@@ -39,6 +39,7 @@ function addStep(result: unknown, tool: string) {
       project_root: tmpDir,
       udid: DEVICE,
       step: `{ tool: ${tool}, args: { device_id: dev } }`,
+      tree: false,
     }
   );
 }

@@ -257,7 +257,7 @@ describe("recording", () => {
     await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "rec", project_root: root });
     const out = await createFlowAddStepTool(registry).execute(
       {},
-      { name: "rec", project_root: root, udid: DEVICE, step }
+      { name: "rec", project_root: root, udid: DEVICE, step, tree: false }
     );
     return { message: out.message, yaml: await fs.readFile(e2e("rec.yaml"), "utf8") };
   }

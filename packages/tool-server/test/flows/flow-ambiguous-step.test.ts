@@ -91,7 +91,7 @@ async function record(step: string, name = "board") {
     { name, project_root: tmpDir, udid: DEVICE, step }
   );
   const changed = (await fs.readFile(filePath(name), "utf8")) !== before;
-  return { message: result.message, changed };
+  return { message: result.message, warning: result.warning, resolved: result.resolved, changed };
 }
 
 async function replay(yaml: string) {
@@ -297,6 +297,66 @@ describe("a recorded action whose selector names several elements", () => {
     }
   });
 
+  it("fails a scroll-to whose from several elements match, also when the target shows", async () => {
+    const handle = (y: number) =>
+      n({ role: "View", identifier: "handle", frame: { x: 0.4, y, width: 0.2, height: 0.05 } });
+    serve([
+      handle(0.3),
+      handle(0.6),
+      n({ label: "Zed", frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const { message, changed, resolved } = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, from: { id: handle } }"
+    );
+
+    expect(message).toMatch(/^Not recorded: id="handle" matches 2 elements, so no swipe was sent/);
+    expect(changed).toBe(false);
+    expect(resolved).toContainEqual(expect.objectContaining({ selector: 'id="handle"' }));
+  });
+
+  it("keeps the part-match warning on a scroll-to container that several elements match", async () => {
+    const list = (y: number, label: string) =>
+      n({
+        role: "ScrollView",
+        label,
+        scrollable: true,
+        frame: { x: 0, y, width: 1, height: 0.3 },
+        children: [
+          n({
+            role: "TextView",
+            label: `${label} row`,
+            frame: { x: 0, y, width: 1, height: 0.05 },
+          }),
+        ],
+      });
+    serve([list(0.1, "Results A"), list(0.5, "Results B")]);
+    truncated = true;
+
+    const { message, warning } = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, within: { text: Results } }"
+    );
+
+    expect(message).toMatch(/^Not recorded: text="Results" matches 2 elements/);
+    expect(warning).toMatch(/matched only a part of the text "Results A/);
+  });
+
+  it("fails a free row picked over a hidden layout it holds: the inner one takes a replay once shown", async () => {
+    serve([
+      n({ role: "LinearLayout", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+      n({
+        role: "LinearLayout",
+        hidden: true,
+        frame: { x: 0.05, y: 0.22, width: 0.3, height: 0.06 },
+      }),
+    ]);
+
+    const { message } = await record("tap: { role: LinearLayout }");
+
+    expect(message).toMatch(/^Not recorded: role="LinearLayout" matches 2 elements/);
+    expect(taps).toEqual([]);
+  });
+
   it("says that a cut tree can hold more matches", async () => {
     serve(BOARD.slice(0, 4));
     truncated = true;
@@ -404,7 +464,7 @@ describe("countedMatches", () => {
     expect(count([rowA, buttonA, rowB, buttonB], { text: "Delete" })).toEqual([buttonA, buttonB]);
   });
 
-  it("counts a row picked over the covered or hidden button it holds as one", () => {
+  it("counts a covered or hidden button apart from the row picked over it", () => {
     const row = n({ label: "Delete", frame: { x: 0, y: 0.1, width: 1, height: 0.1 } });
     const covered = n({
       role: "Button",
@@ -414,11 +474,11 @@ describe("countedMatches", () => {
     });
     const hidden = n({ ...covered, coveredBy: undefined, hidden: true });
 
-    expect(count([row, covered], { text: "Delete" })).toEqual([row]);
-    expect(count([row, hidden], { text: "Delete" })).toEqual([row]);
+    expect(count([row, covered], { text: "Delete" })).toEqual([row, covered]);
+    expect(count([row, hidden], { text: "Delete" })).toEqual([row, hidden]);
   });
 
-  it("counts a view inside the row that has the pick's id as that row", () => {
+  it("counts a view with the pick's id as its row, and a view without it on its own", () => {
     const cell = n({
       role: "Cell",
       label: "Buy",
@@ -433,7 +493,8 @@ describe("countedMatches", () => {
     });
     const text = n({ role: "Text", label: "Buy", frame: at(0.12, 0.3, 0.05, 0.05) });
 
-    expect(count([cell, button, text], { text: "Buy" })).toEqual([cell]);
+    expect(count([cell, button], { text: "Buy" })).toEqual([cell]);
+    expect(count([cell, button, text], { text: "Buy" })).toEqual([cell, text]);
   });
 
   it("counts two small neighbors that overlap a little as two", () => {
