@@ -1145,6 +1145,44 @@ export async function findMacosAppByBundleId(bundleId: string): Promise<string |
 }
 
 /**
+ * Parts that differ in size are re-encoded. One minute of 4K video in
+ * constant motion took 38 s, so the longest time limit needs about 6.5 minutes.
+ */
+const JOIN_VIDEOS_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Joins the mp4 files `parts`, in order and with no gap, into `output`, a new
+ * file (`argent-macos-helper join-videos`). Parts of one size are joined
+ * without re-encoding; parts of different sizes are re-encoded into one.
+ * Leaves the parts as they are. Resolves with the joined video's length.
+ */
+export async function joinVideos(parts: string[], output: string): Promise<{ durationMs: number }> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(
+      macosArtifacts().helper,
+      ["join-videos", "--output", output, ...parts],
+      { timeout: JOIN_VIDEOS_TIMEOUT_MS }
+    ));
+  } catch (err) {
+    const stderr = (err as { stderr?: string }).stderr?.trim();
+    throw new Error(
+      stderr && /unknown command/.test(stderr)
+        ? "the argent-macos-helper of this Argent build cannot join videos"
+        : stderr || errorMessage(err),
+      { cause: err }
+    );
+  }
+  let reply: { durationMs?: unknown };
+  try {
+    reply = JSON.parse(stdout.trim()) as { durationMs?: unknown };
+  } catch {
+    reply = {};
+  }
+  return { durationMs: typeof reply.durationMs === "number" ? reply.durationMs : 0 };
+}
+
+/**
  * A sandbox extension token for `filePath` (`argent-macos-helper
  * issue-extension`), for a sandboxed app to consume before it reads or writes
  * a file the agent chose. The token covers exactly that path: for a save panel,
