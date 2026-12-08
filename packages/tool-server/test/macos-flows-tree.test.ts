@@ -1013,3 +1013,83 @@ describe("the scroll bars of a Mac app read", () => {
     expect(leaf(flow, byId("outer"))!.scrollPosition).toBe("0.3;1");
   });
 });
+
+describe("macOS states in the flow tree", () => {
+  // The probe app with a mixed checkbox and a selected sidebar row added.
+  function stateTree(): Json {
+    const tree = probeTree();
+    const root = (tree.windows as Json[])[0]!.root as Json;
+    (root.children as Json[]).push(
+      axNode("AXCheckBox", rect(0.3, 0.165, 0.1, 0.028), {
+        identifier: "appkit.mixed",
+        title: "Mixed",
+        value: "2",
+      }),
+      // VoiceOver's word for the state replaces the value; the raw value still tells.
+      axNode("AXCheckBox", rect(0.3, 0.2, 0.1, 0.028), {
+        identifier: "appkit.mixed-described",
+        title: "Described",
+        value: "2",
+        valueDescription: "mixed",
+      }),
+      axNode("AXRow", rect(0.6, 0.9, 0.3, 0.03), { identifier: "swift.row", selected: true }, [
+        axNode("AXStaticText", rect(0.61, 0.9, 0.2, 0.03), { value: "Inbox" }),
+      ])
+    );
+    return tree;
+  }
+
+  it("matches a checkbox by checked: true and checked: false", async () => {
+    const tree = await flowTree();
+    const ids = (s: Selector) => findAll(tree, s).map((n) => n.identifier);
+    expect(ids({ identifier: "appkit.checkbox", checked: false })).toEqual(["appkit.checkbox"]);
+    expect(ids({ identifier: "appkit.checkbox", checked: true })).toEqual([]);
+    expect(ids({ text: "SwiftUI toggle", checked: true })).toEqual(["swift.toggle"]);
+    // A button has no on/off state.
+    expect(ids({ text: "Tap me", checked: false })).toEqual([]);
+    expect(ids({ text: "Disabled", disabled: true })).toHaveLength(1);
+  });
+
+  it("gives a mixed checkbox no state, in the flow tree only", async () => {
+    const { flow, describe } = await bothTrees({ trees: [stateTree()] });
+    const mixed = leaf(flow, byId("appkit.mixed"))!;
+    expect(mixed).not.toHaveProperty("checkable");
+    expect(findAll(flow, { identifier: "appkit.mixed", checked: false })).toEqual([]);
+    expect(walk(describe).find(byId("appkit.mixed"))!.checkable).toBe(true);
+    expect(leaf(flow, byId("appkit.mixed-described"))).not.toHaveProperty("checkable");
+  });
+
+  it("hoists a toggle's label, not its 0/1 state, onto its container", async () => {
+    const tree = probeTree();
+    (windowRoot(tree).children as Json[]).push(
+      axNode("AXGroup", rect(0.6, 0.3, 0.3, 0.05), { identifier: "wrap" }, [
+        axNode("AXCheckBox", rect(0.61, 0.31, 0.2, 0.03), { title: "Wrapped", value: "1" }),
+      ])
+    );
+    const flow = await flowTree({ trees: [tree] });
+    expect(leaf(flow, byId("wrap"))!.subtreeText).toBe("Wrapped");
+  });
+
+  it("keeps the state of a web radio whose form value is 2", async () => {
+    const web = probeWeb();
+    (web.items as Json[]).push(
+      ...(webTree([
+        {
+          tag: "input",
+          type: "radio",
+          testid: "web-rating",
+          value: "2",
+          normalizedFrame: rect(0.7, 0.6, 0.02, 0.03),
+        },
+      ]).items as Json[])
+    );
+    const flow = await flowTree({ web });
+    expect(findAll(flow, { identifier: "web-rating", checked: false })).toHaveLength(1);
+  });
+
+  it("matches a selected row by selected: true", async () => {
+    const flow = await flowTree({ trees: [stateTree()] });
+    expect(findAll(flow, { identifier: "swift.row", selected: true })).toHaveLength(1);
+    expect(findAll(flow, { identifier: "swift.row", selected: false })).toEqual([]);
+  });
+});

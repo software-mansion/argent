@@ -78,6 +78,15 @@ export type Selector = z.infer<typeof selectorSchema> & {
    */
   textMatches?: string;
   /**
+   * Flow-only state fields (`{ id: wifi, checked: true }` in flow YAML), type
+   * level like `textMatches`. `true` needs the state; `false` needs it absent,
+   * and for `checked` also a checkable element (see {@link isCheckable}). A
+   * state is not an own field: alone it names no element.
+   */
+  selected?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  /**
    * Flow-only container scope (`{ text: "Delete", within: { id: "card" } }` in
    * flow YAML): the node's frame must sit inside the frame of a DISTINCT
    * element matching this selector. Geometric, not tree-ancestry: the flow
@@ -189,6 +198,38 @@ function hasOwnConstraint(selector: Selector): boolean {
   );
 }
 
+/**
+ * The element has an on/off state: a switch, a checkbox, a radio button, a
+ * pressed web button. Android and a Mac app set `checkable`; an iOS simulator
+ * and Chromium's `describe` set only `checked`, when they read the state.
+ */
+export function isCheckable(node: Pick<DescribeNode, "checkable" | "checked">): boolean {
+  return node.checkable === true || node.checked !== undefined;
+}
+
+/** A checkable element's "0"/"1" value is its state, not text it shows. */
+export function isToggleValue(
+  node: Pick<DescribeNode, "checkable" | "checked" | "value">
+): boolean {
+  return isCheckable(node) && (node.value === "0" || node.value === "1");
+}
+
+function matchesState(node: DescribeNode, selector: Selector): boolean {
+  if (selector.selected !== undefined && (node.selected === true) !== selector.selected) {
+    return false;
+  }
+  if (selector.disabled !== undefined && (node.disabled === true) !== selector.disabled) {
+    return false;
+  }
+  if (selector.checked !== undefined) {
+    if (selector.checked ? node.checked !== true : !isCheckable(node) || node.checked === true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The selector's own text, id, and role, not its states (see {@link resolveSelector}). */
 function matchNodeWithRegex(
   node: DescribeNode,
   selector: Selector,
@@ -570,7 +611,8 @@ const RELATION_RESOLVERS: Record<
 };
 
 /**
- * Own-field matches from `all`, narrowed by every scope the selector carries.
+ * Own-field matches from `all`, narrowed by every scope the selector carries,
+ * then by its states.
  *
  * A text field that matches only by the text it holds (`typedValue`) is no
  * match: after typing "Paris", `tap: { text: Paris }` means the result that
@@ -601,7 +643,9 @@ function resolveSelector(
     const anchors = whole ? wholeAnchors(all, scope) : resolveSelector(all, scope);
     matches = RELATION_RESOLVERS[relation](matches, anchors);
   }
-  return matches;
+  // The states last: `{ role: Switch, checked: true, next: X }` asks whether
+  // the switch next to X is on, not for the next switch after X that is on.
+  return matches.filter((n) => matchesState(n, selector));
 }
 
 // describe prunes off-screen nodes, so a non-zero frame area stands in for
@@ -1296,10 +1340,7 @@ export function deriveSelector(node: DescribeNode): Selector | null {
 function ownSelectors(node: DescribeNode): Selector[] {
   const out: Selector[] = [];
   if (node.identifier && node.identifier.trim()) out.push({ identifier: node.identifier });
-  const skipValue =
-    node.password === true ||
-    node.typedValue === true ||
-    (node.checked !== undefined && (node.value === "0" || node.value === "1"));
+  const skipValue = node.password === true || node.typedValue === true || isToggleValue(node);
   const text = [node.label, skipValue ? undefined : node.value]
     .map((t) => t?.replace(/\s+/g, " ").trim())
     .find((t) => t && hasVisibleText(t));

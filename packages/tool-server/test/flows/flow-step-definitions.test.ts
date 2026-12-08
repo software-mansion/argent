@@ -160,6 +160,15 @@ const CASES = {
       target: '"Submit"',
     },
     {
+      // A state prints bare, after the fields and before the scopes.
+      step: {
+        kind: "tap",
+        selector: { role: "Switch", checked: false, next: { text: "Wi-Fi" } },
+      },
+      summary: '1. tap: {"checked":false,"next":{"text":"Wi-Fi"},"role":"Switch"}',
+      target: 'role=Switch checked=false next ("Wi-Fi")',
+    },
+    {
       step: { kind: "tap", x: 0.5, y: 0.25 },
       summary: "1. tap: (0.5, 0.25)",
       target: "(0.5, 0.25)",

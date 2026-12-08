@@ -33,8 +33,14 @@ export interface ChromiumWalkLimits {
    * at the node's centre reaches when that is an unrelated element. The host names it.
    */
   hitTest?: boolean;
-  /** The runner read: `disabled` from the native state only (`:disabled`), not `aria-disabled`. */
-  nativeDisabledOnly?: boolean;
+  /**
+   * The runner read: the states as the other platforms give them. `checkable` and `checked`
+   * for a checkbox, a radio, `aria-checked`, and `aria-pressed` (none when mixed), `selected`
+   * for `aria-selected`, and `disabled` for `:disabled` or `aria-disabled`, with
+   * `ariaDisabled` when only `aria-disabled` holds (a click still reaches the control). A
+   * checkbox or a radio is named by its labels, never by its form value.
+   */
+  states?: boolean;
   /**
    * The runner read: the root's `scrollPosition` holds the scroll offsets, in CSS pixels, of
    * the page and of each scroller the walk keeps, in page order. A scroller's entry starts
@@ -71,7 +77,7 @@ export const buildDescribeDomScript = ({
   maxNodes,
   fillNodes,
   hitTest,
-  nativeDisabledOnly,
+  states,
   scrollPositions,
 }: ChromiumWalkLimits) => `(() => {
   const MAX_DEPTH = ${intForScript(maxDepth, DEFAULT_WALK_LIMITS.maxDepth)};
@@ -79,7 +85,7 @@ export const buildDescribeDomScript = ({
   // The units the fill outside the window may bring the total to.
   const FILL_NODES = Math.min(MAX_NODES, ${intForScript(fillNodes ?? maxNodes, DEFAULT_WALK_LIMITS.maxNodes)});
   const HIT_TEST = ${hitTest === true};
-  const NATIVE_DISABLED_ONLY = ${nativeDisabledOnly === true};
+  const STATES = ${states === true};
   const SCROLL_POSITIONS = ${scrollPositions === true};
   // The scroll offsets of the scrollers the walk keeps, in page order (SCROLL_POSITIONS).
   const scrollOffsets = [];
@@ -178,6 +184,7 @@ export const buildDescribeDomScript = ({
   const getOffsetLeft = protoGetter(HTMLElement.prototype, "offsetLeft");
   const getOffsetTop = protoGetter(HTMLElement.prototype, "offsetTop");
   const getOffsetParent = protoGetter(HTMLElement.prototype, "offsetParent");
+  const getLabels = protoGetter(HTMLInputElement.prototype, "labels");
   const getAttr = Element.prototype.getAttribute;
   const hasAttr = Element.prototype.hasAttribute;
   const getBCR = Element.prototype.getBoundingClientRect;
@@ -257,6 +264,10 @@ export const buildDescribeDomScript = ({
     }
     const aria = (getAttr.call(el, "aria-label") || "").trim();
     if (aria) return aria.slice(0, NAME_MAX);
+    if (STATES && isCheckInput(el)) {
+      const t = checkInputName(el) || getAttr.call(el, "title");
+      return t ? t.slice(0, NAME_MAX) : null;
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (el.placeholder) return el.placeholder.slice(0, NAME_MAX);
       // Chrome never names a text field by its value; describe does, so a filled one reads.
@@ -1192,9 +1203,7 @@ export const buildDescribeDomScript = ({
   }
 
   function isDisabled(el) {
-    // A control that matches :disabled (also one in a disabled fieldset) gets no click
-    // event; an aria-disabled one does, and the page can act on it.
-    if (NATIVE_DISABLED_ONLY) return matches(el, ":disabled");
+    if (STATES) return matches(el, ":disabled") || getAttr.call(el, "aria-disabled") === "true";
     if (hasAttr.call(el, "disabled")) return true;
     if (getAttr.call(el, "aria-disabled") === "true") return true;
     return false;
@@ -1207,6 +1216,34 @@ export const buildDescribeDomScript = ({
     const v = getAttr.call(el, "aria-checked");
     if (v === "true") return true;
     return false;
+  }
+
+  function isCheckInput(el) {
+    return el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+  }
+
+  // The on/off state (STATES): true or false, or null for an element with none or a mixed
+  // one (an indeterminate checkbox, aria-checked or aria-pressed "mixed").
+  function toggleState(el) {
+    if (isCheckInput(el)) return el.type === "checkbox" && el.indeterminate ? null : el.checked;
+    for (const attr of ["aria-checked", "aria-pressed"]) {
+      const v = getAttr.call(el, attr);
+      if (v === "true") return true;
+      if (v === "false") return false;
+      if (v === "mixed") return null;
+    }
+    return null;
+  }
+
+  // A checkbox's or a radio's name from its <label> elements (STATES), as iOS Safari and
+  // Android Chrome name it; null with none.
+  function checkInputName(el) {
+    const parts = [];
+    for (const label of getLabels.call(el) || []) {
+      const text = labelText(label, readsAsSelf(el, label) ? el : null).trim();
+      if (text) parts.push(text);
+    }
+    return parts.length > 0 ? parts.join(" ").slice(0, NAME_MAX) : null;
   }
 
   function isPassword(el) {
@@ -2501,6 +2538,11 @@ export const buildDescribeDomScript = ({
     const text = invisibleSelf || closed || skipsContent(el, style) ? "" : ownText(el, style);
     const name = invisibleSelf ? null : accessibleName(el);
     const clickable = invisibleSelf ? false : isInteractive(el);
+    // A state the runner read gives (STATES): the wrapper that holds it is not pruned.
+    const stateful =
+      STATES &&
+      !invisibleSelf &&
+      (toggleState(el) !== null || getAttr.call(el, "aria-selected") === "true");
     const role = nodeRole(el);
     // getAttribute, not el.id: like .title, a named form control can clobber the .id
     // property to a DOM node, which would then break JSON.stringify of the tree.
@@ -2560,6 +2602,7 @@ export const buildDescribeDomScript = ({
         !name &&
         !text &&
         !id &&
+        !stateful &&
         childResults.length === 1 &&
         (role === "div" || invisibleSelf)
       ) {
@@ -2617,6 +2660,7 @@ export const buildDescribeDomScript = ({
       !text &&
       !id &&
       !scrollable &&
+      !stateful &&
       role === "div"
     ) {
       if (HIT_TEST && coverSource(selfFrame, childResults, t !== base, style)) {
@@ -2640,6 +2684,15 @@ export const buildDescribeDomScript = ({
       if (cut) cuts.push({ ...cut, node });
     }
     if (name) node.label = name;
+    else if (stateful && !text) {
+      // Named by the text inside it, as Chrome names a button or a tab from its
+      // content. The text stays on the child too, which a text check takes first.
+      const inner = labelText(el, null).replace(/\\s+/g, " ").trim();
+      if (inner) {
+        node.label = inner.slice(0, NAME_MAX);
+        node.borrowedLabel = true;
+      }
+    }
     // A form control shows its current value, not its child text; its name stays the label.
     const field = invisibleSelf ? null : formValue(el);
     const value = field !== null ? field : text;
@@ -2647,7 +2700,22 @@ export const buildDescribeDomScript = ({
     if (id) node.identifier = id;
     if (clickable) node.clickable = true;
     if (isDisabled(el)) node.disabled = true;
-    if (isChecked(el)) node.checked = true;
+    if (STATES) {
+      // Disabled by aria-disabled alone. A control that matches :disabled (also one in a
+      // disabled fieldset) gets no click event; an aria-disabled one does, and the page can
+      // act on it.
+      if (node.disabled && !matches(el, ":disabled")) node.ariaDisabled = true;
+      const on = toggleState(el);
+      if (on !== null) node.checkable = true;
+      if (on === true) node.checked = true;
+      // A toggle's "0" or "1" value reads as its state (isToggleValue); on the web it is
+      // text the control shows, such as a page number, so it becomes the name.
+      if (on !== null && !node.label && (node.value === "0" || node.value === "1")) {
+        node.label = node.value;
+        delete node.value;
+      }
+      if (getAttr.call(el, "aria-selected") === "true") node.selected = true;
+    } else if (isChecked(el)) node.checked = true;
     if (isPassword(el)) node.password = true;
     if (getLocalName.call(el) === "input" && el.type === "range") node.adjustable = true;
     if (scrollable) {
@@ -2937,7 +3005,15 @@ export const buildDescribeDomScript = ({
   function addressable(node) {
     const f = node.frame;
     if (!(f.width > 0 && f.height > 0)) return false;
-    return Boolean(node.identifier || node.label || node.value || node.clickable || node.focused);
+    return Boolean(
+      node.identifier ||
+        node.label ||
+        node.value ||
+        node.clickable ||
+        node.focused ||
+        node.checkable ||
+        node.selected
+    );
   }
   function stampCover(el, node) {
     const f = node.frame;
@@ -3693,7 +3769,7 @@ function scriptFor(limits: ChromiumWalkLimits): { key: string; script: string } 
     limits.maxNodes,
     limits.fillNodes ?? limits.maxNodes,
     limits.hitTest === true,
-    limits.nativeDisabledOnly === true,
+    limits.states === true,
     limits.scrollPositions === true,
   ].join("/");
   let script = scripts.get(key);

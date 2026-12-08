@@ -225,9 +225,12 @@ function projectAndroidNode(
   // `describe` does (a Settings row around its title and summary), unless it
   // scrolls, hosts a WebView or covers most of the screen.
   const tappable = isTappable(attrs);
+  // A state a selector can require: a tab or a D-pad cursor row can hold it with
+  // no tap of its own and its title on a child view, as `describe` keeps it.
+  const stateful = attrs.selected === "true" || attrs.checkable === "true";
   const borrowed =
     !skip &&
-    tappable &&
+    (tappable || stateful) &&
     !ownLabel &&
     frame !== null &&
     frame.width * frame.height <= BORROW_MAX_SCREEN_SHARE &&
@@ -247,9 +250,13 @@ function projectAndroidNode(
   let leaf: DescribeNode | null = null;
   // Keep any view a selector could address - resource-id (RN testID), label,
   // concrete role or a tap - plus the focused view, which the type directive's
-  // focus wait needs even for an anonymous EditText, and any view that scrolls.
+  // focus wait needs even for an anonymous EditText, any view that scrolls, and
+  // any view with a state.
   // Scaffolding is dropped but still walked, so a testID nested under it survives.
-  if (!skip && (identifier || label || hasSemanticRole || isFocused || tappable || scrollable)) {
+  if (
+    !skip &&
+    (identifier || label || hasSemanticRole || isFocused || tappable || scrollable || stateful)
+  ) {
     if (frame) {
       leaf = { role, frame, children: [] };
       if (label) leaf.label = label;
@@ -266,6 +273,7 @@ function projectAndroidNode(
       if (actions !== undefined) leaf.canScroll = scrollActions(actions);
       if (attrs.checkable === "true") leaf.checkable = true;
       if (attrs.checked === "true") leaf.checked = true;
+      if (attrs.selected === "true") leaf.selected = true;
       if (attrs.enabled === "false") leaf.disabled = true;
       if (isPassword) leaf.password = true;
       if (isFocused) leaf.focused = true;

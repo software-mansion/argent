@@ -823,7 +823,9 @@ function touchBlock(
   if (node.coveredBy !== undefined) {
     return { kind: "covered", by: node.coveredBy, name: quotedCover(env, data, node) };
   }
-  if (node.disabled === true && env.device.platform === "chromium") return { kind: "disabled" };
+  if (node.disabled === true && node.ariaDisabled !== true && env.device.platform === "chromium") {
+    return { kind: "disabled" };
+  }
   const missing = data.hitCheckMissing;
   if (missing && missing.cause !== "no-answer" && node.keyboard !== true) {
     return { kind: "no-library", missing };
@@ -1593,6 +1595,7 @@ async function scrollToVisible(
       ignoresKeys: true,
       scrollTo: { within: within !== undefined, end },
       noLibrary,
+      cut: cutRead,
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
@@ -2166,6 +2169,8 @@ interface MissContext {
    * library finds, so it is not called stale.
    */
   noLibrary?: HitCheckMissing;
+  /** The tree the miss was judged on was cut at a size limit; else the last read says. */
+  cut?: boolean;
 }
 
 /**
@@ -2264,6 +2269,12 @@ async function staleSelectorReason(
   context: MissContext = {}
 ): Promise<string | "aborted" | undefined> {
   const { ignoresKeys = false, scrollTo } = context;
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  if (!(context.cut ?? env.lastRead?.truncated === true)) {
+    const state = stateMissReason(env, sel, missed);
+    if (state !== undefined) return withNoLibraryControls(state, context.noLibrary);
+  }
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.
   const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;
@@ -2337,7 +2348,8 @@ function fieldTextReason(env: ActionEnv, sel: FlowSelector, missed: string): str
 }
 
 /**
- * Why a selector step found no element: the stale reason when one shows (a
+ * Why a selector step found no element: on a whole tree, that the element
+ * shows in another state when it does, else the stale reason when one shows (a
  * cover the last read found among them), else, when the tree the miss was
  * judged on was cut at a size limit (`cut`), that the element can be past the
  * cut, else the scroll-to hint. When that tree was read without the app's
@@ -2353,13 +2365,34 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing, cut });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
     ? cutMissReason(`no visible element matched selector ${describeSelector(sel)}`)
     : offscreenHint(sel);
   return { ok: false, reason: withNoLibraryControls(reason, missing) };
+}
+
+/**
+ * A miss on the selector's own state: the element shows, in another state.
+ * Undefined when the selector has no state of its own, or nothing shows without it.
+ */
+function stateMissReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
+  const { selected, checked, disabled, ...rest } = sel;
+  const states = { selected, checked, disabled };
+  if (Object.values(states).every((v) => v === undefined)) return undefined;
+  const tree = env.lastRead?.tree;
+  // Shown, not only on screen: a covered or hidden element does not show.
+  if (!tree || !flowFindAll(tree, rest).some(isShown)) return undefined;
+  const wanted = Object.entries(states)
+    .filter(([, v]) => v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  return (
+    `${missed}: ${describeSelector(rest)} shows, but not with ${wanted}. ` +
+    "Its marks in e2e-tree show its state"
+  );
 }
 
 /** `reason`, and when the miss was judged without the app's library, {@link noLibraryControls}. */

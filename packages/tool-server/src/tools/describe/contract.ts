@@ -43,8 +43,9 @@ export interface DescribeNode {
   // `label` is not the element's own: a clickable view with no label took the
   // text of the views inside it, as `describe` does. A `text` check, a
   // `next` pick and a `next`/`after` anchor take a match inside it over it, and
-  // the recorder never names a scope by it. Set by the Android flow adapter
-  // only; the describe tool leaves it unset.
+  // the recorder never names a scope by it. Set by the Android flow adapter and
+  // Chromium's runner read (an element with a state named by the text inside
+  // it); the describe tool leaves it unset.
   borrowedLabel?: boolean;
   // An element only because it takes a tap: the view has no id, label of its
   // own, role a selector names or focus (an Android row, a wrapper that closes
@@ -82,6 +83,10 @@ export interface DescribeNode {
   checkable?: boolean;
   checked?: boolean;
   disabled?: boolean;
+  // With `disabled`: only `aria-disabled` makes it so, and a click still
+  // reaches the control, so an e2e tap goes ahead. Set by the Chromium runner
+  // read only; the describe tool leaves it unset.
+  ariaDisabled?: boolean;
   password?: boolean;
   // Children dropped for falling fully outside an ancestor scroll's clip rect
   // — the agent should swipe before tapping.
@@ -162,6 +167,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       checkable: z.boolean().optional(),
       checked: z.boolean().optional(),
       disabled: z.boolean().optional(),
+      ariaDisabled: z.boolean().optional(),
       password: z.boolean().optional(),
       scrollHidden: z.number().int().nonnegative().optional(),
       focused: z.boolean().optional(),

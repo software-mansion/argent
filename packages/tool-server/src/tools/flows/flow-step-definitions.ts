@@ -4,6 +4,7 @@ import {
   escapeInline,
   selectorToYaml,
   SELECTOR_RELATIONS,
+  SELECTOR_STATES,
   swipeByLabel,
   type FlowFile,
   type FlowSelector,
@@ -115,6 +116,9 @@ function selectorLabel(sel: FlowSelector): string {
   if (sel.textMatches !== undefined) parts.push(`/${escapeInline(sel.textMatches)}/`);
   if (sel.identifier) parts.push(`id=${escapeInline(sel.identifier)}`);
   if (sel.role) parts.push(`role=${escapeInline(sel.role)}`);
+  for (const state of SELECTOR_STATES) {
+    if (sel[state] !== undefined) parts.push(`${state}=${sel[state]}`);
+  }
   // Each relational scope renders after the fields, parenthesized and
   // recursive, so two steps that differ only by scope don't collapse to the
   // same target label in the report — the scope shape `describeSelector` gives

@@ -7,6 +7,9 @@ import {
   describeChromium,
   evaluateDescribeDom,
 } from "../src/tools/describe/platforms/chromium";
+import type { DescribeNode } from "../src/tools/describe/contract";
+import { adaptChromiumTreeForFlows } from "../src/tools/flows/flow-chromium-tree";
+import { findAll, type Selector } from "../src/utils/ui-tree-match";
 
 /**
  * `DESCRIBE_DOM_SCRIPT` is an IIFE injected via Runtime.evaluate that walks the live
@@ -7746,8 +7749,8 @@ describe("DESCRIBE_DOM_SCRIPT window-first selection", () => {
   });
 });
 
-describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state", () => {
-  const RUNNER = { maxDepth: 96, maxNodes: 12_000, hitTest: true, nativeDisabledOnly: true };
+describe("DESCRIBE_DOM_SCRIPT runner read: covers and the disabled state", () => {
+  const RUNNER = { maxDepth: 96, maxNodes: 12_000, hitTest: true, states: true };
   const runner = (children: MockElement[]) => withLimits(RUNNER, () => run(children));
   const coverOf = (tree: unknown, id: string) => findById(tree, id)!.cover;
   // A button hit where it paints (its rect, unless a fixture says otherwise).
@@ -8318,7 +8321,7 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     expect(covered(slow.tree)).toBe(1);
   });
 
-  it("takes disabled from :disabled alone in the runner read, and as before in describe", () => {
+  it("takes disabled from :disabled or aria-disabled in the runner read, and marks aria-disabled alone", () => {
     const page = () => [
       button("native", LEFT, { attrs: { id: "native", disabled: "" }, disabledState: true }),
       // In a disabled fieldset: no attribute of its own.
@@ -8331,12 +8334,188 @@ describe("DESCRIBE_DOM_SCRIPT runner read: covers and the native disabled state"
     ];
     const runnerTree = runner(page()).tree;
     expect(findById(runnerTree, "native")!.disabled).toBe(true);
+    expect(findById(runnerTree, "native")!.ariaDisabled).toBeUndefined();
     expect(findById(runnerTree, "in-fieldset")!.disabled).toBe(true);
-    expect(findById(runnerTree, "aria")!.disabled).toBeUndefined();
+    // A click still reaches it, which ariaDisabled tells the tap.
+    expect(findById(runnerTree, "aria")!.disabled).toBe(true);
+    expect(findById(runnerTree, "aria")!.ariaDisabled).toBe(true);
     const describeTree = run(page()).tree;
     expect(findById(describeTree, "native")!.disabled).toBe(true);
     expect(findById(describeTree, "in-fieldset")!.disabled).toBeUndefined();
     expect(findById(describeTree, "aria")!.disabled).toBe(true);
+    expect(findById(describeTree, "aria")!.ariaDisabled).toBeUndefined();
+  });
+});
+
+describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
+  const STATES = { maxDepth: 96, maxNodes: 12_000, states: true };
+  const box = (i: number) => ({ x: 0, y: i * 30, w: 200, h: 20 });
+  const label = (text: string, i: number) => el({ tag: "label", text, rect: box(i) });
+  // A checkbox or radio with its live state and the <label> elements the browser lists.
+  const check = (
+    id: string,
+    i: number,
+    fields: { type?: string; checked?: boolean; indeterminate?: boolean; labels?: MockElement[] },
+    attrs: Record<string, string> = {}
+  ) => {
+    const node = inputEl({
+      type: fields.type ?? "checkbox",
+      value: "on",
+      rect: box(i),
+      attrs: { id, ...attrs },
+    }) as MockElement & Record<string, unknown>;
+    node.checked = fields.checked === true;
+    node.indeterminate = fields.indeterminate === true;
+    node.labels = fields.labels ?? [];
+    return node;
+  };
+  const aria = (id: string, i: number, attrs: Record<string, string>) =>
+    el({ tag: "div", text: id, rect: box(i), attrs: { id, ...attrs } });
+  const page = () => {
+    const remember = label("Remember me", 0);
+    const plan = label("Monthly", 1);
+    return [
+      remember,
+      plan,
+      check("cb-on", 2, { checked: true, labels: [remember] }),
+      check("cb-off", 3, { labels: [label("News", 3)] }),
+      check("cb-mixed", 4, { checked: true, indeterminate: true }),
+      check("radio-on", 5, { type: "radio", checked: true, labels: [plan] }),
+      check("cb-aria-label", 6, { labels: [label("Hidden", 6)] }, { "aria-label": "Named" }),
+      check("cb-bare", 7, {}),
+      check("cb-title", 16, {}, { title: "Titled" }),
+      aria("ac-true", 8, { "role": "checkbox", "aria-checked": "true" }),
+      aria("ac-false", 9, { "role": "switch", "aria-checked": "false" }),
+      aria("ac-mixed", 10, { "role": "checkbox", "aria-checked": "mixed" }),
+      aria("ap-true", 11, { "aria-pressed": "true" }),
+      aria("ap-false", 12, { "aria-pressed": "false" }),
+      aria("ap-mixed", 13, { "aria-pressed": "mixed" }),
+      aria("tab-on", 14, { "role": "tab", "aria-selected": "true" }),
+      aria("tab-off", 15, { "role": "tab", "aria-selected": "false" }),
+    ];
+  };
+  const states = (tree: unknown, id: string) => {
+    const n = findById(tree, id)!;
+    return {
+      label: n.label,
+      value: n.value,
+      checkable: n.checkable,
+      checked: n.checked,
+      selected: n.selected,
+    };
+  };
+
+  it("gives the runner read checkable, checked, and selected as iOS Safari reads them", () => {
+    const { tree } = withLimits(STATES, () => run(page()));
+    const on = { checkable: true, checked: true };
+    const off = { checkable: true, checked: undefined };
+    const none = { checkable: undefined, checked: undefined };
+    expect(states(tree, "cb-on")).toMatchObject(on);
+    expect(states(tree, "cb-off")).toMatchObject(off);
+    expect(states(tree, "cb-mixed")).toMatchObject(none);
+    expect(states(tree, "radio-on")).toMatchObject(on);
+    expect(states(tree, "ac-true")).toMatchObject(on);
+    expect(states(tree, "ac-false")).toMatchObject(off);
+    expect(states(tree, "ac-mixed")).toMatchObject(none);
+    expect(states(tree, "ap-true")).toMatchObject(on);
+    expect(states(tree, "ap-false")).toMatchObject(off);
+    expect(states(tree, "ap-mixed")).toMatchObject(none);
+    expect(states(tree, "tab-on").selected).toBe(true);
+    expect(states(tree, "tab-off").selected).toBeUndefined();
+  });
+
+  it("names a checkbox or radio by aria-label, its labels, or its title, never by its form value", () => {
+    const { tree } = withLimits(STATES, () => run(page()));
+    expect(states(tree, "cb-on")).toMatchObject({ label: "Remember me", value: undefined });
+    expect(states(tree, "radio-on").label).toBe("Monthly");
+    expect(states(tree, "cb-aria-label").label).toBe("Named");
+    expect(states(tree, "cb-bare").label).toBeUndefined();
+    expect(states(tree, "cb-title").label).toBe("Titled");
+  });
+
+  // A toggle or a selected item whose text is on a child, which the walk otherwise
+  // promotes or drops, taking the state with it.
+  const wrapper = (tag: string, attrs: Record<string, string>, childTag: string, text: string) => {
+    const child = Object.assign(el({ tag: childTag, text, rect: box(0) }), { nodeType: 1 });
+    const node = el({ tag, attrs, rect: box(0), children: [child] }) as MockElement &
+      Record<string, unknown>;
+    node.childNodes = [child];
+    return node;
+  };
+  it.for<[string, () => MockElement, Selector]>([
+    [
+      "a pressed wrapper",
+      () => wrapper("div", { "aria-pressed": "true" }, "span", "Bold"),
+      { text: "Bold", checked: true },
+    ],
+    [
+      "a selected wrapper",
+      () => wrapper("div", { "aria-selected": "true" }, "span", "Tab 1"),
+      { text: "Tab 1", selected: true },
+    ],
+    [
+      "a checked menu item",
+      () =>
+        wrapper("div", { "role": "menuitemcheckbox", "aria-checked": "true" }, "span", "Word wrap"),
+      { text: "Word wrap", checked: true },
+    ],
+    [
+      "a selected table row",
+      () => wrapper("tr", { "aria-selected": "true" }, "td", "Inbox"),
+      { text: "Inbox", selected: true },
+    ],
+  ])("keeps the state of %s whose text is on a child", ([, page, selector]) => {
+    const { tree } = withLimits(STATES, () => run([page()]));
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
+    expect(findAll(flow, selector)).toHaveLength(1);
+    // The text check reads the child, as on Android.
+    expect(findAll(flow, { text: selector.text })).toHaveLength(2);
+  });
+
+  it("hoists the text inside a stateful element once onto the container around it", () => {
+    const spans = ["Inbox", "3"].map((text) =>
+      Object.assign(el({ tag: "span", text, rect: box(0), style: { display: "inline" } }), {
+        nodeType: 1,
+      })
+    );
+    const tab = el({
+      tag: "div",
+      attrs: { "aria-selected": "true" },
+      rect: box(0),
+      children: spans,
+    });
+    (tab as MockElement & Record<string, unknown>).childNodes = spans;
+    const tabs = el({ tag: "div", attrs: { id: "tabs" }, rect: box(0), children: [tab] });
+    const { tree } = withLimits(STATES, () => run([tabs]));
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
+    const [container] = findAll(flow, { identifier: "tabs" });
+    expect(container?.subtreeText).toBe("Inbox 3");
+  });
+
+  it("names a toggle whose text is 0 or 1 by that text, which is not its state", () => {
+    const pageOne = el({
+      tag: "button",
+      text: "1",
+      rect: box(0),
+      attrs: { "id": "p1", "aria-pressed": "true" },
+    });
+    const { tree } = withLimits(STATES, () => run([pageOne]));
+    expect(states(tree, "p1")).toMatchObject({ label: "1", value: undefined, checked: true });
+  });
+
+  it("leaves describe's read as it was: the form value as the name, checked only, no selected", () => {
+    const { tree } = run(page());
+    expect(states(tree, "cb-on")).toEqual({
+      label: "on",
+      value: undefined,
+      checkable: undefined,
+      checked: true,
+      selected: undefined,
+    });
+    expect(states(tree, "cb-mixed").checked).toBe(true);
+    expect(states(tree, "ac-true")).toMatchObject({ checkable: undefined, checked: true });
+    expect(states(tree, "ap-true").checked).toBeUndefined();
+    expect(states(tree, "tab-on").selected).toBeUndefined();
   });
 });
 

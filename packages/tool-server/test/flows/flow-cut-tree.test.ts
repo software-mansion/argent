@@ -247,6 +247,26 @@ describe.concurrent("a step on a cut Android tree", () => {
     }
   );
 
+  it(
+    "names the state of a whole tree's miss, and the cut of a cut tree's",
+    { timeout: 20_000 },
+    async ({ expect }) => {
+      const { cut, whole } = await both(
+        sims(LOGIN_SCREEN),
+        serial(4),
+        [tap({ text: "Dismiss", checked: true })],
+        expect
+      );
+      expect(cut.steps[0].reason).toBe(
+        cutMiss('no visible element matched selector text="Dismiss" checked=true')
+      );
+      expect(whole.steps[0].reason).toBe(
+        'no visible element matched selector text="Dismiss" checked=true: text="Dismiss" shows, but ' +
+          "not with checked=true. Its marks in e2e-tree show its state"
+      );
+    }
+  );
+
   it("fails a tap miss with the miss text", { timeout: 20_000 }, async ({ expect }) => {
     const { cut, whole } = await both(
       sims(LOGIN_SCREEN),

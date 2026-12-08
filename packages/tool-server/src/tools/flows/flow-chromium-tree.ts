@@ -39,8 +39,16 @@ function projectChromiumNode(
   // The walker already pruned hidden subtrees, and a frame outside the viewport
   // or a clipping ancestor is zero-area: the "no on-screen frame" signal here.
   const onScreen = node.frame.width > 0 && node.frame.height > 0;
+  // A state only the runner read gives (`checkable`, `selected`) keeps an element
+  // whose text is on a child: the text hoists onto it.
   const addressable = Boolean(
-    node.identifier || node.label || node.value || node.clickable || node.focused
+    node.identifier ||
+    node.label ||
+    node.value ||
+    node.clickable ||
+    node.focused ||
+    node.checkable ||
+    node.selected
   );
 
   let leaf: DescribeNode | null = null;
@@ -65,7 +73,11 @@ function projectChromiumNode(
     // would pass on content the screen doesn't show. A password's text never
     // bubbles up, nor the text of an element that something covers: its own
     // leaf keeps it, so a selector still finds it and names the cover.
-    ownText: onScreen && !node.password && !node.cover ? nodeText(node) : "",
+    // A borrowed label is the text inside the element, which hoists on its own.
+    ownText:
+      onScreen && !node.password && !node.cover
+        ? nodeText(node.borrowedLabel ? { ...node, label: undefined } : node)
+        : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     ...(node.cutInside ? { cutInside: true } : {}),
@@ -99,16 +111,15 @@ export function adaptChromiumTreeForFlows(tree: DescribeNode): DescribeNode {
 // text node and the flatten collapses wrappers anyway. The elements in the window
 // may take 12000 units (Android's FLOW_MAX_NODES); the fill outside the window
 // stops at describe's 5000 in all, since the flow tree keeps only on-screen leaves.
-// The runner also reads what a tap at each leaf's centre reaches (`coveredBy`), and takes
-// `disabled` from the native state only: the browser still sends a click to an
-// aria-disabled control, and the page can act on it. The scroll offsets show the end
-// check of `scroll-to` content with no leaf moving.
+// The runner also reads what a tap at each leaf's center reaches (`coveredBy`), and the
+// states a selector can require (`selected`, `checked`, `disabled`), as iOS Safari reads
+// them. The scroll offsets show the end check of `scroll-to` content with no leaf moving.
 const FLOW_WALK_LIMITS: ChromiumWalkLimits = {
   maxDepth: 96,
   maxNodes: 12_000,
   fillNodes: 5_000,
   hitTest: true,
-  nativeDisabledOnly: true,
+  states: true,
   scrollPositions: true,
 };
 

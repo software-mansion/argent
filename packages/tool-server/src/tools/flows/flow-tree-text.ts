@@ -1,7 +1,7 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
 import { quotedText, textQuoter } from "../../utils/typed-secrets";
-import { readingRows } from "../../utils/ui-tree-match";
+import { isCheckable, isToggleValue, readingRows } from "../../utils/ui-tree-match";
 import { TREE_CUT } from "./flow-actions";
 
 /**
@@ -30,7 +30,9 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
 
 /**
  * One element of `data.tree` as a line of {@link renderFlowTree}:
- * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`.
+ * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`. A mark is a
+ * state a selector can require (`disabled`, `selected`, `checked`, `unchecked`)
+ * or one it cannot (`hidden`, `focused`, `password`, `scrollable`).
  */
 export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
   return lineOf(node, (n, read) => quotedText(data, deviceId, n, read));
@@ -38,7 +40,8 @@ export function elementLine(data: DescribeTreeData, deviceId: string, node: Desc
 
 function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): string {
   const label = quote(node, (n) => n.label ?? "");
-  const value = quote(node, (n) => n.value ?? "");
+  // A toggle's "0"/"1" is its state, which the marks show.
+  const value = isToggleValue(node) ? "" : quote(node, (n) => n.value ?? "");
   const parts = [node.role];
   if (label) parts.push(`"${escapeForLine(label)}"`);
   if (value && value !== label) parts.push(`value="${escapeForLine(value)}"`);
@@ -51,6 +54,9 @@ function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): strin
 const MARKS: ReadonlyArray<readonly [string, (node: DescribeNode) => boolean]> = [
   ["hidden", (n) => n.hidden === true],
   ["disabled", (n) => n.disabled === true],
+  ["selected", (n) => n.selected === true],
+  ["checked", (n) => n.checked === true],
+  ["unchecked", (n) => isCheckable(n) && n.checked !== true],
   ["focused", (n) => n.focused === true],
   ["password", (n) => n.password === true],
   ["scrollable", (n) => n.scrollable === true],

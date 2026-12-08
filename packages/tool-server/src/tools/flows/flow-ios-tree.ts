@@ -11,7 +11,7 @@ import {
   externalSupportHint,
   isExternalId,
 } from "../../utils/external-devices";
-import { coverName, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
+import { coverName, isToggleValue, nodeText, stampKeyboardCovers } from "../../utils/ui-tree-match";
 import { redactTypedSecrets, secretTypedOn, WITHHELD_INPUT_TEXT } from "../../utils/typed-secrets";
 import { noteUiOrientation } from "../../utils/ios-ui-orientation";
 import { clampToScreen, describeIosDevice } from "../describe/platforms/ios-device";
@@ -71,11 +71,6 @@ function isScrollIndicator(node: UiTreeNode): boolean {
     node.traits[0] === "adjustable" &&
     !node.identifier
   );
-}
-
-/** A toggle's "0"/"1" is its state, not text the row shows. */
-function isToggleState(node: UiTreeNode): boolean {
-  return node.checked !== undefined && (node.value === "0" || node.value === "1");
 }
 
 function clamp01(value: number): number {
@@ -265,7 +260,7 @@ function projectAxNode(
     // Neither does the text of an element that something covers: its own leaf
     // keeps it, so a selector still finds it and names the cover.
     ownText:
-      leaf && !cover ? nodeText(isToggleState(node) ? { ...leaf, value: undefined } : leaf) : "",
+      leaf && !cover ? nodeText(isToggleValue(node) ? { ...leaf, value: undefined } : leaf) : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     rect,

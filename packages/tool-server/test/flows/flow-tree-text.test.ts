@@ -197,6 +197,55 @@ describe("renderFlowTree", () => {
     );
   });
 
+  it("prints selected, checked, and unchecked after disabled, and no toggle 0/1 value", () => {
+    const line = (node: DescribeNode) => elementLine(data([node], "native-devtools"), IOS, node);
+    expect(
+      line(
+        n({
+          role: "Switch",
+          checkable: true,
+          checked: true,
+          selected: true,
+          disabled: true,
+          focused: true,
+          frame: f(0, 0, 1, 1),
+        })
+      )
+    ).toBe("Switch disabled selected checked focused  (0,0,1,1)");
+    // An iOS switch that is off: `checked: false`, its state in the value.
+    expect(
+      line(
+        n({
+          role: "AXSwitch",
+          label: "Bold Text",
+          value: "0",
+          checked: false,
+          frame: f(0, 0, 1, 1),
+        })
+      )
+    ).toBe('AXSwitch "Bold Text" unchecked  (0,0,1,1)');
+    // An Android switch that is off: `checkable` only.
+    expect(line(n({ role: "Switch", checkable: true, frame: f(0, 0, 1, 1) }))).toBe(
+      "Switch unchecked  (0,0,1,1)"
+    );
+    // A Mac checkbox that is off: `checkable` only, its state in the value.
+    expect(
+      line(
+        n({
+          role: "AXCheckBox",
+          label: "Show badge",
+          value: "0",
+          checkable: true,
+          frame: f(0, 0, 1, 1),
+        })
+      )
+    ).toBe('AXCheckBox "Show badge" unchecked  (0,0,1,1)');
+    // No on/off state: a "0" is text, and no mark.
+    expect(line(n({ role: "AXStaticText", value: "0", frame: f(0, 0, 1, 1) }))).toBe(
+      'AXStaticText value="0"  (0,0,1,1)'
+    );
+  });
+
   it("puts the cut line and the read's hint after the frame note", () => {
     const button = n({ role: "button", label: "Go", frame: f(0, 0, 1, 1) });
     expect(

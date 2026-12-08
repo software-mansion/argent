@@ -259,7 +259,7 @@ describe("queryChromiumTree", () => {
     expect(data.truncated).toBe(true);
   });
 
-  it("reads covers and the native disabled state; describe reads neither", async () => {
+  it("reads covers and the states; describe reads neither", async () => {
     const sent: string[] = [];
     const reg = {
       resolveService: async () => ({
@@ -274,9 +274,9 @@ describe("queryChromiumTree", () => {
     } as unknown as Registry;
     await queryChromiumTree(reg, device);
     expect(sent.join("\n")).toContain("const HIT_TEST = true;");
-    expect(sent.join("\n")).toContain("const NATIVE_DISABLED_ONLY = true;");
+    expect(sent.join("\n")).toContain("const STATES = true;");
     expect(DESCRIBE_DOM_SCRIPT).toContain("const HIT_TEST = false;");
-    expect(DESCRIBE_DOM_SCRIPT).toContain("const NATIVE_DISABLED_ONLY = false;");
+    expect(DESCRIBE_DOM_SCRIPT).toContain("const STATES = false;");
   });
 
   it("sets no truncated on a whole walk", async () => {

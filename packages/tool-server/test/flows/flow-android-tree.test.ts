@@ -1274,6 +1274,47 @@ describe("a view Android reports as hidden from the user", () => {
   });
 });
 
+describe("the selected state of an Android view", () => {
+  const xml = (attrs: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,2400]">
+    <node index="0" class="android.widget.FrameLayout" resource-id="com.example:id/tab_clock" content-desc="Clock" clickable="true" bounds="[0,2200][270,2400]"${attrs} />
+  </node>
+</hierarchy>`;
+  const tab = (attrs: string) =>
+    adaptFullAndroidHierarchyToDescribeResult(xml(attrs), 1080, 2400).children.find(
+      (c) => c.identifier === "com.example:id/tab_clock"
+    )!;
+
+  it('gives a view with selected="true" `selected`, and others none', () => {
+    expect(tab(' selected="true"').selected).toBe(true);
+    expect(tab(' selected="false"')).not.toHaveProperty("selected");
+  });
+
+  // A tab bar or a D-pad cursor row whose title is on a child view, as `describe` keeps it.
+  it.for(["selected", "checkable"])(
+    "keeps a %s layout that takes no tap, named by its child's text",
+    (attr) => {
+      const tree = adaptFullAndroidHierarchyToDescribeResult(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.example" bounds="[0,0][1080,2400]">
+    <node index="0" class="android.widget.LinearLayout" package="com.example" ${attr}="true" bounds="[0,2200][270,2400]">
+      <node index="0" class="android.widget.TextView" text="Inbox" package="com.example" bounds="[20,2250][250,2350]" />
+    </node>
+  </node>
+</hierarchy>`,
+        1080,
+        2400
+      );
+      const state = attr === "selected" ? { selected: true } : { checked: false };
+      expect(findAll(tree, { text: "Inbox", ...state }).map((n) => n.role)).toEqual([
+        "LinearLayout",
+      ]);
+    }
+  );
+});
+
 describe("the scroll actions an Android scroller offers", () => {
   const xml = (attrs: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <hierarchy rotation="0">

@@ -149,7 +149,7 @@ describe("swipe: parse/serialize", () => {
       // The selector branch of a gesture target, which the { x, y } key check
       // never sees.
       expect(() => serializeFlow({ executionPrerequisite: "", steps: [step as never] })).toThrow(
-        /cannot serialize e2e test selector: unknown key `junk` - allowed keys: text, textMatches, identifier, role, any, loose, within, after, next/i
+        /cannot serialize e2e test selector: unknown key `junk` - allowed keys: text, textMatches, identifier, role, any, loose, selected, checked, disabled, within, after, next/i
       );
     }
   );

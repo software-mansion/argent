@@ -13,6 +13,7 @@ import {
   authoringPlatform,
   describeSelector,
   SELECTOR_RELATIONS,
+  SELECTOR_STATES,
   type FlowSelector,
 } from "./flow-utils";
 import { supportsFlowTree } from "./flow-tree";
@@ -81,13 +82,20 @@ async function pngDimensions(file: string): Promise<{ w: number; h: number }> {
  * committed for unscoped crops keep their filenames.
  */
 function cropIdentityParts(s: FlowSelector): unknown[] {
-  const own = [
+  const own: unknown[] = [
     s.text ?? null,
     s.textMatches ?? null,
     s.identifier ?? null,
     s.role ?? null,
     s.loose ?? false,
   ];
+  // A state joins the key only when present, so the names of baselines from
+  // before selectors had states stay as they were.
+  const states = SELECTOR_STATES.filter((state) => s[state] !== undefined).map((state) => [
+    state,
+    s[state],
+  ]);
+  if (states.length > 0) own.push(states);
   const scopes = SELECTOR_RELATIONS.map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);

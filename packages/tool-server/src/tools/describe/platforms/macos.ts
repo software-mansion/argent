@@ -175,6 +175,8 @@ export interface MacosNode {
   scrolls: boolean;
   /** A web view: the items its page hides in an inner scroller or out of its viewport. */
   hiddenItems?: number;
+  /** A native checkbox in the mixed state (raw value 2): neither on nor off. */
+  mixed?: boolean;
   /** May become a flow leaf, and its text may hoist. False for windows and scroll bars. */
   leafEligible: boolean;
   /**
@@ -587,6 +589,7 @@ function axNode(
     asRect(r.normalizedFrame)
   );
   if (inScrollBar) node.leafEligible = false;
+  if (checkable && r.value === "2") node.mixed = true;
   node.scrolledOutRows = finite(r.scrolledOutRows);
   // A web page scrolls inside its web view, and its items keep their frames
   // when scrolled out of it.

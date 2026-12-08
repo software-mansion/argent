@@ -615,6 +615,19 @@ describe("runSnapshot cropOn", () => {
     await expect(pngSize(cropBaselinePath())).resolves.toEqual({ w: 50, h: 50 });
   });
 
+  it("keys a crop with a state apart from the same crop without one", async () => {
+    const r = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false, checked: true } })
+    );
+    const stateless = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...cropOn, loose: false } })
+    );
+    expect(r.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(r.snapshotKey).not.toBe(stateless.snapshotKey);
+  });
+
   it("compares the cropped image and sweeps the crop scratch dir on a pass", async () => {
     await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
     await writeRealPng(cropBaselinePath(), 50, 50);
