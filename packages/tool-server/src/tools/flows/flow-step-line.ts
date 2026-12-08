@@ -337,7 +337,7 @@ export async function addStepLine(
     const what = block === "shutdown" ? "shutdown step" : "step";
     const written = writes.filter(wasWritten);
     const message = saved
-      ? [`Recorded ${what} ${saved.stepCount}.`, ...baselineSentences(writes)]
+      ? [`Recorded ${what} ${saved.stepCount}.`, ...baselineSentences(writes, block)]
       : [
           `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`,
           "The e2e test file did not change.",
@@ -377,7 +377,7 @@ function wasWritten(
 }
 
 /** What the message of a saved step says about the baselines its snapshots wrote. */
-function baselineSentences(writes: StagedBaselineWrite[]): string[] {
+function baselineSentences(writes: StagedBaselineWrite[], block: RecordedBlock): string[] {
   const names = (list: StagedBaselineWrite[]) => list.map((w) => path.basename(w.path)).join(", ");
   const sentences: string[] = [];
   const ok = writes.filter(wasWritten);
@@ -404,7 +404,8 @@ function baselineSentences(writes: StagedBaselineWrite[]): string[] {
   if (failed.length > 0) {
     sentences.push(
       "The step is saved, so a replay fails on it until the file exists. Fix the cause, then " +
-        "send the snapshot step again, which writes the file, or replay the e2e test once with " +
+        `send the snapshot step again${block === "shutdown" ? " with shutdown: true" : ""}, ` +
+        "which writes the file, or replay the e2e test once with " +
         "updateBaselines (--update-baselines)."
     );
   }

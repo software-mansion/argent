@@ -403,6 +403,27 @@ describe("a snapshot step line", () => {
     expect((await addStep("blocked", "snapshot: home")).message).toMatch(/Baseline written:/);
   });
 
+  it("says to send a shutdown snapshot again with shutdown: true", async () => {
+    await fs.mkdir(path.join(e2eDir(), "__baselines__"), { recursive: true });
+    await fs.writeFile(path.join(e2eDir(), "__baselines__", "blocked"), "", "utf8");
+    await start("blocked");
+
+    const result = await createFlowAddStepTool(registry()).execute(
+      {},
+      {
+        name: "blocked",
+        project_root: tmpDir,
+        udid: DEVICE,
+        step: "snapshot: home",
+        shutdown: true,
+      },
+      ctx({})
+    );
+
+    expect(result.message).toMatch(/^Recorded shutdown step 1\. Baseline not written: /);
+    expect(result.message).toContain("send the snapshot step again with shutdown: true, ");
+  });
+
   it("compares a snapshot in the deferred shutdown of a recorded fragment", async () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
