@@ -7,6 +7,7 @@ import {
   getDebugDir,
   writeDump,
   writeDumpCompact,
+  writeSessionDumps,
   readCpuProfile,
   readCommitTree,
 } from "../../src/utils/react-profiler/debug/dump";
@@ -145,6 +146,41 @@ describe("writeDumpCompact", () => {
   it("returns null and does not throw when the directory does not exist", async () => {
     const result = await writeDumpCompact("/nonexistent/path", "out.json", {});
     expect(result).toBeNull();
+  });
+});
+
+// ── writeSessionDumps ─────────────────────────────────────────────────
+
+describe("writeSessionDumps", () => {
+  it("leaves no CPU file when the CPU profile cannot be written", async () => {
+    const dir = await getDebugDir();
+    // A BigInt cannot be serialized, like a CPU dump that hits a full disk.
+    const dumps = await writeSessionDumps(
+      dir,
+      "20261208-100000",
+      { samples: [1n] },
+      { commits: [] }
+    );
+
+    expect(dumps.cpuProfilePath).toBeNull();
+    expect(dumps.commitsPath).toBe(join(dir, "react-profiler-20261208-100000_commits.json"));
+    expect(await fs.readdir(dir)).toEqual(["react-profiler-20261208-100000_commits.json"]);
+  });
+
+  it("gives concurrent stops in the same second their own ids and files", async () => {
+    const dir = await getDebugDir();
+    const all = await Promise.all(
+      [0, 1, 2, 3].map((i) =>
+        writeSessionDumps(dir, "20261208-100000", { stop: i }, { commits: [], stop: i })
+      )
+    );
+
+    expect(new Set(all.map((d) => d.sessionId)).size).toBe(4);
+    for (const [i, d] of all.entries()) {
+      expect(JSON.parse(await fs.readFile(d.cpuProfilePath!, "utf8"))).toEqual({ stop: i });
+      expect((await readCommitTree(d.commitsPath!)) as unknown).toEqual({ commits: [], stop: i });
+    }
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 });
 

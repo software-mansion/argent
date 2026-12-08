@@ -140,4 +140,23 @@ describe("react-profiler-stop session dump files", () => {
     );
     expect(getCachedProfilerPaths(PORT, DEVICES[1])!.commitsPath).toBe(b.commitsPath);
   });
+
+  it("keeps a temp file left by an interrupted write out of the session list", async () => {
+    await createReactProfilerStopTool(stopRegistry(DEVICES[0], "ScreenA")).execute!(
+      {},
+      { port: PORT, device_id: DEVICES[0] }
+    );
+    const { sessionId, debugDir } = getCachedProfilerPaths(PORT, DEVICES[0])!;
+    await fs.writeFile(
+      join(debugDir, "react-profiler-20261208-130000_commits.json.0123456789abcdef.tmp"),
+      '{"commits":['
+    );
+
+    const listed = (await profilerLoadTool.execute!(
+      {} as never,
+      { mode: "list", device_id: DEVICES[0] } as never
+    )) as string;
+    expect(listed).toContain(`\`${sessionId}\``);
+    expect(listed).not.toContain("20261208-130000");
+  });
 });

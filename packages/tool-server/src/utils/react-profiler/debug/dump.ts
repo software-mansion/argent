@@ -1,6 +1,7 @@
 import { promises as fs } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { randomBytes } from "crypto";
 import { writeFileAtomicSync } from "@argent/configuration-core";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { HermesCpuProfile, DevToolsFiberCommit } from "../types/input";
@@ -57,14 +58,45 @@ export interface SessionDumps {
 
 const MAX_SESSIONS_PER_SECOND = 100;
 
+/** Writes `data` to a new hidden temp file in `dir`; null if it cannot be written. */
+async function writeTempJson(dir: string, data: unknown): Promise<string | null> {
+  const tmp = join(dir, `.react-profiler-${randomBytes(8).toString("hex")}.tmp`);
+  try {
+    await fs.writeFile(tmp, JSON.stringify(data, jsonReplacer), { flag: "wx" });
+    return tmp;
+  } catch {
+    await fs.rm(tmp, { force: true });
+    return null;
+  }
+}
+
+/**
+ * Hard-links each temp file to its name. Fails without leaving any of the names
+ * behind: "taken" if one already exists, "failed" on any other error.
+ */
+async function linkAll(links: [tmp: string, dest: string][]): Promise<"ok" | "taken" | "failed"> {
+  const done: string[] = [];
+  for (const [tmp, dest] of links) {
+    try {
+      await fs.link(tmp, dest);
+      done.push(dest);
+    } catch (err) {
+      await Promise.all(done.map((d) => fs.rm(d, { force: true })));
+      return (err as NodeJS.ErrnoException).code === "EEXIST" ? "taken" : "failed";
+    }
+  }
+  return "ok";
+}
+
 /**
  * Saves a stopped session's CPU profile and commit tree under an id no other
  * session holds: `timestamp` (the stop time to the second), or `timestamp-2`,
  * `timestamp-3`, ... when another stop already took that second. The directory
  * is shared by every device and every tool-server on the host, and writing over
  * another session's files would leave its cached paths reading this session's
- * data. Creating the CPU file exclusively claims the id. Non-fatal — a dump that
- * cannot be written gets a null path.
+ * data. Each dump is written in full to a temp file and then linked to its name,
+ * which fails if the name exists, so a name never holds a partial dump.
+ * Non-fatal — a dump that cannot be written gets a null path and no file.
  */
 export async function writeSessionDumps(
   dir: string,
@@ -72,25 +104,25 @@ export async function writeSessionDumps(
   cpuProfile: unknown,
   commitTree: unknown
 ): Promise<SessionDumps> {
-  for (let n = 1; n <= MAX_SESSIONS_PER_SECOND; n++) {
-    const sessionId = n === 1 ? timestamp : `${timestamp}-${n}`;
-    const cpuName = `react-profiler-${sessionId}_cpu.json`;
-    try {
-      await fs.writeFile(join(dir, cpuName), "", { flag: "wx" });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
-      break;
+  const cpuTmp = await writeTempJson(dir, cpuProfile);
+  const commitsTmp = await writeTempJson(dir, commitTree);
+  try {
+    for (let n = 1; n <= MAX_SESSIONS_PER_SECOND; n++) {
+      const sessionId = n === 1 ? timestamp : `${timestamp}-${n}`;
+      const cpuProfilePath = cpuTmp && join(dir, `react-profiler-${sessionId}_cpu.json`);
+      const commitsPath = commitsTmp && join(dir, `react-profiler-${sessionId}_commits.json`);
+      const links: [string, string][] = [];
+      if (cpuTmp && cpuProfilePath) links.push([cpuTmp, cpuProfilePath]);
+      if (commitsTmp && commitsPath) links.push([commitsTmp, commitsPath]);
+      const result = await linkAll(links);
+      if (result === "taken") continue;
+      if (result === "failed") break;
+      return { sessionId, cpuProfilePath, commitsPath };
     }
-    // The empty CPU file stays if its write fails, so the id is never reused.
-    const commitsPath = await writeDumpCompact(
-      dir,
-      `react-profiler-${sessionId}_commits.json`,
-      commitTree
-    );
-    const cpuProfilePath = await writeDumpCompact(dir, cpuName, cpuProfile);
-    return { sessionId, cpuProfilePath, commitsPath };
+    return { sessionId: timestamp, cpuProfilePath: null, commitsPath: null };
+  } finally {
+    for (const tmp of [cpuTmp, commitsTmp]) if (tmp) await fs.rm(tmp, { force: true });
   }
-  return { sessionId: timestamp, cpuProfilePath: null, commitsPath: null };
 }
 
 const RERUN = "Rerun react-profiler-start/stop to capture a fresh session.";
