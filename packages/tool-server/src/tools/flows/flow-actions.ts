@@ -822,8 +822,7 @@ export function quotedCover(
   if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
   return redactCoverName(
     deviceId,
-    quote(node, (n) => n.coveredBy ?? ""),
-    true
+    quote(node, (n) => n.coveredBy ?? "")
   );
 }
 

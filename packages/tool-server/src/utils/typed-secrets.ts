@@ -118,17 +118,18 @@ function replaceValues(
  * to quote, as {@link redactTypedSecrets} gives it. A label in a cover's name
  * can be cut (by `coverName`, or before it by a platform's own limit) and has
  * its runs of white space joined, so a typed value in it may no longer match.
- * On a device a secret was typed on, such a name is withheld whole: one with a
- * cut label (`..."` or `…"`), one that holds a typed value with its white
- * space joined, and one that, with its whole values redacted, still shows a
- * piece of one {@link MIN_FRAGMENT} characters or longer. With `labelRedacted`
- * (the iOS quotable tree redacts a label before `coverName` cuts it), only an
- * app's cut (`…"`) is a reason to withhold, not the cut of `coverName`.
+ * On a device a secret was typed on, such a name is withheld whole: one that
+ * holds a typed value with its white space joined, one that, with its whole
+ * values redacted, still shows a piece of one {@link MIN_FRAGMENT} characters
+ * or longer, and one cut (`..."` or `…"`) right after the first
+ * {@link MIN_FRAGMENT} or more characters of one. A label that only ends in an
+ * ellipsis, such as `"Loading…"`, is not withheld.
  */
-export function redactCoverName(deviceId: string, name: string, labelRedacted = false): string {
+export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
   const redacted = replaceValues(values, name, (placeholder) => placeholder);
+  const cuts = [...name.matchAll(/(?:\.\.\.|…)"/g)].map((mark) => name.slice(0, mark.index));
   const holdsPiece = (value: string) => {
     const joined = value.replace(/\s+/g, " ").trim();
     if (joined !== value && joined.length > 0 && name.includes(joined)) return true;
@@ -136,12 +137,13 @@ export function redactCoverName(deviceId: string, name: string, labelRedacted = 
       for (let i = 0; i + MIN_FRAGMENT <= form.length; i++) {
         if (redacted.includes(form.slice(i, i + MIN_FRAGMENT))) return true;
       }
+      for (let n = MIN_FRAGMENT; n < form.length; n++) {
+        if (cuts.some((before) => before.endsWith(form.slice(0, n)))) return true;
+      }
       return false;
     });
   };
-  const cut = (labelRedacted ? /…"/ : /(\.\.\.|…)"/).test(name);
-  if (cut || [...values.keys()].some(holdsPiece)) return WITHHELD_INPUT_TEXT;
-  return redacted;
+  return [...values.keys()].some(holdsPiece) ? WITHHELD_INPUT_TEXT : redacted;
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
