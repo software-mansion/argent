@@ -34,6 +34,7 @@ import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
 import { walkSteps } from "./flow-preflight";
 import {
   newRecordingRunState,
+  launchFields,
   restoreLaunch,
   runRecordingStep,
   SCREEN_READING_STEPS,
@@ -260,10 +261,7 @@ export async function addStepLine(
     session.runner ??= { state: newRecordingRunState(device, session.flow), ranSeq: 0 };
     stepLineRan(session);
     const run = session.runner.state;
-    const launched = {
-      chromiumLaunched: run.chromiumLaunched,
-      attachedAppPath: run.attachedAppPath,
-    };
+    const launched = launchFields(run);
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
@@ -295,12 +293,13 @@ export async function addStepLine(
         // finish that holds it then runs the block, or ends the session, and
         // the append fails and runs it now.
         const deferred = result.deferredShutdown;
+        const left = launchFields(run);
         if (deferred) (session.deferredShutdown ??= []).push(deferred);
         try {
           saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
         } catch (err) {
           // The file has no launch: a launch sent again must not be refused.
-          restoreLaunch(run, launched);
+          restoreLaunch(run, launched, left);
           const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
           if (at >= 0) {
             session.deferredShutdown!.splice(at, 1);

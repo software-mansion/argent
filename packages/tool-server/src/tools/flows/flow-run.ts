@@ -1216,15 +1216,31 @@ function keepRunState(
   }
 }
 
-/** Put back what an unsaved step's `launch` changed: the file has no such launch. */
+/**
+ * Put back what an unsaved step's `launch` changed: the file has no such
+ * launch. With `left` (what the step left), a field that changed since (a
+ * fragment shutdown drained meanwhile) keeps its new value.
+ */
 export function restoreLaunch(
   run: RecordingRunState,
-  before: Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">
+  before: LaunchFields,
+  left?: LaunchFields
 ): void {
-  run.chromiumLaunched = before.chromiumLaunched;
-  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
-  else run.attachedAppPath = before.attachedAppPath;
+  if (!left || run.chromiumLaunched === left.chromiumLaunched) {
+    run.chromiumLaunched = before.chromiumLaunched;
+  }
+  if (!left || run.attachedAppPath === left.attachedAppPath) {
+    if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+    else run.attachedAppPath = before.attachedAppPath;
+  }
 }
+
+/** The run state that a `launch` changes. */
+export function launchFields(run: RecordingRunState): LaunchFields {
+  return { chromiumLaunched: run.chromiumLaunched, attachedAppPath: run.attachedAppPath };
+}
+
+type LaunchFields = Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">;
 
 /** Where a step line runs: the recording's file and what its steps read. */
 export interface RecordingStepInput {
@@ -1351,10 +1367,7 @@ export async function runRecordingStep(
     threw = false;
   } finally {
     // The device as the step left it, for the next step line.
-    const launched = {
-      chromiumLaunched: run.chromiumLaunched,
-      attachedAppPath: run.attachedAppPath,
-    };
+    const launched = launchFields(run);
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =

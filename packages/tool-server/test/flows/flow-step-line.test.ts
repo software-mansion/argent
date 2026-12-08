@@ -28,6 +28,7 @@ import {
   getRecordingSession,
   parseFlow,
 } from "../../src/tools/flows/flow-utils";
+import { restoreLaunch, type RecordingRunState } from "../../src/tools/flows/flow-run";
 import { ArtifactStore } from "../../src/artifacts";
 import { InvalidToolInputError } from "../../src/utils/capability";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
@@ -1319,6 +1320,58 @@ describe("a step line with what can go wrong around its run", () => {
 
     // As in a replay of the saved file: the snapshot compares.
     expect(again.message).toBe(`Recorded step ${2 + later.length}.`);
+  });
+
+  it("keeps the saved snapshots on the attached instance after an attach that was not saved", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "unsaved", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    const png = new PNG({ width: 8, height: 8 });
+    png.data.fill(200);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, PNG.sync.write(png));
+    let edit: (() => Promise<void>) | undefined;
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) =>
+      id === "screenshot" ? { image: { hostPath: shot } } : invoke(id, args)
+    ) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => edit?.(),
+    }));
+    const line = (step: string) =>
+      createFlowAddStepTool(reg).execute(
+        {},
+        { name: "unsaved", project_root: tmpDir, udid: CHR, step },
+        { artifacts: new ArtifactStore() } as never
+      );
+    await line("snapshot: home");
+    const saved = await fs.readFile(filePath("unsaved"), "utf8");
+    // A hand edit while the attach runs: the step passes, and the append fails.
+    edit = () => fs.writeFile(filePath("unsaved"), "steps: [", "utf8");
+    await expect(line("launch: { chromium: ./a }")).rejects.toThrow(/not recorded/);
+    edit = undefined;
+    await fs.writeFile(filePath("unsaved"), saved, "utf8");
+
+    const again = await line("snapshot: home");
+
+    expect(again.message).toBe("Recorded step 2.");
+  });
+
+  it("keeps the launch fields that a drained fragment shutdown set while the append waited", () => {
+    // The step attached ./a; a fragment shutdown then attached ./b before the append failed.
+    const run = { chromiumLaunched: true, attachedAppPath: "/app/b" } as RecordingRunState;
+
+    restoreLaunch(
+      run,
+      { chromiumLaunched: true, attachedAppPath: undefined },
+      { chromiumLaunched: true, attachedAppPath: "/app/a" }
+    );
+
+    expect(run.attachedAppPath).toBe("/app/b");
+    restoreLaunch(run, { chromiumLaunched: false, attachedAppPath: undefined });
+    expect(run).toEqual({ chromiumLaunched: false });
   });
 
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
