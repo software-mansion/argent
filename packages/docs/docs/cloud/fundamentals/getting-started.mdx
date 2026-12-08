@@ -20,9 +20,10 @@ Start your agent and paste this prompt. The agent installs the CLI and then asks
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
 Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
-1. Download the sim-remote asset for this platform from
-   https://github.com/software-mansion/sim-remote-releases/releases/latest
-   and save it as ~/.local/bin/argent-cloud, make it executable, then check it with argent-cloud --help.
+1. If Node.js 18 or newer is available (on a Mac, the Apple silicon build), install the CLI with
+   \`npm install -g argent-cloud\`. Otherwise, run
+   \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`.
+   Then check it with \`argent-cloud --help\`.
 2. If ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY is set, run \`argent-cloud login\`.
    Otherwise, stop and ask me to run \`argent-cloud login\` in my own terminal, which signs me in
    through the browser, and wait until I confirm. Never ask for, print, or store an API key.
@@ -54,7 +55,7 @@ Check the installation:
 argent-cloud --help
 ```
 
-If your shell does not find `argent-cloud`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (`~/.bashrc` on Linux) and open a new terminal.
+If your shell does not find `argent-cloud`, add the install directory to `PATH`. See [Install `argent-cloud`](/docs/cloud/fundamentals/installation#install-argent-cloud).
 
 ### Step 2: Log in and reserve a session
 
