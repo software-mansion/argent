@@ -131,7 +131,6 @@ import {
   type DirectiveOutcome,
 } from "./flow-actions";
 import { isNativeDevtoolsBlockResult } from "../../blueprints/native-devtools";
-import { isDebuggerNotConnectedResult } from "../debugger/not-connected";
 import {
   NATIVE_READY_POLL_MS,
   NATIVE_READY_TIMEOUT_MS,
@@ -3472,11 +3471,9 @@ async function execLeafStep(
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
         if (verdict) {
-          // A precheck that stopped the tool before its work, or a debugger
-          // tool with no connection: it did nothing on the device.
-          const blocked =
-            isNativeDevtoolsBlockResult(step.name, result) ||
-            isDebuggerNotConnectedResult(step.name, result);
+          // A precheck that stopped the tool before its work: it did nothing
+          // on the device.
+          const blocked = isNativeDevtoolsBlockResult(step.name, result);
           if (blocked) state.appStarted = appStartedBefore;
           return {
             ...base,

@@ -387,9 +387,10 @@ function failureReason(report: StepReport): string {
 }
 
 /**
- * What a failed step changed, or undefined when it changed nothing. A `when:`
- * or `run:` step with other steps that acted ran a part of them: before the
- * failed one, or after it in a shutdown, which runs on past a failure.
+ * What a failed step changed, and when, or undefined when it changed nothing.
+ * A `when:` or `run:` step with other steps that acted ran a part of them:
+ * before the failed one, or after it in a shutdown, which runs on past a
+ * failure.
  */
 function actedBeforeFailure(
   registry: Registry,
@@ -398,26 +399,25 @@ function actedBeforeFailure(
   failed: StepReport
 ): string | undefined {
   if (step.kind === "when" || step.kind === "run") {
-    const others = reports.filter((r) => r !== failed);
-    if (others.some((r) => r.acted !== undefined)) return "ran a part of its steps";
-    const acted = others.some(
-      (r) =>
-        r.status === "pass" &&
+    const acted = (r: StepReport) =>
+      r.acted !== undefined ||
+      (r.status === "pass" &&
         // The markers of `when:` and `run:` steps run no step of their own.
         r.kind !== "when" &&
         r.kind !== "run" &&
         r.kind !== "output-check" &&
         !SCREEN_READING_STEPS.has(r.kind) &&
-        !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly)
-    );
-    if (acted) return "ran a part of its steps";
+        !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly));
+    const at = reports.indexOf(failed);
+    if (reports.slice(0, at).some(acted)) return "ran a part of its steps before it failed";
+    if (reports.slice(at + 1).some(acted)) return "ran a part of its steps after it failed";
   }
-  return failed.acted;
+  return failed.acted === undefined ? undefined : `${failed.acted} before it failed`;
 }
 
 function actedNote(acted: string, withTree: boolean): string {
   return (
-    `The step ${acted} before it failed, and the e2e test file does not have this change.` +
+    `The step ${acted}, and the e2e test file does not have this change.` +
     (withTree ? " The tree shows the screen now." : "") +
     " Before the next step, send a step that brings back the screen that the e2e test file " +
     "expects (for example a scroll-to in the other direction, or a launch)."
@@ -481,17 +481,21 @@ async function treeAfterStep(
 /**
  * The step with the panel kind of each `file-panel` stub in it, also in a
  * `when:` block. The reports name the stubs in the order of the steps; when a
- * block did not run, their count differs and the step stays as it is.
+ * block did not run, their count differs and the step stays as it is. So does
+ * a step with a `run:` inside.
  */
 function withPanelKinds(step: FlowStep, reports: StepReport[]): FlowStep {
   const ran = reports.filter((r) => r.kind === "tool" && r.tool === "file-panel");
   const stubs: FlowStep[] = [];
+  let nestedRun = false;
   const walk = (s: FlowStep) => {
     if (s.kind === "tool" && s.name === "file-panel") stubs.push(s);
+    if (s.kind === "run") nestedRun = true;
     if (s.kind === "when") s.steps.forEach(walk);
   };
   walk(step);
-  if (stubs.length === 0 || stubs.length !== ran.length) return step;
+  // A `run:` inside reports the stubs of its test too, so the order says nothing.
+  if (nestedRun || stubs.length === 0 || stubs.length !== ran.length) return step;
   const map = (s: FlowStep): FlowStep => {
     if (s.kind === "when") return { ...s, steps: s.steps.map(map) };
     if (s.kind !== "tool" || s.name !== "file-panel") return s;

@@ -1485,7 +1485,7 @@ describe("what a step line says about a step that ran nothing or more", () => {
 
     expect(calls.map((c) => c.tool)).toContain("gesture-tap");
     expect(result.message).toMatch(/^Not recorded: /);
-    expect(result.message).toContain("The step ran a part of its steps before it failed");
+    expect(result.message).toContain("The step ran a part of its steps after it failed");
   });
 
   it("saves the panel kind of a file-panel stub inside a when: block", async () => {
@@ -1513,5 +1513,40 @@ describe("what a step line says about a step that ran nothing or more", () => {
         ],
       },
     ]);
+  });
+
+  it("leaves the stubs of a when: block with a run: inside as sent", async () => {
+    await start("panel-run");
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
+      [
+        "version: 2",
+        "executionPrerequisite: on the home screen",
+        "steps:",
+        "  - { tool: file-panel, args: { action: stub, path: /tmp/b.txt, panelKind: open } }",
+        "",
+      ].join("\n")
+    );
+    const reg = withTools({
+      "file-panel": () => ({ armed: true, mode: "stub", panelKind: "open" }),
+    });
+
+    await addStep(
+      "panel-run",
+      [
+        "when: { platform: android }",
+        "steps:",
+        "  - when: { platform: ios }",
+        "    steps:",
+        "      - { tool: file-panel, args: { action: stub, path: /tmp/a.txt } }",
+        "  - run: frag.yaml",
+      ].join("\n"),
+      {},
+      reg
+    );
+
+    const saved = JSON.stringify(await savedSteps("panel-run"));
+    expect(saved).toContain("/tmp/a.txt");
+    expect(saved).not.toContain("panelKind");
   });
 });
