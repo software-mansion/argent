@@ -62,7 +62,8 @@ async function listSessions(debugDir: string): Promise<string> {
   const nativeSessions = new Map<string, string[]>();
 
   for (const entry of entries) {
-    const reactMatch = entry.match(/^react-profiler-(\d{8}-\d{6})_/);
+    // A `-N` suffix marks a later session stopped in the same second.
+    const reactMatch = entry.match(/^react-profiler-(\d{8}-\d{6}(?:-\d+)?)_/);
     if (reactMatch) {
       const sid = reactMatch[1];
       if (!reactSessions.has(sid)) reactSessions.set(sid, []);

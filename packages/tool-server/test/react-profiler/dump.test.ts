@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -186,6 +187,17 @@ describe("readCpuProfile", () => {
   it("throws when the file does not exist", async () => {
     await expect(readCpuProfile("/nonexistent/cpu.json")).rejects.toThrow();
   });
+
+  it("throws an actionable error for a truncated dump", async () => {
+    const dir = await getDebugDir();
+    const filePath = join(dir, "cpu-profile-truncated.json");
+    await fs.writeFile(filePath, '{"nodes":[{"id":1,"callFrame":{"functionName":"fo', "utf8");
+
+    const error = await readCpuProfile(filePath).catch((e: unknown) => e);
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
+    expect((error as Error).cause).toBeInstanceOf(SyntaxError);
+  });
 });
 
 // ── readCommitTree ────────────────────────────────────────────────────
@@ -247,8 +259,8 @@ describe("readCommitTree", () => {
     await fs.writeFile(filePath, '{"commits":[{"commitIndex":0', "utf8");
 
     const error = await readCommitTree(filePath).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("rerun react-profiler-start/stop");
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
     expect((error as Error).cause).toBeInstanceOf(SyntaxError);
   });
 
@@ -262,6 +274,8 @@ describe("readCommitTree", () => {
     const filePath = join(dir, "commit-tree-malformed.json");
     await fs.writeFile(filePath, contents, "utf8");
 
-    await expect(readCommitTree(filePath)).rejects.toThrow("rerun react-profiler-start/stop");
+    const error = await readCommitTree(filePath).catch((e: unknown) => e);
+    expect(getFailureSignal(error)?.error_code).toBe(FAILURE_CODES.PROFILER_REACT_DUMP_INVALID);
+    expect((error as Error).message).toContain("Rerun react-profiler-start/stop");
   });
 });
