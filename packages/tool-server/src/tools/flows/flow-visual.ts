@@ -77,9 +77,10 @@ async function pngDimensions(file: string): Promise<{ w: number; h: number }> {
  * order, and to describeSelector's format (owned by failure prose). `loose`
  * counts — it changes resolution (identifier-first fallback). A scoped
  * selector appends `any` and its whole relation tree, so two crops differing
- * only by `within`/`after`/`next` select different elements and key apart; a
- * relation-free selector keeps the flat five-field tuple, so baselines
- * committed for unscoped crops keep their filenames.
+ * only by a scope select different elements and key apart; a relation-free
+ * selector keeps the flat five-field tuple, so baselines committed for
+ * unscoped crops keep their filenames. `has` joins the key only when present,
+ * so the names of scoped baselines from before it stay as they were.
  */
 function cropIdentityParts(s: FlowSelector): unknown[] {
   const own: unknown[] = [
@@ -96,10 +97,11 @@ function cropIdentityParts(s: FlowSelector): unknown[] {
     s[state],
   ]);
   if (states.length > 0) own.push(states);
-  const scopes = SELECTOR_RELATIONS.map((relation) => {
+  const scopes = SELECTOR_RELATIONS.filter((relation) => relation !== "has").map((relation) => {
     const nested = s[relation];
     return nested === undefined ? null : cropIdentityParts(nested);
   });
+  if (s.has !== undefined) scopes.push(["has", cropIdentityParts(s.has)]);
   return scopes.every((scope) => scope === null) ? own : [...own, s.any ?? false, ...scopes];
 }
 

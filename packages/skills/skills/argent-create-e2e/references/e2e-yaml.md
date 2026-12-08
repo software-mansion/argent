@@ -111,22 +111,25 @@ With the on-screen keyboard up, its keys, prediction bar and other buttons are i
 
 When several nodes match, the directive decides:
 
-- **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: an app element beats a keyboard key, then an element the user sees beats one Android reports as hidden, then exact text/id beats substring, then an uncovered element beats a covered one, then the smallest frame, then reading order. While recording, an action fails and lists the matches when the element it presses matches several: the target of `tap`, `long-press`, `pinch`, and `rotate`, the `into` of `type`, and the `from` or `within` of `swipe` and `scroll-to` (not the `scroll-to` target). Add `within`, `next`, or a role.
+- **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: an app element beats a keyboard key, then an element the user sees beats one Android reports as hidden, then exact text/id beats substring, then an uncovered element beats a covered one, then the smallest frame, then reading order. While recording, an action fails and lists the matches when the element it presses matches several: the target of `tap`, `long-press`, `pinch`, and `rotate`, the `into` of `type`, and the `from` or `within` of `swipe` and `scroll-to` (not the `scroll-to` target). Add `within`, `next`, `has`, or a role.
 - **Conditions** (`await`, `assert`, `when:`) do not rank, and do not see the keyboard. `exists`/`visible` hold if any match qualifies and `hidden` only if none does; `text` reads the first visible match in reading order. On Android, an element Android reports as hidden from the user (transparent, or behind another window such as the keyboard) exists but is not visible. The runner ignores that mark on a tappable, named control drawn outside a parent with no height or no width (see the table above); another window over it still hides it.
 
 A container that aggregates a child's text therefore splits them: `tap` hits the leaf while `text.in` reads the container, so `equals` fails against correct UI. Use an `id` or a [relational scope](#relational-scopes) when an action and a check must agree, and a stricter selector when ranking can still choose the wrong element.
 
 ### Relational scopes
 
-YAML selectors support frame-based `within`, `after`, and `next` in every selector slot. Live `await-ui-element` does not support them.
+YAML selectors support frame-based `has`, `within`, `after`, and `next` in every selector slot. Live `await-ui-element` does not support them.
 
 ```yaml
 - tap: { text: Delete, within: { id: profile-card } } # inside a container
+- tap: { id: row-delete, within: { id: task-row, has: { text: Fix login } } } # the row that holds a text
 - assert: { visible: { role: Button, after: { text: Danger zone } } } # any follower
 - tap: { role: Switch, next: { text: Wi-Fi } } # nearest matching follower
 ```
 
 `within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `within`, `after`, or `next` anchor. The synthetic root never counts.
+
+`has` keeps an element whose frame holds a distinct match of its anchor. When rows repeat their ids and controls, name the row by a text inside it. Name the row by an id or a label, not a role alone: a role also matches the list around the row. `has` needs `version: 2`.
 
 `next` finds the nearest matching follower and skips non-matches. It can therefore reach the next row when the intended row lacks a control. Prefer a stable row container with `within`, or assert the row-local control first.
 

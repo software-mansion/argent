@@ -628,6 +628,27 @@ describe("runSnapshot cropOn", () => {
     expect(r.snapshotKey).not.toBe(stateless.snapshotKey);
   });
 
+  it("keeps the key of a scoped crop, and keys a `has` crop apart", async () => {
+    // [own, any, within, after, next]: the format before `has`, recomputed
+    // independently, so committed baselines of scoped crops keep their names.
+    const card = [null, null, "card", null, false];
+    const scopedKey = `home__ios-100x200-crop-${createHash("sha256")
+      .update(JSON.stringify(["Header", null, null, null, false, false, card, null, null]))
+      .digest("hex")
+      .slice(0, 8)}`;
+    const scoped = { text: "Header", within: { identifier: "card" } };
+
+    const r = await runSnapshot(env, opts({ updateBaselines: true, cropOn: scoped }));
+    const withHas = await runSnapshot(
+      env,
+      opts({ updateBaselines: true, cropOn: { ...scoped, has: { text: "Title" } } })
+    );
+
+    expect(r.snapshotKey).toBe(scopedKey);
+    expect(withHas.snapshotKey).toMatch(/^home__ios-100x200-crop-[0-9a-f]{8}$/);
+    expect(withHas.snapshotKey).not.toBe(scopedKey);
+  });
+
   it("compares the cropped image and sweeps the crop scratch dir on a pass", async () => {
     await fs.mkdir(path.dirname(cropBaselinePath()), { recursive: true });
     await writeRealPng(cropBaselinePath(), 50, 50);

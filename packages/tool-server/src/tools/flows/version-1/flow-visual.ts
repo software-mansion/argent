@@ -15,12 +15,8 @@ import {
   offscreenHint,
   type ActionEnv,
 } from "./flow-actions";
-import {
-  authoringPlatform,
-  describeSelector,
-  SELECTOR_RELATIONS,
-  type FlowSelector,
-} from "../flow-utils";
+import { authoringPlatform, describeSelector, type FlowSelector } from "../flow-utils";
+import { SELECTOR_RELATIONS } from "./ui-tree-match";
 import { supportsFlowTree } from "./flow-tree";
 import { compareScreenshots, writeContextDiff } from "../../screenshot-diff/screenshot-diff";
 import { settleOnPixels, settlesOnPixels } from "../flow-pixels";

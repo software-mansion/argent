@@ -137,7 +137,7 @@ describe("a recorded action whose selector names several elements", () => {
     expect(lines.slice(11)).toEqual([
       "and 3 more.",
       "Send the step again with a selector that matches only the one you mean: " +
-        "add within, next, or a role. The e2e test file did not change.",
+        "add within, next, has, or a role. The e2e test file did not change.",
     ]);
     expect(taps).toEqual([]);
     expect(changed).toBe(false);
@@ -151,6 +151,59 @@ describe("a recorded action whose selector names several elements", () => {
     expect(message).toBe("Recorded step 1.");
     expect(changed).toBe(true);
     expect(taps).toEqual([{ x: 0.922, y: expect.closeTo(0.36, 9) }]);
+  });
+
+  it("is recorded with a has scope that names the row by a text inside it", async () => {
+    // Each row is a container with one repeated id and no text of its own.
+    serve(
+      TITLES.slice(0, 4).flatMap((title, i) => [
+        n({
+          role: "listitem",
+          identifier: "task-row",
+          frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.08 },
+        }),
+        ...BOARD.slice(2 * i, 2 * i + 2).map((leaf) => ({
+          ...leaf,
+          frame: { ...leaf.frame, y: 0.12 + i * 0.1 },
+        })),
+      ])
+    );
+
+    const bare = await record("tap: { id: row-delete, within: { id: task-row } }", "bare");
+    const scoped = await record(
+      "tap: { id: row-delete, within: { id: task-row, has: { text: Task C } } }",
+      "scoped"
+    );
+
+    expect(bare.message).toMatch(/^Not recorded: .* matches 4 elements/);
+    expect(scoped.message).toBe("Recorded step 1.");
+    expect(await fs.readFile(filePath("scoped"), "utf8")).toContain(
+      "within:\n        id: task-row\n        has:\n          text: Task C\n"
+    );
+    expect(taps).toEqual([{ x: 0.922, y: expect.closeTo(0.34, 9) }]);
+  });
+
+  it("counts nested containers that hold the text as one, and taps the smallest", async () => {
+    serve([
+      n({ role: "LinearLayout", frame: { x: 0, y: 0.1, width: 1, height: 0.6 } }),
+      n({ role: "LinearLayout", frame: { x: 0, y: 0.3, width: 1, height: 0.1 } }),
+      n({
+        role: "TextView",
+        label: "Hotspot",
+        frame: { x: 0.1, y: 0.32, width: 0.3, height: 0.05 },
+      }),
+      n({ role: "LinearLayout", frame: { x: 0, y: 0.5, width: 1, height: 0.1 } }),
+      n({
+        role: "TextView",
+        label: "Tethering",
+        frame: { x: 0.1, y: 0.52, width: 0.3, height: 0.05 },
+      }),
+    ]);
+
+    const { message } = await record("tap: { role: LinearLayout, has: { text: Hotspot } }");
+
+    expect(message).toBe("Recorded step 1.");
+    expect(taps).toEqual([{ x: 0.5, y: expect.closeTo(0.35, 9) }]);
   });
 
   it("is checked in a when: block, and not in a run: fragment", async () => {

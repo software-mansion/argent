@@ -162,7 +162,7 @@ describe("selector states: parse, serialize, print", () => {
   it("refuses a state in a version 1 file, whose iOS runner would ignore it", () => {
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { id: wifi, checked: true } }\n")
-    ).toThrow(/`selected`\/`checked`\/`disabled` needs `version: 2`/);
+    ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 2` at the top");
     expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
   });
 
@@ -198,6 +198,51 @@ describe("selector states: parse, serialize, print", () => {
     expect(describeSelector({ any: true, selected: false, within: { identifier: "tabs" } })).toBe(
       '* selected=false within (id="tabs")'
     );
+  });
+});
+
+// ── has scope ────────────────────────────────────────────────────────
+
+describe("the has scope: parse, serialize, version", () => {
+  const tapStep = (selector: string, version = "version: 2\n") =>
+    `${version}steps:\n  - tap: ${selector}\n`;
+
+  it("round-trips in a version 2 file, a bare string inside staying loose", () => {
+    const yaml = tapStep("{ id: row-delete, within: { id: task-row, has: Fix login } }");
+    const selector = { identifier: "task-row", has: { text: "Fix login", loose: true } };
+    expect(parseFlow(yaml).steps).toEqual([
+      { kind: "tap", selector: { identifier: "row-delete", within: selector } },
+    ]);
+    const out = serializeFlow(parseFlow(yaml));
+    expect(out).toContain("has: Fix login");
+    expect(parseFlow(out).steps).toEqual(parseFlow(yaml).steps);
+    expect(describeSelector({ identifier: "task-row", has: { text: "Fix login" } })).toBe(
+      'id="task-row" has (text="Fix login")'
+    );
+  });
+
+  it("needs an own field or `any: true`, and counts toward the scope limit", () => {
+    expect(() => parseFlow(tapStep("{ has: { text: Fix login } }"))).toThrow(
+      /still needs its own text\/id\/role/
+    );
+    expect(() => parseFlow(tapStep("{ any: true, has: { text: Fix login } }"))).not.toThrow();
+    const chain = (n: number): string =>
+      Array.from({ length: n }, () => "{ id: c, has: ").join("") +
+      "{ id: leaf }" +
+      Array.from({ length: n }, () => " }").join("");
+    expect(() => parseFlow(tapStep(`{ text: T, has: ${chain(5)} }`))).not.toThrow();
+    expect(() => parseFlow(tapStep(`{ text: T, has: ${chain(6)} }`))).toThrow(/more than 6 scopes/);
+  });
+
+  it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
+    expect(() => parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", ""))).toThrow(
+      "Invalid e2e test file: a selector's `has` needs `version: 2` at the top of the file"
+    );
+    expect(() =>
+      parseFlow(
+        "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
+      )
+    ).toThrow("a selector's `checked` and `has` needs `version: 2`");
   });
 });
 
@@ -2517,7 +2562,7 @@ describe("sibling selector scopes and the universal selector", () => {
 
   it("rejects a bare `any: true` with no scope to narrow it", async () => {
     expect(() => parseFlow("steps:\n  - tap: { any: true }\n")).toThrow(
-      /matches every element on screen — pair it with a scope \(within\/after\/next\)/
+      /matches every element on screen — pair it with a scope \(has\/within\/after\/next\)/
     );
   });
 

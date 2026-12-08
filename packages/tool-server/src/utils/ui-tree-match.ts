@@ -87,6 +87,14 @@ export type Selector = z.infer<typeof selectorSchema> & {
   checked?: boolean;
   disabled?: boolean;
   /**
+   * Flow-only content scope (`{ id: row, has: { text: "Buy milk" } }` in flow
+   * YAML) — Playwright's `has`, CSS `:has()`: the node's frame must hold the
+   * frame of a DISTINCT element matching this selector (the reverse of
+   * {@link within}, with the same frame test). Names a row by a text inside it
+   * when the row repeats. Resolved by {@link findAll}.
+   */
+  has?: Selector;
+  /**
    * Flow-only container scope (`{ text: "Delete", within: { id: "card" } }` in
    * flow YAML): the node's frame must sit inside the frame of a DISTINCT
    * element matching this selector. Geometric, not tree-ancestry: the flow
@@ -498,8 +506,8 @@ function allNodes(root: DescribeNode): DescribeNode[] {
 }
 
 /**
- * When `node` matches `selector` only through a scope (`within`, `after`,
- * `next`) whose text matched a part of a label or value: that scope, its
+ * When `node` matches `selector` only through a scope (`has`, `within`,
+ * `after`, `next`) whose text matched a part of a label or value: that scope, its
  * relation, and the anchor it matched when one can be named. Undefined when `node` also matches
  * with each scope's text matched whole ({@link matchesWholeText}).
  */
@@ -565,7 +573,7 @@ function wholeAnchors(all: DescribeNode[], scope: Selector): DescribeNode[] {
  * serializer and loose-alternative expansion so the layers cannot drift on
  * which keys are relations.
  */
-export const SELECTOR_RELATIONS = ["within", "after", "next"] as const;
+export const SELECTOR_RELATIONS = ["has", "within", "after", "next"] as const;
 
 export type SelectorRelation = (typeof SELECTOR_RELATIONS)[number];
 
@@ -593,8 +601,8 @@ function preferInner(
 }
 
 /**
- * How each scope narrows a match set. `within` and `after` are per-node
- * predicates; `next` reduces the SET, which is why the order above applies it
+ * How each scope narrows a match set. `has`, `within` and `after` are
+ * per-node predicates; `next` reduces the SET, which is why the order above applies it
  * last — `{ any: true, next: X, within: Y }` means "the first element inside Y
  * that follows X", not "the first element after X, if it is inside Y".
  *
@@ -605,6 +613,8 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
+  has: (matches, scope) =>
+    matches.filter((m) => scope.some((a) => a !== m && frameWithin(a.frame, m.frame))),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
   after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
   next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),

@@ -1063,6 +1063,94 @@ describe("within (descendant) scoping", () => {
   });
 });
 
+describe("has (content) scoping", () => {
+  // A task list: each row is an empty container with one repeated id, its
+  // title and its Delete button are leaves inside it (the flat flow tree).
+  const row = (title: string, y: number): DescribeNode[] => [
+    node({ role: "listitem", identifier: "task-row", frame: { x: 0, y, width: 1, height: 0.1 } }),
+    node({ role: "text", label: title, frame: { x: 0.05, y: y + 0.03, width: 0.5, height: 0.04 } }),
+    node({
+      role: "button",
+      label: "Delete",
+      identifier: "row-delete",
+      frame: { x: 0.85, y: y + 0.03, width: 0.1, height: 0.04 },
+    }),
+  ];
+  const board = node({
+    role: "Screen",
+    frame: { x: 0, y: 0, width: 1, height: 1 },
+    children: [
+      node({
+        role: "heading",
+        label: "Tasks",
+        frame: { x: 0.05, y: 0.02, width: 0.3, height: 0.05 },
+      }),
+      ...row("Buy milk", 0.1),
+      ...row("Fix login", 0.2),
+      ...row("Ship it", 0.3),
+    ],
+  });
+  const ys = (ns: DescribeNode[]): number[] => ns.map((n) => n.frame.y);
+
+  it("keeps the container that holds a match and drops the others", () => {
+    expect(ys(findAll(board, { identifier: "task-row", has: { text: "Fix login" } }))).toEqual([
+      0.2,
+    ]);
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "row-delete",
+          within: { identifier: "task-row", has: { text: "Fix login" } },
+        })
+      )
+    ).toEqual([0.23]);
+    expect(findAll(board, { identifier: "task-row", has: { text: "No such task" } })).toEqual([]);
+  });
+
+  it("needs a different element: a node does not hold itself", () => {
+    expect(findAll(board, { text: "Fix login", has: { text: "Fix login" } })).toEqual([]);
+    // Two nodes with one frame hold each other (an iOS twin): each matches.
+    const twins = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+        node({ label: "Save", frame: { x: 0.1, y: 0.1, width: 0.2, height: 0.05 } }),
+      ],
+    });
+    expect(findAll(twins, { text: "Save", has: { text: "Save" } })).toHaveLength(2);
+  });
+
+  it("applies before next: the row after the heading that holds the title", () => {
+    // `next` first would keep the nearest row (Buy milk), which does not hold
+    // "Ship it", and leave nothing.
+    expect(
+      ys(
+        findAll(board, {
+          identifier: "task-row",
+          next: { text: "Tasks" },
+          has: { text: "Ship it" },
+        })
+      )
+    ).toEqual([0.3]);
+  });
+
+  it("keeps each container that holds the match, nested ones too", () => {
+    const nested = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.1, width: 1, height: 0.5 } }),
+        node({ role: "LinearLayout", frame: { x: 0, y: 0.2, width: 1, height: 0.1 } }),
+        node({ label: "Hotspot", frame: { x: 0.1, y: 0.22, width: 0.3, height: 0.05 } }),
+      ],
+    });
+    expect(ys(findAll(nested, { role: "LinearLayout", has: { text: "Hotspot" } }))).toEqual([
+      0.1, 0.2,
+    ]);
+  });
+});
+
 describe("after / next (sibling) scoping", () => {
   // A settings list: three rows, each a label plus a switch to its right. The
   // switches are taller than their labels and therefore sit a hair HIGHER — the
