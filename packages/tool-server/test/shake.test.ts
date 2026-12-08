@@ -195,6 +195,54 @@ describe("shake tool — remote iOS (sim-remote)", () => {
 });
 
 describe("shake tool — Android", () => {
+  const GRAVITY = 9.80665;
+  const RN_REQUIRED_FORCE = GRAVITY * 1.33;
+  const HOST_CONE_COS = Math.cos(Math.PI / 8);
+
+  const parseVec = (s: string): [number, number, number] => {
+    const [x, y, z] = s.split(":").map(Number);
+    return [x!, y!, z!];
+  };
+
+  /**
+   * Mirrors the emulator host's coarse display-capture orientation derived from
+   * the accelerometer: ±22.5° around ±X renders landscape; everything else
+   * renders portrait (with -Y upside down).
+   */
+  const hostIsLandscape = ([x, y, z]: [number, number, number]) =>
+    Math.abs(x) > Math.hypot(x, y, z) * HOST_CONE_COS;
+
+  const hostIsUpsideDownPortrait = ([x, y, z]: [number, number, number]) =>
+    -y > Math.hypot(x, y, z) * HOST_CONE_COS;
+
+  /**
+   * Replays samples through React Native's `ShakeDetector.onSensorChanged`
+   * rules (`ax`, `ay`, `az = z - g`, `|·| > 1.33g` with alternating sign) and
+   * returns the number of recorded reversals (RN fires at 8).
+   */
+  const countReactNativeReversals = (samples: ReadonlyArray<[number, number, number]>) => {
+    let prevX = 0;
+    let prevY = 0;
+    let prevZ = 0;
+    let reversals = 0;
+    for (const [x, y, z] of samples) {
+      const ax = x;
+      const ay = y;
+      const az = z - GRAVITY;
+      if (Math.abs(ax) > RN_REQUIRED_FORCE && ax * prevX <= 0) {
+        reversals++;
+        prevX = ax;
+      } else if (Math.abs(ay) > RN_REQUIRED_FORCE && ay * prevY <= 0) {
+        reversals++;
+        prevY = ay;
+      } else if (Math.abs(az) > RN_REQUIRED_FORCE && az * prevZ <= 0) {
+        reversals++;
+        prevZ = az;
+      }
+    }
+    return reversals;
+  };
+
   it("bursts the accelerometer and restores the resting vector afterwards", async () => {
     await expect(shakeTool.execute(services, { udid: androidEmulator })).resolves.toEqual({
       shaken: true,
@@ -206,14 +254,15 @@ describe("shake tool — Android", () => {
     expect(calls[0]).toEqual(["-s", androidEmulator, "emu", "sensor", "get", "acceleration"]);
 
     const sets = calls.filter((a) => a[4] === "set");
-    // A single spike doesn't trip a shake detector — the burst must reverse
-    // direction repeatedly.
-    expect(sets.length).toBeGreaterThan(4);
-
-    const axisX = (a: string[]) => Number(a[6]!.split(":")[0]);
-    // Swings alternate sign around the resting vector.
-    expect(axisX(sets[0]!)).toBeGreaterThan(10);
-    expect(axisX(sets[1]!)).toBeLessThan(-10);
+    const swings = sets.slice(0, -1).map((a) => parseVec(a[6]!));
+    // Must trip React Native's ShakeDetector (8 sign-reversing swings past 1.33g).
+    expect(countReactNativeReversals(swings)).toBeGreaterThanOrEqual(8);
+    // Swings must not cross into the emulator host's landscape or upside-down
+    // cones — either rotates the host display capture mid-shake.
+    for (const sample of swings) {
+      expect(hostIsLandscape(sample)).toBe(false);
+      expect(hostIsUpsideDownPortrait(sample)).toBe(false);
+    }
 
     // The override outlives the tool call, so the last write must be the
     // resting pose read at the start — otherwise the device is left tilted.
@@ -282,6 +331,48 @@ describe("shake tool — Android", () => {
     // Landscape gravity is back on X, not swapped onto Y.
     expect(sets.at(-1)![6]).toBe("9.8100:-0.0000:0.0000");
   });
+
+  it.each([
+    { label: "portrait", rest: "0:9.81:0", expectedRestore: "0.0000:9.8100:0.0000" },
+    { label: "landscape", rest: "9.81:0:0", expectedRestore: "9.8100:0.0000:0.0000" },
+    { label: "reverse landscape", rest: "-9.81:0:0", expectedRestore: "-9.8100:0.0000:0.0000" },
+    { label: "flat face-up", rest: "0:0:9.81", expectedRestore: "0.0000:0.0000:9.8100" },
+    { label: "flat face-down", rest: "0:0:-9.81", expectedRestore: "0.0000:0.0000:-9.8100" },
+  ])(
+    "fires React Native's shake detector without changing host capture orientation ($label)",
+    async ({ rest, expectedRestore }) => {
+      vi.mocked(runAdb).mockImplementation(async (args: string[]) =>
+        args.includes("get")
+          ? { stdout: `acceleration = ${rest}\r\nOK\r\n`, stderr: "" }
+          : { stdout: "OK\r\n", stderr: "" }
+      );
+
+      await shakeTool.execute(services, { udid: androidEmulator });
+
+      const sets = vi
+        .mocked(runAdb)
+        .mock.calls.map(([args]) => args as string[])
+        .filter((a) => a[4] === "set");
+      const restVec = parseVec(rest);
+      const swings = sets.slice(0, -1).map((a) => parseVec(a[6]!));
+
+      // Every swing must stay on the same side of the emulator host's
+      // portrait/landscape boundary as the resting pose, and must not flip
+      // upright portrait frames upside down.
+      const restLandscape = hostIsLandscape(restVec);
+      for (const sample of swings) {
+        expect(hostIsLandscape(sample)).toBe(restLandscape);
+        if (!restLandscape && !hostIsUpsideDownPortrait(restVec)) {
+          expect(hostIsUpsideDownPortrait(sample)).toBe(false);
+        }
+      }
+
+      // The burst must register at least 8 reversals under React Native's
+      // ShakeDetector rules (including `az = z - g` when resting flat).
+      expect(countReactNativeReversals(swings)).toBeGreaterThanOrEqual(8);
+      expect(sets.at(-1)![6]).toBe(expectedRestore);
+    }
+  );
 
   it("fails loudly when the console rejects a sensor write", async () => {
     // `adb emu` exits 0 even when the console refuses the command — the refusal

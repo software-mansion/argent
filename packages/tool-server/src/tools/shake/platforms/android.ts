@@ -163,17 +163,30 @@ export const androidImpl: PlatformImpl<ShakeServices, ShakeParams, ShakeResult> 
         );
       }
 
+      // The emulator host derives coarse display-capture orientation from the
+      // accelerometer: vectors within ~22.5° of ±X (`|x| / |v| > cos(π/8)`)
+      // render landscape, vectors within ~22.5° of -Y render upside-down
+      // portrait, and everything else falls back to upright portrait. Swinging
+      // across the portrait/landscape boundary resizes the host capture
+      // mid-shake (breaking host-side screen recordings even though the guest
+      // never rotates), and swinging Y in portrait flashes upside-down frames.
+      // Stay on X when already resting in landscape and swing Z otherwise
+      // (poses right on the 22.5° cone edge are best-effort).
+      const restMagnitude = Math.hypot(rest.x, rest.y, rest.z);
+      const isLandscape = Math.abs(rest.x) > restMagnitude * Math.cos(Math.PI / 8);
+
       try {
         for (let gesture = 0; gesture < count; gesture++) {
           for (let swing = 0; swing < SWINGS_PER_SHAKE; swing++) {
-            // Alternate on X around the resting vector, leaving gravity on the
-            // other axes, so the pose reads as "jerked sideways", not "tumbling".
+            // Assign `direction * SHAKE_AMPLITUDE` directly (rather than
+            // offsetting `rest`) so both halves clear React Native's `13.04 m/s²`
+            // threshold (including `az = z - g` when resting face-down) while
+            // staying within a 4g accelerometer range.
             const direction = swing % 2 === 0 ? 1 : -1;
-            await setAcceleration({
-              x: rest.x + direction * SHAKE_AMPLITUDE,
-              y: rest.y,
-              z: rest.z,
-            });
+            const swingSample = isLandscape
+              ? { x: direction * SHAKE_AMPLITUDE, y: rest.y, z: rest.z }
+              : { x: rest.x, y: rest.y, z: direction * SHAKE_AMPLITUDE };
+            await setAcceleration(swingSample);
             await sleep(SWING_INTERVAL_MS);
           }
         }
