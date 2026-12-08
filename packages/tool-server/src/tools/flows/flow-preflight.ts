@@ -71,7 +71,7 @@ interface LeadingLaunchEnv {
  * written, every entry counted, `echo` included. A pre-run refusal has no report
  * line to point at, so the file is the one thing its reader can count against;
  * the CLI and MCP renderers number differently again, and already disagree with
- * each other. {@link retiredArgReason} says which counting its number uses.
+ * each other. {@link refusedArgReason} says which counting its number uses.
  *
  * A `run:` target is deliberately not followed: the fragment resolves at run
  * time, so reading it here would duplicate that lookup.
@@ -261,18 +261,18 @@ function* refusedToolArgs(schemas: ToolSchemaLookup, flow: FlowFile): Generator<
 }
 
 /** The first of {@link refusedToolArgs}: the one a run refuses the file over. */
-function findRetiredToolArg(schemas: ToolSchemaLookup, flow: FlowFile): RefusedArgUse | undefined {
+function findRefusedToolArg(schemas: ToolSchemaLookup, flow: FlowFile): RefusedArgUse | undefined {
   for (const use of refusedToolArgs(schemas, flow)) return use;
   return undefined;
 }
 
 /**
- * The refusal text for {@link findRetiredToolArg}'s hit, shared by both callers.
+ * The refusal text for {@link findRefusedToolArg}'s hit, shared by both callers.
  * The position carries its counting rule, since "step 2" alone is ambiguous: the
  * CLI renderers would call that same step step 1 (see {@link walkSteps}).
  * Qualified once at the end of `use.where`, not once per nesting level.
  */
-function retiredArgReason(use: RefusedArgUse): string {
+function refusedArgReason(use: RefusedArgUse): string {
   const where = `${use.where} as written (echo included)`;
   if (use.guidance === undefined) {
     return `${where} passes \`${escapeInline(use.key)}\`, a key ${escapeInline(use.tool)} does not take: remove it`;
@@ -312,9 +312,9 @@ export async function fragmentLoadRefusal(
   fragment: FlowFile,
   target: string
 ): Promise<string | undefined> {
-  const retiredArg = findRetiredToolArg(schemas, fragment);
+  const refusedArg = findRefusedToolArg(schemas, fragment);
   const shown = escapeInline(target);
-  if (retiredArg) return `fragment "${shown}" ${retiredArgReason(retiredArg)}`;
+  if (refusedArg) return `fragment "${shown}" ${refusedArgReason(refusedArg)}`;
   const unrunnableScript = await findUnrunnableScript(fragment);
   return unrunnableScript ? `fragment "${shown}" cannot run. ${unrunnableScript}` : undefined;
 }
@@ -327,7 +327,7 @@ function fragmentArgRefusals(
 ): string[] {
   const shown = escapeInline(target);
   return [...refusedToolArgs(schemas, fragment)].map(
-    (use) => `fragment "${shown}" ${retiredArgReason(use)}`
+    (use) => `fragment "${shown}" ${refusedArgReason(use)}`
   );
 }
 
@@ -612,24 +612,24 @@ export interface PreflightRefusal {
   message: string;
 }
 
-/** The {@link findRetiredToolArg} refusal of the root e2e test `flowName`. */
-export function retiredArgRefusal(
+/** The {@link findRefusedToolArg} refusal of the root e2e test `flowName`. */
+export function refusedArgRefusal(
   schemas: ToolSchemaLookup,
   flow: FlowFile,
   flowName: string
 ): PreflightRefusal | undefined {
-  return retiredArgRefusals(schemas, flow, flowName)[0];
+  return refusedArgRefusals(schemas, flow, flowName)[0];
 }
 
 /** Every {@link refusedToolArgs} hit in the root e2e test `flowName`, as `e2e-check` reports them. */
-function retiredArgRefusals(
+function refusedArgRefusals(
   schemas: ToolSchemaLookup,
   flow: FlowFile,
   flowName: string
 ): PreflightRefusal[] {
   return [...refusedToolArgs(schemas, flow)].map((use) => ({
     code: FAILURE_CODES.FLOW_FILE_INVALID,
-    message: `E2E test "${flowName}" ${retiredArgReason(use)}`,
+    message: `E2E test "${flowName}" ${refusedArgReason(use)}`,
   }));
 }
 
@@ -934,7 +934,7 @@ async function checkTest(
     return followReferences(walk, flow, stack, flowName, edge?.prefix ?? [], vars, floor);
   }
   const refusals = [
-    ...retiredArgRefusals(walk.schemas, flow, flowName),
+    ...refusedArgRefusals(walk.schemas, flow, flowName),
     await unrunnableScriptRefusal(flow, flowName),
     vars && unsetVarRefusal(flow, flowName, scopeVars(vars)),
     flow.executionPrerequisite
