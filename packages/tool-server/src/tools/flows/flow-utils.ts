@@ -1425,6 +1425,9 @@ export function selectorToYaml(sel: FlowSelector): YamlSelector {
           `scope (${SELECTOR_RELATIONS.join("/")}) to narrow what it selects.`
       );
     }
+    if (sel.has !== undefined) {
+      throw new Error(`Cannot serialize e2e test selector: ${ANY_HAS_REFUSAL}.`);
+    }
   } else if (
     scopeCount > 0 &&
     sel.text === undefined &&
@@ -2210,6 +2213,13 @@ const WRITABLE_SELECTOR_KEYS = Object.keys({
  */
 const MAX_SELECTOR_SCOPES = 6;
 
+// Each element around the anchor holds it (the screen, the list, the row), and
+// `any` takes the first in reading order: the outermost, which the several-
+// matches check counts as one with the row inside it.
+const ANY_HAS_REFUSAL =
+  "`any: true` with `has` matches every element around the anchor, the screen and the " +
+  "list too — name the container by its id, text, or role instead";
+
 function parseSelector(
   raw: unknown,
   where: string,
@@ -2290,6 +2300,7 @@ function parseSelector(
           )}) so it selects something specific`
         );
       }
+      if (scopes.has !== undefined) badEntry(raw, `${where}: ${ANY_HAS_REFUSAL}`);
       universal = true;
     } else if (present.length > 0 && Object.keys(restRaw).length === 0) {
       badEntry(

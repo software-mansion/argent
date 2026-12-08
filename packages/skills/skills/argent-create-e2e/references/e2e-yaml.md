@@ -97,7 +97,7 @@ On Android and Chromium, an id absent from `describe` can still resolve in an e2
 
 For the recorder's cross-tree warning on a recorded wait, see [Live waits and checks](live-authoring.md#live-waits-and-checks). On iOS and Vega both read the same source, so a mismatch usually means the screen changed or a `text` check selected a different element. On iOS and Android it also means the wait matched only a key of the on-screen keyboard, which conditions do not see.
 
-Each runner tree read stops at a size limit (for example 12,000 nodes on Android and Chromium). If a step has the warning "The UI tree was cut", do not trust an absence: add `await: { visible: ... }` for an element of the next screen. In an action and in a scope (`within:`, `after:`, `next:`), use the full text or the id. A miss on a cut tree says so in its reason; reduce what the screen shows (close a long list or web page) instead of adding a `scroll-to`.
+Each runner tree read stops at a size limit (for example 12,000 nodes on Android and Chromium). If a step has the warning "The UI tree was cut", do not trust an absence: add `await: { visible: ... }` for an element of the next screen. In an action and in a scope (`has:`, `within:`, `after:`, `next:`), use the full text or the id. A miss on a cut tree says so in its reason; reduce what the screen shows (close a long list or web page) instead of adding a `scroll-to`.
 
 On an iOS simulator, each tree read after a `launch:` expects the launched app in the foreground. If another app is in front, the step fails and names it. When the switch is intended, add a `tool: launch-app` step before that step. Later reads then expect the app that step started. A `launch:` step restarts the app.
 
@@ -127,9 +127,9 @@ YAML selectors support frame-based `has`, `within`, `after`, and `next` in every
 - tap: { role: Switch, next: { text: Wi-Fi } } # nearest matching follower
 ```
 
-`within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `within`, `after`, or `next` anchor. The synthetic root never counts.
+`within` means visual frame containment, not source-tree ancestry. Overflowing children and anchored popovers can fall outside it. `after` and `next` use top-to-bottom, left-to-right reading order as the user sees the UI. This is also true on a landscape UI, for example a rotated iPhone or an unfolded foldable. A target cannot satisfy its own `has`, `within`, `after`, or `next` anchor. The synthetic root never counts.
 
-`has` keeps an element whose frame holds a distinct match of its anchor. When rows repeat their ids and controls, name the row by a text inside it. Name the row by an id or a label, not a role alone: a role also matches the list around the row. `has` needs `version: 2`.
+`has` keeps an element whose frame holds a distinct match of its anchor. When rows repeat their ids and controls, name the row by a text inside it. Name the row by an id or a label, not a role alone: a role also matches the list around the row. `any: true` does not take `has`. `has` needs `version: 2`.
 
 `next` finds the nearest matching follower and skips non-matches. It can therefore reach the next row when the intended row lacks a control. Prefer a stable row container with `within`, or assert the row-local control first.
 

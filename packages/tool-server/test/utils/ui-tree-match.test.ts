@@ -1135,6 +1135,47 @@ describe("has (content) scoping", () => {
     ).toEqual([0.3]);
   });
 
+  it("agrees with a naive scan when it indexes many anchors", () => {
+    // Above CONTAINMENT_GRID_MIN anchors, `has` reads them from a grid. Half the
+    // leaves hang a hair (within the slack) off a container's top-left corner,
+    // which puts their corner in the cell before the container's.
+    let seed = 987654321;
+    const rand = (): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    };
+    const frame = () => ({
+      x: rand() * 0.8,
+      y: rand() * 0.8,
+      width: 0.1 + rand() * 0.15,
+      height: 0.1 + rand() * 0.15,
+    });
+    const containers = Array.from({ length: 80 }, () => node({ role: "AXGroup", frame: frame() }));
+    const leaves = Array.from({ length: 150 }, (_, i) => {
+      const c = containers[i % 80]!.frame;
+      const f =
+        i % 2 === 0
+          ? { x: c.x - 0.004, y: c.y - 0.004, width: 0.02, height: 0.02 }
+          : { x: rand() * 0.95, y: rand() * 0.95, width: 0.03, height: 0.03 };
+      return node({ label: "leaf", frame: f });
+    });
+    const tree = node({
+      role: "Screen",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [...containers, ...leaves],
+    });
+    const eps = 0.005;
+    const holds = (outer: DescribeNode["frame"], inner: DescribeNode["frame"]): boolean =>
+      inner.x >= outer.x - eps &&
+      inner.y >= outer.y - eps &&
+      inner.x + inner.width <= outer.x + outer.width + eps &&
+      inner.y + inner.height <= outer.y + outer.height + eps;
+
+    const expected = containers.filter((c) => leaves.some((l) => holds(c.frame, l.frame)));
+    expect(expected.length).toBeGreaterThan(40);
+    expect(findAll(tree, { role: "AXGroup", has: { text: "leaf" } })).toEqual(expected);
+  });
+
   it("keeps each container that holds the match, nested ones too", () => {
     const nested = node({
       role: "Screen",

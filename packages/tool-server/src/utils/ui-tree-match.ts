@@ -307,7 +307,7 @@ export function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean
 // on a flow tree of up to 12k nodes — and findAll re-runs on every settle/poll.
 // Above a small container count, index the containers in a coarse uniform grid
 // so a candidate only tests the containers registered in its own top-left cell.
-// Only a `within` selector ever builds this.
+// Only a `within` or `has` selector ever builds this.
 const CONTAINMENT_GRID_N = 16; // cells per axis over the normalized [0,1]² frame
 const CONTAINMENT_GRID_MIN = 32; // fewer containers than this: a direct scan wins
 
@@ -353,6 +353,37 @@ function containmentTester(containers: DescribeNode[]): (node: DescribeNode) => 
     return (
       bucket !== undefined && bucket.some((c) => c !== node && frameWithin(node.frame, c.frame))
     );
+  };
+}
+
+/**
+ * The `has` side of {@link containmentTester}: a predicate `holds(node)`, true
+ * when a DISTINCT element of `anchors` sits inside the node's frame. Above
+ * {@link CONTAINMENT_GRID_MIN} anchors, each is registered in the cell of its
+ * top-left corner, and a node reads only the cells its frame covers, padded
+ * by {@link WITHIN_EPS}: an anchor inside the frame has its corner there.
+ */
+function holderTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
+  const inside = (node: DescribeNode) => (a: DescribeNode) =>
+    a !== node && frameWithin(a.frame, node.frame);
+  if (anchors.length < CONTAINMENT_GRID_MIN) return (node) => anchors.some(inside(node));
+  const cells = new Map<number, DescribeNode[]>();
+  for (const a of anchors) {
+    const key = gridCell(a.frame.y) * CONTAINMENT_GRID_N + gridCell(a.frame.x);
+    const bucket = cells.get(key);
+    if (bucket) bucket.push(a);
+    else cells.set(key, [a]);
+  }
+  return (node) => {
+    const f = node.frame;
+    const colEnd = gridCell(f.x + f.width + WITHIN_EPS);
+    const rowEnd = gridCell(f.y + f.height + WITHIN_EPS);
+    for (let row = gridCell(f.y - WITHIN_EPS); row <= rowEnd; row++) {
+      for (let col = gridCell(f.x - WITHIN_EPS); col <= colEnd; col++) {
+        if (cells.get(row * CONTAINMENT_GRID_N + col)?.some(inside(node))) return true;
+      }
+    }
+    return false;
   };
 }
 
@@ -613,8 +644,7 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
-  has: (matches, scope) =>
-    matches.filter((m) => scope.some((a) => a !== m && frameWithin(a.frame, m.frame))),
+  has: (matches, scope) => matches.filter(holderTester(scope)),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
   after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
   next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),

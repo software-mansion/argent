@@ -221,17 +221,21 @@ describe("the has scope: parse, serialize, version", () => {
     );
   });
 
-  it("needs an own field or `any: true`, and counts toward the scope limit", () => {
-    expect(() => parseFlow(tapStep("{ has: { text: Fix login } }"))).toThrow(
-      /still needs its own text\/id\/role/
+  it("refuses `any: true` with `has`, which would take the outermost container", () => {
+    expect(() => parseFlow(tapStep("{ any: true, has: { text: Fix login } }"))).toThrow(
+      /`any: true` with `has` matches every element around the anchor/
     );
-    expect(() => parseFlow(tapStep("{ any: true, has: { text: Fix login } }"))).not.toThrow();
-    const chain = (n: number): string =>
-      Array.from({ length: n }, () => "{ id: c, has: ").join("") +
-      "{ id: leaf }" +
-      Array.from({ length: n }, () => " }").join("");
-    expect(() => parseFlow(tapStep(`{ text: T, has: ${chain(5)} }`))).not.toThrow();
-    expect(() => parseFlow(tapStep(`{ text: T, has: ${chain(6)} }`))).toThrow(/more than 6 scopes/);
+    expect(() =>
+      serializeFlow({
+        executionPrerequisite: "",
+        steps: [{ kind: "tap", selector: { any: true, has: { text: "Fix login" } } }],
+      })
+    ).toThrow(/`any: true` with `has`/);
+    expect(() =>
+      parseFlow(
+        tapStep("{ id: row-delete, within: { id: task-row, has: { any: true, within: x } } }")
+      )
+    ).not.toThrow();
   });
 
   it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
@@ -2590,7 +2594,7 @@ describe("sibling selector scopes and the universal selector", () => {
   });
 
   it("bounds a selector's whole scope TREE, not just its depth", async () => {
-    // Three relations per level means a depth cap alone still admits 3^depth
+    // Four relations per level means a depth cap alone still admits 4^depth
     // scopes — and the runner expands one alternative per combination of
     // bare-string scopes, so a few hundred bytes of YAML would exhaust the heap
     // before any tree is ever read. Six scopes down one branch is fine; the
@@ -2727,7 +2731,7 @@ describe("sibling selector scopes and the universal selector", () => {
 
   it("when guards reject a {{secret:…}} placeholder hidden in ANY scope", async () => {
     // Every relation, so no branch of the walk can be skipped unnoticed.
-    for (const scope of ["within", "after", "next"]) {
+    for (const scope of ["has", "within", "after", "next"]) {
       expect(() =>
         parseFlow(
           [

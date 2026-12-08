@@ -247,7 +247,7 @@ The condition grep matches a condition key with a scalar after it (`visible: Sav
 Resolve every hit and confirm:
 
 - Every element action uses a stable selector unless the fallback gate cleared and documented it.
-- **No `role:` stands as the only key under a `tap:`/`long-press:`.** The recorder warned when it wrote it. Replace it, or clear it through the fallback gate. A `role:` beside another field or a scope (`within`, `after`, `next`) needs no defence.
+- **No `role:` stands as the only key under a `tap:`/`long-press:`.** The recorder warned when it wrote it. Replace it, or clear it through the fallback gate. A `role:` beside another field or a scope (`has`, `within`, `after`, `next`) needs no defence.
 - Every element-seeking gesture became `scroll-to`.
 - No device id or literal credential remains.
 - Every selector-bearing condition uses an explicit selector map without positional or data-derived values.
