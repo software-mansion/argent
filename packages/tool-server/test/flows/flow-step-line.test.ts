@@ -27,8 +27,8 @@ import {
   __resetRecordingsForTesting,
   getRecordingSession,
   parseFlow,
+  runDeferredShutdown,
 } from "../../src/tools/flows/flow-utils";
-import { restoreLaunch, type RecordingRunState } from "../../src/tools/flows/flow-run";
 import { ArtifactStore } from "../../src/artifacts";
 import { InvalidToolInputError } from "../../src/utils/capability";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
@@ -1359,19 +1359,54 @@ describe("a step line with what can go wrong around its run", () => {
     expect(again.message).toBe("Recorded step 2.");
   });
 
-  it("keeps the launch fields that a drained fragment shutdown set while the append waited", () => {
-    // The step attached ./a; a fragment shutdown then attached ./b before the append failed.
-    const run = { chromiumLaunched: true, attachedAppPath: "/app/b" } as RecordingRunState;
-
-    restoreLaunch(
-      run,
-      { chromiumLaunched: true, attachedAppPath: undefined },
-      { chromiumLaunched: true, attachedAppPath: "/app/a" }
+  it("keeps the attach of a fragment shutdown drained while an unsaved step ran", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "drained", project_root: tmpDir });
+    const CHR = "chromium-cdp-9222";
+    const png = new PNG({ width: 8, height: 8 });
+    png.data.fill(200);
+    const shot = path.join(tmpDir, "shot.png");
+    await fs.writeFile(shot, PNG.sync.write(png));
+    await fs.writeFile(
+      filePath("pfrag"),
+      "version: 2\nsteps:\n  - echo: x\nshutdown:\n  - launch: { chromium: ./b }\n"
     );
+    let during: (() => Promise<void>) | undefined;
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (id !== "screenshot") return invoke(id, args);
+      const run = during;
+      during = undefined;
+      await run?.();
+      return { image: { hostPath: shot } };
+    }) as Registry["invokeTool"];
+    vi.mocked(reg.resolveService).mockImplementation(async () => ({
+      isReady: () => true,
+      refreshViewport: async () => {},
+    }));
+    const line = (step: string) =>
+      createFlowAddStepTool(reg).execute(
+        {},
+        { name: "drained", project_root: tmpDir, udid: CHR, step },
+        { artifacts: new ArtifactStore() } as never
+      );
+    await line("snapshot: home");
+    await line("run: pfrag.yaml");
+    const session = (await getRecordingSession(tmpDir, "drained"))!;
+    const saved = await fs.readFile(filePath("drained"), "utf8");
+    during = async () => {
+      // A finish or a shutdown: true call drains the queue (attaching ./b), and a
+      // hand edit then breaks the append of the running step.
+      await runDeferredShutdown(session, { artifacts: new ArtifactStore() } as never);
+      await fs.writeFile(filePath("drained"), "steps: [", "utf8");
+    };
+    await expect(line("snapshot: other")).rejects.toThrow(/not recorded/);
+    await fs.writeFile(filePath("drained"), saved, "utf8");
 
-    expect(run.attachedAppPath).toBe("/app/b");
-    restoreLaunch(run, { chromiumLaunched: false, attachedAppPath: undefined });
-    expect(run).toEqual({ chromiumLaunched: false });
+    const again = await line("snapshot: home");
+
+    expect(again.message).toBe("Recorded step 3.");
   });
 
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {

@@ -1218,25 +1218,25 @@ function keepRunState(
 
 /**
  * Put back what an unsaved step's `launch` changed: the file has no such
- * launch. With `left` (what the step left), a field that changed since (a
- * fragment shutdown drained meanwhile) keeps its new value.
+ * launch. With `left` (what the step itself left, from `before`), only a field
+ * that still holds the step's value: a fragment shutdown drained meanwhile
+ * keeps what it set.
  */
 export function restoreLaunch(
   run: RecordingRunState,
   before: LaunchFields,
   left?: LaunchFields
 ): void {
-  if (!left || run.chromiumLaunched === left.chromiumLaunched) {
-    run.chromiumLaunched = before.chromiumLaunched;
-  }
-  if (!left || run.attachedAppPath === left.attachedAppPath) {
+  const ours = (field: keyof LaunchFields) => !left || run[field] === left[field];
+  if (ours("chromiumLaunched")) run.chromiumLaunched = before.chromiumLaunched;
+  if (ours("attachedAppPath")) {
     if (before.attachedAppPath === undefined) delete run.attachedAppPath;
     else run.attachedAppPath = before.attachedAppPath;
   }
 }
 
 /** The run state that a `launch` changes. */
-export function launchFields(run: RecordingRunState): LaunchFields {
+function launchFields(run: LaunchFields): LaunchFields {
   return { chromiumLaunched: run.chromiumLaunched, attachedAppPath: run.attachedAppPath };
 }
 
@@ -1285,6 +1285,8 @@ export interface RecordingStepResult {
    * step and applies them.
    */
   baselines: StagedBaselines;
+  /** The run state that the step's own `launch` steps changed, from and to. */
+  launch: { before: LaunchFields; after: LaunchFields };
 }
 
 /**
@@ -1397,6 +1399,7 @@ export async function runRecordingStep(
         }
       : {}),
     baselines,
+    launch: { before: launchFields(since), after: launchFields(state) },
   };
 }
 
