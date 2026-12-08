@@ -709,6 +709,52 @@ describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent
   });
 });
 
+describe("startMcpServer with a failure the tool returned", () => {
+  // The tool-server answers 200 and names the failure beside the result, as it
+  // does for a failed e2e test or an unmet wait.
+  const listing = {
+    tools: [
+      { name: "e2e-execute", description: "Run", inputSchema: { type: "object", properties: {} } },
+    ],
+  };
+  let stub: Stub;
+  let client: Client;
+
+  beforeEach(async () => {
+    stub = await startStub({
+      listing,
+      routes: {
+        "/tools/e2e-execute": (res) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { passed: false }, failure: "step 2 failed" }));
+        },
+      },
+    });
+    vi.stubEnv("ARGENT_TOOLS_URL", stub.url);
+    vi.stubEnv("ARGENT_MCP_LOG", join(TEST_HOME, "mcp-calls.log"));
+    client = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+  });
+
+  afterEach(async () => {
+    await client.close();
+    vi.unstubAllEnvs();
+    await stub.close();
+  });
+
+  it("marks the result as an error, led by the reason, and keeps the result", async () => {
+    const result = await client.callTool({ name: "e2e-execute", arguments: {} });
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text.startsWith("Failed: step 2 failed")).toBe(true);
+    expect(text).toContain('"passed":false');
+  });
+});
+
 describe("startMcpServer tool listing per client", () => {
   const listing = {
     tools: [

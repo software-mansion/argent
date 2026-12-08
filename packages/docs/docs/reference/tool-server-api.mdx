@@ -239,6 +239,8 @@ Other results have no `failure` field, also when they give a negative answer. Ex
 
 The client also gives a failure when it does not write a baseline that the result returns. `argent run` prints the result, then it prints the reason on stderr and exits with code 1.
 
+The MCP server marks such a result as an error (`isError: true`). The result content starts with `Failed: ` and the reason, followed by the rest of the result.
+
 ## What the tool-server does with the members
 
 The tool-server reads the members before it validates the arguments:
