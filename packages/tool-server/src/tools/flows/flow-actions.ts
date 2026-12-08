@@ -12,6 +12,7 @@ import {
 import { isBlindRead } from "../describe/blind-read";
 import {
   selectorToNode,
+  countedMatches,
   findAll,
   evaluateCondition,
   textCheckTarget,
@@ -43,7 +44,8 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText, redactCoverName } from "../../utils/typed-secrets";
+import { quotedText } from "../../utils/typed-secrets";
+import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
 import {
@@ -177,6 +179,13 @@ export interface ActionEnv {
    * object replaces an earlier one. A recording uses it to say what matched.
    */
   onResolve?: (resolution: SelectorResolution) => void;
+  /**
+   * The step runs to be recorded: an action whose selector names several
+   * elements ({@link countedMatches}) fails and lists them, instead of taking
+   * one by the pick's tie-breaks. A replay, and a `run:` fragment of a
+   * recording, picks as always.
+   */
+  recording?: boolean;
 }
 
 /** One {@link ActionEnv.onResolve} call. */
@@ -563,9 +572,6 @@ interface SelectorPick {
   matchFieldValues: boolean;
 }
 
-/** How a result says that a read was cut (`DescribeTreeData.truncated`). */
-export const TREE_CUT = "The UI tree was cut at a size limit";
-
 /**
  * A condition that found no shown element before a cut: a `hidden` that passes, a
  * `when:` guard that is not met. The texts name the cause, not the limits:
@@ -806,21 +812,6 @@ type TouchBlock =
   | { kind: "disabled" }
   | { kind: "no-library"; missing: HitCheckMissing; state?: string };
 
-/**
- * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
- * reason or the e2e tree quotes it: a cover's label can hold a typed secret
- * (see `quotedText`).
- */
-export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
-  if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
-  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
-  return redactCoverName(
-    deviceId,
-    quotedText(data, deviceId, node, (n) => n.coveredBy ?? ""),
-    true
-  );
-}
-
 function touchBlock(
   env: ActionEnv,
   data: DescribeTreeData,
@@ -948,7 +939,10 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  * the deadline is the connect budget; a library too old to answer ends the
  * wait at once. The step waits for the block to go and never takes another
  * match in its place. A selector with no match at all is the miss
- * reported before a blocked one.
+ * reported before a blocked one. While recording
+ * ({@link ActionEnv.recording}), such a selector that names several elements
+ * ({@link countedMatches}) fails at once on the first tree where every
+ * selector resolves and nothing blocks: no gesture is sent.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
  * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
@@ -996,6 +990,20 @@ async function waitForFrames(
         pending.find(({ i }) => nodes[i] === undefined) ??
         pending.find(({ i }) => blockOf(i) !== undefined);
       if (!missing) {
+        // While recording, a pressed selector names one element, or the step fails.
+        for (const { i, selector } of pending) {
+          const pick = picks[i];
+          if (!env.recording || touched[i] === undefined || pick === undefined) continue;
+          const matches = countedMatches(pick.tree, pick.alt, pick.node, pick.matchFieldValues);
+          if (matches.length > 1) {
+            return {
+              unresolved: selector,
+              ambiguous: { gesture: touched[i]!, data: settled, matches },
+              truncated,
+              noLibrary,
+            };
+          }
+        }
         const parts = pending.map(({ i, selector }) =>
           partMatchWarning(env, settled, selector, picks[i])
         );
@@ -1060,6 +1068,8 @@ interface FramesMiss {
   truncated?: boolean;
   /** The last tree the miss was judged on was read without the app's library. */
   noLibrary?: HitCheckMissing;
+  /** While recording: the selector named several elements on `data` (see {@link countedMatches}). */
+  ambiguous?: { gesture: TouchGesture; data: DescribeTreeData; matches: DescribeNode[] };
 }
 
 /**
@@ -2424,6 +2434,8 @@ function noLibraryControls(missing: HitCheckMissing): string {
  * {@link waitForFrames}), or {@link selectorMissReason}.
  */
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
+  if (miss.ambiguous)
+    return { ok: false, reason: ambiguousReason(env, miss.unresolved, miss.ambiguous) };
   if (!miss.blocked) {
     return await selectorMissReason(env, miss.unresolved, miss.truncated, miss.noLibrary);
   }
@@ -2453,6 +2465,31 @@ async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<Direc
     ok: false,
     reason: `${target} is covered by ${block.name}, so ${notSent}. ${coverRemedy(block.by)}`,
   };
+}
+
+/** The most matches {@link ambiguousReason} lists. */
+const AMBIGUOUS_LISTED = 10;
+
+/**
+ * Why a recorded action did not run: its selector names several elements.
+ * The matches as `e2e-tree` lines, in reading order, with no selector for
+ * them: the agent writes the scope.
+ */
+function ambiguousReason(
+  env: ActionEnv,
+  selector: FlowSelector,
+  { gesture, data, matches }: NonNullable<FramesMiss["ambiguous"]>
+): string {
+  const listed = matches.slice(0, AMBIGUOUS_LISTED);
+  const more = matches.length - listed.length;
+  return [
+    `${describeSelector(selector)} matches ${matches.length} elements, so no ${gesture} was sent. The matches:`,
+    ...listed.map(
+      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node)}`
+    ),
+    `${more > 0 ? `and ${more} more. ` : ""}Send the step again with a selector that matches ` +
+      `only the one you mean: add within, next or its role.`,
+  ].join("\n");
 }
 
 /** What a step that met `cover` over its target can do before it. */

@@ -1,8 +1,10 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
-import { quotedText } from "../../utils/typed-secrets";
-import { isCheckable, isToggleValue, readingRows } from "../../utils/ui-tree-match";
-import { quotedCover, TREE_CUT } from "./flow-actions";
+import { quotedText, redactCoverName } from "../../utils/typed-secrets";
+import { isCheckable, isToggleValue, KEYBOARD_COVER, readingRows } from "../../utils/ui-tree-match";
+
+/** How a result says that a read was cut (`DescribeTreeData.truncated`). */
+export const TREE_CUT = "The UI tree was cut at a size limit";
 
 /**
  * The text of a flow tree, the tree the e2e runner resolves selectors
@@ -46,6 +48,21 @@ export function elementLine(data: DescribeTreeData, deviceId: string, node: Desc
   if (node.identifier) parts.push(`id=${formatId(node.identifier)}`);
   for (const [mark, has] of MARKS) if (has(node)) parts.push(mark);
   return `${parts.join(" ")}  ${fmtFrame(node.frame)}`;
+}
+
+/**
+ * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
+ * reason or the e2e tree quotes it: a cover's label can hold a typed secret
+ * (see `quotedText`).
+ */
+export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
+  if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
+  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
+  return redactCoverName(
+    deviceId,
+    quotedText(data, deviceId, node, (n) => n.coveredBy ?? ""),
+    true
+  );
 }
 
 /** The most covers {@link coverLines} names before it counts the rest as one line. */

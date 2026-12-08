@@ -204,7 +204,7 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 | `checked`  | `true`: the element is on. `false`: it has an on/off state, and it is off                       |
 | `disabled` | `true`: the element is disabled. `false`: it is not disabled                                    |
 
-All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, after: { text: Danger zone } }`).
+All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, next: { text: Danger zone } }`).
 
 A bare string (for example, `tap: Save`) is a loose selector. It tries `id` first, then `text`. Prefer the map form.
 
@@ -214,6 +214,8 @@ When several elements match:
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
 | Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                            |
+
+While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, and the `from` of `swipe` and `scroll-to`. Add `within`, `next`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` next to `{ text: Task }`), a container of a counted match (a row around its button), and a key of the keyboard next to an app element. A covered or hidden match counts. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
 
 ### State fields
 
@@ -271,8 +273,6 @@ A selector can scope its matches by the frames of other elements:
 ```
 
 `within` uses the visual frame, not the source tree. Reading order is top to bottom, left to right, as the user sees the UI. This is also true for a landscape UI (for example, on a rotated device or an unfolded foldable). `after`, `next`, `any: true`, and a `text` condition use this reading order. A `text` condition, an `any: true` selector, and `e2e-tree` group elements in rows. Two elements share a row when the vertical center of each one is inside the height of the other. A row reads left to right, also when its right element starts higher. Scopes nest, with at most six scope keys in one selector. The `await-ui-element` tool does not support scopes.
-
-When the agent records a tap and the selector alone matches more than one element, Argent adds a `within` or `next` scope to the step.
 
 ### Runner tree and discovery tree
 
@@ -395,7 +395,7 @@ To target a key, select it by its id:
 | iOS      | The return key has the id of its type, for example `Done` or `Go`. On the letter keyboard, the delete key has the id `delete`. The ids stay in English when the keyboard uses another language |
 | Android  | Gboard gives an id to some keys, for example `key_pos_ime_action` to the action key and `key_pos_del` to the delete key                                                                        |
 
-A key without an id, for example the delete key of a number pad, needs a scope. Record the tap: the recorder adds the scope.
+A key without an id, for example the delete key of a number pad, needs a relational scope.
 
 To enter text, use a `type` step, not taps on the letter keys. The `type` step also presses Enter, unless `submit: false`.
 

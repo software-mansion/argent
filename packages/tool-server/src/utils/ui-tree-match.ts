@@ -1294,6 +1294,64 @@ export function selectorToNode(
   return byFields ? best?.node : regionPick(tied);
 }
 
+/**
+ * The matches of `selector` that the selector names as well as `pick`, its
+ * target ({@link selectorToNode}), in reading order. One match: the selector
+ * names one element. More: an action takes `pick` by a rule the test does not
+ * state (the smallest frame, reading order, free before covered, shown before
+ * hidden, the front layer), and a change of the screen can make it take
+ * another. `pick` always counts.
+ *
+ * A match counts when it has a frame and ties `pick` on the rules a test does
+ * state: as many of the selector's fields matched exactly (`{ text: Task }`
+ * names "Task", not "Tasks" beside it), and a key of the keyboard only beside
+ * a key. Covered and hidden matches count: they take the action when the one
+ * shown goes. Matches that hold one another are one place: of each such nest
+ * only the smallest counts, and nothing that holds `pick` (a row and its
+ * button, or an element the tree lists two times). A match inside a larger
+ * one with its id is that one (SwiftUI gives a row's id to the views inside
+ * it), and counts as it. `matchFieldValues` is as in {@link findAll}.
+ */
+export function countedMatches(
+  root: DescribeNode,
+  selector: Selector,
+  pick: DescribeNode,
+  matchFieldValues = false
+): DescribeNode[] {
+  const byFields = hasOwnConstraint(selector);
+  const fullTextRegex = fullConsumptionRegex(selector);
+  const exact = (n: DescribeNode) => (byFields ? exactFieldCount(n, selector, fullTextRegex) : 0);
+  const pickExact = exact(pick);
+  const tied = findAll(root, selector, matchFieldValues).filter(
+    (n) =>
+      isVisible(n) && (n.keyboard === true) === (pick.keyboard === true) && exact(n) === pickExact
+  );
+  // The largest tied match with the id of `n` that holds it.
+  const owner = (n: DescribeNode): DescribeNode => {
+    let o = n;
+    for (const c of tied) {
+      if (
+        n.identifier &&
+        c.identifier === n.identifier &&
+        frameWithin(n.frame, c.frame) &&
+        frameArea(c.frame) > frameArea(o.frame)
+      ) {
+        o = c;
+      }
+    }
+    return o;
+  };
+  const counted = [owner(pick)];
+  const rest = tied
+    .filter((n) => n !== pick)
+    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
+  for (const n of rest) {
+    const o = owner(n);
+    if (!counted.some((c) => c === o || frameWithin(c.frame, o.frame))) counted.push(o);
+  }
+  return readingRows(counted).flat();
+}
+
 /** The frame of {@link selectorToNode}'s match. `matchFieldValues` is as in {@link findAll}. */
 export function selectorToFrame(
   root: DescribeNode,

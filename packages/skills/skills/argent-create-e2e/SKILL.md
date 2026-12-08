@@ -34,7 +34,7 @@ A stable selector is fixed by app code and survives account, data, time, count, 
 
 ### YAML-only selector scopes
 
-The recorder adds `within` or `next` to a non-unique tap. Add `within`, `after`, or `next` by hand during polish when needed. Read [E2E YAML: Relational scopes](references/e2e-yaml.md#relational-scopes) for their semantics and failure cases.
+An action whose selector matches several elements is not recorded, and the answer lists the matches. Add `within` or `next` so that it matches only the one you mean. Read [E2E YAML: Relational scopes](references/e2e-yaml.md#relational-scopes) for their semantics and failure cases.
 
 ## Workflow
 
