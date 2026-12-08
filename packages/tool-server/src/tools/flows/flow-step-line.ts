@@ -60,7 +60,7 @@ export interface StepLineResult {
   toolResult?: unknown;
   resolved: ResolvedSelector[];
   warning?: string;
-  /** With `tree: true`: the `e2e-tree` text of the screen after the step. */
+  /** The `e2e-tree` text of the screen after the step: by default after a step that passed. */
   tree?: string;
 }
 
@@ -267,7 +267,12 @@ export async function addStepLine(
     // next one may name another device.
     if (binding && !saved) delete session.runner;
 
-    const tree = params.tree ? await treeAfterStep(registry, ctx, run, result.typedSecret) : {};
+    // The screen after a step that passed, which may show what the step opened
+    // (an alert, a sheet). A failed step: on request.
+    const tree =
+      (params.tree ?? saved !== undefined)
+        ? await treeAfterStep(registry, ctx, run, result.typedSecret)
+        : {};
     if (tree.note) notes.push(tree.note);
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
     const what = block === "shutdown" ? "shutdown step" : "step";

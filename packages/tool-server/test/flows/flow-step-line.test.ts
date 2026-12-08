@@ -326,13 +326,26 @@ describe("a step line", () => {
     expect(results.map((r) => r.stepCount).sort()).toEqual([1, 2]);
   });
 
-  it("returns the tree after the step when asked", async () => {
+  it("returns the tree after a step that passed, unless asked not to", async () => {
     serve([LOCK]);
     await start("tree");
 
-    const result = await addStep("tree", "tap: { text: Lock screen }", { tree: true });
+    const result = await addStep("tree", "tap: { text: Lock screen }");
+    const without = await addStep("tree", "tap: { text: Lock screen }", { tree: false });
 
     expect(result.tree).toContain('StaticText "Lock screen" id=android:id/title');
+    expect(without).not.toHaveProperty("tree");
+  });
+
+  it("returns the tree after a step that failed only when asked", async () => {
+    serve([LOCK]);
+    await start("failed-tree");
+
+    const result = await addStep("failed-tree", "tap: { text: Wi-Fi }");
+    const asked = await addStep("failed-tree", "tap: { text: Wi-Fi }", { tree: true });
+
+    expect(result).not.toHaveProperty("tree");
+    expect(asked.tree).toContain('StaticText "Lock screen" id=android:id/title');
   });
 
   it("returns no tree for a step that types a secret", async () => {

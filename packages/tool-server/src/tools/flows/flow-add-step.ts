@@ -1686,7 +1686,9 @@ const zodSchema = z.object({
   tree: z
     .boolean()
     .optional()
-    .describe("With `step`: also return the e2e tree after the step. Default false."),
+    .describe(
+      "With `step`: the e2e tree of the screen after the step. Default: after a step that passed. false: none. true: also after a failed step."
+    ),
   command: z
     .string()
     .optional()
@@ -1755,7 +1757,7 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params
   const tool = deferredShutdownFirst<Params, AddStepResult>({
     id: "e2e-add-step",
     description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
-Returns { message, recorded, stepCount, savedTo, resolved }. No \`recorded\` means nothing was saved: \`message\` gives the reason. \`resolved\` shows the element that each selector matched.
+Returns { message, recorded, stepCount, savedTo, resolved, tree }. No \`recorded\` means nothing was saved: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`tree\` is the screen after the step, so an alert it opened shows there.
 The older \`command\` form runs one tool call. Call recording tools, including \`e2e-add-script\`, directly.`,
     zodSchema,
     aliases: ["flow-add-step"],
