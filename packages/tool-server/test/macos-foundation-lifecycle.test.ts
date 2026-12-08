@@ -947,6 +947,36 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     await expect((await macosApp()).call("Echo")).resolves.toMatchObject({ pid: next });
   });
 
+  it("tells a relaunch observer before it quits its own copy and once the next process connects", async () => {
+    const { pid } = await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const first = await app.connect();
+    const events: string[] = [];
+    let answered: unknown;
+    app.observeRelaunch({
+      beforeQuit: async () => {
+        // The old process still runs and answers over its connection, so a
+        // recording can end in it.
+        answered = await app.call("Echo", {}, { connection: first });
+        events.push("beforeQuit");
+      },
+      afterLaunch: async (connection) => {
+        events.push(`afterLaunch ${connection.pid === pid ? "old" : "new"} ${connection.isOpen}`);
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch new true"]);
+    expect(answered).toMatchObject({ pid });
+    expect(first.isOpen).toBe(false);
+
+    // An app that quit by itself has nothing for argent to quit: the launch only connects.
+    events.length = 0;
+    await quit(getTrackedMacosApp(BUNDLE_ID)!.pid);
+    await run("launch-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["afterLaunch new true"]);
+  });
+
   describe("native network capture", () => {
     interface Listing {
       status: string;

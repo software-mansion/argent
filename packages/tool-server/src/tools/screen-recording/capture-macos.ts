@@ -7,7 +7,12 @@ import type {
   MacosCapture,
   ScreenRecordingSessionApi,
 } from "../../blueprints/screen-recording-session";
-import { getTrackedMacosApp, issueSandboxExtension, macosFailure } from "../../utils/macos-apps";
+import {
+  getTrackedMacosApp,
+  issueSandboxExtension,
+  joinVideos,
+  macosFailure,
+} from "../../utils/macos-apps";
 import {
   clearActiveScreenRecording,
   markScreenRecordingFinalized,
@@ -99,11 +104,15 @@ async function sandboxTokens(
 }
 
 /** The app dropped the recording: the connection that started it closed. */
+/** Errors from `recordingLost`, which a part of a longer recording reports in short. */
+const lostRecordings = new WeakSet<Error>();
+
 function recordingLost(bundleId: string, cause?: unknown): FailureError {
-  return new FailureError(
+  const err = new FailureError(
     `The recording in ${bundleId} was lost: the connection that started it closed, and the ` +
-      `app drops a recording then. The app quit or restarted, stop-simulator-server closed ` +
-      `the connection, or another tool-server connected to the app. Start a new recording.`,
+      `app drops a recording then. The app quit outside argent or crashed, argent restarted it ` +
+      `while the recording started, stop-simulator-server closed the connection, or another ` +
+      `tool-server connected to the app. Start a new recording.`,
     {
       error_code: FAILURE_CODES.SCREEN_RECORDING_OUTPUT_MISSING,
       failure_stage: "screen_recording_macos_stop",
@@ -112,6 +121,8 @@ function recordingLost(bundleId: string, cause?: unknown): FailureError {
     },
     cause instanceof Error ? { cause } : undefined
   );
+  lostRecordings.add(err);
+  return err;
 }
 
 function outputRefused(detail: string, cause?: unknown): FailureError {
@@ -229,15 +240,309 @@ function asOutdatedLibrary(err: unknown, bundleId: string): FailureError | null 
   );
 }
 
+interface MacosRecordingParams {
+  timeLimitSeconds: number;
+  watermark: boolean;
+  trimStatic: boolean;
+  showTouches: boolean;
+}
+
+/** Has the app record over `connection` and write the video to `appFile`. */
+async function startInApp(
+  app: MacosAppApi,
+  connection: MacosAppConnection,
+  appFile: string,
+  params: MacosRecordingParams,
+  timeLimitSeconds: number
+): Promise<void> {
+  const tokens = await sandboxTokens(app, connection, appFile);
+  await app.call(
+    "ScreenRecording.start",
+    {
+      outputPath: appFile,
+      timeLimitSeconds,
+      trimStatic: params.trimStatic,
+      showPointer: params.showTouches,
+      ...(params.watermark ? { watermark: WATERMARK_PNG_BASE64 } : {}),
+      ...tokens,
+    },
+    { timeoutMs: START_TIMEOUT_MS, connection }
+  );
+}
+
+/** What one app process recorded: from the start, or a relaunch, to the stop or a quit. */
+interface Part {
+  connection: MacosAppConnection;
+  /** Where the app writes the part. */
+  appFile: string;
+  /** Where the part is copied to. */
+  file: string;
+  ending: Promise<void> | null;
+  ended?: EndedMacosRecording;
+  error?: Error;
+}
+
+/** Where part `index` of the recording whose video is `outputFile` is kept until the join. */
+function partFile(outputFile: string, index: number): string {
+  return outputFile.replace(/\.mp4$/, `.part${index}.mp4`);
+}
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** What came between two parts of a recording. */
+interface Gap {
+  /** Why the part before it ended. */
+  cause: "restart" | "refused" | "crash";
+  /** Why the next part did not start, attempt by attempt. */
+  failures: string[];
+  /** Whether a part started after it. */
+  resumed: boolean;
+}
+
+const GAP_CAUSES: Record<Gap["cause"], string> = {
+  restart: "argent restarted the app",
+  refused: "argent tried to restart the app and it refused to quit",
+  crash: "the app quit outside argent or crashed",
+};
+
+/** A gap that the recording ended in, with no attempt to go on. */
+const ENDED_DURING: Record<Gap["cause"], string> = {
+  restart: "The recording ended while argent was restarting the app.",
+  refused: "The recording ended while argent was trying to restart the app.",
+  crash:
+    "The recording ended while argent was starting the app again after it quit outside argent or crashed.",
+};
+
+/** Where the parts are cut, as "where argent restarted the app (2 times)". */
+function cutsWhere(cuts: Gap["cause"][]): string {
+  const counts = new Map<Gap["cause"], number>();
+  for (const cause of cuts) counts.set(cause, (counts.get(cause) ?? 0) + 1);
+  return [...counts]
+    .map(([cause, n]) => `where ${GAP_CAUSES[cause]}${n > 1 ? ` (${n} times)` : ""}`)
+    .join(" and ");
+}
+
+/**
+ * The recording lives in the app process, so it cannot outlive a quit. When
+ * argent quits the app to start it again, the part recorded so far is written
+ * out before the quit, and the next part starts in the new process with what
+ * is left of the time limit. The end joins the parts into `outputFile`, cut
+ * where the app restarted. A recording that argent never restarted keeps one
+ * part, written to `outputFile` as it ends. An app that quits by itself, or a
+ * connection that closes, still loses the part being recorded; when argent
+ * starts the app again, the recording goes on in the new process.
+ */
+function recordAcrossRelaunches(
+  api: ScreenRecordingSessionApi,
+  app: MacosAppApi,
+  params: MacosRecordingParams,
+  connection: MacosAppConnection,
+  appFile: string,
+  outputFile: string
+): MacosCapture {
+  const deadline = Date.now() + params.timeLimitSeconds * 1_000;
+  const parts: Part[] = [{ connection, appFile, file: outputFile, ending: null }];
+  /** The part being recorded: null from a quit until the next part starts. */
+  let current: Part | null = parts[0];
+  /** What came between the parts, in order: the last one has no part after it while `current` is null. */
+  const gaps: Gap[] = [];
+  let resuming: Promise<void> = Promise.resolve();
+  let finishing: Promise<EndedMacosRecording> | null = null;
+
+  const endPart = (part: Part): Promise<void> => {
+    part.ending ??= endInApp(app, part.connection, part.appFile, part.file).then(
+      (ended) => {
+        part.ended = ended;
+      },
+      (err: unknown) => {
+        // The app drops the recording with its connection. A recording of one
+        // part keeps the full error, which the stop reports.
+        part.error =
+          gaps.length > 0 && err instanceof Error && lostRecordings.has(err)
+            ? new Error(
+                "its connection closed: the app quit outside argent or crashed, or another tool-server connected to it."
+              )
+            : err instanceof Error
+              ? err
+              : new Error(String(err));
+      }
+    );
+    return part.ending;
+  };
+
+  const resume = async (next: MacosAppConnection): Promise<void> => {
+    const gap = gaps[gaps.length - 1];
+    if (current || !gap || finishing || api.disposed) return;
+    // The app refused to quit: the next part comes from the same process.
+    if (next === parts[parts.length - 1]!.connection && gap.cause === "restart") {
+      gap.cause = "refused";
+    }
+    const leftMs = deadline - Date.now();
+    // The time-limit cap ends the recording.
+    if (leftMs < 1_000) {
+      gap.failures.push("less than a second of the time limit was left.");
+      return;
+    }
+    const file = partFile(outputFile, parts.length + 1);
+    const part: Part = { connection: next, appFile: appOutputPath(file), file, ending: null };
+    try {
+      await startInApp(app, next, part.appFile, params, Math.ceil(leftMs / 1_000));
+    } catch (err) {
+      gap.failures.push(messageOf(asOutdatedLibrary(err, app.bundleId) ?? err));
+      await fs.rm(part.appFile, { force: true }).catch(() => {});
+      return;
+    }
+    gap.resumed = true;
+    parts.push(part);
+    current = part;
+  };
+
+  /**
+   * Ends `part` as the last one before a gap, or records why it was lost;
+   * `outputFile` then holds the joined parts.
+   */
+  const cut = (part: Part, cause: Gap["cause"], lost?: string): Promise<void> => {
+    gaps.push({ cause, failures: [], resumed: false });
+    current = null;
+    if (part.file === outputFile) part.file = partFile(outputFile, 1);
+    if (lost) {
+      part.error = new Error(lost);
+      part.ending = Promise.resolve();
+    }
+    return endPart(part);
+  };
+
+  const unobserve = app.observeRelaunch({
+    beforeQuit: async () => {
+      await resuming;
+      const part = current;
+      if (!part) return;
+      await (finishing ? endPart(part) : cut(part, "restart"));
+    },
+    afterLaunch: (next) => {
+      resuming = (async () => {
+        // The app quit by itself or crashed, and this launch started it again:
+        // the part it was recording is lost, the next one starts here.
+        if (current && !current.connection.isOpen && !finishing) {
+          await cut(current, "crash", "the app quit outside argent or crashed while recording it.");
+        }
+        await resume(next);
+      })();
+      return resuming;
+    },
+  });
+
+  const assemble = async (): Promise<EndedMacosRecording> => {
+    if (gaps.length === 0) {
+      if (parts[0]!.error) throw parts[0]!.error;
+      return parts[0]!.ended!;
+    }
+    const notes: string[] = [];
+    for (const gap of gaps) {
+      if (gap.resumed && gap.failures.length > 0) {
+        notes.push(
+          `After ${GAP_CAUSES[gap.cause]}, the recording did not go on right away: ` +
+            gap.failures[0]
+        );
+      } else if (!gap.resumed) {
+        notes.push(
+          gap.failures.length > 0
+            ? `The recording did not go on after ${GAP_CAUSES[gap.cause]}: ${gap.failures[0]}`
+            : ENDED_DURING[gap.cause]
+        );
+      }
+    }
+    parts.forEach((part, i) => {
+      if (part.error) notes.push(`Part ${i + 1} is not in the video: ${messageOf(part.error)}`);
+    });
+    const recorded = parts.filter((part) => part.ended);
+    // A recorded part ends where the gap after it starts, whatever was lost
+    // before the next recorded part.
+    const cuts = recorded.slice(0, -1).map((part) => gaps[parts.indexOf(part)]!.cause);
+    if (recorded.length === 0) {
+      throw new FailureError(
+        `Every part of the recording in ${app.bundleId} was lost. ${notes.join(" ")}`,
+        {
+          error_code: FAILURE_CODES.SCREEN_RECORDING_OUTPUT_MISSING,
+          failure_stage: "screen_recording_macos_stop",
+          failure_area: "tool_server",
+          error_kind: "not_found",
+        }
+      );
+    }
+    const warnings: string[] = [];
+    const sum = (pick: (ended: EndedMacosRecording) => number) =>
+      recorded.reduce((total, part) => total + pick(part.ended!), 0);
+    let durationMs = sum((ended) => ended.durationMs);
+    if (recorded.length === 1) {
+      await fs.rename(recorded[0]!.file, outputFile);
+    } else {
+      try {
+        const joined = await joinVideos(
+          recorded.map((part) => part.file),
+          outputFile
+        );
+        if (joined.durationMs > 0) durationMs = joined.durationMs;
+        warnings.push(
+          `The video joins ${recorded.length} parts, cut ${cutsWhere(cuts)}.` +
+            (cuts.includes("refused")
+              ? " It misses what the app showed while argent waited for it to quit."
+              : "")
+        );
+        await Promise.all(
+          recorded.map((part) => fs.rm(part.file, { force: true }).catch(() => {}))
+        );
+      } catch (err) {
+        // A failed join leaves nothing at `outputFile`.
+        await fs.rename(recorded[0]!.file, outputFile);
+        durationMs = recorded[0]!.ended!.durationMs;
+        warnings.push(
+          `The recording has ${recorded.length} parts, cut ${cutsWhere(cuts)}, and they could ` +
+            `not be joined (${messageOf(err)}), so the video holds only the first one. The ` +
+            `others are at ${recorded
+              .slice(1)
+              .map((part) => part.file)
+              .join(", ")}.`
+        );
+      }
+    }
+    warnings.push(...notes);
+    for (const part of recorded) {
+      for (const warning of part.ended!.warnings) {
+        if (!warnings.includes(warning)) warnings.push(warning);
+      }
+    }
+    return {
+      sizeBytes: (await fs.stat(outputFile)).size,
+      durationMs,
+      wallClockMs: sum((ended) => ended.wallClockMs),
+      trimmedMs: sum((ended) => ended.trimmedMs),
+      timedOut: parts[parts.length - 1]!.ended?.timedOut === true,
+      warnings,
+    };
+  };
+
+  return {
+    end: () => {
+      finishing ??= (async () => {
+        unobserve();
+        await resuming;
+        // Ends the current part, and waits for a quit still writing out the one before it.
+        await Promise.all(parts.map(endPart));
+        return assemble();
+      })();
+      // The cap fires this with nobody awaiting; a failure is for the stop
+      // that awaits it later, not an unhandled rejection now.
+      finishing.catch(() => {});
+      return finishing;
+    },
+  };
+}
+
 export async function startMacosCapture(
   api: ScreenRecordingSessionApi,
   app: MacosAppApi,
-  params: {
-    timeLimitSeconds: number;
-    watermark: boolean;
-    trimStatic: boolean;
-    showTouches: boolean;
-  }
+  params: MacosRecordingParams
 ): Promise<StartRecordingResult> {
   assertNoActiveRecording(api, "screen_recording_start");
   // Set synchronously (no await between the assert and here) so an overlapping
@@ -251,19 +556,7 @@ export async function startMacosCapture(
     connection = await app.connect();
     outputFile = await outputPath(api.deviceId);
     appFile = appOutputPath(outputFile);
-    const tokens = await sandboxTokens(app, connection, appFile);
-    await app.call(
-      "ScreenRecording.start",
-      {
-        outputPath: appFile,
-        timeLimitSeconds: params.timeLimitSeconds,
-        trimStatic: params.trimStatic,
-        showPointer: params.showTouches,
-        ...(params.watermark ? { watermark: WATERMARK_PNG_BASE64 } : {}),
-        ...tokens,
-      },
-      { timeoutMs: START_TIMEOUT_MS, connection }
-    );
+    await startInApp(app, connection, appFile, params, params.timeLimitSeconds);
     // A dispose while the app was starting found nothing to end, so the
     // recording it left running is ended here.
     if (api.disposed) {
@@ -309,18 +602,7 @@ export async function startMacosCapture(
   api.wallClockStartMs = Date.now();
   api.wallClockEndMs = null;
   api.timeLimitSeconds = params.timeLimitSeconds;
-  let ended: Promise<EndedMacosRecording> | null = null;
-  const macos: MacosCapture = {
-    end: () => {
-      if (!ended) {
-        ended = endInApp(app, bound, appFile, outputFile);
-        // The cap fires this with nobody awaiting; a failure is for the stop
-        // that awaits it later, not an unhandled rejection now.
-        ended.catch(() => {});
-      }
-      return ended;
-    },
-  };
+  const macos = recordAcrossRelaunches(api, app, params, bound, appFile, outputFile);
   api.macos = macos;
   api.startPending = false;
   registerActiveScreenRecording(api.deviceId, api.wallClockStartMs, params.timeLimitSeconds);
