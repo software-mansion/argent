@@ -1422,12 +1422,18 @@ describe("a step line with what can go wrong around its run", () => {
     expect(again.message).toBe("Recorded step 3.");
   });
 
-  it("keeps the attach of a fragment shutdown drained while a failed append waited", () => {
+  it.each([
     // The step launched nothing; a finish drained the queue (attaching ./b) before the append failed.
-    const unchanged = { chromiumLaunched: false, attachedAppPath: undefined };
+    ["while a failed append waited", { chromiumLaunched: false, attachedAppPath: undefined }],
+    // A `shutdown: true` drain began with the step's attach of ./a and wrote back after it.
+    [
+      "across the write-back of a step that attached",
+      { chromiumLaunched: true, attachedAppPath: "/app/a" },
+    ],
+  ])("keeps the attach of a fragment shutdown drained %s", (_case, left) => {
     const run = { chromiumLaunched: true, attachedAppPath: "/app/b" } as RecordingRunState;
 
-    restoreLaunch(run, unchanged, unchanged);
+    restoreLaunch(run, { chromiumLaunched: false, attachedAppPath: undefined }, left);
 
     expect(run).toEqual({ chromiumLaunched: true, attachedAppPath: "/app/b" });
   });

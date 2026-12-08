@@ -1218,21 +1218,23 @@ function keepRunState(
 
 /**
  * Put back what an unsaved step's `launch` changed: the file has no such
- * launch. With `left` (what the step itself left, from `before`), only a field
- * that still holds the step's value: a fragment shutdown drained meanwhile
- * keeps what it set.
+ * launch. With `left` (what the step itself left, from `before`), only while
+ * both fields still hold the step's values: a fragment shutdown drained
+ * meanwhile keeps what it set, and the two fields stay a pair.
  */
 export function restoreLaunch(
   run: RecordingRunState,
   before: LaunchFields,
   left?: LaunchFields
 ): void {
-  const ours = (field: keyof LaunchFields) => !left || run[field] === left[field];
-  if (ours("chromiumLaunched")) run.chromiumLaunched = before.chromiumLaunched;
-  if (ours("attachedAppPath")) {
-    if (before.attachedAppPath === undefined) delete run.attachedAppPath;
-    else run.attachedAppPath = before.attachedAppPath;
-  }
+  if (
+    left &&
+    (run.chromiumLaunched !== left.chromiumLaunched || run.attachedAppPath !== left.attachedAppPath)
+  )
+    return;
+  run.chromiumLaunched = before.chromiumLaunched;
+  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+  else run.attachedAppPath = before.attachedAppPath;
 }
 
 /** The run state that a `launch` changes. */
@@ -1360,7 +1362,7 @@ export async function runRecordingStep(
   // What an unsaved step's launch is put back to: the run's values right
   // before the step's are written back, so a fragment shutdown drained while
   // the step ran keeps what it set.
-  let launched = launchFields(run);
+  let launched: LaunchFields;
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
