@@ -3273,10 +3273,7 @@ async function execLeafStep(
           ? await uprightLegacyPoints(env.device, step)
           : { step, warning: undefined };
         legacyWarning = legacy.warning;
-        const r = await runDirective(
-          scope.recording ? { ...env, recording: true } : env,
-          legacy.step
-        );
+        const r = await runDirective({ ...env, recording: scope.recording }, legacy.step);
         const warning = [legacy.warning, r.warning].filter((w) => w !== undefined).join(" ");
         const warned = warning ? { warning } : {};
         // A run cancelled mid-directive is a skip (matching the pre-step guard

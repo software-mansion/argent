@@ -9,11 +9,13 @@ import { countedMatches, selectorToNode, type Selector } from "../../src/utils/u
 // While recording, an action whose selector names several elements is not done
 // and lists them. A replay, and a `run:` fragment of a recording, pick as always.
 let currentTree: () => DescribeNode;
+let truncated = false;
 vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/tools/flows/flow-tree")>()),
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => ({
     tree: currentTree(),
     source: "android-devtools",
+    ...(truncated ? { truncated } : {}),
   })),
 }));
 
@@ -106,6 +108,7 @@ async function replay(yaml: string) {
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "flow-ambiguous-"));
   taps = [];
+  truncated = false;
   __resetRecordingsForTesting();
 });
 afterEach(async () => {
@@ -133,7 +136,7 @@ describe("a recorded action whose selector names several elements", () => {
     );
     expect(lines[11]).toBe(
       "and 3 more. Send the step again with a selector that matches only the one you mean: " +
-        "add within, next or its role. The e2e test file did not change."
+        "add within, next, or a role. The e2e test file did not change."
     );
     expect(lines).toHaveLength(12);
     expect(taps).toEqual([]);
@@ -164,6 +167,55 @@ describe("a recorded action whose selector names several elements", () => {
     expect(guarded.message).toMatch(/^Not recorded: id="row-delete" matches 13 elements/);
     expect(fragment.message).toBe("Recorded step 1.");
     expect(taps).toEqual([{ x: 0.922, y: expect.closeTo(0.12, 9) }]);
+  });
+
+  it("counts the element a bare string's id names under a cover, beside the free text match", async () => {
+    serve([
+      n({
+        role: "Button",
+        identifier: "Delete",
+        coveredBy: "Toast",
+        frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+      }),
+      n({ role: "Button", label: "Delete", frame: { x: 0.1, y: 0.7, width: 0.3, height: 0.05 } }),
+    ]);
+
+    const { message, changed } = await record("tap: Delete");
+
+    expect(message).toMatch(/^Not recorded: text="Delete" matches 2 elements, so no tap was sent/);
+    expect(taps).toEqual([]);
+    expect(changed).toBe(false);
+  });
+
+  it("fails a scroll-to whose container several elements match, with no swipe sent", async () => {
+    const list = (y: number, label: string) =>
+      n({
+        role: "ScrollView",
+        scrollable: true,
+        frame: { x: 0, y, width: 1, height: 0.3 },
+        children: [n({ role: "TextView", label, frame: { x: 0, y, width: 1, height: 0.05 } })],
+      });
+    serve([list(0.1, "A"), list(0.5, "B")]);
+
+    const { message, changed } = await record(
+      "scroll-to: { target: { text: Zed }, direction: down, within: { role: ScrollView } }"
+    );
+
+    expect(message).toMatch(
+      /^Not recorded: role="ScrollView" matches 2 elements, so no swipe was sent/
+    );
+    expect(changed).toBe(false);
+  });
+
+  it("says that a cut tree can hold more matches", async () => {
+    serve(BOARD.slice(0, 4));
+    truncated = true;
+
+    const { message } = await record("tap: { id: row-delete }");
+
+    expect(message.split("\n")[3]).toBe(
+      "The UI tree was cut at a size limit, so more elements past the cut can match."
+    );
   });
 
   it("fails a type into a field that several elements match, with no text sent", async () => {
@@ -260,6 +312,44 @@ describe("countedMatches", () => {
 
     expect(count([sheetDelete, listDelete], { text: "Delete" })).toEqual([listDelete, sheetDelete]);
     expect(count([rowA, buttonA, rowB, buttonB], { text: "Delete" })).toEqual([buttonA, buttonB]);
+  });
+
+  it("counts a row picked over the covered or hidden button it holds as one", () => {
+    const row = n({ label: "Delete", frame: { x: 0, y: 0.1, width: 1, height: 0.1 } });
+    const covered = n({
+      role: "Button",
+      label: "Delete",
+      coveredBy: "the keyboard",
+      frame: at(0.12, 0.2, 0.05, 0.05),
+    });
+    const hidden = n({ ...covered, coveredBy: undefined, hidden: true });
+
+    expect(count([row, covered], { text: "Delete" })).toEqual([row]);
+    expect(count([row, hidden], { text: "Delete" })).toEqual([row]);
+  });
+
+  it("counts a view inside the row that has the pick's id as that row", () => {
+    const cell = n({
+      role: "Cell",
+      label: "Buy",
+      identifier: "item",
+      frame: { x: 0, y: 0.1, width: 1, height: 0.1 },
+    });
+    const button = n({
+      role: "Button",
+      label: "Buy",
+      identifier: "item",
+      frame: at(0.12, 0.1, 0.05, 0.8),
+    });
+    const text = n({ role: "Text", label: "Buy", frame: at(0.12, 0.3, 0.05, 0.05) });
+
+    expect(count([cell, button, text], { text: "Buy" })).toEqual([cell]);
+  });
+
+  it("counts two small neighbors that overlap a little as two", () => {
+    const box = (x: number) => n({ role: "checkbox", frame: at(0.5, 0.0068, 0.012, x) });
+
+    expect(count([box(0.1), box(0.1042)], { role: "checkbox" })).toHaveLength(2);
   });
 
   it("counts a match behind a Mac sheet: the sheet's button is not the only one", () => {

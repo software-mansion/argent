@@ -552,16 +552,27 @@ function flowSelectorPick(
   let key: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
   let covered: SelectorPick | undefined;
+  // The covered and hidden picks, in lookup order.
+  const blocked: SelectorPick[] = [];
+  const withPassed = (pick: SelectorPick): SelectorPick => ({
+    ...pick,
+    passed: blocked.filter((p) => p !== pick).map(({ node, alt }) => ({ node, selector: alt })),
+  });
   for (const alt of selectorAlternatives(sel)) {
     const node = selectorToNode(tree, alt, matchFieldValues);
-    const pick = node && { node, alt, tree, matchFieldValues };
+    const pick = node && { node, alt, tree, matchFieldValues, passed: [] };
     if (pick === undefined) continue;
-    if (pick.node.keyboard === true) key ??= pick;
-    else if (pick.node.hidden === true) hidden ??= pick;
-    else if (pick.node.coveredBy !== undefined) covered ??= pick;
-    else return pick;
+    if (pick.node.keyboard === true) {
+      key ??= pick;
+      continue;
+    }
+    if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
+    blocked.push(pick);
+    if (pick.node.hidden === true) hidden ??= pick;
+    else covered ??= pick;
   }
-  return covered ?? hidden ?? key;
+  const pick = covered ?? hidden ?? key;
+  return pick && withPassed(pick);
 }
 
 /** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
@@ -570,6 +581,11 @@ interface SelectorPick {
   alt: Selector;
   tree: DescribeNode;
   matchFieldValues: boolean;
+  /**
+   * The covered or hidden picks of a bare string's other lookups, passed over
+   * for this one. Once its cover goes, such a pick takes the action instead.
+   */
+  passed: { node: DescribeNode; selector: Selector }[];
 }
 
 /**
@@ -940,9 +956,9 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  * wait at once. The step waits for the block to go and never takes another
  * match in its place. A selector with no match at all is the miss
  * reported before a blocked one. While recording
- * ({@link ActionEnv.recording}), such a selector that names several elements
- * ({@link countedMatches}) fails at once on the first tree where every
- * selector resolves and nothing blocks: no gesture is sent.
+ * ({@link ActionEnv.recording}), a selector given a gesture that names several
+ * elements fails at once, on the first tree where every selector resolves and
+ * nothing blocks.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
  * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
@@ -990,17 +1006,20 @@ async function waitForFrames(
         pending.find(({ i }) => nodes[i] === undefined) ??
         pending.find(({ i }) => blockOf(i) !== undefined);
       if (!missing) {
-        // While recording, a pressed selector names one element, or the step fails.
         for (const { i, selector } of pending) {
           const pick = picks[i];
           if (!env.recording || touched[i] === undefined || pick === undefined) continue;
-          const matches = countedMatches(pick.tree, pick.alt, pick.node, pick.matchFieldValues);
+          const matches = countedMatches(
+            pick.tree,
+            pick.alt,
+            pick.node,
+            pick.matchFieldValues,
+            pick.passed
+          );
           if (matches.length > 1) {
             return {
               unresolved: selector,
               ambiguous: { gesture: touched[i]!, data: settled, matches },
-              truncated,
-              noLibrary,
             };
           }
         }
@@ -1736,6 +1755,17 @@ async function scrollToVisible(
       return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
     if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
+    // While recording, the swipes go into one container (see `waitForFrames`).
+    if (env.recording && i === 0 && within && containerPick) {
+      const { alt, node, passed } = containerPick;
+      const matches = countedMatches(tree, alt, node, false, passed);
+      if (matches.length > 1) {
+        return {
+          reason: ambiguousReason(env, within, { gesture: "swipe", data: settled, matches }),
+          ...warnedBy(warning),
+        };
+      }
+    }
     // Not a key: one that matches would end the scroll before the target shows.
     // Nor in view while the keyboard covers it: a tap there would press a key.
     const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
@@ -2487,8 +2517,9 @@ function ambiguousReason(
     ...listed.map(
       (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node)}`
     ),
+    ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
     `${more > 0 ? `and ${more} more. ` : ""}Send the step again with a selector that matches ` +
-      `only the one you mean: add within, next or its role.`,
+      `only the one you mean: add within, next, or a role.`,
   ].join("\n");
 }
 

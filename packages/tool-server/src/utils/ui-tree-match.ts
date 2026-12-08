@@ -1306,26 +1306,53 @@ export function selectorToNode(
  * state: as many of the selector's fields matched exactly (`{ text: Task }`
  * names "Task", not "Tasks" beside it), and a key of the keyboard only beside
  * a key. Covered and hidden matches count: they take the action when the one
- * shown goes. Matches that hold one another are one place: of each such nest
- * only the smallest counts, and nothing that holds `pick` (a row and its
- * button, or an element the tree lists two times). A match inside a larger
- * one with its id is that one (SwiftUI gives a row's id to the views inside
- * it), and counts as it. `matchFieldValues` is as in {@link findAll}.
+ * shown goes. Matches that hold one another are one place (a row and its
+ * button, or an element the tree lists two times): `pick` stands for its
+ * nest, and of any other nest only the smallest counts. A match inside a
+ * larger one with its id is that one (SwiftUI gives a row's id to the views
+ * inside it), and counts as it. `matchFieldValues` is as in {@link findAll}.
+ *
+ * `others`: the picks of a bare string's other lookups that the action passed
+ * over because they were covered or hidden (see `flowSelectorPick`). Their
+ * matches count too: such a pick takes the action once its cover goes.
  */
 export function countedMatches(
   root: DescribeNode,
   selector: Selector,
   pick: DescribeNode,
-  matchFieldValues = false
+  matchFieldValues = false,
+  others: readonly { selector: Selector; node: DescribeNode }[] = []
 ): DescribeNode[] {
-  const byFields = hasOwnConstraint(selector);
-  const fullTextRegex = fullConsumptionRegex(selector);
-  const exact = (n: DescribeNode) => (byFields ? exactFieldCount(n, selector, fullTextRegex) : 0);
-  const pickExact = exact(pick);
-  const tied = findAll(root, selector, matchFieldValues).filter(
-    (n) =>
-      isVisible(n) && (n.keyboard === true) === (pick.keyboard === true) && exact(n) === pickExact
-  );
+  const tied = new Set<DescribeNode>();
+  for (const p of [{ selector, node: pick }, ...others]) {
+    const byFields = hasOwnConstraint(p.selector);
+    const fullTextRegex = fullConsumptionRegex(p.selector);
+    const exact = (n: DescribeNode) =>
+      byFields ? exactFieldCount(n, p.selector, fullTextRegex) : 0;
+    const pickExact = exact(p.node);
+    for (const n of findAll(root, p.selector, matchFieldValues)) {
+      if (
+        isVisible(n) &&
+        (n.keyboard === true) === (p.node.keyboard === true) &&
+        exact(n) === pickExact
+      ) {
+        tied.add(n);
+      }
+    }
+  }
+  // `inner` lies in `outer`: within its frame, and its center inside it
+  // unslackened, so two small neighbors that overlap a little stay two.
+  const holds = (outer: DescribeNode, inner: DescribeNode): boolean => {
+    const cx = inner.frame.x + inner.frame.width / 2;
+    const cy = inner.frame.y + inner.frame.height / 2;
+    return (
+      frameWithin(inner.frame, outer.frame) &&
+      cx >= outer.frame.x &&
+      cx <= outer.frame.x + outer.frame.width &&
+      cy >= outer.frame.y &&
+      cy <= outer.frame.y + outer.frame.height
+    );
+  };
   // The largest tied match with the id of `n` that holds it.
   const owner = (n: DescribeNode): DescribeNode => {
     let o = n;
@@ -1333,7 +1360,7 @@ export function countedMatches(
       if (
         n.identifier &&
         c.identifier === n.identifier &&
-        frameWithin(n.frame, c.frame) &&
+        holds(c, n) &&
         frameArea(c.frame) > frameArea(o.frame)
       ) {
         o = c;
@@ -1342,12 +1369,12 @@ export function countedMatches(
     return o;
   };
   const counted = [owner(pick)];
-  const rest = tied
+  const rest = [...tied]
     .filter((n) => n !== pick)
     .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
   for (const n of rest) {
     const o = owner(n);
-    if (!counted.some((c) => c === o || frameWithin(c.frame, o.frame))) counted.push(o);
+    if (!counted.some((c) => c === o || holds(o, c) || holds(c, o))) counted.push(o);
   }
   return readingRows(counted).flat();
 }
