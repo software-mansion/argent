@@ -403,7 +403,7 @@ describe("renderFlowTree with covered elements", () => {
     expect(text).not.toContain("tok-4242");
   });
 
-  it("withholds a cover name whose cut or joined label a secret no longer matches", () => {
+  it("withholds a cover name whose cut or joined label a secret no longer matches whole", () => {
     const long = "key-0123456789abcdef0123456789abcdef0123abcd";
     noteTypedSecrets(ANDROID, [
       { name: "KEY", value: long },
@@ -418,11 +418,14 @@ describe("renderFlowTree with covered elements", () => {
         behind(0.1, `EditText "${long.slice(0, 40)}..." id=key`),
         behind(0.2, 'EditText "blue falcon 4417"'),
         behind(0.3, 'Button "PIN 4417"'),
+        // A platform cuts a label before `coverName`: Android with "…", Chromium with no mark.
+        behind(0.4, `FrameLayout "{ "key": "${long.slice(0, 18)}…"`),
+        behind(0.5, `dialog "Saved: ${long.slice(0, 12)}"`),
       ],
       "android-devtools"
     );
     expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 4)).toEqual([
-      `covered by ${WITHHELD_INPUT_TEXT}: 2 elements`,
+      `covered by ${WITHHELD_INPUT_TEXT}: 4 elements`,
       'covered by Button "PIN {{secret:PIN}}": 1 element',
     ]);
   });

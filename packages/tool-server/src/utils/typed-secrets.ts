@@ -1,5 +1,5 @@
 import type { DescribeNode, DescribeTreeData } from "../tools/describe/contract";
-import { SECRET_PLACEHOLDER_MARKER } from "./secrets";
+import { MIN_FRAGMENT, SECRET_PLACEHOLDER_MARKER } from "./secrets";
 
 /**
  * The `{{secret:NAME}}` values typed on each device, so that screen text quoted
@@ -94,11 +94,20 @@ export const WITHHELD_INPUT_TEXT = "[text withheld: a secret was typed on this d
 export function redactTypedSecrets(deviceId: string, text: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return text;
+  return replaceValues(values, text, (placeholder) => placeholder);
+}
+
+/** `text` with each typed value, longest first, replaced by `put(placeholder)`. */
+function replaceValues(
+  values: Map<string, string>,
+  text: string,
+  put: (placeholder: string) => string
+): string {
   const longestFirst = [...values].sort((a, b) => b[0].length - a[0].length);
   let out = "";
   for (let at = 0; at < text.length;) {
     const hit = longestFirst.find(([value]) => text.startsWith(value, at));
-    out += hit ? hit[1] : text[at];
+    out += hit ? put(hit[1]) : text[at];
     at += hit ? hit[0].length : 1;
   }
   return out;
@@ -106,21 +115,30 @@ export function redactTypedSecrets(deviceId: string, text: string): string {
 
 /**
  * A cover's name (`coverName` in `ui-tree-match.ts`) read from a device, fit
- * to quote, as {@link redactTypedSecrets} gives it. `coverName` cuts a long
- * label (ending it with `..."`) and joins its runs of white space, so a typed
- * value in it may no longer match. On a device a secret was typed on, such a
- * name is withheld whole: one with a cut label, and one that holds a typed
- * value with its white space joined.
+ * to quote, as {@link redactTypedSecrets} gives it. A label in a cover's name
+ * can be cut (by `coverName`, or before it by a platform's own limit) and has
+ * its runs of white space joined, so a typed value in it may no longer match.
+ * On a device a secret was typed on, such a name is withheld whole: one with a
+ * cut label (`..."` or `…"`), one that holds a typed value with its white
+ * space joined, and one that, with its whole values redacted, still shows a
+ * piece of one {@link MIN_FRAGMENT} characters or longer.
  */
 export function redactCoverName(deviceId: string, name: string): string {
   const values = devices.get(deviceKey(deviceId));
   if (!values || values.size === 0) return name;
-  const joined = (value: string) => {
-    const j = value.replace(/\s+/g, " ").trim();
-    return j !== value && j.length > 0 && name.includes(j);
+  const redacted = replaceValues(values, name, (placeholder) => placeholder);
+  const holdsPiece = (value: string) => {
+    const joined = value.replace(/\s+/g, " ").trim();
+    if (joined !== value && joined.length > 0 && name.includes(joined)) return true;
+    return [value, joined].some((form) => {
+      for (let i = 0; i + MIN_FRAGMENT <= form.length; i++) {
+        if (redacted.includes(form.slice(i, i + MIN_FRAGMENT))) return true;
+      }
+      return false;
+    });
   };
-  if (name.includes('..."') || [...values.keys()].some(joined)) return WITHHELD_INPUT_TEXT;
-  return redactTypedSecrets(deviceId, name);
+  if (/(\.\.\.|…)"/.test(name) || [...values.keys()].some(holdsPiece)) return WITHHELD_INPUT_TEXT;
+  return redacted;
 }
 
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
