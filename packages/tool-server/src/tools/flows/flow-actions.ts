@@ -43,7 +43,7 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, redactCoverName } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
 import {
@@ -813,6 +813,7 @@ type TouchBlock =
  */
 export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
+  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
   return quotedText(data, deviceId, node, (n) => n.coveredBy ?? "");
 }
 
@@ -3643,7 +3644,8 @@ async function waitForCondition(
     macos,
     // The text of an element is the only part of a reason that comes off
     // the screen, where a field shows a typed secret.
-    (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node))
+    (node, read) => (lastData ? quotedText(lastData, env.device.id, node, read) : read(node)),
+    (node) => (lastData ? quotedCover(lastData, env.device.id, node) : (node.coveredBy ?? ""))
   );
   // An `await`/`assert` miss on a cut tree: the element can be past the cut. A
   // `when:` guard is not met, and gets the absence warning instead.
@@ -4241,7 +4243,8 @@ function assertReason(
   textMatch: TextMatchMode | undefined,
   matches: ReturnType<typeof findAll>,
   macos: boolean,
-  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string
+  quoted: (node: DescribeNode, read: (node: DescribeNode) => string) => string,
+  cover: (node: DescribeNode) => string
 ): string {
   const sel = describeSelector(selector);
   switch (condition) {
@@ -4255,8 +4258,7 @@ function assertReason(
         matches.filter((n) => isVisible(n) && n.coveredBy !== undefined)
       );
       if (covered) {
-        const cover = quoted(covered, (node) => node.coveredBy ?? "");
-        return `element(s) matched ${sel} but none was visible: it is covered by ${cover}`;
+        return `element(s) matched ${sel} but none was visible: it is covered by ${cover(covered)}`;
       }
       return matches.some(isVisible)
         ? `element(s) matched ${sel} but none was visible: Android reports it as hidden from the ` +

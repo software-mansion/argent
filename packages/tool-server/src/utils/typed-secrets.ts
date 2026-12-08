@@ -104,6 +104,32 @@ export function redactTypedSecrets(deviceId: string, text: string): string {
   return out;
 }
 
+/**
+ * A cover's name (`coverName` in `ui-tree-match.ts`: `role "label" id=...`)
+ * read from a device, fit to quote, as {@link redactTypedSecrets} gives it.
+ * `coverName` cuts a long label (ending it with `...`) and joins its runs of
+ * white space, so a typed value in it may no longer match. On a device a
+ * secret was typed on, such a label is withheld whole: a cut one, and one that
+ * holds a typed value with its white space joined.
+ */
+export function redactCoverName(deviceId: string, name: string): string {
+  const values = devices.get(deviceKey(deviceId));
+  if (!values || values.size === 0) return name;
+  const open = name.indexOf('"');
+  const close = name.lastIndexOf('"');
+  if (open >= 0 && close > open) {
+    const label = name.slice(open + 1, close);
+    const joined = (value: string) => {
+      const j = value.replace(/\s+/g, " ").trim();
+      return j !== value && j.length > 0 && label.includes(j);
+    };
+    if (label.endsWith("...") || [...values.keys()].some(joined)) {
+      return `${name.slice(0, open)}"${WITHHELD_INPUT_TEXT}"${name.slice(close + 1)}`;
+    }
+  }
+  return redactTypedSecrets(deviceId, name);
+}
+
 /** The node of `quotable` at the place `node` has in `tree`: the two have one shape. */
 function twinOf(
   tree: DescribeNode,

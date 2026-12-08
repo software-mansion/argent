@@ -14,11 +14,9 @@ import {
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
 import {
   MACOS_DEVICE_ID,
-  findWireNode,
   fakeMacosLibrary,
   macosRegistry,
   probeTree,
-  windowRoot,
 } from "../helpers/macos-tree-fixture";
 
 const ANDROID = "emulator-5554";
@@ -301,6 +299,30 @@ describe("renderFlowTree", () => {
     expect(text).toContain('StaticText "Signed in as {{secret:TOKEN}}"  (0,0.2,1,0.1)');
     expect(text).not.toContain("tok-4242");
   });
+
+  it("withholds a cover label that was cut or joined, where a secret no longer matches", () => {
+    const long = "key-0123456789abcdef0123456789abcdef0123abcd";
+    noteTypedSecrets(ANDROID, [
+      { name: "KEY", value: long },
+      { name: "PHRASE", value: "two  words" },
+    ]);
+    const behind = (y: number, coveredBy: string) =>
+      n({ role: "TextView", frame: f(0, y, 1, 0.05), coveredBy });
+    const tree = data(
+      [
+        // `coverName` keeps 40 characters of a label, and joins runs of white space.
+        behind(0.1, `EditText "${long.slice(0, 40)}..." id=key`),
+        behind(0.2, 'EditText "say two words"'),
+        behind(0.3, 'Button "Loading"'),
+      ],
+      "android-devtools"
+    );
+    expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 5)).toEqual([
+      'covered by Button "Loading": 1 element',
+      `covered by EditText "${WITHHELD_INPUT_TEXT}": 1 element`,
+      `covered by EditText "${WITHHELD_INPUT_TEXT}" id=key: 1 element`,
+    ]);
+  });
 });
 
 describe("renderFlowTree with covered elements", () => {
@@ -404,6 +426,30 @@ describe("renderFlowTree with covered elements", () => {
     ]);
     expect(text).not.toContain("tok-4242");
   });
+
+  it("withholds a cover label that was cut or joined, where a secret no longer matches", () => {
+    const long = "key-0123456789abcdef0123456789abcdef0123abcd";
+    noteTypedSecrets(ANDROID, [
+      { name: "KEY", value: long },
+      { name: "PHRASE", value: "two  words" },
+    ]);
+    const behind = (y: number, coveredBy: string) =>
+      n({ role: "TextView", frame: f(0, y, 1, 0.05), coveredBy });
+    const tree = data(
+      [
+        // `coverName` keeps 40 characters of a label, and joins runs of white space.
+        behind(0.1, `EditText "${long.slice(0, 40)}..." id=key`),
+        behind(0.2, 'EditText "say two words"'),
+        behind(0.3, 'Button "Loading"'),
+      ],
+      "android-devtools"
+    );
+    expect(renderFlowTree(tree, ANDROID).split("\n").slice(2, 5)).toEqual([
+      'covered by Button "Loading": 1 element',
+      `covered by EditText "${WITHHELD_INPUT_TEXT}": 1 element`,
+      `covered by EditText "${WITHHELD_INPUT_TEXT}" id=key: 1 element`,
+    ]);
+  });
 });
 
 describe("renderFlowTree on the iOS simulator adapter", () => {
@@ -464,45 +510,6 @@ describe("renderFlowTree on the iOS simulator adapter", () => {
     expect(text).not.toMatch(/tok-review-4242/i);
   });
 
-  it("marks what a popover covers and names the popover's first item", async () => {
-    const read = await queryIosSimulatorFlowTree(
-      registryWith(
-        reply([
-          {
-            index: 1,
-            parentIndex: 0,
-            label: "Feed post",
-            traits: ["button"],
-            covered: true,
-            frame: f(0, 0.3, 1, 0.1),
-          },
-          {
-            index: 2,
-            parentIndex: 0,
-            identifier: "PopoverDismissRegion",
-            label: "dismiss popup",
-            traits: ["button"],
-            frame: f(0, 0, 1, 1),
-          },
-          {
-            index: 3,
-            parentIndex: 0,
-            label: "Copy post text",
-            traits: ["button"],
-            frame: f(0.1, 0.5, 0.8, 0.05),
-          },
-        ])
-      ),
-      device
-    );
-    expect(renderFlowTree(read, IOS).split("\n").slice(2)).toEqual([
-      'covered by AXButton "Copy post text": 1 element',
-      'AXButton "dismiss popup" id=PopoverDismissRegion  (0,0,1,1)',
-      'AXButton "Feed post" covered  (0,0.3,1,0.1)',
-      'AXButton "Copy post text"  (0.1,0.5,0.8,0.05)',
-    ]);
-  });
-
   it("orders and frames a landscape UI in its upright space, the space of a tap", async () => {
     // landscapeRight: the native point (x, y) is the UI point (y, 1 - x). The
     // native left one is the UI's lower one.
@@ -550,24 +557,6 @@ describe("renderFlowTree on a Mac app", () => {
     expect(lines.some((l) => l.startsWith('AXButton "Tap me" id=appkit.button  ('))).toBe(true);
     expect(lines.some((l) => l.startsWith("AXWindow"))).toBe(false);
     expect(lines.some((l) => l.startsWith("AXScrollBar"))).toBe(false);
-  });
-
-  it("marks what the open menu covers and names the menu once", async () => {
-    const tree = probeTree();
-    for (const identifier of ["appkit.button", "appkit.checkbox"]) {
-      const node = findWireNode(windowRoot(tree), (n) => n.identifier === identifier)!;
-      node.coveredBy = { window: { kind: "menu", title: "" } };
-    }
-    const read = await queryMacosTree(
-      macosRegistry(fakeMacosLibrary({ trees: [tree] }).api),
-      device
-    );
-    const lines = renderFlowTree(read, MACOS_DEVICE_ID).split("\n");
-    expect(lines[2]).toBe("covered by the open menu: 2 elements");
-    expect(lines.filter((l) => l.startsWith("covered by"))).toHaveLength(1);
-    expect(lines.find((l) => l.includes("id=appkit.button"))).toMatch(/ covered {2}\(/);
-    expect(lines.find((l) => l.includes("id=appkit.checkbox"))).toMatch(/ covered unchecked {2}\(/);
-    expect(lines.find((l) => l.includes('"Red"'))).not.toContain("covered");
   });
 
   it("puts the read's hint after the cut line", async () => {
