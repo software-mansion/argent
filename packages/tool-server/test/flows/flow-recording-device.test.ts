@@ -16,15 +16,19 @@ const statusBar = vi.hoisted(() => ({
   /** Pins and restores in order. */
   events: [] as string[],
   onRestore: undefined as (() => void) | undefined,
+  /** Makes every pin fail, as a broken adb or simctl does. */
+  failPins: false,
 }));
+const hasBar = (id: string) => id.startsWith("emulator-") || /^[0-9A-F-]{36}$/i.test(id);
 // Replaces the suite-wide stub (test/setup/stub-status-bar.ts) with one that records.
 vi.unmock("../../src/utils/status-bar");
 vi.mock("../../src/utils/status-bar", () => ({
   pinStatusBar: vi.fn(async (device: { id: string }) => {
     statusBar.pinned.push(device.id);
     statusBar.events.push("pin");
-    return device.id.startsWith("emulator-") || /^[0-9A-F-]{36}$/i.test(device.id);
+    return !statusBar.failPins && hasBar(device.id);
   }),
+  hasStatusBar: vi.fn(async (device: { id: string }) => hasBar(device.id)),
   restoreStatusBar: vi.fn(async (device: { id: string }) => {
     statusBar.onRestore?.();
     statusBar.restored.push(device.id);
@@ -63,6 +67,7 @@ beforeEach(async () => {
   statusBar.pinned = [];
   statusBar.restored = [];
   statusBar.events = [];
+  statusBar.failPins = false;
   statusBar.onRestore = undefined;
   macos.refusal = null;
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "rec-device-")));
@@ -328,6 +333,25 @@ describe("a start that goes wrong", () => {
 
     expect((await start("a", EMU)).message).toContain("The status bar is pinned");
     expect(statusBar.pinned).toEqual([EMU]);
+  });
+
+  it("says that a pin failed, and tries it again at the next step", async () => {
+    statusBar.failPins = true;
+    expect((await start("a", EMU)).message).toBe(
+      `Started recording "a" e2e test on ${EMU}. The status bar could not be pinned, so a ` +
+        `recorded snapshot sees the live clock. The next e2e-add-step \`step\` tries again.`
+    );
+    const reg = registry();
+    await addStep(reg, "a", EMU, "echo: one");
+    expect(statusBar.pinned).toEqual([EMU, EMU]);
+
+    statusBar.failPins = false;
+    await addStep(reg, "a", EMU, "echo: two");
+    await addStep(reg, "a", EMU, "echo: three");
+    // Pinned at the third try, and kept from there.
+    expect(statusBar.pinned).toEqual([EMU, EMU, EMU]);
+    await finish("a");
+    expect(statusBar.restored).toEqual([EMU]);
   });
 
   it("pins at the next step after a start cancelled before its pin", async () => {

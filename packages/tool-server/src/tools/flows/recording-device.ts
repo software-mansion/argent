@@ -5,6 +5,7 @@ import {
   deviceClaims,
   DeviceInUseError,
 } from "../../utils/device-claims";
+import { hasStatusBar } from "../../utils/status-bar";
 import {
   __resetStatusBarHoldsForTesting,
   holdStatusBar,
@@ -107,17 +108,17 @@ export function cancelReservation(binding: DeviceBinding): void {
 /**
  * Pins the status bar for the binding `holder` holds, and keeps the caller's
  * device claim. `replaced` is the take a restart discards: its binding, on
- * another device, is released first. Resolves whether the status bar is
- * pinned.
+ * another device, is released first. Resolves `pinned`, `failed` when the
+ * device has a status bar that could not be pinned, or `none`.
  */
 export async function holdRecordingDevice(
   holder: BindingHolder,
   opts: { replaced?: BindingHolder | null; session?: string; signal?: AbortSignal }
-): Promise<boolean> {
+): Promise<"pinned" | "failed" | "none"> {
   if (opts.replaced) await releaseRecordingDevice(opts.replaced);
   ownRecordingDevice(holder);
   const binding = holder.binding;
-  if (!binding || binding.released) return false;
+  if (!binding || binding.released) return "none";
   // A restart from another session ends the hold on the earlier session's claim.
   if (binding.claimSession && binding.claimSession !== opts.session) {
     deviceClaims.endRecordingHold(binding.device.id);
@@ -125,12 +126,14 @@ export async function holdRecordingDevice(
   binding.claimSession = opts.session;
   const statusBar = (binding.statusBar ??= holdStatusBar(binding.device, opts.signal));
   touchRecordingDevice(holder);
-  const pinned = (await statusBar) !== null;
-  // A cancelled call pinned nothing: the next recording call tries again.
-  if (!pinned && opts.signal?.aborted && binding.statusBar === statusBar) {
+  if ((await statusBar) !== null) return "pinned";
+  // A cancelled call, or a failed pin of a status bar: the next recording call
+  // tries again.
+  const failed = !opts.signal?.aborted && (await hasStatusBar(binding.device));
+  if ((failed || opts.signal?.aborted) && binding.statusBar === statusBar) {
     delete binding.statusBar;
   }
-  return pinned;
+  return failed ? "failed" : "none";
 }
 
 /**

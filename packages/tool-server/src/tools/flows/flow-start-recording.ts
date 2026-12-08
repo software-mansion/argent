@@ -230,8 +230,14 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
       await hold();
       throw error;
     }
-    const pinned = await hold();
-    const pin = pinned ? " The status bar is pinned until e2e-finish-recording." : "";
+    const statusBar = await hold();
+    const pin =
+      statusBar === "pinned"
+        ? " The status bar is pinned until e2e-finish-recording."
+        : statusBar === "failed"
+          ? " The status bar could not be pinned, so a recorded snapshot sees the live clock. " +
+            "The next e2e-add-step `step` tries again."
+          : "";
 
     // Recordings are keyed per flow file, so only a same-key restart replaces
     // anything; starting a *different* flow abandons nothing to report.
