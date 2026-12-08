@@ -1595,6 +1595,7 @@ async function scrollToVisible(
       ignoresKeys: true,
       scrollTo: { within: within !== undefined, end },
       noLibrary,
+      cut: cutRead,
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
@@ -2168,6 +2169,8 @@ interface MissContext {
    * library finds, so it is not called stale.
    */
   noLibrary?: HitCheckMissing;
+  /** The tree the miss was judged on was cut at a size limit; else the last read says. */
+  cut?: boolean;
 }
 
 /**
@@ -2266,6 +2269,12 @@ async function staleSelectorReason(
   context: MissContext = {}
 ): Promise<string | "aborted" | undefined> {
   const { ignoresKeys = false, scrollTo } = context;
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  if (!(context.cut ?? env.lastRead?.truncated === true)) {
+    const state = stateMissReason(env, sel, missed);
+    if (state !== undefined) return state;
+  }
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.
   const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;
@@ -2356,11 +2365,7 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  // The element shows in another state: no cover or stale id explains that. On a
-  // cut tree the element in the wanted state can be past the cut.
-  const state = cut ? undefined : stateMissReason(env, sel);
-  if (state !== undefined) return { ok: false, reason: withNoLibraryControls(state, missing) };
-  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing, cut });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
@@ -2373,19 +2378,20 @@ async function selectorMissReason(
  * A miss on the selector's own state: the element shows, in another state.
  * Undefined when the selector has no state of its own, or nothing shows without it.
  */
-function stateMissReason(env: ActionEnv, sel: FlowSelector): string | undefined {
+function stateMissReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
   const { selected, checked, disabled, ...rest } = sel;
   const states = { selected, checked, disabled };
   if (Object.values(states).every((v) => v === undefined)) return undefined;
   const tree = env.lastRead?.tree;
-  if (!tree || !flowFindAll(tree, rest).some(isVisible)) return undefined;
+  // Shown, not only on screen: a covered or hidden element does not show.
+  if (!tree || !flowFindAll(tree, rest).some(isShown)) return undefined;
   const wanted = Object.entries(states)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
   return (
-    `no visible element matched selector ${describeSelector(sel)}: ${describeSelector(rest)} ` +
-    `shows, but not with ${wanted}. Its marks in e2e-tree show its state`
+    `${missed}: ${describeSelector(rest)} shows, but not with ${wanted}. ` +
+    "Its marks in e2e-tree show its state"
   );
 }
 
