@@ -161,6 +161,8 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 `e2e-start-recording` replaces the whole file, including the `requires` block. To keep the block when you record an e2e test again, pass it in the `requires` argument of the tool.
 
+When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
+
 ## Selectors
 
 A selector finds an element on the screen. Write a selector as an explicit map:
