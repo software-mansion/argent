@@ -959,6 +959,56 @@ describe("Mac app screen recording across restarts", () => {
     expect(startsOf(calls)).toHaveLength(1);
   });
 
+  it("holds a restart that comes during the stop until the part is written out", async () => {
+    const { api } = await makeSession();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const events: string[] = [];
+    let outputPath = "";
+    const { app, calls, relaunch } = fakeMacosApp({
+      "ScreenRecording.start": (params) => {
+        outputPath = params.outputPath as string;
+        return { width: 1600, height: 1000 };
+      },
+      "ScreenRecording.stop": async () => {
+        await held;
+        writeFileSync(outputPath, "video-1");
+        events.push("written");
+        return STOP_REPLY;
+      },
+    });
+    const started = await startMacosCapture(api, app, START);
+
+    const stopping = stopMacosCapture(api);
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.method === "ScreenRecording.stop")).toBe(true)
+    );
+    const restarting = relaunch(MAC_PID, async () => {
+      events.push("quit");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual([]);
+    release();
+    await restarting;
+
+    expect(events).toEqual(["written", "quit"]);
+    expect((await stopping).outputFile).toBe(started.outputFile);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(startsOf(calls)).toHaveLength(1);
+  });
+
+  it("keeps the time left when the wall clock steps back", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    await startMacosCapture(api, app, { ...START, timeLimitSeconds: 600 });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    await relaunch();
+    expect(startsOf(calls).map((c) => c.params.timeLimitSeconds)).toEqual([600, 590]);
+  });
+
   it("goes on in the same process when the app refuses to quit", async () => {
     const { api } = await makeSession();
     const { app, calls, connection, refuseQuit } = partsApp();
@@ -1108,8 +1158,14 @@ describe("Mac app screen recording across restarts", () => {
     expect(stopped.warning).toBe(
       "The recording has 2 parts, cut where argent restarted the app, and they could not be " +
         "joined (the argent-macos-helper of this Argent build cannot join videos), so the video " +
-        `holds only the first one. The others are at ${path.join(path.dirname(started.outputFile), second!)}.`
+        `holds only the first one. The other part is at ${path.join(path.dirname(started.outputFile), second!)}.`
     );
+    // The numbers are those of the video it returns: the first part.
+    expect(stopped).toMatchObject({
+      durationMs: STOP_REPLY.durationMs,
+      wallClockMs: STOP_REPLY.wallClockMs,
+      trimmedMs: STOP_REPLY.trimmedMs,
+    });
   });
 
   it("keeps the parts it has when the app quits by itself during a later part", async () => {

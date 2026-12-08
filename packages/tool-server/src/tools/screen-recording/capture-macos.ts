@@ -103,10 +103,10 @@ async function sandboxTokens(
   return { tokens: [await issueSandboxExtension(file)] };
 }
 
-/** The app dropped the recording: the connection that started it closed. */
 /** Errors from `recordingLost`, which a part of a longer recording reports in short. */
 const lostRecordings = new WeakSet<Error>();
 
+/** The app dropped the recording: the connection that started it closed. */
 function recordingLost(bundleId: string, cause?: unknown): FailureError {
   const err = new FailureError(
     `The recording in ${bundleId} was lost: the connection that started it closed, and the ` +
@@ -340,7 +340,8 @@ function recordAcrossRelaunches(
   appFile: string,
   outputFile: string
 ): MacosCapture {
-  const deadline = Date.now() + params.timeLimitSeconds * 1_000;
+  // A monotonic clock: a step of the wall clock would move the time left.
+  const deadline = performance.now() + params.timeLimitSeconds * 1_000;
   const parts: Part[] = [{ connection, appFile, file: outputFile, ending: null }];
   /** The part being recorded: null from a quit until the next part starts. */
   let current: Part | null = parts[0];
@@ -377,7 +378,7 @@ function recordAcrossRelaunches(
     if (next === parts[parts.length - 1]!.connection && gap.cause === "restart") {
       gap.cause = "refused";
     }
-    const leftMs = deadline - Date.now();
+    const leftMs = deadline - performance.now();
     // The time-limit cap ends the recording.
     if (leftMs < 1_000) {
       gap.failures.push("less than a second of the time limit was left.");
@@ -471,8 +472,10 @@ function recordAcrossRelaunches(
       );
     }
     const warnings: string[] = [];
+    /** The parts in the video. */
+    let kept = recorded;
     const sum = (pick: (ended: EndedMacosRecording) => number) =>
-      recorded.reduce((total, part) => total + pick(part.ended!), 0);
+      kept.reduce((total, part) => total + pick(part.ended!), 0);
     let durationMs = sum((ended) => ended.durationMs);
     if (recorded.length === 1) {
       await fs.rename(recorded[0]!.file, outputFile);
@@ -495,19 +498,20 @@ function recordAcrossRelaunches(
       } catch (err) {
         // A failed join leaves nothing at `outputFile`.
         await fs.rename(recorded[0]!.file, outputFile);
-        durationMs = recorded[0]!.ended!.durationMs;
+        kept = recorded.slice(0, 1);
+        durationMs = sum((ended) => ended.durationMs);
+        const others = recorded.slice(1).map((part) => part.file);
         warnings.push(
           `The recording has ${recorded.length} parts, cut ${cutsWhere(cuts)}, and they could ` +
-            `not be joined (${messageOf(err)}), so the video holds only the first one. The ` +
-            `others are at ${recorded
-              .slice(1)
-              .map((part) => part.file)
-              .join(", ")}.`
+            `not be joined (${messageOf(err)}), so the video holds only the first one. ` +
+            (others.length === 1
+              ? `The other part is at ${others[0]}.`
+              : `The others are at ${others.join(", ")}.`)
         );
       }
     }
     warnings.push(...notes);
-    for (const part of recorded) {
+    for (const part of kept) {
       for (const warning of part.ended!.warnings) {
         if (!warnings.includes(warning)) warnings.push(warning);
       }
@@ -525,10 +529,14 @@ function recordAcrossRelaunches(
   return {
     end: () => {
       finishing ??= (async () => {
-        unobserve();
-        await resuming;
-        // Ends the current part, and waits for a quit still writing out the one before it.
-        await Promise.all(parts.map(endPart));
+        // A restart meanwhile waits in `beforeQuit` until the parts are written out.
+        try {
+          await resuming;
+          // Ends the current part, and waits for a quit still writing out the one before it.
+          await Promise.all(parts.map(endPart));
+        } finally {
+          unobserve();
+        }
         return assemble();
       })();
       // The cap fires this with nobody awaiting; a failure is for the stop

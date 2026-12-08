@@ -977,6 +977,26 @@ describe.skipIf(process.platform !== "darwin")("Mac app lifecycle (fake library)
     expect(events).toEqual(["afterLaunch new true"]);
   });
 
+  it("goes on with a launch when a relaunch observer throws", async () => {
+    await run("boot-device", { macosAppPath: appPath });
+    const app = await macosApp();
+    const events: string[] = [];
+    app.observeRelaunch({
+      beforeQuit: () => {
+        events.push("beforeQuit");
+        throw new Error("observer failed");
+      },
+      afterLaunch: () => {
+        events.push("afterLaunch");
+        throw new Error("observer failed");
+      },
+    });
+
+    await run("restart-app", { udid: DEVICE_ID, bundleId: BUNDLE_ID });
+    expect(events).toEqual(["beforeQuit", "afterLaunch"]);
+    expect(getTrackedMacosApp(BUNDLE_ID)).toBeDefined();
+  });
+
   describe("native network capture", () => {
     interface Listing {
       status: string;

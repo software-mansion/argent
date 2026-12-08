@@ -1788,15 +1788,27 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
   const relaunchObservers = new Set<MacosRelaunchObserver>();
 
   const notifyBeforeQuit = async (): Promise<void> => {
-    for (const observer of [...relaunchObservers]) await observer.beforeQuit().catch(() => {});
+    for (const observer of [...relaunchObservers]) {
+      try {
+        await observer.beforeQuit();
+      } catch {
+        // An observer's failure is its own; the launch goes on.
+      }
+    }
   };
 
   /** With no connection, tells of the one calls go over now, when the app still runs. */
   const notifyAfterLaunch = async (connection?: MacosAppConnection): Promise<void> => {
+    // A dispose closes the connection a launch in flight made.
+    if (disposed) return;
     const live = connection ?? (channel?.isOpen && channel.handshake && connectionOf(channel));
     if (!live) return;
     for (const observer of [...relaunchObservers]) {
-      await observer.afterLaunch(live).catch(() => {});
+      try {
+        await observer.afterLaunch(live);
+      } catch {
+        // An observer's failure is its own; the launch goes on.
+      }
     }
   };
 
@@ -1997,6 +2009,7 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
     api,
     dispose: () => {
       disposed = true;
+      relaunchObservers.clear();
       macosCaptures.delete(capture);
       // The records go with the service: a call that still holds it lists none.
       records.clear();
