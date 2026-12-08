@@ -269,6 +269,18 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Play");
   });
 
+  it("does not borrow a password label from a field not visible to the user", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[0,0][200,100]" clickable="true">
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Sign in"/>
+    <node class="android.widget.EditText" bounds="[0,0][200,100]" password="true" visible-to-user="false"/>
+  </node>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Sign in");
+  });
+
   it("counts rows scrolled out of view that are not visible to the user", () => {
     // The helper marks a row scrolled out of its ScrollView as not visible.
     const xml = `<?xml version='1.0' encoding='UTF-8'?>

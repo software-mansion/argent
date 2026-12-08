@@ -344,17 +344,18 @@ function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
+    const shown = visibleToUser(x.attrs);
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
-      if (!seen.has("[password]")) {
+      if (shown && !seen.has("[password]")) {
         seen.add("[password]");
         parts.push("[password]");
       }
       continue;
     }
     for (const k of ["text", "content-desc"] as const) {
-      const v = visibleToUser(x.attrs) ? (x.attrs[k] ?? "").trim() : "";
+      const v = shown ? (x.attrs[k] ?? "").trim() : "";
       if (v && !seen.has(v)) {
         seen.add(v);
         parts.push(v);
