@@ -29,6 +29,7 @@ import {
   parseFlow,
   runDeferredShutdown,
 } from "../../src/tools/flows/flow-utils";
+import { restoreLaunch, type RecordingRunState } from "../../src/tools/flows/flow-run";
 import { ArtifactStore } from "../../src/artifacts";
 import { InvalidToolInputError } from "../../src/utils/capability";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
@@ -1359,7 +1360,11 @@ describe("a step line with what can go wrong around its run", () => {
     expect(again.message).toBe("Recorded step 2.");
   });
 
-  it("keeps the attach of a fragment shutdown drained while an unsaved step ran", async () => {
+  it.each([
+    ["a step whose append failed", "snapshot: other", true],
+    ["an attach whose append failed", "launch: { chromium: ./a }", true],
+    ["a step that failed", "run: snapfail.yaml", false],
+  ])("keeps the attach of a fragment shutdown drained during %s", async (_, step, breakAppend) => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "drained", project_root: tmpDir });
     const CHR = "chromium-cdp-9222";
@@ -1371,24 +1376,31 @@ describe("a step line with what can go wrong around its run", () => {
       filePath("pfrag"),
       "version: 2\nsteps:\n  - echo: x\nshutdown:\n  - launch: { chromium: ./b }\n"
     );
+    await fs.writeFile(
+      filePath("snapfail"),
+      "version: 2\nsteps:\n  - snapshot: home\n  - assert: { visible: { text: Gone } }\n"
+    );
     let during: (() => Promise<void>) | undefined;
+    const drainNow = async () => {
+      const run = during;
+      during = undefined;
+      await run?.();
+    };
     const reg = registry();
     const invoke = reg.invokeTool;
     reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
       if (id !== "screenshot") return invoke(id, args);
-      const run = during;
-      during = undefined;
-      await run?.();
+      await drainNow();
       return { image: { hostPath: shot } };
     }) as Registry["invokeTool"];
     vi.mocked(reg.resolveService).mockImplementation(async () => ({
       isReady: () => true,
-      refreshViewport: async () => {},
+      refreshViewport: drainNow,
     }));
-    const line = (step: string) =>
+    const line = (text: string) =>
       createFlowAddStepTool(reg).execute(
         {},
-        { name: "drained", project_root: tmpDir, udid: CHR, step },
+        { name: "drained", project_root: tmpDir, udid: CHR, step: text },
         { artifacts: new ArtifactStore() } as never
       );
     await line("snapshot: home");
@@ -1396,17 +1408,28 @@ describe("a step line with what can go wrong around its run", () => {
     const session = (await getRecordingSession(tmpDir, "drained"))!;
     const saved = await fs.readFile(filePath("drained"), "utf8");
     during = async () => {
-      // A finish or a shutdown: true call drains the queue (attaching ./b), and a
-      // hand edit then breaks the append of the running step.
+      // A finish or a shutdown: true call drains the queue, attaching ./b.
       await runDeferredShutdown(session, { artifacts: new ArtifactStore() } as never);
-      await fs.writeFile(filePath("drained"), "steps: [", "utf8");
+      // A hand edit then breaks the append of the running step.
+      if (breakAppend) await fs.writeFile(filePath("drained"), "steps: [", "utf8");
     };
-    await expect(line("snapshot: other")).rejects.toThrow(/not recorded/);
+    if (breakAppend) await expect(line(step)).rejects.toThrow(/not recorded/);
+    else expect((await line(step)).message).toMatch(/^Not recorded: .*Gone/);
     await fs.writeFile(filePath("drained"), saved, "utf8");
 
     const again = await line("snapshot: home");
 
     expect(again.message).toBe("Recorded step 3.");
+  });
+
+  it("keeps the attach of a fragment shutdown drained while a failed append waited", () => {
+    // The step launched nothing; a finish drained the queue (attaching ./b) before the append failed.
+    const unchanged = { chromiumLaunched: false, attachedAppPath: undefined };
+    const run = { chromiumLaunched: true, attachedAppPath: "/app/b" } as RecordingRunState;
+
+    restoreLaunch(run, unchanged, unchanged);
+
+    expect(run).toEqual({ chromiumLaunched: true, attachedAppPath: "/app/b" });
   });
 
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {

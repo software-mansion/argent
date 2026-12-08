@@ -1357,6 +1357,10 @@ export async function runRecordingStep(
     recording: true,
   };
   let threw = true;
+  // What an unsaved step's launch is put back to: the run's values right
+  // before the step's are written back, so a fragment shutdown drained while
+  // the step ran keeps what it set.
+  let launched = launchFields(run);
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
@@ -1369,7 +1373,7 @@ export async function runRecordingStep(
     threw = false;
   } finally {
     // The device as the step left it, for the next step line.
-    const launched = launchFields(run);
+    launched = launchFields(run);
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
@@ -1399,7 +1403,7 @@ export async function runRecordingStep(
         }
       : {}),
     baselines,
-    launch: { before: launchFields(since), after: launchFields(state) },
+    launch: { before: launched, after: launchFields(state) },
   };
 }
 
