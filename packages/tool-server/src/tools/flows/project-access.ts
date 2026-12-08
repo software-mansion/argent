@@ -198,6 +198,53 @@ export class HostProjectAccess implements ProjectAccess {
   }
 }
 
+/** A baseline that {@link StagedBaselines.apply} wrote, or the reason it could not. */
+export type StagedBaselineWrite =
+  { path: string; replaced: boolean } | { path: string; error: string };
+
+/**
+ * The project of a recording's step line: a baseline write is held, and a
+ * read of a held baseline gets the held bytes, until {@link apply} writes
+ * them through `inner` once the step is saved. A step line that fails, is
+ * cancelled, or cannot be saved drops them, so it writes no file.
+ */
+export class StagedBaselines implements ProjectAccess {
+  readonly mode: ProjectAccess["mode"];
+  private readonly held = new Map<string, Buffer>();
+
+  constructor(private readonly inner: ProjectAccess) {
+    this.mode = inner.mode;
+  }
+
+  resolveFlowFile(anchorDir: string, target: string): Promise<ResolvedFlowFile> {
+    return this.inner.resolveFlowFile(anchorDir, target);
+  }
+
+  async readFile(filePath: string): Promise<Buffer | null> {
+    return this.held.get(filePath) ?? this.inner.readFile(filePath);
+  }
+
+  async writeBaseline(filePath: string, bytes: Buffer): Promise<{ replaced: boolean }> {
+    const replaced = this.held.has(filePath) || (await this.inner.readFile(filePath)) !== null;
+    this.held.set(filePath, bytes);
+    return { replaced };
+  }
+
+  /** Write the held baselines in order. A write that fails does not stop the next one. */
+  async apply(): Promise<StagedBaselineWrite[]> {
+    const writes: StagedBaselineWrite[] = [];
+    for (const [filePath, bytes] of this.held) {
+      try {
+        writes.push({ path: filePath, ...(await this.inner.writeBaseline(filePath, bytes)) });
+      } catch (err) {
+        writes.push({ path: filePath, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    this.held.clear();
+    return writes;
+  }
+}
+
 /** The decoded size cap of a baseline the client writes; mirrors the file-input cap. */
 const BASELINE_CAP_BYTES = 32 * 1024 * 1024;
 

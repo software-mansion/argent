@@ -239,6 +239,13 @@ export async function runSnapshot(
     name: string;
     maxMismatch: number;
     updateBaselines: boolean;
+    /**
+     * A recording's step line (flow-run's `ExecState.recordingSnapshots`): the keys
+     * whose baselines the recording already wrote. A key not in it writes its
+     * baseline, which `project` holds until the step is saved, and joins it;
+     * a key in it compares.
+     */
+    recorded?: Set<string>;
     cropOn?: FlowSelector;
     /** The app this capture is taken from (flow-run's `snapshotAppIdentity` shape). */
     appIdentity: string;
@@ -361,7 +368,8 @@ export async function runSnapshot(
   let baselineCopyDir: string | undefined;
   let keepBaselineCopy = false;
   const hostBaseline = async (bytes: Buffer): Promise<string> => {
-    if (!onClient) return baselinePath;
+    // A recording's baseline may be held, and the file is then an older take.
+    if (!onClient && opts.recorded === undefined) return baselinePath;
     baselineCopyDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-baseline-"));
     const copy = path.join(baselineCopyDir, key);
     await fs.writeFile(copy, bytes);
@@ -392,11 +400,12 @@ export async function runSnapshot(
       currentPath = croppedPath;
     }
 
-    if (opts.updateBaselines) {
+    if (opts.updateBaselines || (opts.recorded !== undefined && !opts.recorded.has(snapshotKey))) {
       const { replaced } = await opts.project.writeBaseline(
         baselinePath,
         await fs.readFile(currentPath)
       );
+      opts.recorded?.add(snapshotKey);
       // The folded key makes this the file a local run compares against, so a
       // remote capture replacing it says so. Otherwise a cloud refresh of a
       // committed baseline reads exactly like a local one.
@@ -416,6 +425,10 @@ export async function runSnapshot(
         };
       }
       const written = replaced ? `baseline updated${source}` : `baseline written${source}`;
+      // A recording writes the file only once the step is saved.
+      if (opts.recorded !== undefined) {
+        return { ...captureWarned, status: "pass", reason: `${written} (${key})`, snapshotKey };
+      }
       const baseline = await store.register({
         hostPath: baselinePath,
         kind: "screenshot",
@@ -442,6 +455,12 @@ export async function runSnapshot(
         }
         throw new Error(`Could not read PNG at ${file}: ${err.message}`, { cause: err });
       });
+    // A recording compares only with a capture an earlier step of it took.
+    const again =
+      opts.recorded === undefined
+        ? ""
+        : ". An earlier step of this recording took this snapshot, so this one compares with " +
+          "that image. To keep both images, give this snapshot another name";
     let stored = await readBaseline(baselinePath);
     // A baseline an older Argent took of a landscape UI on an iOS simulator is
     // in the screen's portrait-native space: sideways, and keyed by the
@@ -479,7 +498,7 @@ export async function runSnapshot(
         reason:
           `no baseline for "${opts.name}" on this device class — expected ${baselinePath}, ` +
           `nothing was compared. Run with updateBaselines (--update-baselines) to adopt the ` +
-          `current screen, then review and commit it`,
+          `current screen, then review and commit it${again}`,
         snapshotKey,
         artifacts: { current: await currentArtifact() },
       };
@@ -531,7 +550,8 @@ export async function runSnapshot(
               ? `. The element's size drifted — crop a fixed-size container, or re-adopt ` +
                 `with updateBaselines`
               : "") +
-            (posture ? `. ${posture}` : ""),
+            (posture ? `. ${posture}` : "") +
+            again,
           snapshotKey,
           artifacts: {
             baseline: await baselineArtifact(localBaseline),
@@ -565,7 +585,7 @@ export async function runSnapshot(
         });
         keepInOutputDir = contextDiffPath;
       }
-      return { ...captureWarned, status: "fail", reason, snapshotKey, artifacts };
+      return { ...captureWarned, status: "fail", reason: reason + again, snapshotKey, artifacts };
     } finally {
       if (outputDir !== undefined) await cleanupDiffDir(outputDir, keepInOutputDir);
     }

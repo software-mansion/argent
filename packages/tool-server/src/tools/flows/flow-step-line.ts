@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import {
   canonicalToolId,
@@ -41,6 +42,7 @@ import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
 import { elementLine, renderFlowTree } from "./flow-tree-text";
 import { toolStepUploadIssue } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
+import type { StagedBaselineWrite } from "./project-access";
 
 /** What a step line matched for one selector: `matched` is absent when nothing did. */
 interface ResolvedSelector {
@@ -59,6 +61,11 @@ export interface StepLineResult {
   savedTo?: FlowSavedTo;
   /** A saved `tool:` step: what the tool answered. */
   toolResult?: unknown;
+  /**
+   * The snapshot baselines the saved step wrote. `replaced`: a file was there
+   * before, from an older take.
+   */
+  baselines?: { path: string; replaced: boolean }[];
   resolved: ResolvedSelector[];
   warning?: string;
   /**
@@ -247,6 +254,7 @@ export async function addStepLine(
       : result.reports.find((r) => r.status === "fail" || r.status === "error");
     const notes: string[] = [];
     let saved: { savedTo: FlowSavedTo; stepCount: number } | undefined;
+    let writes: StagedBaselineWrite[] = [];
     if (!failed && !result.aborted) {
       // Queued before the append, which waits for the flow-file lock: a
       // finish that holds it then runs the block, or ends the session, and
@@ -285,6 +293,12 @@ export async function addStepLine(
         throw err;
       }
       keepRecordingOutput(session, block, result.output, ranAgainst);
+      // The step is saved, so its baselines are written, and a later
+      // snapshot with the same key compares with them.
+      writes = await result.baselines.apply();
+      for (const write of writes) {
+        if (wasWritten(write)) run.snapshotKeys.add(path.basename(write.path, ".png"));
+      }
     } else if (result.deferredShutdown) {
       // No step was saved, so a replay has no `run:` step to run it for.
       notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
@@ -303,8 +317,9 @@ export async function addStepLine(
         : {};
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
     const what = block === "shutdown" ? "shutdown step" : "step";
+    const written = writes.filter(wasWritten);
     const message = saved
-      ? [`Recorded ${what} ${saved.stepCount}.`]
+      ? [`Recorded ${what} ${saved.stepCount}.`, ...baselineSentences(writes)]
       : [
           `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`,
           "The e2e test file did not change.",
@@ -325,11 +340,50 @@ export async function addStepLine(
         : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
       ...(saved && step.kind === "tool" ? { toolResult: result.reports[0]?.result } : {}),
+      ...(written.length > 0 ? { baselines: written } : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
       ...(tree.text !== undefined ? { tree: tree.text } : {}),
     };
   });
+}
+
+function wasWritten(
+  write: StagedBaselineWrite
+): write is Extract<StagedBaselineWrite, { replaced: boolean }> {
+  return !("error" in write);
+}
+
+/** What the message of a saved step says about the baselines its snapshots wrote. */
+function baselineSentences(writes: StagedBaselineWrite[]): string[] {
+  const names = (list: StagedBaselineWrite[]) => list.map((w) => path.basename(w.path)).join(", ");
+  const sentences: string[] = [];
+  const ok = writes.filter(wasWritten);
+  for (const [replaced, verb] of [
+    [false, "written"],
+    [true, "updated"],
+  ] as const) {
+    const these = ok.filter((w) => w.replaced === replaced);
+    if (these.length > 0) {
+      sentences.push(`${these.length === 1 ? "Baseline" : "Baselines"} ${verb}: ${names(these)}.`);
+    }
+  }
+  if (ok.length > 0) {
+    sentences.push(
+      ok.length === 1
+        ? "Examine the image before you commit it."
+        : "Examine the images before you commit them."
+    );
+  }
+  for (const w of writes) {
+    if (!wasWritten(w)) {
+      sentences.push(
+        `Baseline not written: ${path.basename(w.path)} (${w.error}). A replay fails at this ` +
+          `snapshot until a run with updateBaselines writes it.`
+      );
+    }
+  }
+  return sentences;
 }
 
 /**

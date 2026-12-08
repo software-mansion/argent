@@ -67,6 +67,7 @@ import {
   ClientProjectAccess,
   clientBaselineDir,
   HostProjectAccess,
+  StagedBaselines,
   type ProjectAccess,
 } from "./project-access";
 import {
@@ -1106,6 +1107,15 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    * Chromium instance fails, and a failed step says what it changed (`acted`).
    */
   recordingLine: boolean;
+  /**
+   * Set only for a recording's step line: the snapshot keys whose baselines
+   * the recording's saved steps wrote, and those this line wrote. A snapshot
+   * whose key is not in it writes its baseline through {@link project}, which
+   * holds the write until the step is saved; one whose key is in it compares,
+   * as a replay does. {@link updateBaselines} stays false, so a nested
+   * `tool: e2e-execute` run keeps its own baselines.
+   */
+  recordingSnapshots?: Set<string>;
 }
 
 /** The `acted` of a failed report: only a recording line says what a failed step did. */
@@ -1126,6 +1136,8 @@ export interface RecordingRunState {
   treeOutage: NonNullable<ActionEnv["treeOutage"]>;
   lastRead: NonNullable<ActionEnv["lastRead"]>;
   snapshotApps: Map<string, string>;
+  /** The keys of the snapshot baselines that the saved steps wrote. */
+  snapshotKeys: Set<string>;
   networkCaptureNoted: Map<string, string>;
   chromiumLaunched: boolean;
   attachedAppPath?: string;
@@ -1157,6 +1169,7 @@ export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): Record
     treeOutage: {},
     lastRead: {},
     snapshotApps: new Map(),
+    snapshotKeys: new Set(),
     networkCaptureNoted: new Map(),
     chromiumLaunched: launch !== undefined && device.platform === "chromium",
     appStarted:
@@ -1247,6 +1260,11 @@ export interface RecordingStepResult {
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
    */
   deferredShutdown?: ReturnType<typeof deferShutdown>;
+  /**
+   * The baselines the step's snapshots wrote, held until the caller saves the
+   * step and applies them.
+   */
+  baselines: StagedBaselines;
 }
 
 /**
@@ -1262,6 +1280,8 @@ export async function runRecordingStep(
   const { run } = input;
   const since = runStateFields(run);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
+  const project = input.linked ? new ClientProjectAccess({}) : new HostProjectAccess();
+  const baselines = new StagedBaselines(project);
   const state: ExecState = {
     registry,
     ctx,
@@ -1276,7 +1296,7 @@ export async function runRecordingStep(
     ...(input.onResolve ? { onResolve: input.onResolve } : {}),
     flowsDir: path.dirname(canonicalPath),
     viaUpload: false,
-    project: input.linked ? new ClientProjectAccess({}) : new HostProjectAccess(),
+    project: baselines,
     baselineDir: input.linked
       ? ""
       : baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
@@ -1303,6 +1323,7 @@ export async function runRecordingStep(
     inShutdown: false,
     appStarted: run.appStarted,
     recordingLine: true,
+    recordingSnapshots: new Set(run.snapshotKeys),
   };
   const scope: StepScope = {
     runStack: [...(ctx?.flowStack ?? []), { canonical: canonicalPath, display: input.display }],
@@ -1332,14 +1353,18 @@ export async function runRecordingStep(
     if (!passed) run.chromiumLaunched = launched;
     await teardownOwned(state);
   }
+  // A fragment's deferred shutdown runs after the step was saved, or at once
+  // when it was not, so its snapshots compare, as a replay's do.
+  const { recordingSnapshots: _, ...replayed } = state;
   return {
     reports: state.reports,
     aborted: state.signal?.aborted === true,
     output: state.output.doc,
     typedSecret: state.secret.typed === true,
     ...(!input.shutdown && canDeferShutdown(state, false)
-      ? { deferredShutdown: deferShutdown(state, run) }
+      ? { deferredShutdown: deferShutdown({ ...replayed, project }, run) }
       : {}),
+    baselines,
   };
 }
 
@@ -3359,6 +3384,7 @@ async function execLeafStep(
           name: step.name,
           maxMismatch: step.maxMismatch ?? DEFAULT_MAX_MISMATCH,
           updateBaselines: state.updateBaselines,
+          ...(state.recordingSnapshots ? { recorded: state.recordingSnapshots } : {}),
           cropOn: step.cropOn,
           appIdentity: snapshotAppIdentity(state),
           seenKeys: state.snapshotApps,
