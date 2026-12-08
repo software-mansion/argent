@@ -161,6 +161,8 @@ A `run:` fragment can also declare `requires`. When the run device does not sati
 
 `e2e-start-recording` replaces the whole file, including the `requires` block. To keep the block when you record an e2e test again, pass it in the `requires` argument of the tool.
 
+When the file already holds a saved e2e test with steps, and no recording of it is live, `e2e-start-recording` fails with `FLOW_FILE_EXISTS` and changes nothing. Pass `overwrite: true` to replace the test. A recording that the client keeps (see [the tool-server API](/docs/reference/tool-server-api)) is not checked, because the tool-server cannot read the file.
+
 ## Selectors
 
 A selector finds an element on the screen. Write a selector as an explicit map:
@@ -1117,7 +1119,7 @@ When a single e2e test run fails its steps, Argent prints the first step that fa
 
 A directory run with `--json` writes one document. The document holds `ok`, `total`, `passed`, `failed`, `skipped`, `durationMs`, and an `e2eTests` array. `durationMs` is the time of the directory run in milliseconds. The array holds one entry for each e2e test of the run, and one entry for each invalid `suite.config.yaml` file. Each entry holds the `path` and the `status`. An entry holds `report` when the e2e test produced one, whether it passed or failed its steps. An entry holds `error` instead when the tool call produced no report: a rejected run, a run error, or a reply that is not a report. Such an entry also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` puts the same two fields on its `error` record. An entry with the status `skip` holds neither. An entry that Argent skipped for its `requires` block or for its suite holds `reason`. `ok` is `false` when the directory run skipped all e2e tests.
 
-A single e2e test run with `--json` writes the report of that e2e test. The report holds `e2eTest`, the name of the e2e test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the e2e test or fragment that the step belongs to. Each step that ran holds its own `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `durationMs`. When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
+A single e2e test run with `--json` writes the report of that e2e test. The report holds `e2eTest`, the name of the e2e test, and `startedAt`, the start of the run in epoch milliseconds, and `durationMs`, the time of the run in milliseconds. Each step holds `e2eTest`, the e2e test or fragment that the step belongs to. Each step that ran holds its own `startedAt`, in epoch milliseconds, and `durationMs`. Each `progress` record of `--json-stream` holds one step, with the same `startedAt` and `durationMs`. When the run gets no report, Argent writes one JSON object on stderr instead. The object holds `event` and `error`. It also holds `error_code` and `error_kind` when the tool-server or the CLI sets them. `--json-stream` writes the same object on stdout.
 
 With `--json`, Argent writes these objects on stderr, one on each line. Argent writes one object for each of these errors:
 

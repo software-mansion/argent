@@ -294,6 +294,11 @@ export function labelOf(attrs: Record<string, string>): string {
   return (attrs.text ?? "").trim();
 }
 
+// A helper with `treeVersion` 2 writes the attribute only when it is false.
+export function visibleToUser(attrs: Record<string, string>): boolean {
+  return attrs["visible-to-user"] !== "false";
+}
+
 function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
   if (!b) return false;
   if (b.w <= 0 || b.h <= 0) return false;
@@ -339,17 +344,18 @@ function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
+    const shown = visibleToUser(x.attrs);
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
-      if (!seen.has("[password]")) {
+      if (shown && !seen.has("[password]")) {
         seen.add("[password]");
         parts.push("[password]");
       }
       continue;
     }
     for (const k of ["text", "content-desc"] as const) {
-      const v = (x.attrs[k] ?? "").trim();
+      const v = shown ? (x.attrs[k] ?? "").trim() : "";
       if (v && !seen.has(v)) {
         seen.add(v);
         parts.push(v);
@@ -413,6 +419,8 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
   type Frame = {
     parsed: ParsedXmlNode;
     scrollClip: PixelRect | null;
+    // The clip my parent enforces on me.
+    parentClip: PixelRect | null;
     // Everything below a WebView is web DOM Chromium mapped onto widget class
     // names, which the scroll and role rules read differently.
     inWebView: boolean;
@@ -421,7 +429,14 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
     visited: boolean;
   };
   const stack: Frame[] = [
-    { parsed: root, scrollClip: null, inWebView: false, inSelected: false, visited: false },
+    {
+      parsed: root,
+      scrollClip: null,
+      parentClip: null,
+      inWebView: false,
+      inSelected: false,
+      visited: false,
+    },
   ];
   const outputs = new Map<ParsedXmlNode, UiNode[]>();
 
@@ -442,6 +457,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
           stack.push({
             parsed: c,
             scrollClip: childClip,
+            parentClip: top.scrollClip,
             inWebView: childInWebView,
             inSelected: childInSelected,
             visited: false,
@@ -451,7 +467,15 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
     } else {
       outputs.set(
         top.parsed,
-        computeNodeOutput(top.parsed, top.scrollClip, top.inWebView, top.inSelected, outputs, opts)
+        computeNodeOutput(
+          top.parsed,
+          top.scrollClip,
+          top.parentClip,
+          top.inWebView,
+          top.inSelected,
+          outputs,
+          opts
+        )
       );
       stack.pop();
     }
@@ -462,6 +486,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
 function computeNodeOutput(
   parsed: ParsedXmlNode,
   scrollClip: PixelRect | null,
+  parentClip: PixelRect | null,
   inWebView: boolean,
   inSelected: boolean,
   outputs: Map<ParsedXmlNode, UiNode[]>,
@@ -489,6 +514,15 @@ function computeNodeOutput(
       }
       keptChildren.push(kid);
     }
+  }
+
+  // A 0x0 wrapper is not visible to the user even when its overflowing children
+  // are, so only the node goes. A node scrolled out of `parentClip` stays for
+  // the parent to count in `scrollHidden`.
+  const scrolledOut =
+    parentClip && bounds && bounds.w > 0 && bounds.h > 0 && rectFullyOutside(bounds, parentClip);
+  if (!visibleToUser(attrs) && !scrolledOut) {
+    return keptChildren;
   }
 
   // Chromium publishes the web DOM as the WebView's children, so the trim

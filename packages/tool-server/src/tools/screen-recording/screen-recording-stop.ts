@@ -63,7 +63,7 @@ export const screenRecordingStopTool: ToolDefinition<
   id: "screen-recording-stop",
   description: `Stop a screen recording and retrieve its MP4. Call this even after the time limit or an early capture exit. The tool downloads recordings from remote simulators.
 Returns the saved \`video\` and its \`durationMs\`. When trimming removes still sections, \`wallClockMs\` gives the original duration and \`trimmedMs\` gives the time removed. On a foldable simulator the video follows the active panel, keeps the first panel's size, and reports any \`panelSwitches\`.
-Check \`warning\` for capture problems, such as an undetected foldable panel.<flag:macos-apps> On a Mac app, a warning can report when the video held its last frame or omitted a protected window. Quitting or restarting the app or connecting to it from another Argent tool-server during capture can discard the recording. A stop error can include a path to a recoverable video.</flag:macos-apps>`,
+Check \`warning\` for capture problems, such as an undetected foldable panel.<flag:macos-apps> On a Mac app, a warning can report when the video held its last frame or omitted a protected window. When Argent restarts the app (\`restart-app\`, an e2e \`launch:\` step, or \`boot-device\` with \`force\`), recording goes on in the new process within the same time limit, and the video joins the parts. Quitting the app outside Argent, a crash, or another Argent tool-server connecting to the app discards the part being recorded. After a quit or crash, recording goes on when Argent starts the app again. A stop error can include a path to a recoverable video.</flag:macos-apps>`,
   zodSchema,
   searchHint: "stop end finish screen recording video capture save retrieve",
   interaction: {
