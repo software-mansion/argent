@@ -282,6 +282,15 @@ describe("a gesture on an element when the app's library cannot say what covers 
     expect(r.steps[0]!.reason).not.toContain("Argent library");
   });
 
+  it("keeps the library note on a miss that names the element's state", async () => {
+    serve(screen(save({ checkable: true, checked: false })), NO_ANSWER);
+    const r = await run("  - tap: { text: Save, checked: true }\n");
+    expect(r.steps[0]).toMatchObject({ status: "fail" });
+    expect(r.steps[0]!.reason).toContain("shows, but not with checked=true");
+    expect(r.steps[0]!.reason).toContain("The Argent library in com.example.app did not answer");
+    expect(calls).not.toContain("gesture-tap");
+  });
+
   it("is a skip when the run is cancelled during the wait", async () => {
     serve(screen(save()), NOT_CONNECTED);
     const controller = new AbortController();

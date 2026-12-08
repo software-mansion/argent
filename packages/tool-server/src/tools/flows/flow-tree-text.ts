@@ -1,6 +1,6 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, textQuoter } from "../../utils/typed-secrets";
 import { isCheckable, isToggleValue, readingRows } from "../../utils/ui-tree-match";
 import { quotedCover, TREE_CUT } from "./flow-actions";
 
@@ -25,8 +25,9 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
   if (nodes.length > 0) lines.push(frameNote(data));
   if (data.truncated) lines.push(`${TREE_CUT}. An element past the cut is not in this list.`);
   if (data.hint) lines.push(data.hint);
-  lines.push(...coverLines(data, deviceId, nodes));
-  for (const node of nodes) lines.push(elementLine(data, deviceId, node));
+  const quote = textQuoter(data, deviceId);
+  lines.push(...coverLines(data, deviceId, nodes, quote));
+  for (const node of nodes) lines.push(lineOf(node, quote));
   return lines.join("\n");
 }
 
@@ -37,9 +38,13 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
  * or one it cannot (`covered`, `hidden`, `focused`, `password`, `scrollable`).
  */
 export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
-  const label = quotedText(data, deviceId, node, (n) => n.label ?? "");
+  return lineOf(node, (n, read) => quotedText(data, deviceId, n, read));
+}
+
+function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): string {
+  const label = quote(node, (n) => n.label ?? "");
   // A toggle's "0"/"1" is its state, which the marks show.
-  const value = isToggleValue(node) ? "" : quotedText(data, deviceId, node, (n) => n.value ?? "");
+  const value = isToggleValue(node) ? "" : quote(node, (n) => n.value ?? "");
   const parts = [node.role];
   if (label) parts.push(`"${escapeForLine(label)}"`);
   if (value && value !== label) parts.push(`value="${escapeForLine(value)}"`);
@@ -59,11 +64,16 @@ const COVER_LINES_MAX = 4;
  * rest: one dialog on Chromium can give several names, the element at each
  * covered point.
  */
-function coverLines(data: DescribeTreeData, deviceId: string, nodes: DescribeNode[]): string[] {
+function coverLines(
+  data: DescribeTreeData,
+  deviceId: string,
+  nodes: DescribeNode[],
+  quote: ReturnType<typeof textQuoter>
+): string[] {
   const counts = new Map<string, number>();
   for (const node of nodes) {
     if (node.coveredBy === undefined) continue;
-    const name = quotedCover(data, deviceId, node);
+    const name = quotedCover(data, deviceId, node, quote);
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   const covers = [...counts].sort(([a, m], [b, n]) => n - m || (a < b ? -1 : a > b ? 1 : 0));

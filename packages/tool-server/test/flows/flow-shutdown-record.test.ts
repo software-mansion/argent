@@ -77,6 +77,7 @@ describe("recording into shutdown:", () => {
         project_root: root,
         udid: DEVICE,
         step: "{ tool: stop-metro, args: { port: 8081 } }",
+        tree: false,
         shutdown: true,
       }
     );
@@ -185,7 +186,14 @@ describe("recording into shutdown:", () => {
 
     const out = await createFlowAddStepTool(registry).execute(
       {},
-      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", shutdown: true }
+      {
+        name: "t",
+        project_root: root,
+        udid: DEVICE,
+        step: "run: frag.yaml",
+        shutdown: true,
+        tree: false,
+      }
     );
 
     expect(out.message).toBe("Recorded shutdown step 1.");
@@ -218,7 +226,7 @@ describe("recording into shutdown:", () => {
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
     const run = await createFlowAddStepTool(registry).execute(
       {},
-      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml" }
+      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", tree: false }
     );
     expect(run.message).toBe("Recorded step 1.");
     const check = (want: string | undefined, shutdown?: boolean) =>
@@ -289,7 +297,7 @@ describe("recording into shutdown:", () => {
     await flowStartRecordingTool.execute({}, { name: "t", project_root: root });
     await createFlowAddStepTool(registry).execute(
       {},
-      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml" }
+      { name: "t", project_root: root, udid: DEVICE, step: "run: frag.yaml", tree: false }
     );
     const add = (file: string, shutdown?: boolean) =>
       flowAddScriptTool.execute(

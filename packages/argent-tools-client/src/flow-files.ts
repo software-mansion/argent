@@ -750,6 +750,28 @@ function recordedStep(
 }
 
 /**
+ * The step of a call that sends `step` (one YAML step, as it is under
+ * `steps:`), as the text of an e2e test file of that one step. JSON is YAML
+ * and keeps each string as it is. Undefined for any other call, and for a
+ * text that is not one step: the tool-server refuses it before anything runs.
+ */
+function stepLineFlowText(args: Record<string, unknown>): string | undefined {
+  if (typeof args.step !== "string") return undefined;
+  let value: unknown;
+  try {
+    value = parseYaml(args.step, { logLevel: "error" });
+  } catch {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    if (value.length !== 1) return undefined;
+    value = value[0];
+  }
+  if (typeof value !== "object" || value === null) return undefined;
+  return JSON.stringify({ version: 2, steps: [value] });
+}
+
+/**
  * The project files the one step a `flow-add-step` call records makes the
  * tool-server read, as a replay of that step over a link reads them: the file
  * arguments of the step, and for a nested `flow-execute`, the flow it names
@@ -766,6 +788,11 @@ function recordedStep(
  * `..`, which the tool-server refuses, or whose
  * step does not parse. `recordingDirFor` is where the tool-server records:
  * `.argent/flows/` for one that predates `.argent/e2e/`.
+ *
+ * A call that sends `step` gets the same walk as a replay of that step from
+ * the recording file, in a scan only: over a link the tool-server refuses a
+ * step that reads project files, and on this machine it reads them in place.
+ * The scan finds the placeholders of the e2e tests its `run:` steps reach.
  */
 export async function collectStepMembers(
   args: Record<string, unknown>,
@@ -773,16 +800,33 @@ export async function collectStepMembers(
   recordingDirFor: (projectRoot: string) => string = e2eDirFor
 ): Promise<FileInputMember[]> {
   const { name, project_root: projectRoot } = args;
-  const step = recordedStep(args);
+  const line = stepLineFlowText(args);
+  const step = line === undefined ? recordedStep(args) : undefined;
   if (
     typeof name !== "string" ||
     !FLOW_NAME_PATTERN.test(name) ||
     !isResolvedAbsolute(projectRoot) ||
-    step === undefined
+    (line !== undefined && !opts.scanOnly)
   ) {
     return [];
   }
   const recording = path.join(recordingDirFor(projectRoot), `${name}.yaml`);
+  if (line !== undefined) {
+    const canonical = (await landing(recording)).canonical;
+    const collector = memberCollector([path.parse(recording).root], opts);
+    await collector.walk([
+      {
+        canonical,
+        text: line,
+        baselineDir: collector.runBaselineDir(canonical, name),
+        hop: 0,
+        updates: false,
+        platform: undefined,
+      },
+    ]);
+    return collector.members;
+  }
+  if (step === undefined) return [];
   const collector = memberCollector(
     opts.scanOnly
       ? [path.parse(recording).root]

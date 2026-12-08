@@ -623,6 +623,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
+  const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
   state.treeTarget = undefined;
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
@@ -655,6 +656,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // terminate and the launch — so the app was never started, and the gate
   // would wait the whole budget for it.
   if (isNativeDevtoolsBlockResult("restart-app", restart)) {
+    // Nothing was stopped, so the app in front is the one before.
+    state.treeTarget = before.treeTarget;
+    state.appStarted = before.appStarted;
     return { ok: false, reason: `restart-app did not start ${bundleId}: ${restart.message}` };
   }
   refreshMacosDeviceKind(state);
@@ -1242,6 +1246,8 @@ export interface RecordingStepResult {
   output: FlowOutput;
   /** The step typed a `{{secret:...}}` placeholder, so the screen may show it. */
   typedSecret: boolean;
+  /** The snapshot keys the step added or moved to another app: the run state's, once the step is saved. */
+  snapshotChanges: Map<string, string>;
   /**
    * The `shutdown:` blocks of the fragments that the step's `run:` steps
    * loaded, not yet run ({@link deferShutdown}). Only for a step of `steps:`.
@@ -1261,6 +1267,7 @@ export async function runRecordingStep(
 ): Promise<RecordingStepResult> {
   const { run } = input;
   const since = runStateFields(run);
+  const snapshotsBefore = new Map(run.snapshotApps);
   const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
   const state: ExecState = {
     registry,
@@ -1287,7 +1294,8 @@ export async function runRecordingStep(
     owned: [],
     endClaims: new Map(),
     chromiumLaunched: run.chromiumLaunched,
-    snapshotApps: run.snapshotApps,
+    // A copy: the caller keeps the step's changes only when the step is saved.
+    snapshotApps: new Map(snapshotsBefore),
     // Per step: a step line that types a secret returns no tree. A step line
     // that a replay runs shares that replay's taint, both ways.
     secret: ctx?.flowSecret ?? {},
@@ -1311,6 +1319,7 @@ export async function runRecordingStep(
     depth: 0,
     legacyPoints: false,
   };
+  let threw = true;
   try {
     if (input.shutdown) {
       // As a replay runs a step of the shutdown block: a `run:` step's own
@@ -1320,12 +1329,14 @@ export async function runRecordingStep(
     } else {
       await execSteps(state, [input.step], scope);
     }
+    threw = false;
   } finally {
     // The device as the step left it, for the next step line.
     const launched = run.chromiumLaunched;
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
+      !threw &&
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
     if (!passed) run.chromiumLaunched = launched;
@@ -1336,6 +1347,9 @@ export async function runRecordingStep(
     aborted: state.signal?.aborted === true,
     output: state.output.doc,
     typedSecret: state.secret.typed === true,
+    snapshotChanges: new Map(
+      [...state.snapshotApps].filter(([key, app]) => snapshotsBefore.get(key) !== app)
+    ),
     ...(!input.shutdown && canDeferShutdown(state, false)
       ? { deferredShutdown: deferShutdown(state, run) }
       : {}),
@@ -2721,6 +2735,7 @@ function deferShutdown(
       ...rest,
       // A step line's fragment: on the device as the later step lines left it.
       ...since,
+      ...(run ? { snapshotApps: run.snapshotApps } : {}),
       ctx,
       signal: ctx?.signal,
       reports: reports as StepReport[],
@@ -3171,7 +3186,7 @@ async function runFold(
 async function runSystemSettings(
   state: ExecState,
   step: Extract<FlowStep, { kind: "system-settings" }>
-): Promise<DirectiveOutcome> {
+): Promise<DirectiveOutcome & { result?: unknown }> {
   const { registry, ctx, signal } = state;
   const device = deviceEnv(state).device;
   if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3204,6 +3219,7 @@ async function runSystemSettings(
       ok: true,
       reason: `${changed}${notes}`,
       ...(warning !== undefined ? { warning } : {}),
+      result,
     };
   } catch (err) {
     if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3339,6 +3355,8 @@ async function execLeafStep(
         status: r.ok ? "pass" : "fail",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        // A recording returns the map that puts the device back.
+        ...(state.recordingLine && r.result !== undefined ? { result: r.result } : {}),
       };
     }
 
@@ -3396,6 +3414,8 @@ async function execLeafStep(
       // `hidden` check pass on whichever app is in front. A relaunch is the
       // repair a proven tree outage asks for by name - the same clear
       // `runLaunch` makes for the directive spelling.
+      // Put back when the tool ran nothing.
+      const appStartedBefore = state.appStarted;
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
         if (step.name !== "button") state.appStarted = true;
         if (state.treeOutage) state.treeOutage.proven = undefined;
@@ -3413,11 +3433,11 @@ async function execLeafStep(
       // the flow a nested `flow-execute` names, which gets the files the client
       // sent with the call for its own steps.
       let prepared: PreparedToolStep | undefined;
-      // The tool got the call, so it may have changed the device, unless it only reads.
+      // The tool got the call, so it may have changed the device, unless it only
+      // reads or does not exist.
       let invoked = false;
-      const ranTool = registry.getTool(step.name)?.readOnly
-        ? undefined
-        : `ran the tool ${step.name}`;
+      const known = registry.getTool(step.name);
+      const ranTool = !known || known.readOnly ? undefined : `ran the tool ${step.name}`;
       try {
         // `Registry.invokeTool` does not assert capabilities (only the HTTP edge
         // does), and most tools pick their backend by elimination: on a Mac app
@@ -3451,6 +3471,10 @@ async function execLeafStep(
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
         if (verdict) {
+          // A precheck that stopped the tool before its work: it did nothing
+          // on the device.
+          const blocked = isNativeDevtoolsBlockResult(step.name, result);
+          if (blocked) state.appStarted = appStartedBefore;
           return {
             ...base,
             status: verdict.status,
@@ -3459,7 +3483,7 @@ async function execLeafStep(
             result,
             outputHint,
             args,
-            ...actedOf(state, ranTool),
+            ...actedOf(state, blocked ? undefined : ranTool),
           };
         }
         // The two tools whose args name the app they just started re-pin to
@@ -3502,13 +3526,20 @@ async function execLeafStep(
           step.args ?? {}
         );
         const reason = reframed ?? errMsg(err);
+        // An argument the tool refused, by its schema or before its work, ran
+        // nothing. A finer input code (a character the keyboard cannot type)
+        // may come after a part of the work.
+        const ranNothing =
+          !invoked ||
+          reframed !== undefined ||
+          getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID;
+        if (ranNothing) state.appStarted = appStartedBefore;
         return {
           ...base,
           status: "error",
           tool: step.name,
           reason: prepared ? withClientPaths(prepared, reason) : reason,
-          // An argument the tool refused ran nothing.
-          ...actedOf(state, invoked && !reframed ? ranTool : undefined),
+          ...actedOf(state, ranNothing ? undefined : ranTool),
         };
       } finally {
         await prepared?.cleanup();

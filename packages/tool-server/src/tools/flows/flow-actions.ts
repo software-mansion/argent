@@ -43,7 +43,7 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText, redactCoverName } from "../../utils/typed-secrets";
+import { quotedText, redactCoverName, type textQuoter } from "../../utils/typed-secrets";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
 import {
@@ -809,14 +809,20 @@ type TouchBlock =
 /**
  * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
  * reason or the e2e tree quotes it: a cover's label can hold a typed secret
- * (see `quotedText`).
+ * (see `quotedText`). A caller that quotes many nodes of one tree passes its
+ * `textQuoter`, so each node is not paired with its quotable twin again.
  */
-export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
+export function quotedCover(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
   if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
   return redactCoverName(
     deviceId,
-    quotedText(data, deviceId, node, (n) => n.coveredBy ?? ""),
+    quote(node, (n) => n.coveredBy ?? ""),
     true
   );
 }
@@ -1601,6 +1607,7 @@ async function scrollToVisible(
       ignoresKeys: true,
       scrollTo: { within: within !== undefined, end },
       noLibrary,
+      cut: cutRead,
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
@@ -2174,6 +2181,8 @@ interface MissContext {
    * library finds, so it is not called stale.
    */
   noLibrary?: HitCheckMissing;
+  /** The tree the miss was judged on was cut at a size limit; else the last read says. */
+  cut?: boolean;
 }
 
 /**
@@ -2272,6 +2281,12 @@ async function staleSelectorReason(
   context: MissContext = {}
 ): Promise<string | "aborted" | undefined> {
   const { ignoresKeys = false, scrollTo } = context;
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  if (!(context.cut ?? env.lastRead?.truncated === true)) {
+    const state = stateMissReason(env, sel, missed);
+    if (state !== undefined) return withNoLibraryControls(state, context.noLibrary);
+  }
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.
   const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;
@@ -2362,11 +2377,7 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  // The element shows in another state: no cover or stale id explains that. On a
-  // cut tree the element in the wanted state can be past the cut.
-  const state = cut ? undefined : stateMissReason(env, sel);
-  if (state !== undefined) return { ok: false, reason: withNoLibraryControls(state, missing) };
-  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing, cut });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
@@ -2379,19 +2390,20 @@ async function selectorMissReason(
  * A miss on the selector's own state: the element shows, in another state.
  * Undefined when the selector has no state of its own, or nothing shows without it.
  */
-function stateMissReason(env: ActionEnv, sel: FlowSelector): string | undefined {
+function stateMissReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
   const { selected, checked, disabled, ...rest } = sel;
   const states = { selected, checked, disabled };
   if (Object.values(states).every((v) => v === undefined)) return undefined;
   const tree = env.lastRead?.tree;
-  if (!tree || !flowFindAll(tree, rest).some(isVisible)) return undefined;
+  // Shown, not only on screen: a covered or hidden element does not show.
+  if (!tree || !flowFindAll(tree, rest).some(isShown)) return undefined;
   const wanted = Object.entries(states)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
   return (
-    `no visible element matched selector ${describeSelector(sel)}: ${describeSelector(rest)} ` +
-    `shows, but not with ${wanted}. Its marks in e2e-tree show its state`
+    `${missed}: ${describeSelector(rest)} shows, but not with ${wanted}. ` +
+    "Its marks in e2e-tree show its state"
   );
 }
 
@@ -3498,7 +3510,12 @@ async function waitForCondition(
         lastMatches = matches;
         lastData = data;
         lastTrustedReadAt = Date.now();
-        const node = firstInReadingOrder(matches.filter(isVisible));
+        // The element the condition judges: a `text` check's target, else the
+        // first shown match, else the first match.
+        const node =
+          step.condition === "text"
+            ? textCheckTarget(matches, macos)
+            : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
         env.onResolve?.({ selector: step.selector, data, node });
       }
       lastReadTrusted = !blind;

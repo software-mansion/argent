@@ -144,6 +144,7 @@ function addStep(root: string, name: string, marker: string) {
       project_root: root,
       udid: DEVICE,
       step: `{ tool: keyboard, args: { text: ${JSON.stringify(marker)} } }`,
+      tree: false,
     }
   );
 }
