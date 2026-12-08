@@ -204,7 +204,7 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 | `checked`  | `true`: The element is on. `false`: It has an on/off state, and it is off                       |
 | `disabled` | `true`: The element is disabled. `false`: It is not disabled                                    |
 
-All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, after: { text: Danger zone } }`).
+All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, next: { text: Danger zone } }`).
 
 A bare string (for example, `tap: Save`) is a loose selector. It tries `id` first, then `text`. Prefer the map form.
 
@@ -214,6 +214,8 @@ When several elements match:
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Action (`tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`) | The most specific visible match: an app element before a key of the on-screen keyboard, then an element the user sees before one that Android reports as hidden, then exact text or id, then an element that nothing covers before a covered one, then the smallest frame, then reading order |
 | Condition (`await`, `assert`)                                                 | `exists` and `visible` hold when any match qualifies. `hidden` holds when no match qualifies. `text` reads the first visible match                                                                                                                                                            |
+
+While you record a step with `e2e-add-step`, an action whose selector matches several elements fails, and the answer lists the matches as `e2e-tree` lines. This applies to the element that the action presses: the target of `tap` and `long-press`, the `into` of `type`, the element of `pinch` and `rotate`, the `from` of `swipe` and `scroll-to`, and the `within` container of `scroll-to`. Add `within`, `next`, or a `role` until the selector matches only the element you mean. Matches that the selector names less well do not count: a less exact match (`Tasks` beside `{ text: Task }`) and a key of the keyboard beside an app element. Matches that hold one another count as one (a row and its button). A match inside the chosen element still counts: the step chose the larger one only because the smaller one is covered or hidden, and the smaller one takes the action once it shows. It does not count when it carries the id of the chosen element (SwiftUI gives a row's id to the views inside it). A covered or hidden match counts when it matches as exactly as the chosen element. For a bare string, a covered or hidden element that its id names counts beside an element that its text names. An `any: true` selector counts every element of its region, so in a recording it needs a scope that leaves one element, such as `next`. A replay, and a `run:` fragment in a recording, do not check this: they take the element in the table.
 
 ### State fields
 
@@ -273,8 +275,6 @@ A selector can scope its matches by the frames of other elements:
 
 `within` uses the visual frame, not the source tree. Reading order is top to bottom, left to right, as the user sees the UI. This is also true for a landscape UI (for example, on a rotated device or an unfolded foldable). `after`, `next`, `any: true`, and a `text` condition use this reading order. A `text` condition, an `any: true` selector, and `e2e-tree` group elements in rows. Two elements share a row when the vertical center of each one is inside the height of the other. A row reads left to right, also when its right element starts higher. Scopes nest, with at most six scope keys in one selector. The `await-ui-element` tool does not support scopes.
 
-When the agent records a tap and the selector alone matches more than one element, Argent adds a `within` or `next` scope to the step.
-
 ### Runner tree and discovery tree
 
 The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). An element has the mark `covered` when a tap at its center would reach something else, such as a dialog, a bar, or the on-screen keyboard. The lines at the top name each cover and count the elements it covers. A covered element counts as hidden for `assert`, `await`, and `when`, and a tap on it fails. On Chromium, one dialog can give several cover names, one for each element that a covered point reaches. With more than four covers, the three largest show and one line counts the rest. The center of a frame is the point for a `tap: { x, y }` step. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
@@ -316,7 +316,7 @@ On Android, a view that the user can tap is an element of the runner tree. When 
 - The text of a button or a switch inside the view.
 - The text of a child that is not on the screen.
 
-Thus a label copied from `describe` can miss in an e2e test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row.
+Thus a label copied from `describe` can miss in an e2e test. A `text` selector matches a part of a label, so `{ role: LinearLayout, text: Network & internet }` selects the row. A `text` condition and a `next` scope on the title of such a row take the title, not the row. A `within` scope can be the row, for example `{ role: Switch, within: { text: Airplane mode } }`. An `any: true` selector takes an element inside the row, such as its title, not the row. While you record, an `any: true` selector with a `within` or `after` scope fails when its region holds more than one element.
 
 On Android, the runner keeps a control that the app draws outside a parent with no height or no width. A React Native app can draw a header in such a parent, for example. Android clips the bounds of the control to the parent. Thus the bounds are empty. `describe` does not show a control with empty bounds. The runner gives the control the frame where the app draws it. Android reports the control as hidden from the user, but the runner ignores this report. Another window over the control still hides it. The runner keeps only a control with these properties:
 
@@ -396,7 +396,7 @@ To target a key, select it by its id:
 | iOS      | The return key has the id of its type, for example `Done` or `Go`. On the letter keyboard, the delete key has the id `delete`. The ids stay in English when the keyboard uses another language |
 | Android  | Gboard gives an id to some keys, for example `key_pos_ime_action` to the action key and `key_pos_del` to the delete key                                                                        |
 
-A key without an id, for example the delete key of a number pad, needs a scope. Record the tap: the recorder adds the scope.
+A key without an id, for example the delete key of a number pad, needs a relational scope.
 
 To enter text, use a `type` step, not taps on the letter keys. The `type` step also presses Enter, unless `submit: false`.
 
@@ -406,7 +406,7 @@ Copy control identifiers and `AX` roles from `describe`. The runner uses the sam
 
 - **Select controls inside a window or dialog.** Windows, sheets, alerts, popovers, and scroll bars cannot be selector targets, even with an identifier. To wait for a sheet, select a button inside it.
 - **Use identifiers for password fields.** Password fields expose no text value. An `id` or `role` selector can match them.
-- **Expect foreground controls to take priority.** When several elements match, menus and combo box lists come first, then the uppermost dialog, then the window. Text checks prefer a matching paragraph over its containing editor.
+- **Expect foreground controls to take priority.** When several elements match, menus and combo box lists come first, then the uppermost dialog, then the window. While you record, a match behind them still counts, so the step fails until a scope leaves one element. Text checks prefer a matching paragraph over its containing editor.
 - **Keep recorded coordinates when position matters.** Sliders, disclosure triangles, and canvas clicks can behave differently at the element’s center. Argent preserves coordinates for these clicks when needed.
 
 ## Directives

@@ -1318,6 +1318,7 @@ export async function runRecordingStep(
     rootDisplay: input.display,
     depth: 0,
     legacyPoints: false,
+    recording: true,
   };
   let threw = true;
   try {
@@ -1919,6 +1920,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
           rootDisplay: rootEntry.display,
           depth: 0,
           legacyPoints: flowFormatVersion(flow) < 2,
+          recording: false,
         };
         if (flow.shutdown) state.shutdownQueue.push({ steps: flow.shutdown, scope: rootScope });
         // A throw out of the steps (a progress consumer that throws, say) still
@@ -2467,6 +2469,12 @@ interface StepScope {
    * Set per file: a fragment of either version can run from the other.
    */
   legacyPoints: boolean;
+  /**
+   * The steps run to be recorded: a step line, and a `when:` block in it
+   * (`ActionEnv.recording`). Not a `run:` fragment's steps: they were saved
+   * for a replay, and run by its rules.
+   */
+  recording: boolean;
 }
 
 /** The vars in effect in `scope`: the test files' defaults, under the run's own. */
@@ -3043,6 +3051,7 @@ async function execRunStep(
     runStack: [...scope.runStack, { canonical, display }],
     fileVars,
     legacyPoints: flowFormatVersion(fragment) < 2,
+    recording: false,
   });
   // Queued once the fragment loads, so it runs even when one of its steps
   // fails. At the run's end, beside the test's own shutdown, not indented
@@ -3280,7 +3289,7 @@ async function execLeafStep(
           ? await uprightLegacyPoints(env.device, step)
           : { step, warning: undefined };
         legacyWarning = legacy.warning;
-        const r = await runDirective(env, legacy.step);
+        const r = await runDirective({ ...env, recording: scope.recording }, legacy.step);
         const warning = [legacy.warning, r.warning].filter((w) => w !== undefined).join(" ");
         const warned = warning ? { warning } : {};
         // A run cancelled mid-directive is a skip (matching the pre-step guard

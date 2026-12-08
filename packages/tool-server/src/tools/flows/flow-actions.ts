@@ -12,6 +12,7 @@ import {
 import { isBlindRead } from "../describe/blind-read";
 import {
   selectorToNode,
+  countedMatches,
   findAll,
   evaluateCondition,
   textCheckTarget,
@@ -43,7 +44,8 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText, redactCoverName, type textQuoter } from "../../utils/typed-secrets";
+import { quotedText, textQuoter } from "../../utils/typed-secrets";
+import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
 import {
@@ -177,6 +179,13 @@ export interface ActionEnv {
    * object replaces an earlier one. A recording uses it to say what matched.
    */
   onResolve?: (resolution: SelectorResolution) => void;
+  /**
+   * The step runs to be recorded: an action whose selector names several
+   * elements ({@link countedMatches}) fails and lists them, instead of taking
+   * one by the pick's tie-breaks. A replay, and a `run:` fragment of a
+   * recording, picks as always.
+   */
+  recording?: boolean;
 }
 
 /** One {@link ActionEnv.onResolve} call. */
@@ -543,16 +552,27 @@ function flowSelectorPick(
   let key: SelectorPick | undefined;
   let hidden: SelectorPick | undefined;
   let covered: SelectorPick | undefined;
+  // The covered and hidden picks, in lookup order.
+  const blocked: SelectorPick[] = [];
+  const withPassed = (pick: SelectorPick): SelectorPick => ({
+    ...pick,
+    passed: blocked.filter((p) => p !== pick).map(({ node, alt }) => ({ node, selector: alt })),
+  });
   for (const alt of selectorAlternatives(sel)) {
     const node = selectorToNode(tree, alt, matchFieldValues);
-    const pick = node && { node, alt, tree, matchFieldValues };
+    const pick = node && { node, alt, tree, matchFieldValues, passed: [] };
     if (pick === undefined) continue;
-    if (pick.node.keyboard === true) key ??= pick;
-    else if (pick.node.hidden === true) hidden ??= pick;
-    else if (pick.node.coveredBy !== undefined) covered ??= pick;
-    else return pick;
+    if (pick.node.keyboard === true) {
+      key ??= pick;
+      continue;
+    }
+    if (pick.node.hidden !== true && pick.node.coveredBy === undefined) return withPassed(pick);
+    blocked.push(pick);
+    if (pick.node.hidden === true) hidden ??= pick;
+    else covered ??= pick;
   }
-  return covered ?? hidden ?? key;
+  const pick = covered ?? hidden ?? key;
+  return pick && withPassed(pick);
 }
 
 /** A selector's pick: the node, the strict alternative that gave it, and the tree it was found in. */
@@ -561,10 +581,12 @@ interface SelectorPick {
   alt: Selector;
   tree: DescribeNode;
   matchFieldValues: boolean;
+  /**
+   * The covered or hidden picks of a bare string's other lookups, passed over
+   * for this one. Once its cover goes, such a pick takes the action instead.
+   */
+  passed: { node: DescribeNode; selector: Selector }[];
 }
-
-/** How a result says that a read was cut (`DescribeTreeData.truncated`). */
-export const TREE_CUT = "The UI tree was cut at a size limit";
 
 /**
  * A condition that found no shown element before a cut: a `hidden` that passes, a
@@ -806,26 +828,6 @@ type TouchBlock =
   | { kind: "disabled" }
   | { kind: "no-library"; missing: HitCheckMissing; state?: string };
 
-/**
- * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
- * reason or the e2e tree quotes it: a cover's label can hold a typed secret
- * (see `quotedText`). A caller that quotes many nodes of one tree passes its
- * `textQuoter`, so each node is not paired with its quotable twin again.
- */
-export function quotedCover(
-  data: DescribeTreeData,
-  deviceId: string,
-  node: DescribeNode,
-  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
-): string {
-  if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
-  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
-  return redactCoverName(
-    deviceId,
-    quote(node, (n) => n.coveredBy ?? "")
-  );
-}
-
 function touchBlock(
   env: ActionEnv,
   data: DescribeTreeData,
@@ -953,7 +955,10 @@ function missingLibraryReason(missing: HitCheckMissing, cannot: string, state?: 
  * the deadline is the connect budget; a library too old to answer ends the
  * wait at once. The step waits for the block to go and never takes another
  * match in its place. A selector with no match at all is the miss
- * reported before a blocked one.
+ * reported before a blocked one. While recording
+ * ({@link ActionEnv.recording}), a selector given a gesture that names several
+ * elements fails at once, on the first tree where every selector resolves and
+ * nothing blocks.
  *
  * `warning`: on a cut tree, a target whose text matched only a part of its
  * element (see {@link partMatchWarning}). `truncated` on a miss: the source cut
@@ -1001,6 +1006,23 @@ async function waitForFrames(
         pending.find(({ i }) => nodes[i] === undefined) ??
         pending.find(({ i }) => blockOf(i) !== undefined);
       if (!missing) {
+        for (const { i, selector } of pending) {
+          const pick = picks[i];
+          if (!env.recording || touched[i] === undefined || pick === undefined) continue;
+          const matches = countedMatches(
+            pick.tree,
+            pick.alt,
+            pick.node,
+            pick.matchFieldValues,
+            pick.passed
+          );
+          if (matches.length > 1) {
+            return {
+              unresolved: selector,
+              ambiguous: { gesture: touched[i]!, data: settled, matches },
+            };
+          }
+        }
         const parts = pending.map(({ i, selector }) =>
           partMatchWarning(env, settled, selector, picks[i])
         );
@@ -1056,7 +1078,7 @@ export async function waitForFrame(
   return { fail: await targetMissReason(env, frames) };
 }
 
-/** What {@link waitForFrames} returns when a selector did not resolve in time. */
+/** What {@link waitForFrames} returns when a selector did not resolve in time, or named several elements while recording. */
 interface FramesMiss {
   unresolved: FlowSelector;
   /** The selector matched, and its match was blocked for this gesture. */
@@ -1065,6 +1087,8 @@ interface FramesMiss {
   truncated?: boolean;
   /** The last tree the miss was judged on was read without the app's library. */
   noLibrary?: HitCheckMissing;
+  /** While recording: the selector named several elements on `data` (see {@link countedMatches}). */
+  ambiguous?: { gesture: TouchGesture; data: DescribeTreeData; matches: DescribeNode[] };
 }
 
 /**
@@ -1514,7 +1538,9 @@ async function scrollToVisible(
   within: FlowSelector | undefined,
   from: (() => Promise<{ x: number; y: number } | ScrollResolve>) | undefined,
   // Counts the scrolls sent, also when the step fails.
-  counter: { scrolls: number }
+  counter: { scrolls: number },
+  // The element `from` names, for the several-matches check of a recording.
+  fromSelector?: FlowSelector
 ): Promise<ScrollResolve> {
   // The last round's tree.
   let prevTree: DescribeNode | undefined;
@@ -1732,6 +1758,28 @@ async function scrollToVisible(
       return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
     if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
+    // While recording, the swipes go into one container and start at one
+    // `from` (see `waitForFrames`), checked on the first read: `from` is
+    // resolved only when a swipe is due, and a target that shows needs none.
+    if (env.recording && i === 0) {
+      const scopes: [FlowSelector | undefined, SelectorPick | undefined][] = [
+        [within, containerPick],
+        [fromSelector, fromSelector && flowSelectorPick(tree, fromSelector)],
+      ];
+      for (const [selector, pick] of scopes) {
+        if (!selector || !pick) continue;
+        const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
+        if (matches.length > 1) {
+          if (selector === fromSelector) {
+            env.onResolve?.({ selector, data: settled, node: pick.node });
+          }
+          return {
+            reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
+            ...warnedBy(warning, withinWarning),
+          };
+        }
+      }
+    }
     // Not a key: one that matches would end the scroll before the target shows.
     // Nor in view while the keyboard covers it: a tap there would press a key.
     const targetPick = flowSelectorPick(withoutKeyboard(tree), target);
@@ -2431,10 +2479,13 @@ function noLibraryControls(missing: HitCheckMissing): string {
 }
 
 /**
- * Why an action's target did not resolve: its match was blocked (see
- * {@link waitForFrames}), or {@link selectorMissReason}.
+ * Why an action's target did not resolve: it named several elements while
+ * recording, its match was blocked (see {@link waitForFrames}), or
+ * {@link selectorMissReason}.
  */
 async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<DirectiveOutcome> {
+  if (miss.ambiguous)
+    return { ok: false, reason: ambiguousReason(env, miss.unresolved, miss.ambiguous) };
   if (!miss.blocked) {
     return await selectorMissReason(env, miss.unresolved, miss.truncated, miss.noLibrary);
   }
@@ -2464,6 +2515,36 @@ async function targetMissReason(env: ActionEnv, miss: FramesMiss): Promise<Direc
     ok: false,
     reason: `${target} is covered by ${block.name}, so ${notSent}. ${coverRemedy(block.by)}`,
   };
+}
+
+/** The most matches {@link ambiguousReason} lists. */
+const AMBIGUOUS_LISTED = 10;
+
+/**
+ * Why a recorded action did not run: its selector names several elements.
+ * The matches as `e2e-tree` lines, in reading order, with no selector for
+ * them: the agent writes the scope.
+ */
+function ambiguousReason(
+  env: ActionEnv,
+  selector: FlowSelector,
+  { gesture, data, matches }: NonNullable<FramesMiss["ambiguous"]>
+): string {
+  const listed = matches.slice(0, AMBIGUOUS_LISTED);
+  const more = matches.length - listed.length;
+  const quote = textQuoter(data, env.device.id);
+  return [
+    `${describeSelector(selector)} matches ${matches.length} elements, so no ${gesture} was sent. The matches:`,
+    ...listed.map(
+      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
+    ),
+    ...(more > 0 ? [`and ${more} more.`] : []),
+    ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
+    `Send the step again with a selector that matches only the one you mean: ` +
+      (selector.any
+        ? `use a scope that leaves one element, such as next.`
+        : `add within, next, or a role.`),
+  ].join("\n");
 }
 
 /** What a step that met `cover` over its target can do before it. */
@@ -2606,7 +2687,9 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
         fromSpec &&
         (async (): Promise<{ x: number; y: number } | ScrollResolve> => {
           const selector = "selector" in fromSpec ? fromSpec.selector : undefined;
-          const frames = await waitForFrames(env, [selector], false, ["swipe"]);
+          // A recording checks `from` for several matches only before the first swipe.
+          const fromEnv = counter.scrolls === 0 ? env : { ...env, recording: false };
+          const frames = await waitForFrames(fromEnv, [selector], false, ["swipe"]);
           if (frames === "aborted") return { aborted: true };
           if (!("frames" in frames)) return missed(await targetMissReason(env, frames));
           fromWarning = frames.warning;
@@ -2624,7 +2707,15 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
         `scrolled ${counter.scrolls} ${counter.scrolls === 1 ? "time" : "times"}`;
       let r: Awaited<ReturnType<typeof scrollToVisible>>;
       try {
-        r = await scrollToVisible(env, step.target, step.direction, step.within, from, counter);
+        r = await scrollToVisible(
+          env,
+          step.target,
+          step.direction,
+          step.within,
+          from,
+          counter,
+          fromSpec && "selector" in fromSpec ? fromSpec.selector : undefined
+        );
       } catch (err) {
         throw counter.scrolls > 0 ? markActed(err, scrolled()) : err;
       }

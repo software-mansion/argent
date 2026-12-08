@@ -1310,16 +1310,16 @@ Load the CPU session with `profiler-load` in `load_native` mode, then use `profi
 
 Each tool except `e2e-set-vars` and `e2e-tree` also answers to its old `flow-*` name (such as `flow-execute`). See [Record and replay e2e tests](/docs/features/e2e).
 
-| Tool                   | Description                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------- |
-| `e2e-start-recording`  | Start recording a new e2e test, resetting `.argent/e2e/<name>.yaml`                           |
-| `e2e-add-step`         | Run one YAML step with the runner and record it when it passes. A failed step changes nothing |
-| `e2e-add-echo`         | Record an echo step that prints a message during replay                                       |
-| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording                    |
-| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                |
-| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                           |
-| `e2e-execute`          | Run a saved e2e test                                                                          |
-| `e2e-tree`             | Print the runner tree: one element per line, in reading order, with its frame                 |
+| Tool                   | Description                                                                                                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2e-start-recording`  | Start recording a new e2e test, resetting `.argent/e2e/<name>.yaml`                                                                                                   |
+| `e2e-add-step`         | Run one YAML step with the runner and record it when it passes. A failed step changes nothing. An action whose selector matches several elements fails and lists them |
+| `e2e-add-echo`         | Record an echo step that prints a message during replay                                                                                                               |
+| `e2e-add-script`       | Run a local JavaScript or TypeScript file and add it to the open recording                                                                                            |
+| `e2e-set-vars`         | Update the default vars of the e2e test in an active recording                                                                                                        |
+| `e2e-finish-recording` | Finish the recording and write the e2e test to disk                                                                                                                   |
+| `e2e-execute`          | Run a saved e2e test                                                                                                                                                  |
+| `e2e-tree`             | Print the runner tree: one element per line, in reading order, with its frame                                                                                         |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 

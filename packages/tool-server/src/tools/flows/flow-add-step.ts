@@ -1786,7 +1786,8 @@ const zodSchema = z.object({
     .optional()
     .describe(
       "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
-        "The runner does the step on `udid`. The step is saved only if it passes."
+        "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
+        "selector matches several elements fails, and the answer lists the matches."
     ),
   udid: z.string().optional().describe("The device that the step runs on."),
   tree: z

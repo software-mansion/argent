@@ -1,8 +1,10 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
-import { quotedText, textQuoter } from "../../utils/typed-secrets";
-import { isCheckable, isToggleValue, readingRows } from "../../utils/ui-tree-match";
-import { quotedCover, TREE_CUT } from "./flow-actions";
+import { quotedText, redactCoverName, textQuoter } from "../../utils/typed-secrets";
+import { isCheckable, isToggleValue, KEYBOARD_COVER, readingRows } from "../../utils/ui-tree-match";
+
+/** How a result says that a read was cut (`DescribeTreeData.truncated`). */
+export const TREE_CUT = "The UI tree was cut at a size limit";
 
 /**
  * The text of a flow tree, the tree the e2e runner resolves selectors
@@ -36,9 +38,16 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
  * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`. A mark is a
  * state a selector can require (`disabled`, `selected`, `checked`, `unchecked`)
  * or one it cannot (`covered`, `hidden`, `focused`, `password`, `scrollable`).
+ * A caller that prints many nodes of one tree passes its `textQuoter`, as for
+ * {@link quotedCover}.
  */
-export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
-  return lineOf(node, (n, read) => quotedText(data, deviceId, n, read));
+export function elementLine(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
+  return lineOf(node, quote);
 }
 
 function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): string {
@@ -51,6 +60,26 @@ function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): strin
   if (node.identifier) parts.push(`id=${formatId(node.identifier)}`);
   for (const [mark, has] of MARKS) if (has(node)) parts.push(mark);
   return `${parts.join(" ")}  ${fmtFrame(node.frame)}`;
+}
+
+/**
+ * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
+ * reason or the e2e tree quotes it: a cover's label can hold a typed secret
+ * (see `quotedText`). A caller that quotes many nodes of one tree passes its
+ * `textQuoter`, so each node is not paired with its quotable twin again.
+ */
+export function quotedCover(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
+  if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
+  if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
+  return redactCoverName(
+    deviceId,
+    quote(node, (n) => n.coveredBy ?? "")
+  );
 }
 
 /** The most covers {@link coverLines} names before it counts the rest as one line. */
