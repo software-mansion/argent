@@ -73,7 +73,11 @@ function projectChromiumNode(
     // would pass on content the screen doesn't show. A password's text never
     // bubbles up, nor the text of an element that something covers: its own
     // leaf keeps it, so a selector still finds it and names the cover.
-    ownText: onScreen && !node.password && !node.cover ? nodeText(node) : "",
+    // A borrowed label is the text inside the element, which hoists on its own.
+    ownText:
+      onScreen && !node.password && !node.cover
+        ? nodeText(node.borrowedLabel ? { ...node, label: undefined } : node)
+        : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     ...(node.cutInside ? { cutInside: true } : {}),

@@ -2273,7 +2273,7 @@ async function staleSelectorReason(
   // cut tree the element in the wanted state can be past the cut.
   if (!(context.cut ?? env.lastRead?.truncated === true)) {
     const state = stateMissReason(env, sel, missed);
-    if (state !== undefined) return state;
+    if (state !== undefined) return withNoLibraryControls(state, context.noLibrary);
   }
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.

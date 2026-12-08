@@ -7,6 +7,7 @@ import {
   describeChromium,
   evaluateDescribeDom,
 } from "../src/tools/describe/platforms/chromium";
+import type { DescribeNode } from "../src/tools/describe/contract";
 import { adaptChromiumTreeForFlows } from "../src/tools/flows/flow-chromium-tree";
 import { findAll, type Selector } from "../src/utils/ui-tree-match";
 
@@ -8465,10 +8466,30 @@ describe("DESCRIBE_DOM_SCRIPT runner read: on/off and selected states", () => {
     ],
   ])("keeps the state of %s whose text is on a child", ([, page, selector]) => {
     const { tree } = withLimits(STATES, () => run([page()]));
-    const flow = adaptChromiumTreeForFlows(tree);
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
     expect(findAll(flow, selector)).toHaveLength(1);
     // The text check reads the child, as on Android.
     expect(findAll(flow, { text: selector.text })).toHaveLength(2);
+  });
+
+  it("hoists the text inside a stateful element once onto the container around it", () => {
+    const spans = ["Inbox", "3"].map((text) =>
+      Object.assign(el({ tag: "span", text, rect: box(0), style: { display: "inline" } }), {
+        nodeType: 1,
+      })
+    );
+    const tab = el({
+      tag: "div",
+      attrs: { "aria-selected": "true" },
+      rect: box(0),
+      children: spans,
+    });
+    (tab as MockElement & Record<string, unknown>).childNodes = spans;
+    const tabs = el({ tag: "div", attrs: { id: "tabs" }, rect: box(0), children: [tab] });
+    const { tree } = withLimits(STATES, () => run([tabs]));
+    const flow = adaptChromiumTreeForFlows(tree as DescribeNode);
+    const [container] = findAll(flow, { identifier: "tabs" });
+    expect(container?.subtreeText).toBe("Inbox 3");
   });
 
   it("names a toggle whose text is 0 or 1 by that text, which is not its state", () => {
