@@ -735,6 +735,21 @@ describe("evaluateAdaptiveScreenshot", () => {
     expect(isEffectivelyUnchangedTree(t1, tSwitchToggle)).toBe(false);
   });
 
+  it("ignores a leading Hint line that comes or goes between otherwise identical trees", () => {
+    const tree = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Settings" @(0.205,0.16)',
+      '  AXButton "General" @(0.5,0.465)',
+    ].join("\n");
+    const withHint = `Hint: Argent could not verify all pre-boot accessibility settings.\n${tree}`;
+
+    expect(isEffectivelyUnchangedTree(withHint, tree)).toBe(true);
+    expect(isEffectivelyUnchangedTree(tree, withHint)).toBe(true);
+    expect(isEffectivelyUnchangedTree(withHint, tree.replace('"General"', '"Privacy"'))).toBe(
+      false
+    );
+  });
+
   it("captures fallback screenshot within the single capture deadline when deferred describe hangs", async () => {
     const calls: string[] = [];
     const started = Date.now();
