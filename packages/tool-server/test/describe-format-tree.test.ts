@@ -1157,6 +1157,48 @@ describe("formatDescribeTree", () => {
     );
   });
 
+  it("keeps bounds on an iOS group that encloses controls, such as an alert or popover", () => {
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXGroup",
+          label: "dismiss popup",
+          identifier: "PopoverDismissRegion",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "Settings",
+          identifier: "Settings",
+          frame: { x: 0.79, y: 0.46, width: 0.11, height: 0.07 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "Are you sure you want to close all open tabs?",
+          identifier: "ConfirmCloseAllTabsAlert",
+          frame: { x: 0.378, y: 0.794, width: 0.597, height: 0.167 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Close All 6 Tabs",
+          identifier: "CloseAllTabsButton",
+          frame: { x: 0.418, y: 0.888, width: 0.517, height: 0.055 },
+        }),
+      ],
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain(
+      '  AXGroup "Are you sure you want to close all open tabs?" id="ConfirmCloseAllTabsAlert" (0.378,0.794,0.597,0.167)'
+    );
+    expect(out).toContain('  AXButton "Close All 6 Tabs" id="CloseAllTabsButton" @(0.676,0.915)');
+    expect(out).toContain('  AXGroup "dismiss popup" id="PopoverDismissRegion" @(0.5,0.5)');
+    expect(out).toContain('  AXGroup "Settings" id="Settings" @(0.845,0.495)');
+  });
+
   it("collapses iOS software keyboard letter and utility keys while keeping submit keys and raw: true", () => {
     const qwerty = [
       ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
