@@ -1836,7 +1836,7 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params
   const tool = deferredShutdownFirst<Params, AddStepResult>({
     id: "e2e-add-step",
     description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
-Returns { message, recorded, stepCount, savedTo, resolved, baselines }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason, and \`tree\` comes when the failed step changed the screen. \`resolved\` shows the element that each selector matched.
+Returns { message, recorded, stepCount, savedTo, resolved, baselines }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason, and \`tree\` comes when the failed step changed the screen. \`resolved\` shows the element that each selector matched. \`baselines\` lists the snapshot baselines the saved step wrote; a write that failed is only in \`message\`.
 Call recording tools, including \`e2e-add-script\`, directly.`,
     zodSchema,
     aliases: ["flow-add-step"],
