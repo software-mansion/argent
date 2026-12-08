@@ -95,9 +95,13 @@ function projectAndroidNode(
 ): FlatNode<ParsedXmlNode> {
   const attrs = node.attrs;
   // System chrome yields false matches (a system "Back"); SVG implementation
-  // nodes add dozens of meaningless leaves per icon. Both go with their
-  // subtrees, as the shared parser does.
-  const skip = isSystemChrome(attrs) || isNoisyUiAutomatorClass(attrs.class ?? "");
+  // nodes add dozens of meaningless leaves per icon. A view the helper marks
+  // `visible-to-user="false"` (alpha 0, say) is one the user can't see. All go
+  // with their subtrees, as the shared parser and `uiautomator dump` do.
+  const skip =
+    isSystemChrome(attrs) ||
+    isNoisyUiAutomatorClass(attrs.class ?? "") ||
+    attrs["visible-to-user"] === "false";
 
   const identifier = (attrs["resource-id"] ?? "").trim();
   const isPassword = attrs.password === "true";
