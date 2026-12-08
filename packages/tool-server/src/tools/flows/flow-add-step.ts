@@ -110,7 +110,13 @@ import {
   type WaitCondition,
 } from "../../utils/ui-tree-match";
 import { quotedText } from "../../utils/typed-secrets";
-import { addStepLine, parseStepLine, type StepLineResult } from "./flow-step-line";
+import {
+  addStepLine,
+  checkStepLine,
+  parseStepLine,
+  type StepLineParams,
+  type StepLineResult,
+} from "./flow-step-line";
 
 // Replay gates on the platform's full-hierarchy source (`treeSourceGate` in
 // flow-run.ts) and refuses to degrade to the fallback tree, so a selector
@@ -1751,50 +1757,58 @@ function checkAddStepInput(params: Params): void {
   parseStepLine(params.step);
 }
 
+/** The step line of a call that sends `step`. */
+function lineOf(params: Params): StepLineParams {
+  return {
+    udid: params.udid!,
+    step: parseStepLine(params.step!),
+    ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
+    ...(params.tree !== undefined ? { tree: params.tree } : {}),
+  };
+}
+
 export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params, AddStepResult> {
   const stepKind = (params: Params) =>
     params.step !== undefined ? "a step line" : `${params.command} step`;
-  const tool = deferredShutdownFirst<Params, AddStepResult>({
-    id: "e2e-add-step",
-    description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
+  const tool = deferredShutdownFirst<Params, AddStepResult>(
+    {
+      id: "e2e-add-step",
+      description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
 Returns { message, recorded, stepCount, savedTo, resolved, tree }. No \`recorded\` means nothing was saved: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`tree\` is the screen after the step, so an alert it opened shows there.
 The older \`command\` form runs one tool call. Call recording tools, including \`e2e-add-script\`, directly.`,
-    zodSchema,
-    aliases: ["flow-add-step"],
-    destructive: true,
-    openWorld: true,
-    interaction: {
-      // Name the flow: recordings are concurrent, so several of these lines can
-      // interleave in one log and "the recorded flow" would not say which.
-      startedMsg: ({ params }) => `Adding ${stepKind(params)} to e2e test ${params.name}`,
-      completedMsg: ({ params, result }) =>
-        result.recorded === undefined
-          ? `Recorded no ${stepKind(params)} in e2e test ${params.name}`
-          : `Added ${stepKind(params)} to e2e test ${params.name}`,
-      failedMsg: ({ params, failureSignal }) =>
-        `Failed to add ${stepKind(params)} to e2e test ${params.name}: ${failureSignal.error_code}`,
+      zodSchema,
+      aliases: ["flow-add-step"],
+      destructive: true,
+      openWorld: true,
+      interaction: {
+        // Name the flow: recordings are concurrent, so several of these lines can
+        // interleave in one log and "the recorded flow" would not say which.
+        startedMsg: ({ params }) => `Adding ${stepKind(params)} to e2e test ${params.name}`,
+        completedMsg: ({ params, result }) =>
+          result.recorded === undefined
+            ? `Recorded no ${stepKind(params)} in e2e test ${params.name}`
+            : `Added ${stepKind(params)} to e2e test ${params.name}`,
+        failedMsg: ({ params, failureSignal }) =>
+          `Failed to add ${stepKind(params)} to e2e test ${params.name}: ${failureSignal.error_code}`,
+      },
+      // The recorded tool RUNS here, so this call lasts as long as whatever it
+      // wraps, and the three it most often wraps declare this too. Without it the
+      // MCP adapter capped the POST at 30s and retried the identical body four
+      // more times — and every retry re-runs the action and appends another step,
+      // because an aborted request still appends its first.
+      longRunning: true,
+      fileInputs,
+      services: () => ({}),
+      async execute(_services, params, ctx) {
+        const session = await requireRecordingSession(params.project_root, params.name);
+        if (params.step !== undefined) return addStepLine(registry, ctx, session, lineOf(params));
+        return recordCommand(params as Params & { command: string }, session, ctx);
+      },
     },
-    // The recorded tool RUNS here, so this call lasts as long as whatever it
-    // wraps, and the three it most often wraps declare this too. Without it the
-    // MCP adapter capped the POST at 30s and retried the identical body four
-    // more times — and every retry re-runs the action and appends another step,
-    // because an aborted request still appends its first.
-    longRunning: true,
-    fileInputs,
-    services: () => ({}),
-    async execute(_services, params, ctx) {
-      const session = await requireRecordingSession(params.project_root, params.name);
-      if (params.step !== undefined) {
-        return addStepLine(registry, ctx, session, {
-          udid: params.udid!,
-          step: parseStepLine(params.step),
-          ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
-          ...(params.tree !== undefined ? { tree: params.tree } : {}),
-        });
-      }
-      return recordCommand(params as Params & { command: string }, session, ctx);
-    },
-  });
+    async (session, params, ctx) => {
+      if (params.step !== undefined) await checkStepLine(registry, ctx, session, lineOf(params));
+    }
+  );
   // The input rules come first, so a refused call runs nothing, not even the
   // deferred fragment shutdown of a `shutdown: true` call.
   return {
