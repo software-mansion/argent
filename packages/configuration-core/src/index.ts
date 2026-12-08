@@ -136,3 +136,12 @@ export {
   type CloudAndroidCredential,
   type CloudAndroidMarker,
 } from "./cloud-android.js";
+
+// The Argent Cloud client Argent runs, shared by the tool-server and the CLI.
+export {
+  resolveArgentCloudClient,
+  ARGENT_CLOUD_COMMAND,
+  ARGENT_CLOUD_BIN_ENV,
+  type ArgentCloudClient,
+  type ArgentCloudClientErrorCode,
+} from "./argent-cloud.js";

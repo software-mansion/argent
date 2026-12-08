@@ -42,15 +42,15 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
-| Note                                                                       | When                                                                                |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| iOS simulators cannot run on this machine, with Argent Cloud as the option | The host is not a Mac, or the Mac has no Xcode, and `argent-cloud` is not installed |
-| `argent-cloud` is installed but not logged in                              | `argent-cloud` reports no session                                                   |
-| No Android SDK found                                                       | Argent finds neither `adb` nor `emulator`                                           |
-| The iOS list can be incomplete                                             | `simctl list` does not answer within 10 seconds                                     |
-| Xcode must install its components                                          | Xcode waits for its first launch                                                    |
-| The rules for a device of another application                              | The list has an `external` device                                                   |
-| The prefix for `adb` commands                                              | Argent uses an adb server that is not the default one                               |
+| Note                                                                          | When                                                                                         |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| iOS simulators cannot run on this machine, with Argent Cloud as the option    | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client is not logged in |
+| iOS simulators cannot run on this machine, and Argent Cloud cannot run either | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client cannot run on it |
+| No Android SDK found                                                          | Argent finds neither `adb` nor `emulator`                                                    |
+| The iOS list can be incomplete                                                | `simctl list` does not answer within 10 seconds                                              |
+| Xcode must install its components                                             | Xcode waits for its first launch                                                             |
+| The rules for a device of another application                                 | The list has an `external` device                                                            |
+| The prefix for `adb` commands                                                 | Argent uses an adb server that is not the default one                                        |
 
 Through the MCP server, `list-devices` returns a shorter text than the SDK and `argent run`:
 
@@ -78,7 +78,7 @@ If Argent cannot check the device after the uninstall, the tool also fails and d
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an `argent-cloud` step that does not finish within 30 seconds.
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
@@ -161,7 +161,7 @@ On a remote iOS simulator:
 
 - The machine that hosts the simulator folds it and moves the input, the stream, and a recording to the active panel.
 - The `fold` result does not give the size of the panel.
-- A fold made outside Argent must go through `argent-cloud fold`.
+- A fold made outside Argent must go through `argent cloud fold`.
 
 On an Android emulator:
 

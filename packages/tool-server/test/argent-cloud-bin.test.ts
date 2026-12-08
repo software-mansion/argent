@@ -1,18 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 vi.unmock("../src/utils/argent-cloud-bin");
 
+// What the `argent-cloud` package answers: the path of its platform binary, or
+// the error it throws on a platform without one.
+const bundled = vi.hoisted(() => ({ binaryPath: vi.fn<() => string>() }));
+vi.mock("argent-cloud", () => bundled);
+
 import {
-  argentCloudCommand,
-  argentCloudVersion,
-  findArgentCloudBin,
+  ArgentCloudUnavailableError,
+  argentCloudBin,
+  argentCloudUnavailableReason,
   forgetArgentCloudBin,
-  isArgentCloudOutdated,
-  isArgentCloudTooOldForAndroid,
-  parseArgentCloudVersion,
 } from "../src/utils/argent-cloud-bin";
 import { moqInfo, simctlListDevices } from "../src/utils/sim-remote";
 
@@ -21,7 +23,7 @@ const saved: Record<string, string | undefined> = {};
 
 let root: string;
 let pathDir: string;
-let localBin: string;
+let bundledBin: string;
 
 async function stub(dir: string, name: string, body: string): Promise<string> {
   await mkdir(dir, { recursive: true });
@@ -30,18 +32,28 @@ async function stub(dir: string, name: string, body: string): Promise<string> {
   return path;
 }
 
-const LIST_JSON = `echo '{"devices":{}}'`;
+/** Writes the bundled client's binary. */
+function client(body: string): Promise<string> {
+  return stub(join(root, "bundled", "bin"), "argent-cloud", body);
+}
 
-describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () => {
+function binaryError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { name: "ArgentCloudBinaryError", code });
+}
+
+const listJson = (marker: string) => `echo '{"devices":{"${marker}":[]}}'`;
+
+describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", () => {
   beforeEach(async () => {
     for (const k of ENV_KEYS) saved[k] = process.env[k];
     root = await mkdtemp(join(tmpdir(), "argent-cloud-bin-"));
     pathDir = join(root, "path");
-    localBin = join(root, "home", ".local", "bin");
+    bundledBin = join(root, "bundled", "bin", "argent-cloud");
     await mkdir(pathDir, { recursive: true });
-    process.env.PATH = pathDir;
+    process.env.PATH = `${pathDir}:/usr/bin:/bin`;
     process.env.HOME = join(root, "home");
     delete process.env.ARGENT_CLOUD_BIN;
+    bundled.binaryPath.mockReset().mockReturnValue(bundledBin);
     forgetArgentCloudBin();
   });
 
@@ -54,58 +66,100 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     await rm(root, { recursive: true, force: true });
   });
 
-  it("finds nothing when no CLI is installed", async () => {
-    expect(await findArgentCloudBin()).toBeNull();
-    expect(argentCloudCommand()).toBe("sim-remote");
+  it("runs the bundled client, never an argent-cloud or sim-remote on PATH or in ~/.local/bin", async () => {
+    await client(listJson("bundled"));
+    for (const name of ["argent-cloud", "sim-remote"]) {
+      await stub(pathDir, name, listJson("path"));
+      await stub(join(root, "home", ".local", "bin"), name, listJson("path"));
+    }
+    expect(await argentCloudBin()).toBe(bundledBin);
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { bundled: [] } });
   });
 
-  it("keeps the legacy sim-remote on PATH working", async () => {
-    await stub(pathDir, "sim-remote", "exit 0");
-    expect(await findArgentCloudBin()).toBe("sim-remote");
+  it("runs ARGENT_CLOUD_BIN instead of the bundled client", async () => {
+    await client(listJson("bundled"));
+    process.env.ARGENT_CLOUD_BIN = await stub(join(root, "dev"), "argent-cloud", listJson("dev"));
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { dev: [] } });
   });
 
-  it("finds sim-remote in ~/.local/bin when PATH lacks it", async () => {
-    const local = await stub(localBin, "sim-remote", "exit 0");
-    expect(await findArgentCloudBin()).toBe(local);
-  });
-
-  it("prefers argent-cloud in ~/.local/bin over sim-remote on PATH", async () => {
-    await stub(pathDir, "sim-remote", "exit 0");
-    const local = await stub(localBin, "argent-cloud", "exit 0");
-    expect(await findArgentCloudBin()).toBe(local);
-  });
-
-  it("prefers argent-cloud on PATH over ~/.local/bin", async () => {
-    await stub(pathDir, "argent-cloud", "exit 0");
-    await stub(localBin, "argent-cloud", "exit 0");
-    expect(await findArgentCloudBin()).toBe("argent-cloud");
-  });
-
-  it("prefers ARGENT_CLOUD_BIN over everything", async () => {
-    await stub(pathDir, "argent-cloud", "exit 0");
-    const custom = await stub(join(root, "custom"), "my-cloud", "exit 0");
-    process.env.ARGENT_CLOUD_BIN = custom;
-    expect(await findArgentCloudBin()).toBe(custom);
-  });
-
-  it("finds nothing, and runs no other CLI, when ARGENT_CLOUD_BIN is not executable", async () => {
-    await stub(pathDir, "sim-remote", LIST_JSON);
+  it("runs nothing when ARGENT_CLOUD_BIN is not executable", async () => {
+    await client(listJson("bundled"));
     process.env.ARGENT_CLOUD_BIN = join(root, "missing", "argent-cloud");
-    expect(await findArgentCloudBin()).toBeNull();
-    await expect(simctlListDevices()).rejects.toThrow(/ENOENT/);
+    await expect(simctlListDevices()).rejects.toThrow(ArgentCloudUnavailableError);
+    expect(await argentCloudUnavailableReason()).toMatch(/ARGENT_CLOUD_BIN is set to .*missing/);
   });
 
-  it("looks again after the cached binary disappears", async () => {
-    const legacy = await stub(pathDir, "sim-remote", LIST_JSON);
-    await simctlListDevices();
-    expect(argentCloudCommand()).toBe("sim-remote");
+  it("reports the argent-cloud message where there is no build, and falls back to nothing", async () => {
+    await stub(pathDir, "argent-cloud", listJson("path"));
+    const message = "There is no argent-cloud build for Windows. Install it inside WSL instead.";
+    bundled.binaryPath.mockImplementation(() => {
+      throw binaryError("UNSUPPORTED_PLATFORM", message);
+    });
+    expect(await argentCloudUnavailableReason()).toBe(message);
+    await expect(simctlListDevices()).rejects.toThrow(message);
+  });
 
-    await rm(legacy);
-    await stub(pathDir, "argent-cloud", LIST_JSON);
+  it("resolves again after the cached binary disappears", async () => {
+    const first = await client(listJson("first"));
+    await simctlListDevices();
+    await rm(first);
     await expect(simctlListDevices()).rejects.toThrow(/ENOENT/);
 
-    await expect(simctlListDevices()).resolves.toEqual({ devices: {} });
-    expect(argentCloudCommand()).toBe("argent-cloud");
+    await client(listJson("second"));
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { second: [] } });
+    expect(bundled.binaryPath).toHaveBeenCalledTimes(2);
+  });
+
+  it("quotes failures as `argent cloud`", async () => {
+    await client(`echo 'error: not logged in' >&2; exit 1`);
+    await expect(simctlListDevices()).rejects.toThrow(
+      /^argent cloud simctl list devices --json failed: error: not logged in/
+    );
+  });
+
+  it("spells the client's own argent-cloud hints as `argent cloud`", async () => {
+    await client(`echo 'error: not logged in\nhint: Run: argent-cloud login' >&2; exit 1`);
+    await expect(simctlListDevices()).rejects.toThrow(/hint: Run: argent cloud login/);
+  });
+
+  it("refuses an ARGENT_CLOUD_BIN whose name does not start with argent-cloud", async () => {
+    await client(listJson("bundled"));
+    for (const name of ["sim-remote", "custom-argent-cloud"]) {
+      process.env.ARGENT_CLOUD_BIN = await stub(join(root, "dev"), name, listJson("dev"));
+      expect(await argentCloudUnavailableReason()).toMatch(/does not start with argent-cloud/);
+    }
+    process.env.ARGENT_CLOUD_BIN = await stub(
+      join(root, "dev"),
+      "argent-cloud-dev",
+      listJson("dev")
+    );
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { dev: [] } });
+  });
+
+  it("resolves a relative ARGENT_CLOUD_BIN to an absolute path", async () => {
+    const dev = await stub(join(root, "dev"), "argent-cloud", listJson("dev"));
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      process.env.ARGENT_CLOUD_BIN = "dev/argent-cloud";
+      expect(await argentCloudBin()).toBe(join(process.cwd(), "dev", "argent-cloud"));
+      expect(await realpath(await argentCloudBin())).toBe(await realpath(dev));
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it("reports a bundled binary that is not executable, and an unexpected binaryPath error", async () => {
+    await stub(join(root, "bundled", "bin"), "argent-cloud", "");
+    await chmod(bundledBin, 0o644);
+    expect(await argentCloudUnavailableReason()).toMatch(/not executable\. Reinstall Argent\./);
+
+    bundled.binaryPath.mockImplementation(() => {
+      throw new SyntaxError("Unexpected token in JSON");
+    });
+    expect(await argentCloudUnavailableReason()).toMatch(
+      /could not find its binary: Unexpected token in JSON\. Reinstall Argent\./
+    );
   });
 
   const STREAM = { url: "https://r.example/moq", fingerprint: "ab", token: "t" };
@@ -113,35 +167,26 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
   const only = (cmd: string, other: string) =>
     `case "$1" in ${cmd}) echo '${JSON.stringify(STREAM)}';; *) ${unknown(other)};; esac`;
 
-  it("reads a stream through stream-info when the CLI runs as argent-cloud", async () => {
-    await stub(pathDir, "argent-cloud", only("stream-info", "moq-info"));
+  it("reads a stream through stream-info", async () => {
+    await client(only("stream-info", "moq-info"));
     await expect(moqInfo("remote:U")).resolves.toEqual(STREAM);
   });
 
   it("reads a stream through moq-info from an argent-cloud without stream-info", async () => {
-    await stub(pathDir, "argent-cloud", only("moq-info", "stream-info"));
-    await expect(moqInfo("U")).resolves.toEqual(STREAM);
-  });
-
-  it("reads a stream through moq-info when the CLI runs as sim-remote", async () => {
-    await stub(pathDir, "sim-remote", only("moq-info", "stream-info"));
+    await client(only("moq-info", "stream-info"));
     await expect(moqInfo("U")).resolves.toEqual(STREAM);
   });
 
   it("keeps websocket_url from stream-info JSON", async () => {
     const withWs = { ...STREAM, websocket_url: "wss://r.example/moq/ws/tok" };
-    await stub(
-      pathDir,
-      "argent-cloud",
+    await client(
       `case "$1" in stream-info) echo '${JSON.stringify(withWs)}';; *) ${unknown("moq-info")};; esac`
     );
     await expect(moqInfo("remote:U")).resolves.toEqual(withWs);
   });
 
   it("falls back to moq-info when the router lacks the lease API", async () => {
-    await stub(
-      pathDir,
-      "argent-cloud",
+    await client(
       `case "$1" in
         stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
         moq-info) echo '${JSON.stringify(STREAM)}';;
@@ -152,9 +197,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
   });
 
   it("rethrows the original error when fallback also reports an unsupported command", async () => {
-    await stub(
-      pathDir,
-      "argent-cloud",
+    await client(
       `case "$1" in
         stream-info) echo 'error: the server is too old for this client: it has no lease API' >&2; exit 1;;
         *) ${unknown("moq-info")};;
@@ -163,9 +206,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     await expect(moqInfo("remote:U")).rejects.toThrow(/has no lease API/);
 
     forgetArgentCloudBin();
-    await stub(
-      pathDir,
-      "argent-cloud",
+    await client(
       `case "$1" in
         stream-info) ${unknown("stream-info")};;
         moq-info) echo 'error: not logged in' >&2; exit 1;;
@@ -175,9 +216,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
   });
 
   it("does not fall back on ordinary stream-info errors and rejects malformed JSON", async () => {
-    await stub(
-      pathDir,
-      "argent-cloud",
+    await client(
       `case "$1" in
         stream-info) echo 'error: this login holds no iOS machine' >&2; exit 1;;
         *) echo '${JSON.stringify(STREAM)}';;
@@ -186,58 +225,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud CLI resolution", () 
     await expect(moqInfo("remote:U")).rejects.toThrow(/this login holds no iOS machine/);
 
     forgetArgentCloudBin();
-    await stub(pathDir, "argent-cloud", `echo '{}'`);
+    await client(`echo '{}'`);
     await expect(moqInfo("remote:U")).rejects.toThrow(/invalid stream JSON/);
-  });
-
-  it("reads no version from a CLI without --version", async () => {
-    await stub(
-      pathDir,
-      "sim-remote",
-      `echo "error: unexpected argument '--version' found" >&2; exit 2`
-    );
-    expect(await argentCloudVersion()).toBeNull();
-  });
-
-  it("reads the version a newer CLI prints", async () => {
-    await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.0.9"`);
-    expect(await argentCloudVersion()).toBe("1.0.9");
-  });
-
-  it("reads the version again a minute later, so an in-place upgrade shows up", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.0.9"`);
-      expect(await argentCloudVersion()).toBe("1.0.9");
-      await stub(pathDir, "argent-cloud", `echo "argent-cloud 1.1.0"`);
-      expect(await argentCloudVersion()).toBe("1.0.9");
-      vi.advanceTimersByTime(60_000);
-      expect(await argentCloudVersion()).toBe("1.1.0");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("Argent Cloud CLI version", () => {
-  it("parses `<name> x.y.z` and nothing else", () => {
-    expect(parseArgentCloudVersion("argent-cloud 1.1.0\n")).toBe("1.1.0");
-    expect(parseArgentCloudVersion("sim-remote 1.2.0-rc.1")).toBe("1.2.0-rc.1");
-    expect(parseArgentCloudVersion("Usage: sim-remote [OPTIONS] <COMMAND>")).toBeNull();
-    expect(parseArgentCloudVersion('{"devices":{"iOS-26-1":[]}}')).toBeNull();
-  });
-
-  it("flags only versions below the minimum", () => {
-    expect(isArgentCloudOutdated("1.0.9")).toBe(true);
-    expect(isArgentCloudOutdated("1.1.0")).toBe(false);
-    expect(isArgentCloudOutdated("1.1.0-rc.1")).toBe(false);
-    expect(isArgentCloudOutdated("2.0.0")).toBe(false);
-  });
-
-  it("flags only versions without the Android lease verbs as too old for Android", () => {
-    expect(isArgentCloudTooOldForAndroid("1.2.0")).toBe(true);
-    expect(isArgentCloudTooOldForAndroid("1.3.0")).toBe(false);
-    expect(isArgentCloudTooOldForAndroid("1.3.0-rc.1")).toBe(false);
-    expect(isArgentCloudTooOldForAndroid("2.0.0")).toBe(false);
   });
 });

@@ -23,15 +23,7 @@ import {
 import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
-import {
-  ARGENT_CLOUD_INSTALL_DOCS_URL,
-  argentCloudCommand,
-  argentCloudVersion,
-  isArgentCloudBinaryName,
-  isArgentCloudOutdated,
-  isArgentCloudTooOldForAndroid,
-  MIN_ARGENT_CLOUD_VERSION,
-} from "../../utils/argent-cloud-bin";
+import { ArgentCloudUnavailableError, argentCloudCommand } from "../../utils/argent-cloud-bin";
 import { resolveAndroidBinary } from "../../utils/android-binary";
 import {
   withRemotePrefix,
@@ -232,46 +224,39 @@ type ListDevicesResult = {
   notes?: string[];
 };
 
-/** Argent Cloud through its CLI (`argent-cloud` or `sim-remote`), as far as list-devices can tell. */
-type CloudState = "absent" | "logged-out" | "logged-in" | "unknown";
+/** The Argent Cloud client bundled with Argent, as far as list-devices can tell. */
+type CloudState =
+  { state: "unavailable"; reason: string } | { state: "logged-out" | "logged-in" | "unknown" };
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
 
-const ARGENT_CLOUD_OFFER =
-  `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
-  `once the user sets it up with their API key and the argent-cloud CLI, they are listed as platform 'ios-remote'. ` +
-  ARGENT_CLOUD_URL;
-
-function loginLeasesNothing(cmd: string, version: string | null): boolean {
-  if (version && isArgentCloudTooOldForAndroid(version)) return false;
-  return isArgentCloudBinaryName(cmd);
+function argentCloudOffer(): string {
+  const cmd = argentCloudCommand();
+  return (
+    `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
+    `once the user runs \`${cmd} login\` and \`${cmd} acquire --platform ios\` in their own terminal, they are listed as platform 'ios-remote'. ` +
+    ARGENT_CLOUD_URL
+  );
 }
 
 /**
  * Why no iOS target can appear, and what would change that. Only for a host
- * that cannot run local simulators, or when the cloud CLI waits for a login: on
- * a Mac with Xcode the note would be noise on every call.
+ * that cannot run local simulators: every Mac with Xcode has the bundled cloud
+ * client too, so a login note there would be noise on every call.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
-  cloud: CloudState,
-  version: string | null
+  cloud: CloudState
 ): string | null {
-  if (cloud === "logged-out") {
-    const cmd = argentCloudCommand();
-    const steps = loginLeasesNothing(cmd, version)
-      ? `\`${cmd} login\` and \`${cmd} acquire --platform ios\``
-      : `\`${cmd} login\``;
-    return (
-      `iOS: ${host.localIos ? "" : "this machine cannot run iOS simulators locally; "}` +
-      `${cmd} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
-      `The user runs ${steps} in their own terminal.`
-    );
+  if (host.localIos) return null;
+  const local = host.darwin
+    ? "iOS: no local simulators because `simctl` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed."
+    : "iOS: this machine cannot run iOS simulators (they need macOS with Xcode).";
+  if (cloud.state === "logged-out") return `${local} ${argentCloudOffer()}`;
+  if (cloud.state === "unavailable") {
+    return `${local} Argent Cloud simulators cannot be used here either: ${cloud.reason}`;
   }
-  if (cloud !== "absent" || host.localIos) return null;
-  return host.darwin
-    ? `iOS: no local simulators because \`simctl\` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed. ${ARGENT_CLOUD_OFFER}`
-    : `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). ${ARGENT_CLOUD_OFFER}`;
+  return null;
 }
 
 const CLOUD_ANDROID_OFFER_NOTE =
@@ -284,14 +269,6 @@ function cloudAndroidHeldNote(serials: string[]): string {
     `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
     `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
     `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
-  );
-}
-
-function outdatedCloudCliNote(version: string | null): string | null {
-  if (!version || !isArgentCloudOutdated(version)) return null;
-  return (
-    `iOS: ${argentCloudCommand()} ${version} is older than ${MIN_ARGENT_CLOUD_VERSION}, the version Argent expects. ` +
-    `Argent Cloud simulators still work. The user can update it to the latest release: ${ARGENT_CLOUD_INSTALL_DOCS_URL}`
   );
 }
 
@@ -406,14 +383,13 @@ async function remoteFoldableTypes(
 }
 
 /**
- * Remote iOS simulators via `sim-remote`, with the CLI's state. A missing CLI or
- * a logged-out session lists nothing and is reported through a note, not as an
- * error; any other failure lists nothing and says nothing.
+ * Remote iOS simulators via the Argent Cloud client, with its state. A client
+ * that cannot run or a logged-out one lists nothing and is reported through a
+ * note, not as an error; any other failure lists nothing and says nothing.
  */
 async function listRemoteIosSimulators(): Promise<{
   devices: IosRemoteDevice[];
   cloud: CloudState;
-  version: string | null;
 }> {
   try {
     const started = Date.now();
@@ -431,10 +407,10 @@ async function listRemoteIosSimulators(): Promise<{
       )
     );
     const left = BRANCH_DEADLINE_MS - REMOTE_LISTING_MARGIN_MS - (Date.now() - started);
-    const [foldableTypes, version] = await Promise.all([
-      remoteFoldableTypes(mobileTypes, Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))),
-      argentCloudVersion(),
-    ]);
+    const foldableTypes = await remoteFoldableTypes(
+      mobileTypes,
+      Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))
+    );
     const out: IosRemoteDevice[] = listed.map(({ runtime, runtimeKind, d }) => ({
       platform: "ios-remote",
       kind: "simulator",
@@ -447,17 +423,19 @@ async function listRemoteIosSimulators(): Promise<{
         ? { foldable: true as const }
         : {}),
     }));
-    return { devices: out, cloud: "logged-in", version };
+    return { devices: out, cloud: { state: "logged-in" } };
   } catch (err) {
+    if (err instanceof ArgentCloudUnavailableError) {
+      return { devices: [], cloud: { state: "unavailable", reason: err.message } };
+    }
     if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
-      return { devices: [], cloud: "absent", version: null };
+      return {
+        devices: [],
+        cloud: { state: "unavailable", reason: "the Argent Cloud client could not be started." },
+      };
     }
     const loggedOut = err instanceof Error && /not logged in/i.test(err.message);
-    return {
-      devices: [],
-      cloud: loggedOut ? "logged-out" : "unknown",
-      version: await argentCloudVersion(),
-    };
+    return { devices: [], cloud: { state: loggedOut ? "logged-out" : "unknown" } };
   }
 }
 
@@ -747,7 +725,7 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ),
       withDeadline(
         listRemoteIosSimulators(),
-        { devices: [], cloud: "unknown" as CloudState, version: null },
+        { devices: [], cloud: { state: "unknown" } as CloudState },
         "ios-remote"
       ),
       withDeadline(
@@ -945,19 +923,16 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     ]);
     const iosNote = iosReachNote(
       { localIos, darwin: process.platform === "darwin" },
-      iosRemote.cloud,
-      iosRemote.version
+      iosRemote.cloud
     );
 
     const foldableTimedOut = external
       .filter((entry) => entry.foldableTimedOut)
       .map(({ device }) => device.name);
-    const cloudCliNote = outdatedCloudCliNote(iosRemote.version);
 
     const adbPrefix = adbCommandPrefix(process.env);
     const notes = [
       ...(iosNote ? [iosNote] : []),
-      ...(cloudCliNote ? [cloudCliNote] : []),
       ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
       ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
       ...(cloudAndroid.held.size > 0 ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])] : []),

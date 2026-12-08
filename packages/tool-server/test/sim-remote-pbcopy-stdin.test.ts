@@ -18,7 +18,7 @@ describe.skipIf(process.platform === "win32")("simctlPbcopy", () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "argent-pbcopy-"));
-    const bin = join(dir, "sim-remote");
+    const bin = join(dir, "argent-cloud");
     writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`);
     chmodSync(bin, 0o755);
     // On PATH, an installed `argent-cloud` would be found first.

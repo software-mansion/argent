@@ -165,7 +165,7 @@ import {
 import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
 import { fakeCloudCli } from "./helpers/fake-cloud-cli";
 import { scopeCloudMarkers } from "./helpers/cloud-markers";
-import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
+import { ArgentCloudUnavailableError, argentCloudBin } from "../src/utils/argent-cloud-bin";
 
 function simctlJson(): string {
   return JSON.stringify({
@@ -1502,11 +1502,19 @@ describe("list-devices — platform reach notes", () => {
 
   afterEach(() => setPlatform(realPlatform));
 
-  /** sim-remote answers per `cloud`; adb lists nothing; the emulator lists one AVD. */
+  const NO_BUILD =
+    "There is no argent-cloud build for linux-ia32. Builds exist for darwin-arm64, linux-arm64, linux-x64.";
+
+  afterEach(() => vi.mocked(argentCloudBin).mockReset().mockResolvedValue("sim-remote"));
+
+  /** The cloud client answers per `cloud`; adb lists nothing; the emulator lists one AVD. */
   function mockHost(opts: {
     simctl: "ok" | "missing";
-    cloud: "absent" | "logged-out" | "logged-in";
+    cloud: "unavailable" | "logged-out" | "logged-in";
   }) {
+    if (opts.cloud === "unavailable") {
+      vi.mocked(argentCloudBin).mockRejectedValue(new ArgentCloudUnavailableError(NO_BUILD));
+    }
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "xcrun" && args[0] === "simctl") {
         return opts.simctl === "ok" ? { stderr: "", stdout: simctlJson() } : new Error("no xcrun");
@@ -1517,12 +1525,10 @@ describe("list-devices — platform reach notes", () => {
           : new Error("no simctl");
       }
       if (cmd === "sim-remote") {
-        if (opts.cloud === "absent")
-          return Object.assign(new Error("spawn sim-remote ENOENT"), { code: "ENOENT" });
         if (opts.cloud === "logged-out") {
           return Object.assign(new Error("Command failed"), {
             code: 1,
-            stderr: "error: not logged in\n  hint: Run: sim-remote login\n",
+            stderr: "error: not logged in\n  hint: Run: argent-cloud login\n",
           });
         }
         return {
@@ -1544,9 +1550,9 @@ describe("list-devices — platform reach notes", () => {
     });
   }
 
-  it("offers Argent Cloud on Linux, where iOS simulators cannot run", async () => {
+  it("offers Argent Cloud with its login commands on Linux, where iOS simulators cannot run", async () => {
     setPlatform("linux");
-    mockHost({ simctl: "missing", cloud: "absent" });
+    mockHost({ simctl: "missing", cloud: "logged-out" });
 
     const result = await listDevicesTool.execute!({}, {});
 
@@ -1555,12 +1561,15 @@ describe("list-devices — platform reach notes", () => {
         /^iOS: this machine cannot run iOS simulators \(they need macOS with Xcode\)\. Argent Cloud/
       ),
     ]);
+    expect(result.notes![0]).toContain(
+      "`argent cloud login` and `argent cloud acquire --platform ios`"
+    );
     expect(result.notes![0]).toContain("https://argent.swmansion.com/cloud/");
   });
 
   it("names selecting or installing Xcode first on a Mac where simctl is not found", async () => {
     setPlatform("darwin");
-    mockHost({ simctl: "missing", cloud: "absent" });
+    mockHost({ simctl: "missing", cloud: "logged-out" });
 
     const result = await listDevicesTool.execute!({}, {});
 
@@ -1571,63 +1580,25 @@ describe("list-devices — platform reach notes", () => {
     ]);
   });
 
-  it("says nothing about iOS on a Mac with Xcode", async () => {
-    setPlatform("darwin");
-    mockHost({ simctl: "ok", cloud: "absent" });
-
-    const result = await listDevicesTool.execute!({}, {});
-
-    expect(result).not.toHaveProperty("notes");
-  });
-
-  it("asks for a login, on any host, when sim-remote is installed but logged out", async () => {
+  it("says nothing about iOS on a Mac with Xcode, logged in to Argent Cloud or not", async () => {
     setPlatform("darwin");
     mockHost({ simctl: "ok", cloud: "logged-out" });
-    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: sim-remote is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `sim-remote login` in their own terminal.",
-    ]);
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
 
-    setPlatform("linux");
-    mockHost({ simctl: "missing", cloud: "logged-out" });
-    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      expect.stringMatching(
-        /^iOS: this machine cannot run iOS simulators locally; sim-remote is installed but not logged in/
-      ),
-    ]);
-  });
-
-  it("names the resolved CLI in the login note", async () => {
-    setPlatform("darwin");
-    mockHost({ simctl: "ok", cloud: "logged-out" });
-    vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
-    try {
-      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` and `argent-cloud acquire --platform ios` in their own terminal.",
-      ]);
-
-      vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.2.0");
-      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
-      ]);
-    } finally {
-      vi.mocked(argentCloudCommand).mockReset();
-    }
-  });
-
-  it("suggests an update only when the CLI reports a version below the minimum", async () => {
-    setPlatform("darwin");
-    mockHost({ simctl: "ok", cloud: "logged-in" });
-
-    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.0.9");
-    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: sim-remote 1.0.9 is older than 1.1.0, the version Argent expects. Argent Cloud simulators still work. The user can update it to the latest release: https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/",
-    ]);
-
-    vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.1.0");
+    mockHost({ simctl: "ok", cloud: "unavailable" });
     expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
   });
 
-  it("lists cloud simulators and adds no note once sim-remote is logged in", async () => {
+  it("gives the reason Argent Cloud cannot run instead of offering it", async () => {
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "unavailable" });
+
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). Argent Cloud simulators cannot be used here either: ${NO_BUILD}`,
+    ]);
+  });
+
+  it("lists cloud simulators and adds no note once the cloud client is logged in", async () => {
     setPlatform("linux");
     mockHost({ simctl: "missing", cloud: "logged-in" });
 
@@ -1645,7 +1616,7 @@ describe("list-devices — platform reach notes", () => {
 
   it("says no Android SDK was found when neither adb nor emulator resolves", async () => {
     setPlatform("darwin");
-    mockHost({ simctl: "ok", cloud: "absent" });
+    mockHost({ simctl: "ok", cloud: "logged-out" });
     const { resolveAndroidBinary } = await import("../src/utils/android-binary");
     vi.mocked(resolveAndroidBinary).mockResolvedValue(null);
     try {
