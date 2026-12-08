@@ -430,6 +430,17 @@ describe("renderFlowTree with covered elements", () => {
     ]);
   });
 
+  it("keeps a cover label that only ends in an ellipsis once a secret was typed", () => {
+    noteTypedSecrets(ANDROID, [{ name: "PASSWORD", value: "hunter2-correct-horse" }]);
+    const covers = ['TextView "Loading…"', 'Button "More…"', 'dialog "Saving..."'];
+    const nodes = covers.map((cover, i) =>
+      n({ role: "TextView", frame: f(0, 0.1 * (i + 1), 1, 0.05), coveredBy: cover })
+    );
+    expect(
+      renderFlowTree(data(nodes, "android-devtools"), ANDROID).split("\n").slice(2, 5)
+    ).toEqual(covers.map((cover) => `covered by ${cover}: 1 element`).sort());
+  });
+
   it("redacts an iOS cover name whose id or app-cut label holds a typed secret", () => {
     noteTypedSecrets(IOS, [{ name: "TOKEN", value: "tok-review-4242" }]);
     // The iOS quotable tree names a cover with its label redacted before `coverName` cut it.
@@ -437,7 +448,7 @@ describe("renderFlowTree with covered elements", () => {
     const covers = [
       'AXButton "Saved" id=toast-tok-review-4242',
       'AXButton "Saved tok-review-42"',
-      'AXButton "Copied tok-r…"',
+      'AXButton "Copied tok-revi…"',
       `AXStaticText "${long}"`,
     ];
     const behind = (y: number, coveredBy: string) =>
@@ -450,7 +461,7 @@ describe("renderFlowTree with covered elements", () => {
       'covered by AXButton "Saved" id=toast-{{secret:TOKEN}}: 1 element',
       `covered by AXStaticText "${long}": 1 element`,
     ]);
-    expect(text).not.toContain("tok-r");
+    expect(text).not.toContain("tok-re");
   });
 });
 

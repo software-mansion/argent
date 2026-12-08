@@ -7,6 +7,23 @@ vi.mock("../../src/tools/flows/flow-tree", () => ({
   fetchFlowTree: (...args: unknown[]) => fetchFlowTree(...args),
 }));
 
+const ensureDeps = vi.fn<(deps: readonly string[]) => Promise<void>>();
+vi.mock("../../src/utils/check-deps", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/utils/check-deps")>()),
+  ensureDeps: (deps: readonly string[]) => ensureDeps(deps),
+}));
+
+vi.mock("../../src/utils/harmony-flag", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/utils/harmony-flag")>()),
+  isHarmonyEnabled: () => true,
+}));
+
+let macosApps = true;
+vi.mock("@argent/configuration-core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/configuration-core")>()),
+  isFeatureEnabled: (flag: string) => flag !== "macos-apps" || macosApps,
+}));
+
 import { createFlowTreeTool } from "../../src/tools/flows/flow-tree-tool";
 
 const registry = {} as Registry;
@@ -16,6 +33,9 @@ const execute = (udid: string) => tool.execute!({}, { udid }, undefined as never
 describe("e2e-tree", () => {
   beforeEach(() => {
     fetchFlowTree.mockReset();
+    ensureDeps.mockReset();
+    ensureDeps.mockResolvedValue();
+    macosApps = true;
   });
 
   it("reads the runner tree once, with no launch pin, and returns its text", async () => {
@@ -53,5 +73,28 @@ describe("e2e-tree", () => {
       throw new Error("the helper is not installed");
     });
     await expect(execute("emulator-5554")).rejects.toThrow("the helper is not installed");
+  });
+
+  // A direct invoke, past the HTTP gate, refuses as e2e-tree before any read.
+  it("refuses a HarmonyOS device, which has no runner tree", async () => {
+    await expect(execute("harmony-127.0.0.1:5555")).rejects.toThrow(
+      "Tool 'e2e-tree' is not supported on harmony"
+    );
+    expect(fetchFlowTree).not.toHaveBeenCalled();
+  });
+
+  it("names e2e-tree when the macos-apps flag is off", async () => {
+    macosApps = false;
+    await expect(execute("macos-app-com.example.fixture")).rejects.toThrow(
+      "Tool 'e2e-tree' is not supported on macos app (the macos-apps flag is off"
+    );
+    expect(fetchFlowTree).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing host tool before it reads", async () => {
+    ensureDeps.mockRejectedValue(new Error("adb is not installed"));
+    await expect(execute("emulator-5554")).rejects.toThrow("adb is not installed");
+    expect(ensureDeps).toHaveBeenCalledWith(["adb"]);
+    expect(fetchFlowTree).not.toHaveBeenCalled();
   });
 });

@@ -476,6 +476,51 @@ describe("an Android miss while a window is on top of the app", () => {
       );
     }, 20_000);
 
+    it.for<[string, Step, string]>([
+      [
+        "assert",
+        { kind: "assert", condition: "visible", selector: { text: "Color 1", checked: true } },
+        "emulator-5592",
+      ],
+      [
+        "await",
+        {
+          kind: "await",
+          condition: "visible",
+          selector: { text: "Color 1", checked: true },
+          timeout: 500,
+        },
+        "emulator-5593",
+      ],
+    ])(
+      "names the state, not the dialog, for an %s on an element in another state",
+      { timeout: 20_000 },
+      async ([, step, id], { expect }) => {
+        const sim = device({ android: androidXml([BAR, COLORS]), screen: SCREEN });
+        const reason = await reasonOf(sim, id, step);
+
+        expect(reason).toBe(
+          'no visible element matched selector text="Color 1" checked=true: text="Color 1" ' +
+            "shows, but not with checked=true. Its marks in e2e-tree show its state"
+        );
+      }
+    );
+
+    it("names the state for a scroll-to whose target shows in another state", async ({
+      expect,
+    }) => {
+      const sim = device({ android: androidXml([BAR, COLORS]), screen: SCREEN });
+      const reason = await reasonOf(sim, "emulator-5594", {
+        kind: "scroll-to",
+        target: { text: "Color 1", checked: true },
+        direction: "down",
+      });
+
+      expect(reason).toContain(
+        'text="Color 1" shows, but not with checked=true. Its marks in e2e-tree show its state'
+      );
+    }, 30_000);
+
     it("gives an await step the waited remedy in a dialog whose list scrolls", async ({
       expect,
     }) => {

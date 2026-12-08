@@ -71,6 +71,7 @@ function recorder(r: Registry, signal?: AbortSignal) {
           project_root: root,
           udid: DEVICE,
           step: `run: ${flow}.yaml`,
+          tree: false,
         },
         opts
       ),
@@ -233,7 +234,7 @@ describe("a fragment recorded as run: in steps:", () => {
     expect(restarted.message).toContain("ran the kept shutdown: of the fragments");
   });
 
-  it("says so when the shutdown call that ran it is then refused", async () => {
+  it("runs no kept shutdown for a shutdown call that is refused", async () => {
     const r = registry();
     await recorder(r).run("login");
 
@@ -241,15 +242,14 @@ describe("a fragment recorded as run: in steps:", () => {
       name: "t",
       project_root: root,
       udid: DEVICE,
-      // A step line refuses a recording tool after the shutdown ran.
+      // A step line refuses a recording tool before anything runs.
       step: "{ tool: e2e-add-script, args: { path: ../../scripts/need-out.mjs } }",
+      tree: false,
       shutdown: true,
     });
 
-    await expect(refused).rejects.toThrow(
-      /recording tool.*ran the kept shutdown: of the fragments/s
-    );
-    expect(await readState()).toBe("out");
+    await expect(refused).rejects.toThrow(/^\[Tool:e2e-add-step\] Nothing ran: .*recording tool/);
+    expect(await readState()).toBe("in");
   });
 
   it("runs a fragment recorded while the finish runs another's shutdown", async () => {

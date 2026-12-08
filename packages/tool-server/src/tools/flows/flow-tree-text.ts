@@ -1,6 +1,6 @@
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { escapeForLine, fmtFrame, frameLegend } from "../describe/format-tree";
-import { quotedText, redactCoverName } from "../../utils/typed-secrets";
+import { quotedText, redactCoverName, textQuoter } from "../../utils/typed-secrets";
 import { isCheckable, isToggleValue, KEYBOARD_COVER, readingRows } from "../../utils/ui-tree-match";
 
 /** How a result says that a read was cut (`DescribeTreeData.truncated`). */
@@ -27,8 +27,9 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
   if (nodes.length > 0) lines.push(frameNote(data));
   if (data.truncated) lines.push(`${TREE_CUT}. An element past the cut is not in this list.`);
   if (data.hint) lines.push(data.hint);
-  lines.push(...coverLines(data, deviceId, nodes));
-  for (const node of nodes) lines.push(elementLine(data, deviceId, node));
+  const quote = textQuoter(data, deviceId);
+  lines.push(...coverLines(data, deviceId, nodes, quote));
+  for (const node of nodes) lines.push(lineOf(node, quote));
   return lines.join("\n");
 }
 
@@ -37,11 +38,22 @@ export function renderFlowTree(data: DescribeTreeData, deviceId: string): string
  * `<role>[ "<label>"][ value="<value>"][ id=<id>][ <mark>...]  (x,y,w,h)`. A mark is a
  * state a selector can require (`disabled`, `selected`, `checked`, `unchecked`)
  * or one it cannot (`covered`, `hidden`, `focused`, `password`, `scrollable`).
+ * A caller that prints many nodes of one tree passes its `textQuoter`, as for
+ * {@link quotedCover}.
  */
-export function elementLine(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
-  const label = quotedText(data, deviceId, node, (n) => n.label ?? "");
+export function elementLine(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
+  return lineOf(node, quote);
+}
+
+function lineOf(node: DescribeNode, quote: ReturnType<typeof textQuoter>): string {
+  const label = quote(node, (n) => n.label ?? "");
   // A toggle's "0"/"1" is its state, which the marks show.
-  const value = isToggleValue(node) ? "" : quotedText(data, deviceId, node, (n) => n.value ?? "");
+  const value = isToggleValue(node) ? "" : quote(node, (n) => n.value ?? "");
   const parts = [node.role];
   if (label) parts.push(`"${escapeForLine(label)}"`);
   if (value && value !== label) parts.push(`value="${escapeForLine(value)}"`);
@@ -53,15 +65,20 @@ export function elementLine(data: DescribeTreeData, deviceId: string, node: Desc
 /**
  * The `coveredBy` of `node`, a node of `data.tree` read from `deviceId`, as a
  * reason or the e2e tree quotes it: a cover's label can hold a typed secret
- * (see `quotedText`).
+ * (see `quotedText`). A caller that quotes many nodes of one tree passes its
+ * `textQuoter`, so each node is not paired with its quotable twin again.
  */
-export function quotedCover(data: DescribeTreeData, deviceId: string, node: DescribeNode): string {
+export function quotedCover(
+  data: DescribeTreeData,
+  deviceId: string,
+  node: DescribeNode,
+  quote: ReturnType<typeof textQuoter> = (n, read) => quotedText(data, deviceId, n, read)
+): string {
   if (node.coveredBy === KEYBOARD_COVER) return KEYBOARD_COVER;
   if (!data.quotableTree) return redactCoverName(deviceId, node.coveredBy ?? "");
   return redactCoverName(
     deviceId,
-    quotedText(data, deviceId, node, (n) => n.coveredBy ?? ""),
-    true
+    quote(node, (n) => n.coveredBy ?? "")
   );
 }
 
@@ -76,11 +93,16 @@ const COVER_LINES_MAX = 4;
  * rest: one dialog on Chromium can give several names, the element at each
  * covered point.
  */
-function coverLines(data: DescribeTreeData, deviceId: string, nodes: DescribeNode[]): string[] {
+function coverLines(
+  data: DescribeTreeData,
+  deviceId: string,
+  nodes: DescribeNode[],
+  quote: ReturnType<typeof textQuoter>
+): string[] {
   const counts = new Map<string, number>();
   for (const node of nodes) {
     if (node.coveredBy === undefined) continue;
-    const name = quotedCover(data, deviceId, node);
+    const name = quotedCover(data, deviceId, node, quote);
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   const covers = [...counts].sort(([a, m], [b, n]) => n - m || (a < b ? -1 : a > b ? 1 : 0));

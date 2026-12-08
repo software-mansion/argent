@@ -39,8 +39,16 @@ function projectChromiumNode(
   // The walker already pruned hidden subtrees, and a frame outside the viewport
   // or a clipping ancestor is zero-area: the "no on-screen frame" signal here.
   const onScreen = node.frame.width > 0 && node.frame.height > 0;
+  // A state only the runner read gives (`checkable`, `selected`) keeps an element
+  // whose text is on a child: the text hoists onto it.
   const addressable = Boolean(
-    node.identifier || node.label || node.value || node.clickable || node.focused
+    node.identifier ||
+    node.label ||
+    node.value ||
+    node.clickable ||
+    node.focused ||
+    node.checkable ||
+    node.selected
   );
 
   let leaf: DescribeNode | null = null;
@@ -65,7 +73,11 @@ function projectChromiumNode(
     // would pass on content the screen doesn't show. A password's text never
     // bubbles up, nor the text of an element that something covers: its own
     // leaf keeps it, so a selector still finds it and names the cover.
-    ownText: onScreen && !node.password && !node.cover ? nodeText(node) : "",
+    // A borrowed label is the text inside the element, which hoists on its own.
+    ownText:
+      onScreen && !node.password && !node.cover
+        ? nodeText(node.borrowedLabel ? { ...node, label: undefined } : node)
+        : "",
     leaf,
     shield: Boolean(node.identifier) || node.password === true,
     ...(node.cutInside ? { cutInside: true } : {}),

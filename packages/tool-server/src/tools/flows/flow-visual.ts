@@ -239,8 +239,12 @@ export async function runSnapshot(
     name: string;
     maxMismatch: number;
     updateBaselines: boolean;
-    /** A recording's step line: flow-run's `ExecState.recordingSnapshots`. */
-    recorded?: Set<string>;
+    /**
+     * A recording's step line, whose `project` holds writes until the step is
+     * saved: a key that `seenKeys` lacks (no saved step of the recording took
+     * it), or whose baseline is missing, is written, and any other compares.
+     */
+    recording?: boolean;
     cropOn?: FlowSelector;
     /** The app this capture is taken from (flow-run's `snapshotAppIdentity` shape). */
     appIdentity: string;
@@ -364,7 +368,7 @@ export async function runSnapshot(
   let keepBaselineCopy = false;
   const hostBaseline = async (bytes: Buffer): Promise<string> => {
     // A recording may compare with held bytes that are not on disk.
-    if (!onClient && opts.recorded === undefined) return baselinePath;
+    if (!onClient && !opts.recording) return baselinePath;
     baselineCopyDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-e2e-baseline-"));
     const copy = path.join(baselineCopyDir, key);
     await fs.writeFile(copy, bytes);
@@ -395,12 +399,26 @@ export async function runSnapshot(
       currentPath = croppedPath;
     }
 
-    if (opts.updateBaselines || (opts.recorded !== undefined && !opts.recorded.has(snapshotKey))) {
+    // A read error from this host's disk does not always say which file it hit
+    // (a directory at the baseline path fails the read with a bare EISDIR), so
+    // it names the baseline as the differ names a file it cannot decode. A
+    // client's refusal names its file already.
+    const readBaseline = (file: string) =>
+      opts.project.readFile(file).catch((err: unknown) => {
+        if (opts.project.mode !== "host" || !(err instanceof Error) || err.message.includes(file)) {
+          throw err;
+        }
+        throw new Error(`Could not read PNG at ${file}: ${err.message}`, { cause: err });
+      });
+    // A recording compares with a capture an earlier step of it took. A write
+    // of that capture that failed left no file, so this one writes it.
+    let stored: Buffer | null | undefined;
+    if (opts.recording && priorApp !== undefined) stored = await readBaseline(baselinePath);
+    if (opts.updateBaselines || (opts.recording && (priorApp === undefined || stored === null))) {
       const { replaced } = await opts.project.writeBaseline(
         baselinePath,
         await fs.readFile(currentPath)
       );
-      opts.recorded?.add(snapshotKey);
       // The folded key makes this the file a local run compares against, so a
       // remote capture replacing it says so. Otherwise a cloud refresh of a
       // committed baseline reads exactly like a local one.
@@ -421,7 +439,7 @@ export async function runSnapshot(
       }
       const written = replaced ? `baseline updated${source}` : `baseline written${source}`;
       // A recording writes the file only once the step is saved.
-      if (opts.recorded !== undefined) {
+      if (opts.recording) {
         return { ...captureWarned, status: "pass", reason: `${written} (${key})`, snapshotKey };
       }
       const baseline = await store.register({
@@ -439,24 +457,12 @@ export async function runSnapshot(
       };
     }
 
-    // A read error from this host's disk does not always say which file it hit
-    // (a directory at the baseline path fails the read with a bare EISDIR), so
-    // it names the baseline as the differ names a file it cannot decode. A
-    // client's refusal names its file already.
-    const readBaseline = (file: string) =>
-      opts.project.readFile(file).catch((err: unknown) => {
-        if (opts.project.mode !== "host" || !(err instanceof Error) || err.message.includes(file)) {
-          throw err;
-        }
-        throw new Error(`Could not read PNG at ${file}: ${err.message}`, { cause: err });
-      });
     // A recording compares only with a capture an earlier step of it took.
-    const again =
-      opts.recorded === undefined
-        ? ""
-        : ". An earlier step of this recording took this snapshot, so this one compares with " +
-          "that image. To keep both images, give this snapshot another name";
-    let stored = await readBaseline(baselinePath);
+    const again = opts.recording
+      ? ". An earlier step of this recording took this snapshot, so this one compares with " +
+        "that image. To keep both images, give this snapshot another name"
+      : "";
+    stored ??= await readBaseline(baselinePath);
     // A baseline an older Argent took of a landscape UI on an iOS simulator is
     // in the screen's portrait-native space: sideways, and keyed by the
     // transposed size. Compared against the capture turned back the same way,

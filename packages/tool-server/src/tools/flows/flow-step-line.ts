@@ -4,6 +4,7 @@ import {
   canonicalToolId,
   FAILURE_CODES,
   FailureError,
+  type DeviceInfo,
   type Registry,
   type ToolContext,
 } from "@argent/registry";
@@ -55,22 +56,22 @@ interface ResolvedSelector {
 /** The answer of a step line. */
 export interface StepLineResult {
   message: string;
-  /** The saved step as the finish summary writes it. Absent when nothing was saved. */
-  recorded?: string;
-  stepCount?: number;
-  savedTo?: FlowSavedTo;
-  /** A saved `tool:` step: what the tool answered. */
-  toolResult?: unknown;
   /**
    * The snapshot baselines the saved step wrote. `replaced`: a file was there
    * before, from an older take.
    */
   baselines?: { path: string; replaced: boolean }[];
+  /** The saved step as the finish summary writes it. Absent when nothing was saved. */
+  recorded?: string;
+  stepCount?: number;
+  savedTo?: FlowSavedTo;
+  /** A `tool:` or `system-settings:` step: what the tool answered, also when the step failed. */
+  toolResult?: unknown;
   resolved: ResolvedSelector[];
   warning?: string;
   /**
-   * The `e2e-tree` text of the screen after the step: with `tree: true`, and
-   * after a failed step that changed the screen.
+   * The `e2e-tree` text of the screen after the step: by default after a step
+   * that passed, and after a failed step that changed the screen.
    */
   tree?: string;
 }
@@ -134,7 +135,14 @@ export function parseStepLine(text: string): FlowStep {
   if (value === null || value === undefined) throw invalidStep("Nothing ran. Send one step.");
   let flow: FlowFile;
   try {
-    flow = parseFlow(yamlStringify({ version: 2, steps: [value] }));
+    // The options of `serializeFlow`: a block scalar would lose a trailing space
+    // of a multi-line value's last line.
+    flow = parseFlow(
+      yamlStringify(
+        { version: 2, steps: [value] },
+        { blockQuote: false, doubleQuotedMinMultiLineLength: Infinity }
+      )
+    );
   } catch (err) {
     const message = (err instanceof Error ? err.message : String(err)).replace(
       /^Invalid e2e test file: /,
@@ -195,6 +203,39 @@ function withStep(flow: FlowFile, step: FlowStep, block: RecordedBlock): FlowFil
 }
 
 /**
+ * The refusals of a step line that need no lock: each one runs nothing. A
+ * `shutdown: true` call makes them before it runs a queued fragment shutdown.
+ */
+export async function checkStepLine(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  params: StepLineParams
+): Promise<{ device: DeviceInfo; linked: boolean }> {
+  if (isVersion1(session.flow)) {
+    throw invalidStep("Nothing ran. Step lines record version 2 e2e tests only.");
+  }
+  const linked = isLinkedRecorderCall(session, ctx);
+  const refusal = stepRefusal(registry, params.step, linked);
+  if (refusal) throw refusedStep(refusal.message, refusal.stage);
+  const device = await resolveFlowDevice(registry, ctx, { device: params.udid });
+  await assertDeviceMeetsRequires(device, session.flow.requires);
+  assertBoundTo(session, device);
+  return { device, linked };
+}
+
+/** One device for each recording: the run state describes it. */
+function assertBoundTo(session: RecordingSession, device: DeviceInfo): void {
+  const bound = session.runner?.state.device;
+  if (bound && claimKey(bound.id) !== claimKey(device.id)) {
+    throw refusedStep(
+      `Nothing ran. This recording runs on ${bound.id}. Send its steps to that device.`,
+      "flow_add_step_line_device"
+    );
+  }
+}
+
+/**
  * Run one YAML step on the recording's device with the code of a replay, and
  * save it in the e2e test file only when it passes.
  */
@@ -206,113 +247,90 @@ export async function addStepLine(
 ): Promise<StepLineResult> {
   const block: RecordedBlock = params.shutdown ? "shutdown" : "steps";
   const { step } = params;
-  if (isVersion1(session.flow)) {
-    throw invalidStep("Nothing ran. Step lines record version 2 e2e tests only.");
-  }
-  const linked = isLinkedRecorderCall(session, ctx);
-  const refusal = stepRefusal(registry, step, linked);
-  if (refusal) throw refusedStep(refusal.message, refusal.stage);
-  // Before the step runs: a launch that the file would refuse (an e2e test
-  // with an executionPrerequisite) fails here, not after the app restarted.
-  validateFlow(withStep(session.flow, step, block));
-
-  const device = await resolveFlowDevice(registry, ctx, { device: params.udid });
-  await assertDeviceMeetsRequires(device, session.flow.requires);
+  const { device, linked } = await checkStepLine(registry, ctx, session, params);
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
-    // One device for each recording: the run state describes it.
-    const bound = session.runner?.state.device;
-    if (bound && claimKey(bound.id) !== claimKey(device.id)) {
-      throw refusedStep(
-        `Nothing ran. This recording runs on ${bound.id}. Send its steps to that device.`,
-        "flow_add_step_line_device"
-      );
-    }
+    assertBoundTo(session, device);
+    // Before the step runs, against the file as the step lines before this
+    // one left it: a launch that the file would refuse (an e2e test with an
+    // executionPrerequisite) fails here, not after the app restarted.
+    validateFlow(withStep(session.flow, step, block));
     const binding = session.runner === undefined;
     session.runner ??= { state: newRecordingRunState(device, session.flow), ranSeq: 0 };
     stepLineRan(session);
     const run = session.runner.state;
+    const launched = run.chromiumLaunched;
 
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
-    const result = await runRecordingStep(registry, ctx, {
-      run,
-      step,
-      shutdown: block === "shutdown",
-      filePath: session.filePath,
-      linked,
-      display: session.name,
-      projectRoot: session.projectRoot,
-      fileVars: session.flow.vars ?? {},
-      output: structuredClone(ranAgainst),
-      onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
-    });
-
-    // A cancelled step may also report a failure: the cancel is the reason.
-    const failed = result.aborted
-      ? undefined
-      : result.reports.find((r) => r.status === "fail" || r.status === "error");
     const notes: string[] = [];
     let saved: { savedTo: FlowSavedTo; stepCount: number } | undefined;
+    let result: Awaited<ReturnType<typeof runRecordingStep>>;
+    let failed: StepReport | undefined;
     let writes: StagedBaselineWrite[] = [];
-    if (!failed && !result.aborted) {
-      // Queued before the append, which waits for the flow-file lock: a
-      // finish that holds it then runs the block, or ends the session, and
-      // the append fails and runs it now.
-      const deferred = result.deferredShutdown;
-      if (deferred) (session.deferredShutdown ??= []).push(deferred);
-      try {
-        saved = await appendStepToFlow(
-          session,
-          step.kind === "tool"
-            ? {
-                ...step,
-                args: withRecordedPanelKind(
-                  step.name,
-                  step.args,
-                  result.reports[0]?.result,
-                  // A `{{...}}` action is saved as written; the stub is what ran.
-                  (result.reports[0]?.args as { action?: unknown } | undefined)?.action ??
-                    step.args.action
-                ),
-              }
-            : step,
-          block
-        );
-      } catch (err) {
-        const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
-        if (at >= 0) {
-          session.deferredShutdown!.splice(at, 1);
-          notes.push(await runFragmentShutdown(deferred!, ctx, result.output));
-          if (err instanceof Error) err.message += ` ${notes.join(" ")}`;
+    try {
+      result = await runRecordingStep(registry, ctx, {
+        run,
+        step,
+        shutdown: block === "shutdown",
+        filePath: session.filePath,
+        linked,
+        display: session.name,
+        projectRoot: session.projectRoot,
+        fileVars: session.flow.vars ?? {},
+        output: structuredClone(ranAgainst),
+        onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
+      });
+
+      // A cancelled step may also report a failure: the cancel is the reason.
+      failed = result.aborted
+        ? undefined
+        : result.reports.find((r) => r.status === "fail" || r.status === "error");
+      if (!failed && !result.aborted) {
+        // Queued before the append, which waits for the flow-file lock: a
+        // finish that holds it then runs the block, or ends the session, and
+        // the append fails and runs it now.
+        const deferred = result.deferredShutdown;
+        if (deferred) (session.deferredShutdown ??= []).push(deferred);
+        try {
+          saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
+        } catch (err) {
+          // The file has no launch: a launch sent again must not be refused.
+          run.chromiumLaunched = launched;
+          const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
+          if (at >= 0) {
+            session.deferredShutdown!.splice(at, 1);
+            notes.push(await runFragmentShutdown(deferred!, ctx, result.output));
+            if (err instanceof Error) err.message += ` ${notes.join(" ")}`;
+          }
+          // The device changed, so the agent must know that the step ran.
+          if (err instanceof Error) {
+            err.message = `The step ran and passed, but it was not recorded. ${err.message}`;
+          }
+          throw err;
         }
-        // The device changed, so the agent must know that the step ran.
-        if (err instanceof Error) {
-          err.message = `The step ran and passed, but it was not recorded. ${err.message}`;
-        }
-        throw err;
+        keepRecordingOutput(session, block, result.output, ranAgainst);
+        // What a replay of the saved file has seen: a failed snapshot is not in it.
+        for (const [key, app] of result.snapshotChanges) run.snapshotApps.set(key, app);
+        // The step is saved, so its baselines are written.
+        writes = await result.baselines.apply();
+      } else if (result.deferredShutdown) {
+        // No step was saved, so a replay has no `run:` step to run it for.
+        notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
       }
-      keepRecordingOutput(session, block, result.output, ranAgainst);
-      // The step is saved, so its baselines are written, and a later
-      // snapshot with the same key compares with them.
-      writes = await result.baselines.apply();
-      for (const write of writes) {
-        if (wasWritten(write)) run.snapshotKeys.add(path.basename(write.path, ".png"));
-      }
-    } else if (result.deferredShutdown) {
-      // No step was saved, so a replay has no `run:` step to run it for.
-      notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
+    } finally {
+      // A first step line that saved nothing, or threw, leaves the recording
+      // unbound: the next one may name another device.
+      if (binding && !saved) delete session.runner;
     }
 
-    // A first step line that saved nothing leaves the recording unbound: the
-    // next one may name another device.
-    if (binding && !saved) delete session.runner;
-
-    // A failed step that changed the screen returns the tree: the next step
-    // is written from that screen, and a replay does not reach it.
+    // The screen after a step that passed, which may show what the step
+    // opened (an alert, a sheet), and after a failed step that changed the
+    // screen: the next step is written from that screen, and a replay does not
+    // reach it. Otherwise on request.
     const acted = failed ? actedBeforeFailure(registry, step, result.reports, failed) : undefined;
     const tree =
-      params.tree || acted !== undefined
+      (params.tree ?? (saved !== undefined || acted !== undefined))
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
@@ -339,7 +357,11 @@ export async function addStepLine(
           }
         : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
-      ...(saved && step.kind === "tool" ? { toolResult: result.reports[0]?.result } : {}),
+      // Also for a step that failed: an unmet wait names its near misses.
+      ...((step.kind === "tool" || step.kind === "system-settings") &&
+      result.reports[0]?.result !== undefined
+        ? { toolResult: result.reports[0].result }
+        : {}),
       ...(written.length > 0 ? { baselines: written } : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
@@ -375,10 +397,9 @@ function baselineSentences(writes: StagedBaselineWrite[]): string[] {
         : "Examine the images before you commit them."
     );
   }
-  for (const w of writes) {
-    if (!wasWritten(w)) {
-      sentences.push(`Baseline not written: ${path.basename(w.path)} (${w.error}).`);
-    }
+  const failed = writes.flatMap((w) => ("error" in w ? [w] : []));
+  for (const w of failed) {
+    sentences.push(`Baseline not written: ${path.basename(w.path)} (${w.error}).`);
   }
   return sentences;
 }
@@ -412,9 +433,10 @@ function failureReason(report: StepReport): string {
 }
 
 /**
- * What a failed step changed before it failed, or undefined when it changed
- * nothing. A `when:` or `run:` step whose steps acted before the failed one
- * ran a part of them.
+ * What a failed step changed, and when, or undefined when it changed nothing.
+ * A `when:` or `run:` step with other steps that acted ran a part of them:
+ * before the failed one, or after it in a shutdown, which runs on past a
+ * failure.
  */
 function actedBeforeFailure(
   registry: Registry,
@@ -423,25 +445,25 @@ function actedBeforeFailure(
   failed: StepReport
 ): string | undefined {
   if (step.kind === "when" || step.kind === "run") {
-    const before = reports.slice(0, reports.indexOf(failed));
-    const acted = before.some(
-      (r) =>
-        r.status === "pass" &&
+    const acted = (r: StepReport) =>
+      r.acted !== undefined ||
+      (r.status === "pass" &&
         // The markers of `when:` and `run:` steps run no step of their own.
         r.kind !== "when" &&
         r.kind !== "run" &&
         r.kind !== "output-check" &&
         !SCREEN_READING_STEPS.has(r.kind) &&
-        !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly)
-    );
-    if (acted) return "ran a part of its steps";
+        !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly));
+    const at = reports.indexOf(failed);
+    if (reports.slice(0, at).some(acted)) return "ran a part of its steps before it failed";
+    if (reports.slice(at + 1).some(acted)) return "ran a part of its steps after it failed";
   }
-  return failed.acted;
+  return failed.acted === undefined ? undefined : `${failed.acted} before it failed`;
 }
 
 function actedNote(acted: string, withTree: boolean): string {
   return (
-    `The step ${acted} before it failed, and the e2e test file does not have this change.` +
+    `The step ${acted}, and the e2e test file does not have this change.` +
     (withTree ? " The tree shows the screen now." : "") +
     " Before the next step, send a step that brings back the screen that the e2e test file " +
     "expects (for example a scroll-to in the other direction, or a launch)."
@@ -500,6 +522,42 @@ async function treeAfterStep(
     return { note: `No tree: ${err instanceof Error ? err.message : String(err)}` };
   }
   return data ? { text: renderFlowTree(data, run.device.id) } : {};
+}
+
+/**
+ * The step with the panel kind of each `file-panel` stub in it, also in a
+ * `when:` block. The reports name the stubs in the order of the steps; when a
+ * block did not run, their count differs and the step stays as it is. So does
+ * a step with a `run:` inside.
+ */
+function withPanelKinds(step: FlowStep, reports: StepReport[]): FlowStep {
+  const ran = reports.filter((r) => r.kind === "tool" && r.tool === "file-panel");
+  const stubs: FlowStep[] = [];
+  let nestedRun = false;
+  const walk = (s: FlowStep) => {
+    if (s.kind === "tool" && s.name === "file-panel") stubs.push(s);
+    if (s.kind === "run") nestedRun = true;
+    if (s.kind === "when") s.steps.forEach(walk);
+  };
+  walk(step);
+  // A `run:` inside reports the stubs of its test too, so the order says nothing.
+  if (nestedRun || stubs.length === 0 || stubs.length !== ran.length) return step;
+  const map = (s: FlowStep): FlowStep => {
+    if (s.kind === "when") return { ...s, steps: s.steps.map(map) };
+    if (s.kind !== "tool" || s.name !== "file-panel") return s;
+    const report = ran[stubs.indexOf(s)]!;
+    return {
+      ...s,
+      args: withRecordedPanelKind(
+        s.name,
+        s.args,
+        report.result,
+        // A `{{...}}` action is saved as written; the stub is what ran.
+        (report.args as { action?: unknown } | undefined)?.action ?? s.args.action
+      ),
+    };
+  };
+  return map(step);
 }
 
 /**

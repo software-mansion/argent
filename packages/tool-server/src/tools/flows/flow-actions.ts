@@ -44,7 +44,7 @@ import { renderFlagGated } from "../../utils/flag-gated-text";
 import { isFlagOffered } from "../../utils/capability";
 import { bindDeviceArgs } from "./flow-device";
 import { fetchFlowTree, supportsFlowTree } from "./flow-tree";
-import { quotedText } from "../../utils/typed-secrets";
+import { quotedText, textQuoter } from "../../utils/typed-secrets";
 import { elementLine, quotedCover, TREE_CUT } from "./flow-tree-text";
 import { holdsKeyboard, readIosSimulatorUiTree, SYSTEM_ALERT_COVER } from "./flow-ios-tree";
 import { iosTransitionInFlight, measureMissingLibrary } from "./flow-ios-hit";
@@ -1538,7 +1538,9 @@ async function scrollToVisible(
   within: FlowSelector | undefined,
   from: (() => Promise<{ x: number; y: number } | ScrollResolve>) | undefined,
   // Counts the scrolls sent, also when the step fails.
-  counter: { scrolls: number }
+  counter: { scrolls: number },
+  // The element `from` names, for the several-matches check of a recording.
+  fromSelector?: FlowSelector
 ): Promise<ScrollResolve> {
   // The last round's tree.
   let prevTree: DescribeNode | undefined;
@@ -1630,6 +1632,7 @@ async function scrollToVisible(
       ignoresKeys: true,
       scrollTo: { within: within !== undefined, end },
       noLibrary,
+      cut: cutRead,
     });
     if (stale === "aborted") return { aborted: true };
     const cut = end ? `${reason}${CUT_SCROLL_END}` : cutMissReason(reason);
@@ -1755,15 +1758,26 @@ async function scrollToVisible(
       return { reason: cover ?? cutMissReason(missedWithin), ...warned };
     }
     if (within) withinWarning ??= partMatchWarning(env, settled, within, containerPick);
-    // While recording, the swipes go into one container (see `waitForFrames`).
-    if (env.recording && i === 0 && within && containerPick) {
-      const { alt, node, passed } = containerPick;
-      const matches = countedMatches(tree, alt, node, false, passed);
-      if (matches.length > 1) {
-        return {
-          reason: ambiguousReason(env, within, { gesture: "swipe", data: settled, matches }),
-          ...warnedBy(warning),
-        };
+    // While recording, the swipes go into one container and start at one
+    // `from` (see `waitForFrames`), checked on the first read: `from` is
+    // resolved only when a swipe is due, and a target that shows needs none.
+    if (env.recording && i === 0) {
+      const scopes: [FlowSelector | undefined, SelectorPick | undefined][] = [
+        [within, containerPick],
+        [fromSelector, fromSelector && flowSelectorPick(tree, fromSelector)],
+      ];
+      for (const [selector, pick] of scopes) {
+        if (!selector || !pick) continue;
+        const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
+        if (matches.length > 1) {
+          if (selector === fromSelector) {
+            env.onResolve?.({ selector, data: settled, node: pick.node });
+          }
+          return {
+            reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
+            ...warnedBy(warning, withinWarning),
+          };
+        }
       }
     }
     // Not a key: one that matches would end the scroll before the target shows.
@@ -2216,6 +2230,8 @@ interface MissContext {
    * library finds, so it is not called stale.
    */
   noLibrary?: HitCheckMissing;
+  /** The tree the miss was judged on was cut at a size limit; else the last read says. */
+  cut?: boolean;
 }
 
 /**
@@ -2314,6 +2330,12 @@ async function staleSelectorReason(
   context: MissContext = {}
 ): Promise<string | "aborted" | undefined> {
   const { ignoresKeys = false, scrollTo } = context;
+  // The element shows in another state: no cover or stale id explains that. On a
+  // cut tree the element in the wanted state can be past the cut.
+  if (!(context.cut ?? env.lastRead?.truncated === true)) {
+    const state = stateMissReason(env, sel, missed);
+    if (state !== undefined) return withNoLibraryControls(state, context.noLibrary);
+  }
   // A `scroll-to` whose target is covered did not reach the end of a scroll:
   // its swipe met the cover. Its cover texts lead with what failed instead.
   const coveredMissed = scrollTo ? `could not scroll to ${describeSelector(sel)}` : missed;
@@ -2404,11 +2426,7 @@ async function selectorMissReason(
   cut: boolean | undefined,
   missing: HitCheckMissing | undefined
 ): Promise<DirectiveOutcome> {
-  // The element shows in another state: no cover or stale id explains that. On a
-  // cut tree the element in the wanted state can be past the cut.
-  const state = cut ? undefined : stateMissReason(env, sel);
-  if (state !== undefined) return { ok: false, reason: withNoLibraryControls(state, missing) };
-  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing });
+  const stale = await staleSelectorReason(env, sel, undefined, { noLibrary: missing, cut });
   if (stale === "aborted") return ABORTED_OUTCOME;
   if (stale !== undefined) return { ok: false, reason: stale };
   const reason = cut
@@ -2421,19 +2439,20 @@ async function selectorMissReason(
  * A miss on the selector's own state: the element shows, in another state.
  * Undefined when the selector has no state of its own, or nothing shows without it.
  */
-function stateMissReason(env: ActionEnv, sel: FlowSelector): string | undefined {
+function stateMissReason(env: ActionEnv, sel: FlowSelector, missed: string): string | undefined {
   const { selected, checked, disabled, ...rest } = sel;
   const states = { selected, checked, disabled };
   if (Object.values(states).every((v) => v === undefined)) return undefined;
   const tree = env.lastRead?.tree;
-  if (!tree || !flowFindAll(tree, rest).some(isVisible)) return undefined;
+  // Shown, not only on screen: a covered or hidden element does not show.
+  if (!tree || !flowFindAll(tree, rest).some(isShown)) return undefined;
   const wanted = Object.entries(states)
     .filter(([, v]) => v !== undefined)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
   return (
-    `no visible element matched selector ${describeSelector(sel)}: ${describeSelector(rest)} ` +
-    `shows, but not with ${wanted}. Its marks in e2e-tree show its state`
+    `${missed}: ${describeSelector(rest)} shows, but not with ${wanted}. ` +
+    "Its marks in e2e-tree show its state"
   );
 }
 
@@ -2515,10 +2534,11 @@ function ambiguousReason(
 ): string {
   const listed = matches.slice(0, AMBIGUOUS_LISTED);
   const more = matches.length - listed.length;
+  const quote = textQuoter(data, env.device.id);
   return [
     `${describeSelector(selector)} matches ${matches.length} elements, so no ${gesture} was sent. The matches:`,
     ...listed.map(
-      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node)}`
+      (node, k) => `${String(k + 1).padStart(2)}. ${elementLine(data, env.device.id, node, quote)}`
     ),
     ...(more > 0 ? [`and ${more} more.`] : []),
     ...(data.truncated ? [`${TREE_CUT}, so more elements past the cut can match.`] : []),
@@ -2689,7 +2709,15 @@ export async function runDirective(env: ActionEnv, step: DirectiveStep): Promise
         `scrolled ${counter.scrolls} ${counter.scrolls === 1 ? "time" : "times"}`;
       let r: Awaited<ReturnType<typeof scrollToVisible>>;
       try {
-        r = await scrollToVisible(env, step.target, step.direction, step.within, from, counter);
+        r = await scrollToVisible(
+          env,
+          step.target,
+          step.direction,
+          step.within,
+          from,
+          counter,
+          fromSpec && "selector" in fromSpec ? fromSpec.selector : undefined
+        );
       } catch (err) {
         throw counter.scrolls > 0 ? markActed(err, scrolled()) : err;
       }
@@ -3574,7 +3602,12 @@ async function waitForCondition(
         lastMatches = matches;
         lastData = data;
         lastTrustedReadAt = Date.now();
-        const node = firstInReadingOrder(matches.filter(isVisible));
+        // The element the condition judges: a `text` check's target, else the
+        // first shown match, else the first match.
+        const node =
+          step.condition === "text"
+            ? textCheckTarget(matches, macos)
+            : (firstInReadingOrder(matches.filter(isShown)) ?? firstInReadingOrder(matches));
         env.onResolve?.({ selector: step.selector, data, node });
       }
       lastReadTrusted = !blind;

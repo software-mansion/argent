@@ -394,7 +394,7 @@ describe("a snapshot step line", () => {
       new RegExp(`^Recorded step 1\\. Baseline not written: ${KEY}\\.png \\(.+\\)\\.$`)
     );
     expect(result).not.toHaveProperty("baselines");
-    // The key did not join the recording: the next take writes it.
+    // The saved step took the key, but no file has it: the next take writes it.
     await fs.rm(path.join(e2eDir(), "__baselines__", "blocked"));
     expect((await addStep("blocked", "snapshot: home")).message).toMatch(/Baseline written:/);
   });

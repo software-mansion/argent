@@ -1121,6 +1121,28 @@ describe("has (content) scoping", () => {
     expect(findAll(twins, { text: "Save", has: { text: "Save" } })).toHaveLength(2);
   });
 
+  it("does not count an anchor with no area, which marks no place on screen", () => {
+    // A title clamped to the bottom edge with no height, and a row cut off at
+    // that edge: the row must not hold it, with few anchors and in the grid.
+    const clamped = (count: number) =>
+      node({
+        role: "Screen",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          node({ identifier: "task-row", frame: { x: 0, y: 0.9, width: 1, height: 0.1 } }),
+          node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } }),
+          ...Array.from({ length: count }, () =>
+            node({ label: "Write release notes", frame: { x: 0.1, y: 1, width: 0.8, height: 0 } })
+          ),
+        ],
+      });
+    for (const count of [0, 40]) {
+      expect(
+        findAll(clamped(count), { identifier: "task-row", has: { text: "Write release notes" } })
+      ).toEqual([]);
+    }
+  });
+
   it("applies before next: the row after the heading that holds the title", () => {
     // `next` first would keep the nearest row (Buy milk), which does not hold
     // "Ship it", and leave nothing.
