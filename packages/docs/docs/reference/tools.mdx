@@ -333,6 +333,8 @@ On Android, Chrome 158 and later does not give the page of a regular tab to the 
 
 On Android, `describe`, `fill`, e2e tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
 
+On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
+
 On an iOS simulator, `source: "native-devtools"` means that `describe` read the app’s own tree. This tree omits system dialogs, including permission prompts. The result’s `hint` explains the limitation. See [Accessibility on a pre-booted iOS simulator](#accessibility-on-a-pre-booted-ios-simulator). On this tree, `await-ui-element` can confirm a match. If the element is absent, a `hidden` wait continues until the accessibility service can confirm its absence. If the wait times out with only app-tree misses, the result has `success: false` and `cause: "unreadable"`.
 
 On an iOS simulator, a line of `describe` can show:
@@ -340,7 +342,10 @@ On an iOS simulator, a line of `describe` can show:
 - `[disabled]` for a control that is not enabled.
 - `[selected]` for a selected control.
 - `@(x,y)` for the normalized tap point of a routine control, including a switch row whose frame covers its label and its switch (such as a switch in the Settings app or in the Calendar app). Only Apple apps compute the switch tap point, because other apps can draw a switch of a different size. Safari does not compute it.
-- `(x,y,w,h)` for normalized bounds where size matters—scrollables, sliders, dialogs, opaque visual containers, large images, and wide switches without a resolved tap point. With `raw: true`, every element shows `(x,y,w,h)` (plus `tap=(x,y)` for resolved Apple switch rows).
+- `(x,y,w,h)` for normalized bounds where size matters—scrollables, sliders, opaque visual containers, large images, and wide switches without a resolved tap point. With `raw: true`, every element shows `(x,y,w,h)` (plus `tap=(x,y)` for resolved Apple switch rows).
+- `(x,y,w,h)` for a group that encloses a button, a link, or a text field. Examples are a popover, a sheet, a system permission alert, and a web page. These exceptions show `@(x,y)`:
+  - A group that covers the full screen.
+  - A group that has a group of the same size at a different position. This group is a list row or a card.
 - `hint="..."` for an element that has a VoiceOver hint. `describe` omits a hint that is identical to the label. A physical iPhone does not report the VoiceOver hint.
 
 On an iOS simulator, `describe` can show the placeholder of an empty text field as its value, with no label. Thus an empty text field looks like a text field that contains that text. `describe` can also omit a text field that has no accessibility label or identifier, such as the Settings search field. This can also occur when the text field contains text. In both cases, take a screenshot to examine the text field.
