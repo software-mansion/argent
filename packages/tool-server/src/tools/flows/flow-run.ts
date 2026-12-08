@@ -756,20 +756,11 @@ async function runChromiumLaunch(state: ExecState, app: Launch): Promise<Directi
   // equal in the snapshot guard — and fold captures already attributed to the
   // anonymous attached identity into it: attaching restarts nothing.
   state.attachedAppPath = await resolveAppPath(spec.path, state.flowsDir);
-  foldAttachedCaptures(state.snapshotApps, device.id, state.attachedAppPath);
+  for (const [key, appId] of state.snapshotApps) {
+    if (appId === `attached:${device.id}`) state.snapshotApps.set(key, state.attachedAppPath);
+  }
   if (!(await sleepOrAbort(POST_LAUNCH_SETTLE_MS, signal))) return ABORTED_OUTCOME;
   return { ok: true };
-}
-
-/** Attribute the captures of the anonymous attached identity of `deviceId` to `appPath`. */
-function foldAttachedCaptures(
-  snapshotApps: Map<string, string>,
-  deviceId: string,
-  appPath: string
-): void {
-  for (const [key, appId] of snapshotApps) {
-    if (appId === `attached:${deviceId}`) snapshotApps.set(key, appPath);
-  }
 }
 
 /**
@@ -1225,6 +1216,16 @@ function keepRunState(
   }
 }
 
+/** Put back what an unsaved step's `launch` changed: the file has no such launch. */
+export function restoreLaunch(
+  run: RecordingRunState,
+  before: Pick<RecordingRunState, "chromiumLaunched" | "attachedAppPath">
+): void {
+  run.chromiumLaunched = before.chromiumLaunched;
+  if (before.attachedAppPath === undefined) delete run.attachedAppPath;
+  else run.attachedAppPath = before.attachedAppPath;
+}
+
 /** Where a step line runs: the recording's file and what its steps read. */
 export interface RecordingStepInput {
   run: RecordingRunState;
@@ -1350,19 +1351,19 @@ export async function runRecordingStep(
     threw = false;
   } finally {
     // The device as the step left it, for the next step line.
-    const launched = run.chromiumLaunched;
+    const launched = {
+      chromiumLaunched: run.chromiumLaunched,
+      attachedAppPath: run.attachedAppPath,
+    };
     keepRunState(run, state, since);
     // A step that did not pass is not saved: the file still has no launch.
     const passed =
       !threw &&
       !state.signal?.aborted &&
       !state.reports.some((r) => r.status === "fail" || r.status === "error");
-    if (!passed) run.chromiumLaunched = launched;
-    // The instance stays attached also when the step is not saved, so the
-    // captures that the recording has follow it.
-    if (state.attachedAppPath !== undefined && state.attachedAppPath !== since.attachedAppPath) {
-      foldAttachedCaptures(run.snapshotApps, run.device.id, state.attachedAppPath);
-    }
+    // Nor the app that a launch named for the attached instance, which is
+    // what the recording's snapshots are keyed to.
+    if (!passed) restoreLaunch(run, launched);
     await teardownOwned(state);
   }
   return {

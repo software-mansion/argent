@@ -1279,7 +1279,10 @@ describe("a step line with what can go wrong around its run", () => {
     expect(again.message).not.toContain("different app");
   });
 
-  it("moves the saved snapshots to the app that a cancelled attach named", async () => {
+  it.each([
+    ["the attached instance", []],
+    ["the app a later saved attach named", ["launch: { chromium: ./b }"]],
+  ])("keeps the saved snapshots on %s after a cancelled attach", async (_, later) => {
     serve([LOCK]);
     await flowStartRecordingTool.execute({}, { name: "attach", project_root: tmpDir });
     const CHR = "chromium-cdp-9222";
@@ -1310,11 +1313,12 @@ describe("a step line with what can go wrong around its run", () => {
     // The attach names the instance's app before the cancel, and the step is not saved.
     expect((await line("launch: { chromium: ./a }")).message).toContain("cancelled");
     cancel = undefined;
+    for (const step of later) expect((await line(step)).message).toBe("Recorded step 2.");
 
     const again = await line("snapshot: home");
 
-    // The same instance: the snapshot compares, as in a replay.
-    expect(again.message).toBe("Recorded step 2.");
+    // As in a replay of the saved file: the snapshot compares.
+    expect(again.message).toBe(`Recorded step ${2 + later.length}.`);
   });
 
   it("checks a queued fragment shutdown's snapshot against the app a later launch attached", async () => {
