@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatDescribeTree } from "../src/tools/describe/format-tree";
 import type { DescribeNode } from "../src/tools/describe/contract";
+import { parseUiAutomatorDump } from "../src/tools/describe/platforms/android/uiautomator-parser";
 
 function leaf(
   partial: Partial<DescribeNode> & { role: string; frame: DescribeNode["frame"] }
@@ -1125,6 +1126,35 @@ describe("formatDescribeTree", () => {
     expect(out).toContain('    AXButton "Live Text" value="1" @(0.83,0.48)');
     expect(out).toContain('    AXImage "Icon" @(0.09,0.57)');
     expect(out).toContain('    AXImage "Photo" (0.05,0.6,0.9,0.3)');
+  });
+
+  it("keeps bounds on an Android alert dialog panel, which has no dialog role", () => {
+    // An AppCompat AlertDialog (React Native's Alert, Settings) as the
+    // android-devtools helper dumps it on a 1080x2400 screen.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.example" resource-id="" text="" content-desc="" bounds="[70,994][1010,1472]">
+    <node class="android.widget.FrameLayout" package="com.example" resource-id="android:id/content" text="" content-desc="" bounds="[70,1018][1010,1448]">
+      <node class="androidx.appcompat.widget.LinearLayoutCompat" package="com.example" resource-id="com.example:id/parentPanel" text="" content-desc="" bounds="[70,1018][1010,1448]">
+        <node class="android.widget.TextView" package="com.example" resource-id="com.example:id/alertTitle" text="Delete draft?" content-desc="" bounds="[133,1066][947,1138]" />
+        <node class="android.widget.ScrollView" package="com.example" resource-id="com.example:id/buttonPanel" text="" content-desc="" bounds="[70,1284][1010,1448]">
+          <node class="android.widget.Button" package="com.example" resource-id="android:id/button2" text="CANCEL" content-desc="" clickable="true" bounds="[608,1294][810,1436]" />
+          <node class="android.widget.Button" package="com.example" resource-id="android:id/button1" text="DELETE" content-desc="" clickable="true" bounds="[810,1294][978,1436]" />
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const out = formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), {
+      source: "android-devtools",
+    });
+
+    expect(out).toContain(
+      '  LinearLayoutCompat id="com.example:id/parentPanel" (0.065,0.424,0.87,0.179)'
+    );
+    expect(out).toContain(
+      '      Button "DELETE" id="android:id/button1" [clickable] @(0.828,0.569)'
+    );
   });
 
   it("collapses iOS software keyboard letter and utility keys while keeping submit keys and raw: true", () => {

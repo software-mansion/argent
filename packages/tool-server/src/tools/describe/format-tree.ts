@@ -86,6 +86,11 @@ const BOUNDS_ROLES = new Set([
   "AXWebArea",
 ]);
 
+// Android reports no dialog role: an alert dialog's panel (platform, AppCompat,
+// and Material) is the view with the framework's `parentPanel` id, under
+// whatever widget class it has (AppCompat's reports as `LinearLayoutCompat`).
+const ANDROID_DIALOG_PANEL_ID_RE = /:id\/parentPanel$/;
+
 function crossesScreenEdge(f: DescribeFrame): boolean {
   return f.x < 0 || f.y < 0 || f.x + f.width > 1 || f.y + f.height > 1;
 }
@@ -106,6 +111,7 @@ function needsBounds(n: DescribeNode): boolean {
     n.scrollable ||
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
+    ANDROID_DIALOG_PANEL_ID_RE.test(n.identifier ?? "") ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||
     crossesScreenEdge(n.frame) ||
     isZeroArea(n.frame)
