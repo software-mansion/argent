@@ -200,9 +200,9 @@ A selector finds an element on the screen. Write a selector as an explicit map:
 | `text`     | Case-insensitive substring, or `{ matches: <regex> }`                                           |
 | `role`     | Case-insensitive substring of the element role                                                  |
 | `any`      | Any element. Takes only `true`. Pair it with a relational scope                                 |
-| `selected` | `true`: the element is selected. `false`: it is not selected. See [State fields](#state-fields) |
-| `checked`  | `true`: the element is on. `false`: it has an on/off state, and it is off                       |
-| `disabled` | `true`: the element is disabled. `false`: it is not disabled                                    |
+| `selected` | `true`: The element is selected. `false`: It is not selected. See [State fields](#state-fields) |
+| `checked`  | `true`: The element is on. `false`: It has an on/off state, and it is off                       |
+| `disabled` | `true`: The element is disabled. `false`: It is not disabled                                    |
 
 All fields in a selector must match. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is an alias of `id`. Use single quotes for a regex with a backslash. `any: true` is the only selector without its own `id`, `text`, or `role`, so it needs a relational scope (for example, `{ any: true, after: { text: Danger zone } }`).
 
@@ -230,11 +230,11 @@ When several elements match:
 - A state field takes only `true` or `false`.
 - A state field does not name an element. The selector still needs `id`, `text`, `role`, or `any: true` with a relational scope.
 - A state field works in each selector: actions, conditions, `when:` guards, relational scopes, `scroll-to` targets, and `cropOn`.
-- `checked: false` matches only an element with an on/off state, for example a switch, a checkbox, or a radio button. A label next to a switch has no on/off state. To check a switch by its row, use a relational scope: `{ role: Switch, checked: false, next: { text: Airplane mode } }`.
+- `checked: false` matches only an element with an on/off state (for example, a switch, a checkbox, or a radio button). A label next to a switch has no on/off state. To check a switch by its row, use a relational scope: `{ role: Switch, checked: false, next: { text: Airplane mode } }`.
 - `selected: false` and `disabled: false` also match an element that cannot be selected or disabled.
 - Argent applies the state after the relational scopes. `{ role: Switch, checked: true, next: { text: Wi-Fi } }` checks the switch that follows `Wi-Fi`. It does not look for the next switch that is on.
 - `hidden` with a state field holds when the element is in the other state, and also when the element is absent. First prove that the element is `visible`.
-- A bare string, for example `tap: Save`, has no state field.
+- A bare string (for example, `tap: Save`) has no state field.
 - The `await-ui-element` tool does not take state fields.
 
 The platforms give these states:
@@ -245,13 +245,14 @@ The platforms give these states:
 | Physical iPhone | None                                                                                                                           | As on the iOS simulator                                               | As on the iOS simulator                        |
 | Android         | Native switches, radio buttons, and checkboxes. None for the controls of a web page                                            | Native views, and web `aria-selected`                                 | Native, and web `disabled` and `aria-disabled` |
 | Chromium        | A checkbox, a radio, `aria-checked`, and `aria-pressed`                                                                        | `aria-selected`                                                       | `disabled` and `aria-disabled`                 |
-| Mac app         | Checkboxes, SwiftUI toggles, and radio buttons. The current tab of a tab view is a radio button, so it is `checked`            | Rows and cells of a list. In an open menu, the item under the pointer | Native                                         |
+| Mac app         | Checkboxes, SwiftUI toggles, and radio buttons. The current tab of a tab view is a radio button, so it is `checked`            | Rows and cells of a list. In an open menu, the item under the pointer | Native, and web `disabled`                     |
 | Vega            | None                                                                                                                           | The item that the D-pad focus highlights                              | None                                           |
 
 - A mixed control has no on/off state: an indeterminate checkbox, `aria-checked="mixed"`, `aria-pressed="mixed"`, and a native Mac checkbox with the value `2`. `checked: true` and `checked: false` do not match it. In the web view of a Mac app, a mixed checkbox reads as off.
 - On an iOS simulator and a Mac app, a checkable element shows its state as a mark, not as a `0` or `1` value.
 - On Android TV, `selected` can also mark the item that the D-pad focus highlights.
 - `aria-current` does not make an element selected.
+- On Android and Chromium, an element with a state whose text is on an element inside it, such as a tab around its title, takes that text. A text check with no state field reads the inner element.
 - On Chromium, a checkbox or a radio input has the text of its `aria-labelledby`, its `aria-label`, its `<label>` elements, or its `title`, never its form value. A checkbox and its `<label>` thus have the same text. To tap the checkbox, add `role: input`.
 
 ### Relational scopes
