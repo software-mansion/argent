@@ -644,7 +644,9 @@ const RELATION_RESOLVERS: Record<
   SelectorRelation,
   (matches: DescribeNode[], scope: DescribeNode[]) => DescribeNode[]
 > = {
-  has: (matches, scope) => matches.filter(holderTester(scope)),
+  // An anchor with no area marks no place: a frame clamped to a screen edge
+  // with no height would be held by any frame that reaches that edge.
+  has: (matches, scope) => matches.filter(holderTester(scope.filter(isVisible))),
   within: (matches, scope) => matches.filter(containmentTester(scope)),
   after: (matches, scope) => matches.filter(afterTester(preferInner(scope))),
   next: (matches, scope) => nearestAfter(preferInner(matches), preferInner(scope)),
