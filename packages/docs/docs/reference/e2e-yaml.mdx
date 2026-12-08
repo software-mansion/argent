@@ -1329,7 +1329,7 @@ The command does not do the checks that depend on the target of a run:
 - The checks that depend on `--device` or `--platform`. For example, a run with `--device chromium-cdp-<port>` accepts a leading launch that the command reports.
 - The `requires` block, the selectors, the apps, and the snapshot baselines.
 
-The command checks the tool arguments with the same rules as the tool uses in a run. The command does not check the arguments of the tools that a `run-sequence` step calls.
+The command checks the tool arguments with the same rules as the tool uses in a run. For the tools that a `run-sequence` step calls, the command checks only for retired and unknown arguments.
 
 Argent writes each problem on stderr as `<path>: <position>: <message>`, or as `<path>: <message>` when the problem has no position. The message is the same message that `argent e2e run` gives. One exception: for a step that is not valid in a `run:` fragment, the position names that step, and the message has no `could not load fragment` prefix. Then Argent prints a summary line on stdout.
 

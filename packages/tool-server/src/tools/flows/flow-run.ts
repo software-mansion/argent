@@ -88,7 +88,7 @@ import {
   leadingLaunchRefusal,
   loadRunHop,
   nestedRunRefusal,
-  retiredArgRefusal,
+  refusedArgRefusal,
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
@@ -1632,9 +1632,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       };
       // Refused before the prerequisite handshake and before any step touches
       // the device: a mid-run refusal would land after earlier steps had already
-      // driven it (see findRetiredToolArg).
-      const retiredArg = retiredArgRefusal(toolSchemas(registry), flow, flowName);
-      if (retiredArg) throw preflightFailure(retiredArg);
+      // driven it (see findRefusedToolArg).
+      const refusedArg = refusedArgRefusal(toolSchemas(registry), flow, flowName);
+      if (refusedArg) throw preflightFailure(refusedArg);
       // Refused here for the same reason, though the file is sound: it is this
       // host that cannot run the step (see findUnrunnableScript). A validation
       // failure all the same, so a directory run goes on to its next e2e test.
