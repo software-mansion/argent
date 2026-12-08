@@ -29,6 +29,7 @@ import {
   parseFlow,
 } from "../../src/tools/flows/flow-utils";
 import { ArtifactStore } from "../../src/artifacts";
+import { InvalidToolInputError } from "../../src/utils/capability";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 useAutoAdvancingClock();
@@ -1045,6 +1046,32 @@ describe("the removed command form", () => {
     expect(refused.message).toContain('step: "{ tool: gesture-swipe }"');
   });
 
+  it("reads the platform from a top-level udid too", async () => {
+    const refused = await failure(
+      createFlowAddStepTool(registry()).execute(
+        {},
+        {
+          name: "old",
+          project_root: tmpDir,
+          udid: MAC,
+          command: "restart-app",
+          args: JSON.stringify({ bundleId: "com.example.notes" }),
+        }
+      )
+    );
+
+    expect(refused.message).toContain('step: "launch: { macos: com.example.notes }"');
+  });
+
+  it("gives the system-settings step of a change, and no line for a read", async () => {
+    expect(
+      await refusal("system-settings", { udid: DEVICE, settings: { appearance: "dark" } })
+    ).toContain('step: "system-settings: { appearance: dark }"');
+    const read = await refusal("system-settings", { udid: DEVICE });
+    expect(read).not.toContain("tool: system-settings");
+    expect(read).toContain("call system-settings directly");
+  });
+
   it("keeps a right click and a double click on a Mac app", async () => {
     const message = await refusal("gesture-tap", {
       udid: MAC,
@@ -1293,5 +1320,198 @@ describe("a step line with what can go wrong around its run", () => {
     const result = await line("echo: end", true);
 
     expect(result.fragmentShutdown?.steps).toMatchObject([{ status: "pass" }]);
+  });
+});
+
+describe("what a step line says about a step that ran nothing or more", () => {
+  /** The fake registry, with these tools answering, and `getTool` from `known`. */
+  function withTools(
+    tools: Record<string, (args: Record<string, unknown>) => unknown>,
+    known: (id: string) => object | undefined = () => ({
+      inputSchema: { properties: { udid: {} } },
+    })
+  ): Registry {
+    const reg = registry();
+    const invoke = reg.invokeTool;
+    reg.invokeTool = vi.fn(async (id: string, args: Record<string, unknown>) => {
+      if (Object.hasOwn(tools, id)) {
+        calls.push({ tool: id, args });
+        return tools[id]!(args);
+      }
+      return invoke(id, args);
+    }) as Registry["invokeTool"];
+    reg.getTool = vi.fn(known) as unknown as Registry["getTool"];
+    return reg;
+  }
+
+  it("returns what system-settings answered, with the map that restores the device", async () => {
+    serve([LOCK]);
+    await start("settings");
+    const reg = withTools({
+      "system-settings": () => ({
+        settings: { appearance: { value: "dark", previous: "light", applies: "live" } },
+        restore: { appearance: "light" },
+        notes: [],
+      }),
+    });
+
+    const result = await addStep("settings", "system-settings: { appearance: dark }", {}, reg);
+
+    expect(result).toMatchObject({
+      stepCount: 1,
+      toolResult: { restore: { appearance: "light" } },
+    });
+  });
+
+  it("returns what an unmet network wait answered, with its near misses", async () => {
+    serve([LOCK]);
+    await start("network");
+    const reg = withTools({
+      "await-network-request": () => ({
+        success: false,
+        cause: "unmet",
+        nearMisses: [{ url: "https://api.example.com/v2/login" }],
+      }),
+    });
+
+    const result = await addStep(
+      "network",
+      "{ tool: await-network-request, args: { url: /v1/login } }",
+      {},
+      reg
+    );
+
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(result).toMatchObject({
+      toolResult: { nearMisses: [{ url: "https://api.example.com/v2/login" }] },
+    });
+    expect(result).not.toHaveProperty("stepCount");
+  });
+
+  it("keeps the app that a launch pinned when the next launch was blocked before it ran", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "blocked", project_root: tmpDir });
+    await addStep("blocked", "launch: com.android.settings");
+    const reg = withTools({
+      "restart-app": () => ({ status: "init_failed", message: "the library did not start" }),
+    });
+
+    const result = await addStep("blocked", "launch: com.example.other", {}, reg);
+    const raw = await addStep(
+      "blocked",
+      "{ tool: restart-app, args: { bundleId: com.example.other } }",
+      {},
+      reg
+    );
+
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(raw.message).toMatch(/^Not recorded: /);
+    expect((await getRecordingSession(tmpDir, "blocked"))!.runner!.state.treeTarget).toEqual({
+      bundleId: "com.android.settings",
+      pinned: true,
+    });
+  });
+
+  it("does not start the app in the run state for a raw launch that was blocked", async () => {
+    serve([LOCK]);
+    await flowStartRecordingTool.execute({}, { name: "unstarted", project_root: tmpDir });
+    await addStep("unstarted", "echo: hi");
+    expect((await getRecordingSession(tmpDir, "unstarted"))!.runner!.state.appStarted).toBe(false);
+    const reg = withTools({
+      "launch-app": () => ({ status: "init_failed", message: "the library did not start" }),
+    });
+
+    await addStep(
+      "unstarted",
+      "{ tool: launch-app, args: { bundleId: com.example.app } }",
+      {},
+      reg
+    );
+
+    expect((await getRecordingSession(tmpDir, "unstarted"))!.runner!.state.appStarted).toBe(false);
+  });
+
+  it.each([
+    [
+      "a tool that does not exist",
+      {},
+      (id: string) => (id === "no-such-tool" ? undefined : { inputSchema: {} }),
+      "{ tool: no-such-tool }",
+    ],
+    [
+      "a tool that refused its input",
+      {
+        "gesture-swipe": () => {
+          throw new InvalidToolInputError("fromX must be between 0 and 1");
+        },
+      },
+      undefined,
+      "{ tool: gesture-swipe, args: { fromX: 2, fromY: 0.5, toX: 0.5, toY: 0.5 } }",
+    ],
+    [
+      "a launch that a precheck blocked",
+      { "launch-app": () => ({ status: "init_failed", message: "the library did not start" }) },
+      undefined,
+      "{ tool: launch-app, args: { bundleId: com.example.app } }",
+    ],
+  ])("says nothing ran for %s", async (_what, tools, known, step) => {
+    serve([LOCK]);
+    await start("nothing");
+
+    const result = await addStep("nothing", step, {}, withTools(tools, known));
+
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(result.message).not.toContain("before it failed");
+    expect(result).not.toHaveProperty("tree");
+  });
+
+  it("says that a shutdown run: ran a part of its steps after the failed one", async () => {
+    serve([LOCK]);
+    await start("cleanup");
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
+      [
+        "version: 2",
+        "executionPrerequisite: on the home screen",
+        "steps:",
+        "  - await: { visible: { text: Welcome }, timeout: 500 }",
+        "shutdown:",
+        "  - tap: { text: Lock screen }",
+        "",
+      ].join("\n")
+    );
+
+    const result = await addStep("cleanup", "run: frag.yaml", { shutdown: true });
+
+    expect(calls.map((c) => c.tool)).toContain("gesture-tap");
+    expect(result.message).toMatch(/^Not recorded: /);
+    expect(result.message).toContain("The step ran a part of its steps before it failed");
+  });
+
+  it("saves the panel kind of a file-panel stub inside a when: block", async () => {
+    await start("panel-when");
+    const reg = withTools({
+      "file-panel": () => ({ armed: true, mode: "answer", panelKind: "save" }),
+    });
+
+    await addStep(
+      "panel-when",
+      [
+        "when: { platform: android }",
+        "steps:",
+        "  - { tool: file-panel, args: { action: stub, path: /tmp/out.txt } }",
+      ].join("\n"),
+      {},
+      reg
+    );
+
+    expect(await savedSteps("panel-when")).toMatchObject([
+      {
+        kind: "when",
+        steps: [
+          { kind: "tool", args: { action: "stub", path: "/tmp/out.txt", panelKind: "save" } },
+        ],
+      },
+    ]);
   });
 });

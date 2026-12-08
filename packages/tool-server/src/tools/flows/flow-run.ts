@@ -131,6 +131,7 @@ import {
   type DirectiveOutcome,
 } from "./flow-actions";
 import { isNativeDevtoolsBlockResult } from "../../blueprints/native-devtools";
+import { isDebuggerNotConnectedResult } from "../debugger/not-connected";
 import {
   NATIVE_READY_POLL_MS,
   NATIVE_READY_TIMEOUT_MS,
@@ -623,6 +624,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   }
   // The previous app is terminating and the new one has not started, so a
   // failed or aborted launch must not leave the old target behind.
+  const before = { treeTarget: state.treeTarget, appStarted: state.appStarted };
   state.treeTarget = undefined;
   state.appStarted = true;
   // An `{ app, args }` entry's args reach only its own platform. A Mac app
@@ -655,6 +657,9 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // terminate and the launch — so the app was never started, and the gate
   // would wait the whole budget for it.
   if (isNativeDevtoolsBlockResult("restart-app", restart)) {
+    // Nothing was stopped, so the app in front is the one before.
+    state.treeTarget = before.treeTarget;
+    state.appStarted = before.appStarted;
     return { ok: false, reason: `restart-app did not start ${bundleId}: ${restart.message}` };
   }
   refreshMacosDeviceKind(state);
@@ -3182,7 +3187,7 @@ async function runFold(
 async function runSystemSettings(
   state: ExecState,
   step: Extract<FlowStep, { kind: "system-settings" }>
-): Promise<DirectiveOutcome> {
+): Promise<DirectiveOutcome & { result?: unknown }> {
   const { registry, ctx, signal } = state;
   const device = deviceEnv(state).device;
   if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3215,6 +3220,7 @@ async function runSystemSettings(
       ok: true,
       reason: `${changed}${notes}`,
       ...(warning !== undefined ? { warning } : {}),
+      result,
     };
   } catch (err) {
     if (signal?.aborted) return ABORTED_OUTCOME;
@@ -3350,6 +3356,8 @@ async function execLeafStep(
         status: r.ok ? "pass" : "fail",
         reason: r.reason,
         ...(r.warning !== undefined ? { warning: r.warning } : {}),
+        // A recording returns the map that puts the device back.
+        ...(state.recordingLine && r.result !== undefined ? { result: r.result } : {}),
       };
     }
 
@@ -3407,6 +3415,8 @@ async function execLeafStep(
       // `hidden` check pass on whichever app is in front. A relaunch is the
       // repair a proven tree outage asks for by name - the same clear
       // `runLaunch` makes for the directive spelling.
+      // Put back when the tool ran nothing.
+      const appStartedBefore = state.appStarted;
       if (FOREGROUND_CHANGING_TOOLS.has(step.name)) {
         if (step.name !== "button") state.appStarted = true;
         if (state.treeOutage) state.treeOutage.proven = undefined;
@@ -3424,11 +3434,11 @@ async function execLeafStep(
       // the flow a nested `flow-execute` names, which gets the files the client
       // sent with the call for its own steps.
       let prepared: PreparedToolStep | undefined;
-      // The tool got the call, so it may have changed the device, unless it only reads.
+      // The tool got the call, so it may have changed the device, unless it only
+      // reads or does not exist.
       let invoked = false;
-      const ranTool = registry.getTool(step.name)?.readOnly
-        ? undefined
-        : `ran the tool ${step.name}`;
+      const known = registry.getTool(step.name);
+      const ranTool = !known || known.readOnly ? undefined : `ran the tool ${step.name}`;
       try {
         // `Registry.invokeTool` does not assert capabilities (only the HTTP edge
         // does), and most tools pick their backend by elimination: on a Mac app
@@ -3462,6 +3472,12 @@ async function execLeafStep(
         // throwing would otherwise count as a passing step (#606).
         const verdict = toolResultVerdict(step.name, result);
         if (verdict) {
+          // A precheck that stopped the tool before its work, or a debugger
+          // tool with no connection: it did nothing on the device.
+          const blocked =
+            isNativeDevtoolsBlockResult(step.name, result) ||
+            isDebuggerNotConnectedResult(step.name, result);
+          if (blocked) state.appStarted = appStartedBefore;
           return {
             ...base,
             status: verdict.status,
@@ -3470,7 +3486,7 @@ async function execLeafStep(
             result,
             outputHint,
             args,
-            ...actedOf(state, ranTool),
+            ...actedOf(state, blocked ? undefined : ranTool),
           };
         }
         // The two tools whose args name the app they just started re-pin to
@@ -3513,13 +3529,20 @@ async function execLeafStep(
           step.args ?? {}
         );
         const reason = reframed ?? errMsg(err);
+        // An argument the tool refused, by its schema or before its work, ran
+        // nothing. A finer input code (a character the keyboard cannot type)
+        // may come after a part of the work.
+        const ranNothing =
+          !invoked ||
+          reframed !== undefined ||
+          getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID;
+        if (ranNothing) state.appStarted = appStartedBefore;
         return {
           ...base,
           status: "error",
           tool: step.name,
           reason: prepared ? withClientPaths(prepared, reason) : reason,
-          // An argument the tool refused ran nothing.
-          ...actedOf(state, invoked && !reframed ? ranTool : undefined),
+          ...actedOf(state, ranNothing ? undefined : ranTool),
         };
       } finally {
         await prepared?.cleanup();

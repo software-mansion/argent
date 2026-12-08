@@ -1252,9 +1252,14 @@ function commandRefusal(registry: Registry, params: Params): string {
       ? ` Send a "wait: ${params.delayMs}" step before it for the pause.`
       : "";
   const send = `${head} Send the step as YAML in \`step\``;
-  if (command === "gesture-tap") return `${send}. ${tapAdvice(raw ?? {})}${pause}`;
+  // The device may come as the top-level `udid` instead of in `args`.
+  const withDevice = raw && params.udid !== undefined ? { udid: params.udid, ...raw } : raw;
+  if (command === "gesture-tap") return `${send}. ${tapAdvice(withDevice ?? {})}${pause}`;
+  if (command === SYSTEM_SETTINGS_TOOL_ID && args !== undefined && args.settings === undefined) {
+    return `${head} A read of system settings is not recorded: call system-settings directly.`;
+  }
   if (command === "e2e-add-step") return `${send}. Get ids and texts from e2e-tree.`;
-  const line = commandLine(registry, params, command, raw, args);
+  const line = commandLine(registry, params, command, withDevice, args);
   return `${send}, for example: step: ${JSON.stringify(line)}.${pause} Get ids and texts from e2e-tree.`;
 }
 
@@ -1298,6 +1303,10 @@ function commandLine(
   }
   if (command === "snapshot") {
     return `snapshot: ${typeof args?.name === "string" ? flowYaml(args.name) : "<name>"}`;
+  }
+  const settings = command === SYSTEM_SETTINGS_TOOL_ID && args && systemSettingsStepFromArgs(args);
+  if (settings && settings.kind === "system-settings") {
+    return `system-settings: ${flowYaml(settings.settings)}`;
   }
   // A directive that is not a tool has a step of its own.
   if (registry.getTool(command) === undefined && STEP_DIRECTIVE_KEYS.includes(command)) {

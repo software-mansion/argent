@@ -24,7 +24,7 @@ Read this file before creating or changing an e2e test. Exercise the saved path 
 
 ## Recorder contract
 
-A recorded `e2e-execute` has two names. The top-level `name` identifies the recording. `args.name` identifies the sibling test captured as `run:`.
+In `e2e-add-step`, the top-level `name` identifies the recording. A `run: <name>.yaml` step names a sibling test in the same folder.
 
 Over a link, `e2e-add-step` refuses a call whose step a replay over the same link rejects, and runs nothing. It also refuses an `e2e-execute` call whose test does not pass. That test can have changed the device before it stopped. In both cases the recorder records no step. See [Replay](#replay) for the steps that a replay over a link rejects.
 
@@ -154,7 +154,7 @@ On iOS simulators, Android, Mac apps, and Chromium, use `e2e-add-step` to record
 - When recording a URL, body, or header comparison against a secret, use `{{secret:NAME}}` in the step.
 - Keep the wait as a raw `tool:` step. A log listing can pass with an empty log. On Android, capture can slow the app: start just before the action and stop right after the wait. When collecting several related requests, stop after the last check.
 - If the recorder reports `NETWORK_CAPTURE_NOT_STARTED`, record the missing start, then repeat and record the action and the wait. Replay only uses recorded steps.
-- If a recorded wait reports `unmet`, inspect `toolResult.nearMisses` for a missing match or `toolResult.match` for a forbidden request. For `unreadable`, restore capture from the result's notes and record a new window with the action and wait. Record a new wait if cancelled. Remove superseded steps after `e2e-finish-recording`.
+- If a wait step is not recorded because it is `unmet`, inspect `toolResult.nearMisses` for a missing match or `toolResult.match` for a forbidden request. For `unreadable`, restore capture from the result's notes and record a new window with the action and wait. Record a new wait if cancelled. Remove superseded steps after `e2e-finish-recording`.
 - On replay, verify the relevant layer's `armed` and `reason` in the start and stop results. On Chromium, stop can report `armed: false` even when there was no window. If a failed step skips the stop, stop capture before replaying.
 
 On Vega, call `view-network-logs` before the action to start JavaScript capture. Read the log again after the action to inspect the requests. `await-network-request` is unavailable on Vega.
@@ -255,7 +255,7 @@ Resolve every hit and confirm:
 - No `open-url` replaces tested navigation.
 - Every snapshot is intentional, deterministic, non-mutating, and ready for reviewed baseline creation.
 - The standalone launch and real first-screen gate are present. Only Chromium permits an inserted launch.
-- Every screen change has a destination-only identity check and an `idle` readiness check. The two are repaired differently: record a missing identity check live on the restored screen, but add a missing readiness gate in YAML, because `await: { idle: true }` has no recorder form.
+- Every screen change has a destination-only identity check and an `idle` readiness check (`await: { idle: true }`). Record a missing one live on the restored screen.
 - Every `hidden` check follows a `visible` check on the same stable selector and the removing action. A proven containing screen is not a substitute, because it is no evidence the selector itself ever resolved.
 
 ## Replay

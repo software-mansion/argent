@@ -58,7 +58,7 @@ export interface StepLineResult {
   recorded?: string;
   stepCount?: number;
   savedTo?: FlowSavedTo;
-  /** A saved `tool:` step: what the tool answered. */
+  /** A `tool:` or `system-settings:` step: what the tool answered, also when the step failed. */
   toolResult?: unknown;
   resolved: ResolvedSelector[];
   warning?: string;
@@ -285,23 +285,7 @@ export async function addStepLine(
         const deferred = result.deferredShutdown;
         if (deferred) (session.deferredShutdown ??= []).push(deferred);
         try {
-          saved = await appendStepToFlow(
-            session,
-            step.kind === "tool"
-              ? {
-                  ...step,
-                  args: withRecordedPanelKind(
-                    step.name,
-                    step.args,
-                    result.reports[0]?.result,
-                    // A `{{...}}` action is saved as written; the stub is what ran.
-                    (result.reports[0]?.args as { action?: unknown } | undefined)?.action ??
-                      step.args.action
-                  ),
-                }
-              : step,
-            block
-          );
+          saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
         } catch (err) {
           // The file has no launch: a launch sent again must not be refused.
           run.chromiumLaunched = launched;
@@ -362,7 +346,11 @@ export async function addStepLine(
           }
         : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
-      ...(saved && step.kind === "tool" ? { toolResult: result.reports[0]?.result } : {}),
+      // Also for a step that failed: an unmet wait names its near misses.
+      ...((step.kind === "tool" || step.kind === "system-settings") &&
+      result.reports[0]?.result !== undefined
+        ? { toolResult: result.reports[0].result }
+        : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
       ...(tree.text !== undefined ? { tree: tree.text } : {}),
@@ -399,9 +387,9 @@ function failureReason(report: StepReport): string {
 }
 
 /**
- * What a failed step changed before it failed, or undefined when it changed
- * nothing. A `when:` or `run:` step whose steps acted before the failed one
- * ran a part of them.
+ * What a failed step changed, or undefined when it changed nothing. A `when:`
+ * or `run:` step with other steps that acted ran a part of them: before the
+ * failed one, or after it in a shutdown, which runs on past a failure.
  */
 function actedBeforeFailure(
   registry: Registry,
@@ -410,8 +398,9 @@ function actedBeforeFailure(
   failed: StepReport
 ): string | undefined {
   if (step.kind === "when" || step.kind === "run") {
-    const before = reports.slice(0, reports.indexOf(failed));
-    const acted = before.some(
+    const others = reports.filter((r) => r !== failed);
+    if (others.some((r) => r.acted !== undefined)) return "ran a part of its steps";
+    const acted = others.some(
       (r) =>
         r.status === "pass" &&
         // The markers of `when:` and `run:` steps run no step of their own.
@@ -487,6 +476,38 @@ async function treeAfterStep(
     return { note: `No tree: ${err instanceof Error ? err.message : String(err)}` };
   }
   return data ? { text: renderFlowTree(data, run.device.id) } : {};
+}
+
+/**
+ * The step with the panel kind of each `file-panel` stub in it, also in a
+ * `when:` block. The reports name the stubs in the order of the steps; when a
+ * block did not run, their count differs and the step stays as it is.
+ */
+function withPanelKinds(step: FlowStep, reports: StepReport[]): FlowStep {
+  const ran = reports.filter((r) => r.kind === "tool" && r.tool === "file-panel");
+  const stubs: FlowStep[] = [];
+  const walk = (s: FlowStep) => {
+    if (s.kind === "tool" && s.name === "file-panel") stubs.push(s);
+    if (s.kind === "when") s.steps.forEach(walk);
+  };
+  walk(step);
+  if (stubs.length === 0 || stubs.length !== ran.length) return step;
+  const map = (s: FlowStep): FlowStep => {
+    if (s.kind === "when") return { ...s, steps: s.steps.map(map) };
+    if (s.kind !== "tool" || s.name !== "file-panel") return s;
+    const report = ran[stubs.indexOf(s)]!;
+    return {
+      ...s,
+      args: withRecordedPanelKind(
+        s.name,
+        s.args,
+        report.result,
+        // A `{{...}}` action is saved as written; the stub is what ran.
+        (report.args as { action?: unknown } | undefined)?.action ?? s.args.action
+      ),
+    };
+  };
+  return map(step);
 }
 
 /**
