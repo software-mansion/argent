@@ -1770,6 +1770,9 @@ async function scrollToVisible(
         if (!selector || !pick) continue;
         const matches = countedMatches(tree, pick.alt, pick.node, false, pick.passed);
         if (matches.length > 1) {
+          if (selector === fromSelector) {
+            env.onResolve?.({ selector, data: settled, node: pick.node });
+          }
           return {
             reason: ambiguousReason(env, selector, { gesture: "swipe", data: settled, matches }),
             ...warnedBy(warning, withinWarning),

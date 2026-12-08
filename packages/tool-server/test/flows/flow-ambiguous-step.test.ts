@@ -91,7 +91,7 @@ async function record(step: string, name = "board") {
     { name, project_root: tmpDir, udid: DEVICE, step }
   );
   const changed = (await fs.readFile(filePath(name), "utf8")) !== before;
-  return { message: result.message, warning: result.warning, changed };
+  return { message: result.message, warning: result.warning, resolved: result.resolved, changed };
 }
 
 async function replay(yaml: string) {
@@ -253,12 +253,13 @@ describe("a recorded action whose selector names several elements", () => {
       n({ label: "Zed", frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }),
     ]);
 
-    const { message, changed } = await record(
+    const { message, changed, resolved } = await record(
       "scroll-to: { target: { text: Zed }, direction: down, from: { id: handle } }"
     );
 
     expect(message).toMatch(/^Not recorded: id="handle" matches 2 elements, so no swipe was sent/);
     expect(changed).toBe(false);
+    expect(resolved).toContainEqual(expect.objectContaining({ selector: 'id="handle"' }));
   });
 
   it("keeps the part-match warning on a scroll-to container that several elements match", async () => {
@@ -422,6 +423,27 @@ describe("countedMatches", () => {
 
     expect(count([row, covered], { text: "Delete" })).toEqual([row, covered]);
     expect(count([row, hidden], { text: "Delete" })).toEqual([row, hidden]);
+  });
+
+  it("counts the covered text a row borrowed its label from as that row", () => {
+    const row = n({
+      role: "LinearLayout",
+      label: "Inbox",
+      borrowedLabel: true,
+      tapOnly: true,
+      clickable: true,
+      frame: { x: 0, y: 0.5, width: 1, height: 0.08 },
+    });
+    const title = n({
+      role: "TextView",
+      label: "Inbox",
+      coveredBy: "Snackbar",
+      frame: at(0.52, 0.2, 0.04, 0.05),
+    });
+    const button = n({ ...title, role: "Button", clickable: true });
+
+    expect(count([row, title], { text: "Inbox" })).toEqual([row]);
+    expect(count([row, button], { text: "Inbox" })).toEqual([row, button]);
   });
 
   it("counts a view with the pick's id as its row, and a view without it on its own", () => {
