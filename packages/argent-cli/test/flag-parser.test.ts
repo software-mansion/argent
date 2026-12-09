@@ -141,7 +141,8 @@ describe("flag-parser array + -json interleave never throws a raw error", () => 
 
 // e2e-add-step. Mirrors the schema the registry advertises for the real tool
 // (zodObjectToJsonSchema over packages/tool-server/src/tools/flows/flow-add-step.ts):
-// recordings are keyed by `name` + `project_root`, so both are required.
+// recordings are keyed by `name` + `project_root`, and a call runs `step` on
+// `udid`, so all four are required.
 //
 // This fixture is hand-copied: `@argent/cli` does not depend on the tool-server,
 // so it cannot derive the schema. The guard that catches drift lives where the
@@ -170,7 +171,7 @@ const e2eAddStepSchema: JsonSchema = {
       description: "Retired: Removed. For a pause, send a `wait: <ms>` step before this one.",
     },
   },
-  required: ["name", "project_root"],
+  required: ["name", "project_root", "step", "udid"],
 };
 
 // A tool whose schema declares its own `args` field, a JSON string, beside a

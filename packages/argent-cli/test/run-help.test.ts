@@ -28,7 +28,8 @@ vi.mock("@argent/telemetry", () => telemetryMock);
 // e2e-add-step, by its old name. Schema and description mirror what the
 // registry advertises for the real tool - zodObjectToJsonSchema over the zod
 // schema in packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings
-// are keyed by `name` + `project_root`, so both are required. The assertions
+// are keyed by `name` + `project_root`, and a call runs `step` on `udid`, so
+// all four are required. The assertions
 // below pin `required` in both directions — each entry against its
 // `(required)` marker, each non-entry against a negative lookahead — so
 // dropping or adding one here fails loudly. The drift that does pass silently
@@ -57,7 +58,7 @@ const flowAddStepMeta = {
       args: { not: {}, description: "Retired: Removed with `command`." },
       delayMs: { not: {}, description: "Retired: Removed." },
     },
-    required: ["name", "project_root"],
+    required: ["name", "project_root", "step", "udid"],
   },
 };
 
@@ -208,14 +209,15 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     const descriptionAt = help.indexOf(flowAddStepMeta.description);
     expect(descriptionAt).toBeGreaterThanOrEqual(0);
     expect(descriptionAt).toBeLessThan(help.indexOf("--name <value>"));
-    // The recording identity is required: omitting either flag fails the
-    // server's zod validation, so the help has to say so up front instead of
-    // presenting them as optional extras.
+    // The recording identity, the step and the device are required: omitting
+    // any fails the server's zod validation, so the help has to say so up
+    // front instead of presenting them as optional extras.
     expect(help).toMatch(/--name <value>\s+string \(required\)/);
     expect(help).toMatch(/--project_root <value>\s+string \(required\)/);
+    expect(help).toMatch(/--step <value>\s+string \(required\)/);
+    expect(help).toMatch(/--udid <value>\s+string \(required\)/);
     // ...while the optional fields must NOT carry the marker.
-    expect(help).toMatch(/--step <value>\s+string(?! \(required\))/);
-    expect(help).toMatch(/--udid <value>\s+string(?! \(required\))/);
+    expect(help).toMatch(/--tree\b[^\n]*boolean(?! \(required\))/);
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
   });
 });
