@@ -44,7 +44,7 @@ interface HangCommitCorrelation {
 const zodSchema = z.object({
   port: metroPortField,
   device_id: metroDeviceIdParam(
-    "Device ID from list-devices used for the native profile (iOS simulator UDID, Android serial<flag:macos-apps>, or Mac app ID</flag:macos-apps>)."
+    "Device ID from list-devices used for the native profile (iOS simulator or iPhone UDID, Android serial<flag:macos-apps>, or Mac app ID</flag:macos-apps>)."
   ),
 });
 
@@ -66,7 +66,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
   // iOS and Mac apps read xctrace output; Android re-queries the Perfetto
   // .pftrace via loadAndroidCombinedData. Chromium has no native trace capture.
   capability: {
-    apple: { simulator: true },
+    apple: { simulator: true, device: true },
     android: { emulator: true, device: true, unknown: true },
     macos: { app: true, catalyst: true },
   },
@@ -112,7 +112,7 @@ Fails if either react-profiler-analyze or native-profiler-analyze has not been c
         `No native profiler capture is loaded for device \`${params.device_id}\`. Run ` +
           "native-profiler-start → native-profiler-stop → native-profiler-analyze on this device " +
           "first. (If that id came from debugger-connect, pass the id from list-devices instead — " +
-          "the simulator UDID or adb serial — since profiler sessions are keyed by that one.)",
+          "the UDID or adb serial — since profiler sessions are keyed by that one.)",
         {
           error_code: FAILURE_CODES.PROFILER_DATA_NOT_LOADED,
           failure_stage: "profiler_combined_report_load_native_data",

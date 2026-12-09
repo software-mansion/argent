@@ -271,7 +271,7 @@ describe("remote screen recording", () => {
     // The session forgets the recording, so the error has to carry the way
     // back to it.
     expect(err.message).toContain(
-      "sim-remote screen-record fetch 6DBF83B4-0000-0000-0000-000000000000 <FILE> --recording rec-1"
+      "argent cloud screen-record fetch 6DBF83B4-0000-0000-0000-000000000000 <FILE> --recording rec-1"
     );
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.SCREEN_RECORDING_OUTPUT_MISSING);
     expect(api.recordingActive).toBe(false);

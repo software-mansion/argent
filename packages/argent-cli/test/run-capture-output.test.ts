@@ -111,7 +111,13 @@ describe("argent run after an interaction tool", () => {
 
     expect(fs.readFileSync(out)).toEqual(SHOT.data);
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs.at(-1)).toBe(`Wrote: ${out}`);
+    // The tree is read and printed only for --capture.
+    expect(errs).toEqual(["Screen after action: /tmp/after.png", `Wrote: ${out}`]);
+    expect(client.callTool.mock.calls.map(([name]) => name)).toEqual([
+      "gesture-tap",
+      "await-screen-idle",
+      "screenshot",
+    ]);
   });
 
   it("creates a missing directory that `..` in --out steps back out of", async () => {
@@ -133,21 +139,86 @@ describe("argent run after an interaction tool", () => {
     expect(errs.at(-1)).toBe(`Failed to save image: ${tmp} is not a regular file`);
   });
 
+  it.each([
+    { label: "keyboard", args: ["keyboard", "--udid", "SIM-1", "--text", "{{secret:PIN}}"] },
+    {
+      label: "run-sequence",
+      args: [
+        "run-sequence",
+        "--udid",
+        "SIM-1",
+        "--steps-json",
+        '[{"tool":"keyboard","args":{"text":"{{secret:PIN}}"}},{"tool":"keyboard","args":{"key":"enter"}}]',
+      ],
+    },
+  ])("refuses --out before a $label call that types a secret", async ({ args }) => {
+    const out = path.join(tmp, "after.png");
+    fs.writeFileSync(out, "stale");
+    client.fetchTool.mockResolvedValue({
+      name: args[0],
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: {
+          udid: { type: "string" },
+          text: { type: "string" },
+          steps: { type: "array" },
+        },
+      },
+    });
+    mockExit();
+
+    await expect(run([...args, "--out", out], { paths: {} as never })).rejects.toThrow(
+      "process.exit:2"
+    );
+
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(fs.readFileSync(out, "utf8")).toBe("stale");
+    expect(errs.join("\n")).toContain(
+      "--out cannot save the screen after a call with a {{secret:...}} placeholder"
+    );
+  });
+
   it("exits 1 when --out was not written because no screen was captured", async () => {
     const out = path.join(tmp, "after.png");
     fs.writeFileSync(out, "stale");
+    client.callTool.mockImplementation(async (name: string) => {
+      if (name === "gesture-tap") return { data: { tapped: true } };
+      if (name === "await-screen-idle") return { data: { settled: true } };
+      throw new Error(`${name} timed out`);
+    });
     mockExit();
 
-    await expect(
-      run([...tapArgs, "--out", out, "--args", '{"text":"{{secret:PIN}}"}'], {
-        paths: {} as never,
-      })
-    ).rejects.toThrow("process.exit:1");
+    await expect(run([...tapArgs, "--out", out], { paths: {} as never })).rejects.toThrow(
+      "process.exit:1"
+    );
 
     expect(fs.readFileSync(out, "utf8")).toBe("stale");
     expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
-    expect(errs[0]).toContain("Auto-screenshot and element tree skipped");
-    expect(errs.at(-1)).toBe(`No screen was captured, so ${out} was not written.`);
+    expect(errs).toEqual([`No screen was captured, so ${out} was not written.`]);
+  });
+
+  it("notes on stderr when --capture gets no screen because the capture failed", async () => {
+    client.callTool.mockImplementation(async (name: string) => {
+      if (name === "gesture-tap") return { data: { tapped: true } };
+      if (name === "await-screen-idle") return { data: { settled: true } };
+      throw new Error(`${name} timed out`);
+    });
+    const exit = mockExit();
+
+    await run([...tapArgs, "--capture"], { paths: {} as never });
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(client.callTool.mock.calls.map(([name]) => name)).toEqual([
+      "gesture-tap",
+      "await-screen-idle",
+      "screenshot",
+      "describe",
+    ]);
+    expect(logs).toEqual([JSON.stringify({ tapped: true }, null, 2)]);
+    expect(errs).toEqual([
+      "Note: no screen was captured after the action because the capture failed or timed out.",
+    ]);
   });
 
   it("captures screenshot and tree with --capture even when disable-auto flags are on", async () => {
@@ -303,16 +374,35 @@ describe("argent run after an interaction tool", () => {
     ]);
   });
 
-  it("names the profiler when describe --out gets no screen while it records", async () => {
+  it("names the profiler when an interaction with --out gets no screen while it records", async () => {
+    const out = path.join(tmp, "after.png");
+    client.callTool.mockImplementation(async (name: string) => {
+      if (name === "gesture-tap") return { data: { tapped: true }, profiling: true };
+      return { data: { settled: true } };
+    });
+    mockExit();
+
+    await expect(run([...tapArgs, "--out", out], { paths: {} as never })).rejects.toThrow(
+      "process.exit:1"
+    );
+
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
+  });
+
+  it("refuses --out with exit 2 before calling describe", async () => {
     const out = path.join(tmp, "after.png");
     client.fetchTool.mockResolvedValue({ ...gestureTap, name: "describe" });
-    client.callTool.mockResolvedValue({ data: { description: "tree" }, profiling: true });
     mockExit();
 
     await expect(
       run(["describe", "--udid", "SIM-1", "--out", out], { paths: {} as never })
-    ).rejects.toThrow("process.exit:1");
+    ).rejects.toThrow("process.exit:2");
 
-    expect(errs.at(-1)).toBe(`A profiler is recording on this device, so ${out} was not written.`);
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(fs.existsSync(out)).toBe(false);
+    expect(errs.join("\n")).toContain(
+      "--out only saves an image result or the screen after an action (`describe` does neither)"
+    );
   });
 });

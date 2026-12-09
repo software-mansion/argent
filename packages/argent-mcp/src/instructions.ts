@@ -7,12 +7,16 @@
  * no global rule, since Claude Code, Codex, Gemini CLI and Cursor all pass this
  * text to the model. Guidance that matters before the first tool call belongs
  * here, not in packages/skills/rules.
+ *
+ * Keep total length within Claude Code's 4,096-character limit, and keep the
+ * server's purpose, cross-tool rules, and skill triggers inside the first 2,000
+ * characters so they survive clients that truncate sooner.
  */
 export const SERVER_INSTRUCTIONS =
-  "Argent controls iOS, Android, Chromium, Mac, TV, and HarmonyOS apps. " +
-  "Use the platform named by the user; otherwise prefer an already-running device from `list-devices` (do not default to iOS). In a single-platform project, boot that platform. " +
-  "Prefer Argent tools over raw `xcrun`/`adb`; use `launch-app`/`open-url` instead of tapping home-screen icons. " +
-  "Load `argent-create-e2e` (`argent-qa-e2e` for acceptance tests) before the first action if an e2e test may be needed (recording is not retroactive), and load the matching `argent-*` skill before React Native build/debug, profiling, physical phone, Mac app, or TV work. " +
-  "Interaction tools return a screenshot + accessibility tree with normalized [0,1] tap frames (or an unchanged note / `-`+`+` diff referencing an earlier screenshot/tree id). Take tap coordinates from that tree — never guess from pixels — and call `describe` only without a fresh tree. " +
-  "After two failed taps, re-discover. Use `await-ui-element` instead of polling. " +
-  "Do not stop simulator servers when finishing; call `stop-all-simulator-servers` only when asked to clean up or when a skill tells you to recycle a device's services, scoped with `devices: [...]` (the tool-server is shared across agents), and never stop a user-started Metro. CLI: `argent --help`.";
+  "Argent drives iOS, Android, Chromium, Mac, TV, and HarmonyOS apps. " +
+  "Use the platform named by the user; in a single-platform project, boot that platform; else prefer a running device from `list-devices` (do not default to iOS). Prefer Argent over raw `xcrun`/`adb`; open apps with `launch-app`/`open-url` (`restart-app` for clean in-memory state, `reinstall-app` to wipe persisted data/login), never home-screen icons.\n" +
+  "Leave simulator servers running when done; only call `stop-all-simulator-servers` scoped with `devices: [...]` when asked or instructed (shared across agents), and never stop a user-started Metro. Tap a field before `keyboard` (`text` or `key`, not both); use `{{secret:NAME}}` for credentials and submit in one `run-sequence`. Answer app/system dialogs instead of `settings-permissions`. Use `await-ui-element` instead of polling. After two failed taps, re-discover.\n" +
+  "Skills (no skill needed for routine driving on an already-running iOS sim, Android emulator, or Chromium; otherwise load): `argent-create-e2e` before the first action for e2e/QA tests (not retroactive); `argent-targets` for Apple TV/Android TV/Vega, physical iPhone, Mac, HarmonyOS, foldables, device boot/AVD/SDK troubleshooting, or driving issues; `argent-metro-debugger` for React Native build/run/Metro/JS debug; `argent-profiler` for profiling; `argent-ui-testing` for visual QA/diffs/recording/permissions; `argent-lens` for design variants.\n" +
+  "Core tools (call directly, no search needed): `list-devices({})`, `boot-device({udid|avdName|...})`, `launch-app({udid, bundleId})`, `restart-app({udid, bundleId})`, `describe({udid})` (tree only), `screenshot({udid})` (pixels), `gesture-tap({udid, x, y})`, `gesture-swipe({udid, fromX, fromY, toX, toY})`, `keyboard({udid, text|key, clear?})`, `run-sequence({udid, steps: [{tool, args}]})`, `await-ui-element({udid, condition, selector})`.\n" +
+  'Interaction tools attach the normalized [0,1] element tree (or unchanged note / `-`+`+` diff referencing a `Tree id`/`Screenshot id`), plus a downscaled screenshot automatically when the screen is unsettled, sparse/unlabeled, degraded, visual-spatial, or unchanged after an action. Elements show `@(x,y)` tap points or `(x,y,w,h)` bounds (scrollables, sliders, dialogs, opaque surfaces, large images, wide switches, and clipped/off-viewport or zero-area nodes)—tap `@(x,y)` directly (or `tap=(x,y)` when shown, else frame center; for off-viewport/zero-area bounds, scroll into view if scrollable and re-check bounds before tapping) and never guess routine coordinates from pixels. Call `describe` only without a fresh tree; trust the tree for text, values, and switch states (`value="0"`/`"1"`, `[checked]`) and call `screenshot` only for purely visual checks the tree cannot show (colors, layout, images, charts, overlays; keep default scale). ' +
+  "Batch known steps with `run-sequence` (scroll sweeps, focus + type + enter). CLI: `argent --help`.";

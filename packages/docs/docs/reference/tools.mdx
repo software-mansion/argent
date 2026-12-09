@@ -42,15 +42,19 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
-| Note                                                                       | When                                                                                |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| iOS simulators cannot run on this machine, with Argent Cloud as the option | The host is not a Mac, or the Mac has no Xcode, and `argent-cloud` is not installed |
-| `argent-cloud` is installed but not logged in                              | `argent-cloud` reports no session                                                   |
-| No Android SDK found                                                       | Argent finds neither `adb` nor `emulator`                                           |
-| The iOS list can be incomplete                                             | `simctl list` does not answer within 10 seconds                                     |
-| Xcode must install its components                                          | Xcode waits for its first launch                                                    |
-| The rules for a device of another application                              | The list has an `external` device                                                   |
-| The prefix for `adb` commands                                              | Argent uses an adb server that is not the default one                               |
+| Note                                                                           | When                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| iOS simulators cannot run on this machine, with Argent Cloud as the option     | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client is not logged in                                                                                                                                                                                                                     |
+| iOS simulators cannot run on this machine, and the client holds no iOS machine | The host is not a Mac, or the Mac has no Xcode, and the client is logged in without an iOS session. The note says to run `argent cloud acquire --platform ios`                                                                                                                                                   |
+| iOS simulators cannot run on this machine, and Argent Cloud cannot run either  | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client cannot run on it                                                                                                                                                                                                                     |
+| The Argent Cloud client is not logged in                                       | A Mac with Xcode listed Argent Cloud iOS simulators in the last 30 days, in any client session, and the client is not logged in now. A login that holds no iOS machine or lists no iOS simulators does not count                                                                                                 |
+| Argent cannot run its Argent Cloud client, with the reason                     | A Mac with Xcode, where the client cannot run for a reason that you can fix (for example, Node.js runs under Rosetta)                                                                                                                                                                                            |
+| Argent Cloud simulators could not be listed, with the error of the client      | The client fails for a different reason. On a Mac with Xcode, only when Argent Cloud iOS simulators were listed in the last 30 days, the client refuses the session name in `ARGENT_CLOUD_SESSION`, or a daemon refuses the client. When the daemon cannot start, the note names the home directory as the cause |
+| No Android SDK found                                                           | Argent finds neither `adb` nor `emulator`                                                                                                                                                                                                                                                                        |
+| The iOS list can be incomplete                                                 | `simctl list` does not answer within 10 seconds                                                                                                                                                                                                                                                                  |
+| Xcode must install its components                                              | Xcode waits for its first launch                                                                                                                                                                                                                                                                                 |
+| The rules for a device of another application                                  | The list has an `external` device                                                                                                                                                                                                                                                                                |
+| The prefix for `adb` commands                                                  | Argent uses an adb server that is not the default one                                                                                                                                                                                                                                                            |
 
 Through the MCP server, `list-devices` returns a shorter text than the SDK and `argent run`:
 
@@ -78,7 +82,7 @@ If Argent cannot check the device after the uninstall, the tool also fails and d
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an `argent-cloud` step that does not finish within 30 seconds.
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
@@ -161,7 +165,7 @@ On a remote iOS simulator:
 
 - The machine that hosts the simulator folds it and moves the input, the stream, and a recording to the active panel.
 - The `fold` result does not give the size of the panel.
-- A fold made outside Argent must go through `argent-cloud fold`.
+- A fold made outside Argent must go through the `fold` command of the Argent Cloud client: `argent cloud fold`, or `argent-cloud fold` of a standalone client.
 
 On an Android emulator:
 
@@ -342,20 +346,30 @@ On Android, Chrome 158 and later does not give the page of a regular tab to the 
 
 On Android, `describe`, `fill`, e2e tests, and other tools use the Argent Android helper. The helper holds the UiAutomation connection of the device. Android allows only one UiAutomation connection for each device. While the helper runs, `uiautomator dump`, instrumented tests, and other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without a call that uses it. The next call starts the helper again. The first call after a stop takes approximately 1 second longer. While the helper runs, `screenshot` and `screenshot-diff` also use the helper and keep it running. To stop the helper at once, call `stop-all-simulator-servers` with the serial of the device in `devices`.
 
+On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
+
+On Android, `describe` shows `(x,y,w,h)` for an element that its container or the screen cuts, such as a partly scrolled list row. These bounds cover only the visible part of the element. Scroll to show the rest of the element before you tap it. `describe` still shows `@(x,y)` for such elements in `uiautomator dump` (`source: "uiautomator"`), Jetpack Compose, and WebView pages.
+
 On an iOS simulator, `source: "native-devtools"` means that `describe` read the app’s own tree. This tree omits system dialogs, including permission prompts. The result’s `hint` explains the limitation. See [Accessibility on a pre-booted iOS simulator](#accessibility-on-a-pre-booted-ios-simulator). On this tree, `await-ui-element` can confirm a match. If the element is absent, a `hidden` wait continues until the accessibility service can confirm its absence. If the wait times out with only app-tree misses, the result has `success: false` and `cause: "unreadable"`.
 
 On an iOS simulator, a line of `describe` can show:
 
 - `[disabled]` for a control that is not enabled.
 - `[selected]` for a selected control.
-- `tap=(x,y)` for a switch row whose frame covers its label and its switch, such as a switch in the Settings app or in the Calendar app. Tap at this point. A tap at the center of the frame does not change the switch. Only Apple apps show this point, because other apps can draw a switch of a different size. Safari does not show it.
+- `@(x,y)` for the normalized tap point of a routine control, including a switch row whose frame covers its label and its switch (such as a switch in the Settings app or in the Calendar app). Only Apple apps compute the switch tap point, because other apps can draw a switch of a different size. Safari does not compute it.
+- `(x,y,w,h)` for normalized bounds where size matters—scrollables, sliders, opaque visual containers, large images, and wide switches without a resolved tap point. With `raw: true`, every element shows `(x,y,w,h)` (plus `tap=(x,y)` for resolved Apple switch rows).
+- `(x,y,w,h)` for a group that encloses a button, a link, or a text field. Examples are a popover, a sheet, a system permission alert, and a web page. These exceptions show `@(x,y)`:
+  - A group that covers the full screen.
+  - A group that has a group of the same size at a different position. This group is a list row or a card.
 - `hint="..."` for an element that has a VoiceOver hint. `describe` omits a hint that is identical to the label. A physical iPhone does not report the VoiceOver hint.
+
+On an iOS simulator, an element that the screen edge cuts shows `(x,y,w,h)`, the bounds of its part on the screen. Scroll to show the rest of the element.
 
 On an iOS simulator, `describe` can show the placeholder of an empty text field as its value, with no label. Thus an empty text field looks like a text field that contains that text. `describe` can also omit a text field that has no accessibility label or identifier, such as the Settings search field. This can also occur when the text field contains text. In both cases, take a screenshot to examine the text field.
 
 On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safari view that covers the app. The system alert that asks to sign in with a website shows only after `launch-app com.apple.springboard`.
 
-By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. Pass `raw: true` to keep them in the output.
+By default, `describe` omits bare structural wrapper containers, redundant child elements whose text is already in an enclosing control, and individual iOS simulator software keyboard letter and utility keys (keeping action keys such as Return, Search, and Delete). Pass `raw: true` to keep them and print full `(x,y,w,h)` frames on every node.
 
 ## Interacting
 
@@ -416,7 +430,17 @@ On iOS and Chromium, movement that JavaScript does usually changes the element t
 
 On a screen that keeps changing, each wait adds up to 1 second. Set the top-level `settle: false` parameter of `run-sequence` to send the steps without this wait.
 
-Through the MCP server and `argent run` with `--capture` or `--out`, an interaction tool and `await-ui-element` return a screenshot and the element tree after the screen stops changing. These limits apply:
+Through the MCP server and `argent run` with `--capture`, an interaction tool and `await-ui-element` return the element tree after the screen stops changing. `argent run` with `--capture` or `--out` also saves a screenshot. `argent run` with `--out` alone does not read the element tree. Through MCP, Argent attaches a screenshot adaptively when the screen needs visual inspection:
+
+- The screen did not settle before the timeout.
+- Auto-describe is disabled or returned no tree.
+- The action is a visual or layout gesture (`gesture-pinch`, `gesture-rotate`, `gesture-drag`, `gesture-custom`, `gesture-hover`, `rotate`, `fold`, or a `run-sequence` containing one).
+- The tree is degraded, partial, stale, or focus-only (`should_restart`, `partial`, `stale`, a degraded `hint`, `macos-fallback`, or `tv-focus`).
+- The tree is unchanged (or changed only in live clock or counter digits) from the previous turn after a mutating action.
+- The tree is sparse, contains a visible opaque visual surface (such as a canvas, iframe, video, unexpanded WebView, or a map view on platforms that expose a map role), or has many unlabeled controls.
+- On iOS, SpringBoard shows the app without its elements (for example, in the app switcher or right after a system alert closes).
+
+Enable the `always-auto-screenshot` flag to capture an automatic screenshot after every MCP interaction tool. These limits apply:
 
 - Argent waits at most 15 seconds for the screenshot and the element tree together. If a capture takes longer, the result does not include it.
 - Argent does not send a capture call again after a timeout.
@@ -490,11 +514,11 @@ For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac
 
 Give `debugger-connect` the device ID from `list-devices`. When several devices share one Metro, Metro does not list those device IDs, so Argent finds the device by its name:
 
-| Device         | Name that Argent compares with the name that Metro reports                         | Other devices that must not have the same name |
-| -------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
-| iOS simulator  | The name of the simulator                                                          | The other booted simulators                    |
-| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version | The other devices that adb lists               |
-| Other devices  | No name. Use the `logicalDeviceId`.                                                | Not applicable                                 |
+| Device         | Name that Argent compares with the name that Metro reports                              | Other devices that must not have the same name |
+| -------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| iOS simulator  | The name of the simulator                                                               | The other booted simulators                    |
+| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version      | The other devices that adb lists               |
+| Other devices  | No name, also for a physical iPhone, which reports `iPhone`. Use the `logicalDeviceId`. | Not applicable                                 |
 
 Then the app writes a marker to its device log, and Argent reads the log of the device to confirm that the app runs there. A device that Argent does not list can report the same name (for example, a device on another adb server or on the network).
 
@@ -895,7 +919,7 @@ The app can respond to the pointer as it moves through intermediate points. The 
 
 The pointer stays where Argent puts it until another pointer action or [the user takes control](/docs/features/mac-apps#hover-and-your-pointer). Tap, drag, and scroll also move the pointer. Use `gesture-tap` directly to click a visible control. After `leave`, the app continues to ignore the user’s mouse movement until the user takes control.
 
-The MCP response normally includes a screenshot and the element tree. Use `screenshot` or `describe` if automatic capture is unavailable.
+Because `gesture-hover` checks visual hover effects, the MCP response attaches both a screenshot and the element tree unless automatic capture is disabled. Use `screenshot` or `describe` if automatic capture is unavailable.
 
 - `MACOS_APP_POINTER_TAKEN_OVER` means user input interrupted the move. The element tree can also report that the user ended a hover. Retry after the user finishes interacting with the app.
 - `MACOS_APP_LIBRARY_OUTDATED` means the app’s loaded Argent library cannot hover. Run `restart-app` to reload it, then retry.
@@ -915,6 +939,8 @@ All coordinates use the UI as the user sees it, also when the UI is landscape or
 - The coordinates of the gesture tools
 
 Argent reads the orientation of the UI from the device for each action. Argent uses a reading for at most one second, and reads again after `rotate`, `fold`, `button`, `launch-app`, `restart-app`, `open-url`, `terminate-app`, and `reinstall-app`. All touches of one gesture use one reading. The orientation follows the app, not the device. Thus a portrait-only app on a rotated device stays portrait.
+
+On Android, `rotate` returns when the display reports the new orientation. If the display does not turn within 3 seconds, `rotate` returns with a note. The display keeps its orientation when the app on screen is locked to one orientation or auto-rotate is off.
 
 On a local iOS simulator, `launch-app` and `restart-app` wait up to 5 seconds after launch for the accessibility service to report the app in front. If the wait times out, the next orientation reading or element tree can still describe the previous app.
 
@@ -1077,7 +1103,8 @@ With `showTouches` enabled, the video shows the agent’s pointer, a ring for ea
 Before you start, open or restore a window and move it fully onto one display. The app must allow capture of that window. If Argent cannot capture it during recording, the video holds the last frame and `warning` gives the reason. Argent also warns when it omits a protected menu, sheet, or other overlay.
 
 - **`MACOS_APP_LIBRARY_OUTDATED`.** Run `restart-app` and try again. If the error persists, use an Argent build with native Mac recording support.
-- **Lost connection.** Quitting or restarting the app or connecting from another Argent tool-server can discard the recording. If stop reports a partial video path, check the file before recording again.
+- **Restarts.** When Argent restarts the app with `restart-app`, an e2e `launch:` step, or `boot-device` with `force`, it saves the part recorded so far and records on in the new process. The time limit counts the whole recording. `screen-recording-stop` joins the parts into one video, and `warning` reports the restarts. If a part cannot be recorded or the parts cannot be joined, `warning` gives the reason and where the other parts are. If no part was recorded, the stop error gives the reasons.
+- **Lost connection.** Quitting the app outside Argent, a crash, or connecting from another Argent tool-server discards the part being recorded. After a quit or crash, recording continues when Argent starts the app again (for example, with `launch-app`). If stop reports a partial video path, check the file before recording again.
 - **Argent disconnects.** Stop the recording before you call `stop-simulator-server` or `stop-all-simulator-servers`. If you disconnect first, Argent gives the app up to 20 seconds to finish. Check the path in the next `screen-recording-stop` error on the tool-server host. After the tool-server restarts, check `outputFile` from the start result on that host.
 
 ### Profiling a Mac app
@@ -1181,7 +1208,11 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 
 If Argent cannot read the UI hangs table from an Instruments trace, `profiler-load`, `profiler-stack-query`, and `profiler-combined-report` report missing hang data. An empty table gives a count of zero hangs.
 
-Argent caps Instruments recordings at 10 minutes on iOS simulators and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+
+On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
+
+For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance.
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 

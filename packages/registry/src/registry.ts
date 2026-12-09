@@ -26,7 +26,7 @@ import {
   withFailureSignal,
 } from "./errors";
 import { FAILURE_CODES } from "./failure-codes";
-import { canonicalToolArgs, ToolParamAliasError } from "./tool-ids";
+import { canonicalToolArgs, ToolParamAliasError, toolParamAliases } from "./tool-ids";
 import { parseURN } from "./urn";
 import { zodObjectToJsonSchema } from "./zod-to-json-schema";
 import { randomUUID } from "node:crypto";
@@ -128,8 +128,20 @@ export class Registry {
         throw new Error(`Tool "${id}" already registered`);
       }
     }
+    // Refuse unknown top-level params, unless the schema sets its own catchall
+    // (`.passthrough()`, `.catchall()`).
+    const advertised = definition.zodSchema;
+    if (definition.zodSchema && definition.zodSchema.def.catchall === undefined) {
+      definition.zodSchema = definition.zodSchema.strict();
+    }
     if (definition.zodSchema && !definition.inputSchema) {
-      definition.inputSchema = zodObjectToJsonSchema(definition.zodSchema);
+      // A tool that still takes former param names (renamed before validation)
+      // advertises the open schema: the strict one would make a client that
+      // validates before sending refuse a former name the tool-server accepts.
+      const keepsFormerNames = Object.keys(toolParamAliases(definition.id)).length > 0;
+      definition.inputSchema = zodObjectToJsonSchema(
+        keepsFormerNames && advertised ? advertised : definition.zodSchema
+      );
     }
     this.tools.set(definition.id, { definition });
     for (const alias of definition.aliases ?? []) this.toolAliases.set(alias, definition.id);

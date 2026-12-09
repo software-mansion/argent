@@ -2,7 +2,7 @@
 sidebar_position: 2
 sidebar_label: Installation
 title: Install the Argent Cloud CLI (argent-cloud)
-description: Install the argent-cloud CLI for Argent Cloud on macOS with Apple silicon or on Linux, and log in with your Argent Cloud API key.
+description: Install the argent-cloud CLI for Argent Cloud on macOS with Apple silicon or on Linux, and log in with your dashboard account or an API key.
 sidebar_custom_props:
   icon: download
 ---
@@ -14,7 +14,7 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 ## Prerequisites
 
 - **macOS** on Apple silicon or **Linux** on x86_64 or arm64. The Linux binary needs glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later).
-- An **API key**. Generate it in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
+- An account in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/), or an **API key** that you generate there.
 
 ## Install `argent-cloud`
 
@@ -44,13 +44,7 @@ To download the binary yourself, get the asset for your platform from the [relea
 
 ## Authentication
 
-`argent-cloud login` reads the API key from the `ARGENT_CLOUD_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
-
-```bash
-export ARGENT_CLOUD_API_KEY="paste-your-key-here"
-```
-
-Open a new terminal so the key loads, log in, and reserve an iOS session:
+Log in and reserve an iOS session:
 
 ```bash
 argent-cloud login
@@ -59,9 +53,29 @@ argent-cloud acquire --platform ios
 
 `argent-cloud login` authenticates your computer without reserving a session. `argent-cloud acquire --platform ios` reserves a session and prints its ID. Run `argent-cloud status --json` to see your active sessions and the platforms that your account can use.
 
-To keep the key out of your shell profile, skip the `export` line. `argent-cloud login` in a terminal then asks for the key and hides the input.
+### Sign in with your account
 
-Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
+In a terminal, `argent-cloud login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in as usual and click **Allow**. If you belong to several organizations, pick one first. `login` waits up to 5 minutes; Ctrl-C cancels it.
+
+Over SSH, `login` prints the address instead of opening a browser. Open it in a browser on any computer and click **Allow**. The browser then goes to an address that starts with `http://127.0.0.1:` and does not load. Copy that whole address and paste it into `login`.
+
+`argent-cloud` saves the sign-in, so a later `login` needs no browser, even after a reboot. The sign-in lasts until you run `argent-cloud logout`, it goes 30 days without being renewed, or you leave the organization. A running daemon renews it every hour. Every daemon on your computer that talks to the same server shares it. To end every sign-in of your account, click **Sign out of all Argent Cloud sessions** in the dashboard settings.
+
+Browser sign-in needs Argent Cloud CLI 1.5.0 or newer.
+
+### Log in with an API key
+
+Generate an API key in the [dashboard](https://dashboard.argent.swmansion.com/). `argent-cloud login` reads it from the `ARGENT_CLOUD_API_KEY` environment variable. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
+
+```bash
+export ARGENT_CLOUD_API_KEY="paste-your-key-here"
+```
+
+Open a new terminal so the key loads, then run `argent-cloud login`. An API key always wins over a saved sign-in.
+
+To keep the key out of your shell profile, skip the `export` line and run `argent-cloud login --api-key`. It asks for the key and hides the input.
+
+In CI (`CI` set) or without a terminal, for example in a script or an agent, `login` never opens the browser, so pass a credential such as an API key there. Do not commit the key to a repository. In CI, supply it as a secret. See [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key).
 
 ## Use with Argent
 

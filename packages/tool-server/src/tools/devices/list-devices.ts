@@ -1,3 +1,5 @@
+import * as os from "node:os";
+import * as path from "node:path";
 import { z } from "zod";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import {
@@ -23,15 +25,11 @@ import {
 import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
+import { ArgentCloudUnavailableError, argentCloudCommand } from "../../utils/argent-cloud-bin";
 import {
-  ARGENT_CLOUD_INSTALL_DOCS_URL,
-  argentCloudCommand,
-  argentCloudVersion,
-  isArgentCloudBinaryName,
-  isArgentCloudOutdated,
-  isArgentCloudTooOldForAndroid,
-  MIN_ARGENT_CLOUD_VERSION,
-} from "../../utils/argent-cloud-bin";
+  rememberArgentCloudLogin,
+  usedArgentCloudRecently,
+} from "../../utils/argent-cloud-login-memory";
 import { resolveAndroidBinary } from "../../utils/android-binary";
 import {
   withRemotePrefix,
@@ -235,46 +233,151 @@ type ListDevicesResult = {
   notes?: string[];
 };
 
-/** Argent Cloud through its CLI (`argent-cloud` or `sim-remote`), as far as list-devices can tell. */
-type CloudState = "absent" | "logged-out" | "logged-in" | "unknown";
+/** The Argent Cloud client bundled with Argent, as far as list-devices can tell. */
+type CloudState =
+  | {
+      state: "unavailable";
+      reason: string;
+      /** No client for this machine however Argent is installed (an Intel Mac, Windows). */
+      unsupportedHere: boolean;
+    }
+  | { state: "unknown"; reason: string }
+  /** Logged in, with no iOS machine: right after login, after `release`, or Android only. */
+  | { state: "no-machine" }
+  | { state: "logged-out" | "logged-in" };
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
 
-const ARGENT_CLOUD_OFFER =
-  `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
-  `once the user sets it up with their API key and the argent-cloud CLI, they are listed as platform 'ios-remote'. ` +
-  ARGENT_CLOUD_URL;
+function argentCloudOffer(): string {
+  const cmd = argentCloudCommand();
+  return (
+    `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
+    `once the user runs \`${cmd} login\` and \`${cmd} acquire --platform ios\` in their own terminal, they are listed as platform 'ios-remote'. ` +
+    ARGENT_CLOUD_URL
+  );
+}
 
-function loginLeasesNothing(cmd: string, version: string | null): boolean {
-  if (version && isArgentCloudTooOldForAndroid(version)) return false;
-  return isArgentCloudBinaryName(cmd);
+/** A client error about a daemon that this client cannot use. */
+const DAEMON_IN_THE_WAY = /running daemon|owns the daemon socket/i;
+/** The client could not start a daemon: nothing runs that `daemon stop` would stop. */
+const DAEMON_DID_NOT_START = /waiting for the Argent Cloud daemon to start/i;
+/**
+ * The client refuses `ARGENT_CLOUD_SESSION` (or `SIM_REMOTE_SESSION`): a
+ * configuration error that fails every call, so it is reported to everyone.
+ */
+const INVALID_SESSION = /is not a valid session name|makes the daemon socket path .* too long/i;
+
+/** The client daemon's socket for this environment, as the client names it. */
+function daemonSocketPath(env: NodeJS.ProcessEnv = process.env): string {
+  const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION;
+  return path.join(
+    os.homedir(),
+    session ? `.sim-remote-daemon-${session}.sock` : ".sim-remote-daemon.sock"
+  );
+}
+
+/** What the agent does about a client error that names a daemon. */
+function daemonAdvice(reason: string): string {
+  if (DAEMON_DID_NOT_START.test(reason)) {
+    return (
+      ` The client daemon keeps a socket in the home directory, so it cannot start when HOME is not writable ` +
+      `or so deep that the socket path is longer than 103 bytes. Tell the user; when HOME is fixed, call list-devices again.`
+    );
+  }
+  if (!DAEMON_IN_THE_WAY.test(reason)) return "";
+  const stop = /owns the daemon socket/i.test(reason)
+    ? `they stop only the process that owns ${daemonSocketPath()} (\`lsof ${daemonSocketPath()}\` names it)`
+    : `they run \`${argentCloudCommand()} daemon stop\``;
+  return (
+    ` Stopping that daemon ends the Argent Cloud session it holds and releases its machine, so ask the user first: ` +
+    `${stop} in their own terminal, and then call list-devices again.`
+  );
 }
 
 /**
- * Why no iOS target can appear, and what would change that. Only for a host
- * that cannot run local simulators, or when the cloud CLI waits for a login: on
- * a Mac with Xcode the note would be noise on every call.
+ * Why Argent Cloud simulators are missing, and what would change that. On a
+ * host that cannot run local simulators every state but logged-in gets a note.
+ * On a Mac with Xcode, which has the bundled client too, notes about Argent
+ * Cloud would be noise on every call for someone who does not use it: a lost
+ * login and a failing client are reported only to someone who listed Argent
+ * Cloud iOS simulators here recently. Two failures are reported to everyone:
+ * an invalid session name, which fails every call, and a daemon in the way,
+ * which only a Cloud user has started. A client that cannot run is reported
+ * unless no client exists for the platform (an Intel Mac), and a login without
+ * an iOS machine is not reported: the user may lease Android only.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
   cloud: CloudState,
-  version: string | null
+  usedCloudRecently: boolean
 ): string | null {
-  if (cloud === "logged-out") {
-    const cmd = argentCloudCommand();
-    const steps = loginLeasesNothing(cmd, version)
-      ? `\`${cmd} login\` and \`${cmd} acquire --platform ios\``
-      : `\`${cmd} login\``;
-    return (
-      `iOS: ${host.localIos ? "" : "this machine cannot run iOS simulators locally; "}` +
-      `${cmd} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
-      `The user runs ${steps} in their own terminal.`
-    );
+  if (cloud.state === "logged-in") return null;
+  const cmd = argentCloudCommand();
+  if (host.localIos) {
+    switch (cloud.state) {
+      case "no-machine":
+        return null;
+      case "logged-out":
+        return usedCloudRecently
+          ? `iOS: the Argent Cloud client is not logged in, so no Argent Cloud simulators are listed. To list them again, the user runs \`${cmd} login\` and then \`${cmd} acquire --platform ios\` in their own terminal.`
+          : null;
+      case "unavailable":
+        return cloud.unsupportedHere
+          ? null
+          : `iOS: Argent Cloud simulators are not listed because Argent cannot run its Argent Cloud client: ${cloud.reason}`;
+      case "unknown":
+        return usedCloudRecently ||
+          DAEMON_IN_THE_WAY.test(cloud.reason) ||
+          INVALID_SESSION.test(cloud.reason)
+          ? `iOS: Argent Cloud simulators could not be listed: ${cloud.reason}${daemonAdvice(cloud.reason)}`
+          : null;
+    }
   }
-  if (cloud !== "absent" || host.localIos) return null;
-  return host.darwin
-    ? `iOS: no local simulators because \`simctl\` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed. ${ARGENT_CLOUD_OFFER}`
-    : `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). ${ARGENT_CLOUD_OFFER}`;
+  const local = host.darwin
+    ? "iOS: no local simulators because `simctl` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed."
+    : "iOS: this machine cannot run iOS simulators (they need macOS with Xcode).";
+  switch (cloud.state) {
+    case "no-machine":
+      return `${local} The Argent Cloud client is logged in but holds no iOS machine. To list Argent Cloud simulators, the user runs \`${cmd} acquire --platform ios\` in their own terminal.`;
+    case "logged-out":
+      return `${local} ${argentCloudOffer()}`;
+    case "unavailable":
+      return `${local} Argent Cloud simulators cannot be used here either: ${cloud.reason}`;
+    case "unknown":
+      return `${local} Argent Cloud simulators could not be listed either: ${cloud.reason}${daemonAdvice(cloud.reason)}`;
+  }
+}
+
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/**
+ * The client's own words in a `sim-remote.ts` error: its `error:` line and its
+ * hints, without the command. A hint about a running daemon is left out: the
+ * note gives its own advice there (`daemonAdvice`).
+ */
+function clientFailure(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const lines = text
+    .replace(/^[\s\S]*? failed: /, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const error = lines.find((l) => l.startsWith("error:"));
+  const reason = (error ? error.slice("error:".length) : (lines[0] ?? ""))
+    .trim()
+    // Its `pkill -f` would stop the daemons of every session: `daemonAdvice`
+    // names the one process instead.
+    .replace(/;? *stop it \(`pkill[^`]*`\)( and retry)?/, "");
+  if (!reason) return "the client failed without a reason.";
+  // The client's hint to stop the daemon: `daemonAdvice` says it, or says why
+  // it would not help.
+  const hints =
+    DAEMON_IN_THE_WAY.test(reason) || DAEMON_DID_NOT_START.test(reason)
+      ? []
+      : lines
+          .filter((l) => l.startsWith("hint:"))
+          .map((l) => sentence(l.slice("hint:".length).trim()));
+  return [sentence(reason), ...hints].join(" ");
 }
 
 const CLOUD_ANDROID_OFFER_NOTE =
@@ -287,14 +390,6 @@ function cloudAndroidHeldNote(serials: string[]): string {
     `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
     `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
     `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
-  );
-}
-
-function outdatedCloudCliNote(version: string | null): string | null {
-  if (!version || !isArgentCloudOutdated(version)) return null;
-  return (
-    `iOS: ${argentCloudCommand()} ${version} is older than ${MIN_ARGENT_CLOUD_VERSION}, the version Argent expects. ` +
-    `Argent Cloud simulators still work. The user can update it to the latest release: ${ARGENT_CLOUD_INSTALL_DOCS_URL}`
   );
 }
 
@@ -409,14 +504,13 @@ async function remoteFoldableTypes(
 }
 
 /**
- * Remote iOS simulators via `sim-remote`, with the CLI's state. A missing CLI or
- * a logged-out session lists nothing and is reported through a note, not as an
- * error; any other failure lists nothing and says nothing.
+ * Remote iOS simulators via the Argent Cloud client, with its state. Any
+ * failure lists nothing and is reported through a note (see `iosReachNote`),
+ * not as an error.
  */
 async function listRemoteIosSimulators(): Promise<{
   devices: IosRemoteDevice[];
   cloud: CloudState;
-  version: string | null;
 }> {
   try {
     const started = Date.now();
@@ -434,10 +528,10 @@ async function listRemoteIosSimulators(): Promise<{
       )
     );
     const left = BRANCH_DEADLINE_MS - REMOTE_LISTING_MARGIN_MS - (Date.now() - started);
-    const [foldableTypes, version] = await Promise.all([
-      remoteFoldableTypes(mobileTypes, Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))),
-      argentCloudVersion(),
-    ]);
+    const foldableTypes = await remoteFoldableTypes(
+      mobileTypes,
+      Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))
+    );
     const out: IosRemoteDevice[] = listed.map(({ runtime, runtimeKind, d }) => ({
       platform: "ios-remote",
       kind: "simulator",
@@ -450,16 +544,45 @@ async function listRemoteIosSimulators(): Promise<{
         ? { foldable: true as const }
         : {}),
     }));
-    return { devices: out, cloud: "logged-in", version };
+    // Only a listing with iOS simulators: a login that leases Android alone
+    // must not bring the iOS note when it lapses.
+    if (out.length > 0) await rememberArgentCloudLogin();
+    return { devices: out, cloud: { state: "logged-in" } };
   } catch (err) {
-    if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
-      return { devices: [], cloud: "absent", version: null };
+    if (err instanceof ArgentCloudUnavailableError) {
+      return {
+        devices: [],
+        cloud: { state: "unavailable", reason: err.message, unsupportedHere: err.unsupportedHere },
+      };
     }
-    const loggedOut = err instanceof Error && /not logged in/i.test(err.message);
+    if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
+      return {
+        devices: [],
+        cloud: {
+          state: "unavailable",
+          reason: "the Argent Cloud client could not be started. Reinstall Argent.",
+          unsupportedHere: false,
+        },
+      };
+    }
+    if ((simRemoteExecError(err) as { killed?: boolean }).killed) {
+      return {
+        devices: [],
+        cloud: { state: "unknown", reason: "the Argent Cloud client did not answer in time." },
+      };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    // First: the refusal quotes the name, which may read like another error.
+    if (INVALID_SESSION.test(message)) {
+      return { devices: [], cloud: { state: "unknown", reason: clientFailure(err) } };
+    }
+    if (/you no longer hold a machine/i.test(message)) {
+      return { devices: [], cloud: { state: "no-machine" } };
+    }
+    const loggedOut = /not logged in|your session is no longer valid/i.test(message);
     return {
       devices: [],
-      cloud: loggedOut ? "logged-out" : "unknown",
-      version: await argentCloudVersion(),
+      cloud: loggedOut ? { state: "logged-out" } : { state: "unknown", reason: clientFailure(err) },
     };
   }
 }
@@ -777,7 +900,13 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
         ),
         withDeadline(
           listRemoteIosSimulators(),
-          { devices: [], cloud: "unknown" as CloudState, version: null },
+          {
+            devices: [],
+            cloud: {
+              state: "unknown",
+              reason: `the Argent Cloud client did not answer within ${BRANCH_DEADLINE_MS / 1000} seconds.`,
+            } as CloudState,
+          },
           "ios-remote"
         ),
         withDeadline(
@@ -980,18 +1109,18 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       const iosNote = iosReachNote(
         { localIos, darwin: process.platform === "darwin" },
         iosRemote.cloud,
-        iosRemote.version
+        (iosRemote.cloud.state === "logged-out" || iosRemote.cloud.state === "unknown") && localIos
+          ? await usedArgentCloudRecently()
+          : false
       );
 
       const foldableTimedOut = external
         .filter((entry) => entry.foldableTimedOut)
         .map(({ device }) => device.name);
-      const cloudCliNote = outdatedCloudCliNote(iosRemote.version);
 
       const adbPrefix = adbCommandPrefix(process.env);
       const notes = [
         ...(iosNote ? [iosNote] : []),
-        ...(cloudCliNote ? [cloudCliNote] : []),
         ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
         ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
         ...(cloudAndroid.held.size > 0

@@ -4,6 +4,7 @@ import {
   AUTO_DESCRIBE_HEADER,
   CAPTURE_TIMEOUT_MS,
   PROFILING_CAPTURE_SKIPPED_NOTE,
+  REUSE_SETTLED_TREE_HEADER,
   SECRET_CAPTURE_SKIPPED_NOTE,
   artifactDir,
   awaitScreenSettled,
@@ -30,6 +31,8 @@ interface AfterActionCaptureOptions {
   toolName: string;
   payload: Record<string, unknown>;
   profiling: boolean;
+  /** Also read the element tree where the tool gets one; the screenshot is always taken. */
+  includeTree: boolean;
 }
 
 interface CapturedPart {
@@ -44,10 +47,10 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 export async function captureAfterAction(
   options: AfterActionCaptureOptions
 ): Promise<AfterActionCapture> {
-  const { client, toolName, payload, profiling } = options;
+  const { client, toolName, payload, profiling, includeTree } = options;
   const udid = getUdidFromArgs(payload);
   const wantScreenshot = shouldAutoScreenshot(toolName, payload);
-  const wantTree = shouldAutoDescribe(toolName, payload);
+  const wantTree = includeTree && shouldAutoDescribe(toolName, payload);
   if (!udid || !(wantScreenshot || wantTree)) return NO_CAPTURE;
   if (containsSecretPlaceholder(payload)) return { lines: [], note: SECRET_CAPTURE_SKIPPED_NOTE };
 
@@ -55,7 +58,6 @@ export async function captureAfterAction(
     (await client.callTool(name, args, { signal: s })).data;
 
   if (profiling) {
-    if (toolName === "describe") return NO_CAPTURE;
     await awaitScreenSettled(call, udid, toolName, NEVER_ABORTED, CAPTURE_TIMEOUT_MS);
     return { lines: [], note: PROFILING_CAPTURE_SKIPPED_NOTE };
   }
@@ -65,7 +67,7 @@ export async function captureAfterAction(
     return image ? [{ text: `Screen after action: ${image.localPath}`, image }] : [];
   };
   const captureTree = async (s: AbortSignal): Promise<CapturedPart[]> => {
-    const tree = await readTree(call, udid, s);
+    const tree = await readTree(client, udid, s);
     return tree === undefined ? [] : [{ text: AUTO_DESCRIBE_HEADER }, { text: tree }];
   };
 
@@ -125,12 +127,17 @@ async function fetchLegacyScreenshot(
 }
 
 async function readTree(
-  call: CaptureToolCall,
+  client: Pick<ToolsClient, "callTool">,
   udid: string,
   signal: AbortSignal
 ): Promise<string | undefined> {
   try {
-    return describedTree(await call("describe", { udid }, signal));
+    const { data } = await client.callTool(
+      "describe",
+      { udid },
+      { signal, headers: { [REUSE_SETTLED_TREE_HEADER]: "1" } }
+    );
+    return describedTree(data);
   } catch {
     return undefined;
   }
