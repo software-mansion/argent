@@ -4,7 +4,7 @@
 - `profiler-stack-query`: drill into the analyzed data (hang stacks, function callers, thread breakdown, leaks).
 - `profiler-load`: reload an earlier session from disk.
 
-**iOS** (Instruments via `xctrace`): simulator or physical iPhone. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs, and memory leaks. For React profiling or a combined report on iOS, use a simulator.
+**iOS** (Instruments via `xctrace`): simulator or physical iPhone. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs, and memory leaks.
 
 On a physical iPhone, use an installed development build with debugging enabled. For connection or Developer Mode issues, load `argent-targets` and read `references/ios-device-setup.md`. If recording ends early, call `native-profiler-stop` and check `exportDiagnostics`. If Instruments could not attach, check the build before retrying.
 

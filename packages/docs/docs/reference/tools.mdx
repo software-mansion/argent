@@ -501,11 +501,11 @@ For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac
 
 Give `debugger-connect` the device ID from `list-devices`. When several devices share one Metro, Metro does not list those device IDs, so Argent finds the device by its name:
 
-| Device         | Name that Argent compares with the name that Metro reports                         | Other devices that must not have the same name |
-| -------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
-| iOS simulator  | The name of the simulator                                                          | The other booted simulators                    |
-| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version | The other devices that adb lists               |
-| Other devices  | No name. Use the `logicalDeviceId`.                                                | Not applicable                                 |
+| Device         | Name that Argent compares with the name that Metro reports                              | Other devices that must not have the same name |
+| -------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| iOS simulator  | The name of the simulator                                                               | The other booted simulators                    |
+| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version      | The other devices that adb lists               |
+| Other devices  | No name, also for a physical iPhone, which reports `iPhone`. Use the `logicalDeviceId`. | Not applicable                                 |
 
 Then the app writes a marker to its device log, and Argent reads the log of the device to confirm that the app runs there. A device that Argent does not list can report the same name (for example, a device on another adb server or on the network).
 
@@ -1197,7 +1197,7 @@ If Argent cannot read the UI hangs table from an Instruments trace, `profiler-lo
 
 Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
 
-On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app. On iOS, use a simulator for React profiling and `profiler-combined-report`.
+On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
 
 For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance.
 

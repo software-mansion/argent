@@ -364,7 +364,8 @@ Returns a paginated list of request IDs, status, size, and timing. Fails if Chro
     failedMsg: ({ failureSignal }) =>
       `Failed to read network activity: ${failureSignal.error_code}`,
   },
-  capability: DEBUGGER_TOOL_CAPABILITY,
+  // Only network-capture-start records what this reads, and it runs on no physical iPhone.
+  capability: { ...DEBUGGER_TOOL_CAPABILITY, apple: { simulator: true } },
   services: (params): Record<string, ServiceRef> => {
     const device = resolveDevice(params.device_id);
     if (device.platform === "chromium") {
