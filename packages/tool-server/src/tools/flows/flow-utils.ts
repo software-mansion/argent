@@ -3218,19 +3218,6 @@ function parseFold(body: unknown, entry: unknown): FlowStep {
   return step;
 }
 
-/**
- * The `fold:` step a recorded `fold` tool call becomes, or undefined when the
- * call's args are not the directive's (the recorder then keeps a raw
- * `tool: fold` step, as it does for any call it cannot rewrite).
- */
-export function foldStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
-  try {
-    return parseFold(args, { fold: args });
-  } catch {
-    return undefined;
-  }
-}
-
 const SYSTEM_SETTING_KEYS: readonly string[] = Object.keys(settingsSchema.shape);
 
 const SYSTEM_SETTINGS_SHAPE_HINT =
@@ -4095,28 +4082,9 @@ function* outputReferenceFields(step: FlowStep): Generator<StepField> {
   }
 }
 
-/** Whether `text` opens an `{{output:...}}` or a `{{var:...}}` reference. */
 /** Whether `text` holds a `{{var:...}}` or `{{output:...}}` reference, resolved when the step runs. */
 export function holdsReferenceMarker(text: string): boolean {
   return holdsOutputMarker(text) || holdsVarMarker(text);
-}
-
-/**
- * Whether this step, or one nested in it, spells an output or var reference.
- *
- * {@link assertOutputReferences} judges a WHOLE flow, and a host-mode append
- * re-parses the file before it pushes — so its refusal can name a step that was
- * already there (a mid-recording hand edit) rather than the one being appended.
- * A caller that reports the refusal asks this which of the two it is holding.
- */
-export function holdsReference(step: FlowStep): boolean {
-  for (const field of outputReferenceFields(step)) {
-    if (holdsReferenceMarker(field.value)) return true;
-  }
-  if (step.kind === "script" && step.env) {
-    if (Object.values(step.env).some(holdsReferenceMarker)) return true;
-  }
-  return blockSteps(step)?.some(holdsReference) ?? false;
 }
 
 /**

@@ -17,7 +17,6 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => ({
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
 import {
   __resetRecordingsForTesting,
-  foldStepFromArgs,
   parseFlow,
   serializeFlow,
   type FlowStep,
@@ -201,15 +200,5 @@ describe("fold: run", () => {
       reason: "closed: screen 1 (cover panel)",
       warning: expect.stringContaining("CoreDevice did not report"),
     });
-  });
-});
-
-describe("fold: recorder", () => {
-  it("keeps a raw tool step for args the directive does not take", () => {
-    expect(foldStepFromArgs({ posture: "open" })).toEqual({ kind: "fold", posture: "open" });
-    expect(foldStepFromArgs({ angle: 60 })).toEqual({ kind: "fold", angle: 60 });
-    expect(foldStepFromArgs({ angle: 60, from: "closed" })).toBeUndefined();
-    expect(foldStepFromArgs({ posture: "open", extra: 1 })).toBeUndefined();
-    expect(foldStepFromArgs({})).toBeUndefined();
   });
 });

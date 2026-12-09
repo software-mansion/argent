@@ -17,7 +17,6 @@ import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import {
   __resetRecordingsForTesting,
   getRecordingSession,
-  holdsReference,
   parseFlow,
   type FlowStep,
 } from "../../../src/tools/flows/flow-utils";
@@ -366,15 +365,6 @@ describe("recording a script step", () => {
     expect(err.message).toContain("Step 1 (`echo`)");
     // The refusal keeps its own signal; only the framing around it changed.
     expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_ENTRY_UNRECOGNIZED);
-  });
-
-  it("is never itself the step an output-reference refusal names", async () => {
-    // What lets the message above say "not this script" without asking: the scan
-    // reads no field a `script:` step has, so a refusal on the append path can
-    // only be about a step that was already in the file.
-    expect(
-      holdsReference({ kind: "script", path: "../../scripts/{{output:user.id}}{{var:V}}.mjs" })
-    ).toBe(false);
   });
 
   it("leaves a document inside the limit whole and unflagged", async () => {
