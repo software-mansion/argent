@@ -32,7 +32,7 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "iOS executable/name (also bundle id on a physical iPhone) or Android package (auto-detects foreground app if omitted)<flag:macos-apps>; omit for Mac apps</flag:macos-apps>."
+      "iOS executable or display name, or Android package (defaults to the foreground app). On a physical iPhone, prefer the bundle ID. Omit to use Argent's current app if still running, or the sole running development app.<flag:macos-apps> Omit for Mac apps.</flag:macos-apps>"
     ),
   template_path: z
     .string()
@@ -56,7 +56,8 @@ export const nativeProfilerStartTool: ToolDefinition<
   // iOS can outlast the 30s MCP fetch timeout, whose replay would start a second xctrace.
   longRunning: true,
   description: `Start native profiling: Instruments (CPU, hangs, leaks) on iOS<flag:macos-apps> and Mac apps</flag:macos-apps>, or Perfetto (CPU, jank, memory) on Android.
-Use when profiling native performance. Launch the target app first, wait for this call to return before reproducing the scenario, then call \`native-profiler-stop\` while the app is still running. On a physical iPhone, only a development build you installed can be profiled.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
+Launch the app before attaching. Wait for this call to return before reproducing the scenario. Call \`native-profiler-stop\` while the app is running.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
+On a physical iPhone, use an installed development build with debugging enabled. When attaching, \`template_path\` defaults to Time Profiler with Leaks (no allocation stacks). For allocation stacks, omit \`template_path\` and set \`malloc_stack_logging: true\` to launch the app, terminating any running instance first.
 Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
   zodSchema,
   interaction: {

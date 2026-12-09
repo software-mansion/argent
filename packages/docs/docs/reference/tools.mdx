@@ -1197,7 +1197,9 @@ If Argent cannot read the UI hangs table from an Instruments trace, `profiler-lo
 
 Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
 
-On a physical iPhone, `native-profiler-start` profiles only an app that you build and install, such as a development build from Xcode. Instruments cannot attach to system apps or App Store apps. Without `app_process`, Argent profiles the app that `launch-app` started, or the only such app that runs. Without `template_path`, Argent records CPU samples, UI hangs, and memory leaks without the Allocations instrument, which slows a phone so much that Instruments misses hangs. These leaks show the object type and size but no responsible frame. With `malloc_stack_logging: true`, Argent ends the app and Instruments launches it again with the bundled template. The React profiler tools and `profiler-combined-report` need a simulator.
+On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app. On iOS, use a simulator for React profiling and `profiler-combined-report`.
+
+For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance.
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 

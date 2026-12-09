@@ -4,7 +4,9 @@
 - `profiler-stack-query`: drill into the analyzed data (hang stacks, function callers, thread breakdown, leaks).
 - `profiler-load`: reload an earlier session from disk.
 
-**iOS** (Instruments via `xctrace`): simulator or physical iPhone. On an iPhone, only an app you build and install (a development build) can be profiled, and it must be running unless `malloc_stack_logging` is set; without `app_process`, Argent picks the app `launch-app` started. On an iPhone without `malloc_stack_logging`, leaks show type and size but no responsible frame; set it for allocation stacks. `profiler-combined-report` needs a simulator. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs and memory leaks.
+**iOS** (Instruments via `xctrace`): simulator or physical iPhone. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs, and memory leaks. For React profiling or a combined report on iOS, use a simulator.
+
+On a physical iPhone, use an installed development build with debugging enabled. For connection or Developer Mode issues, load `argent-targets` and read `references/ios-device-setup.md`. If recording ends early, call `native-profiler-stop` and check `exportDiagnostics`. If Instruments could not attach, check the build before retrying.
 
 **Android** (Perfetto): emulator or physical device. Reports CPU hotspots and UI hangs (with jank reasons and the main thread's blocking function), plus an RSS-growth signal for memory pressure: treat it as a hint to confirm, not a confirmed leak. The app must be debuggable or declare `<profileable android:shell="true"/>` in its manifest, or no `perf_sample` callstacks are captured.
 
@@ -34,11 +36,11 @@ While logging is off, avoid `Leaks`, `Allocations`, and other templates that use
 
 - **Hang** → mode `hang_stacks` for the native call chain → `function_callers` for the suspected function → read the native source. If a Mac hang overlaps a leak-check pause, repeat the scenario with `template_path: "Time Profiler"` to measure the hang without leak checks.
 - **CPU hotspot** → `thread_breakdown` for the per-thread split → `function_callers` for the dominant function.
-- **Memory leak** (iOS simulator, iPhone, or Mac app). Keep recording about 25 seconds after the suspected leak so Instruments has time to finish a check. If the report warns that the capture was too short, repeat the recording before drawing conclusions about leaks. Use `leak_stacks` with `object_type` to find allocation stacks. For missing stacks such as `<Call stack limit reached>`, save any needed app state and use `malloc_stack_logging: true` on a separate leak pass. On Mac, reserve it for allocations that predate recording and use `restart-app` to clear the overhead before measuring CPU or hangs.
+- **Memory leak** (Instruments). Record for about 25 seconds after the suspected leak. If the report says the capture was too short, repeat it before assessing leaks. Query allocation stacks with `leak_stacks` and `object_type`. If stacks are missing (e.g. `<Call stack limit reached>`), save app state and repeat with `malloc_stack_logging: true`. On an iPhone, omit `template_path` on both passes and use the first for CPU and hangs. On Mac, reserve logging for allocations that predate recording, then use `restart-app` before measuring CPU or hangs.
 
 ## 3. Caveats
 
-- **Simulator and emulator timings reflect the host machine**, not device hardware. Compare runs against each other rather than trusting absolute numbers; a physical iPhone or Android device gives real-hardware numbers.
+- **Simulator and emulator timings reflect the host machine.** Compare runs on the same host. Use a physical iPhone or Android device for hardware timings.
 - **Profiler overhead:** if `JSLexer`, `JSONEmitter` or Hermes internals dominate the JS thread, that is instrumentation cost, not app work. Discount those entries.
 - **Run-to-run variance:** treat only consistent, directional changes (across 2+ runs, or a >15% delta) as signal.
 - **Live data:** if the app fetches live API data, different responses change the workload independently of code changes. Note when data-dependent screens vary.

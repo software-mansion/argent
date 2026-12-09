@@ -92,23 +92,16 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    `ARGENT_IOS_CAPTURE=all-processes` on a healthy host is refused the same way, but
    the error names the forced override as the cause (its own failure code) rather
    than blaming a degraded Xcode that isn't present.
-   **Physical iPhone** (`platforms/ios-device.ts`): `xcrun devicectl` replaces
-   simctl: `device info apps` lists the developer-installed apps (the only ones
-   Instruments can attach to) and `device info processes` gives their pids. The
-   recording attaches by pid, or with `malloc_stack_logging` launches the app by
-   bundle id (`--launch -- <bundleId>`) after `devicectl device process terminate`.
-   Without `template_path`, the attached capture records `Time Profiler` plus
-   `--instrument Leaks` instead of the bundled template: on a phone, the
-   Allocations instrument takes most of the app's CPU, Instruments then misses
-   most hangs, and the trace grows by gigabytes a minute. Leaks then carry no
-   responsible frame (xctrace writes `(null)`, parsed as missing). The malloc
-   path keeps the bundled template, which it needs for allocation history.
-   For an app that does not allow debugging, that capture prints no "Failed to
-   attach" issue, only Leaks' "Unable to acquire required task port", so the stop
-   takes that line on an iPhone for a failed attach. The stop reads the run issues
-   also when xctrace ended before it.
-   The capture strategies do not apply: the Xcode 26.4+ `--device` deadlock is in
-   the simulator handshake.
+   **Physical iPhone** (`platforms/ios-device.ts`). `devicectl device info apps` and
+   `device info processes` resolve the installed development app and its PID.
+   `xctrace` attaches by PID, or launches by bundle ID for malloc stack logging
+   after `devicectl` terminates any running instance. The simulator handshake
+   deadlock does not apply to the phone.
+   The attach default uses Time Profiler plus `--instrument Leaks`. Allocations
+   distorts hang detection and inflates traces. Without allocation history,
+   the parser treats `(null)` as a missing responsible frame. On iPhone, stop
+   treats "Unable to acquire required task port" as an attach failure and skips
+   export. It reads run issues even after an early `xctrace` exit.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.
 5. **Safety timeout** — auto-SIGINTs after 10 minutes if `stop` is never called.
 
