@@ -13,24 +13,30 @@ export interface RegistryInfo {
   times: Record<string, string>;
 }
 
-/**
- * Fetches a JSON document from the registry. Resolves null on any failure,
- * a status other than 200 included; never throws.
- */
-export function fetchRegistryJson(url: string): Promise<unknown> {
+/** A registry document, or why there is none. */
+type RegistryDocument =
+  | { status: "ok"; json: unknown }
+  /** The registry answered 404: no such package or version. */
+  | { status: "not-found" }
+  /** Anything else: a timeout, a dropped connection, a 5xx, a body that is not JSON. */
+  | { status: "failed" };
+
+/** Fetches a JSON document from the registry. Never throws. */
+export function fetchRegistryDocument(url: string): Promise<RegistryDocument> {
   return new Promise((resolve) => {
     let resolved = false;
-    const safeResolve = (value: unknown) => {
+    const safeResolve = (value: RegistryDocument) => {
       if (!resolved) {
         resolved = true;
         resolve(value);
       }
     };
+    const failed = () => safeResolve({ status: "failed" });
 
     const req = https.get(url, { timeout: REQUEST_TIMEOUT_MS }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
-        safeResolve(null);
+        safeResolve(res.statusCode === 404 ? { status: "not-found" } : { status: "failed" });
         return;
       }
 
@@ -41,18 +47,18 @@ export function fetchRegistryJson(url: string): Promise<unknown> {
       });
       res.on("end", () => {
         try {
-          safeResolve(JSON.parse(body));
+          safeResolve({ status: "ok", json: JSON.parse(body) });
         } catch {
-          safeResolve(null);
+          failed();
         }
       });
-      res.on("error", () => safeResolve(null));
+      res.on("error", failed);
     });
 
-    req.on("error", () => safeResolve(null));
+    req.on("error", failed);
     req.on("timeout", () => {
       req.destroy();
-      safeResolve(null);
+      failed();
     });
   });
 }
@@ -63,7 +69,8 @@ export function fetchRegistryJson(url: string): Promise<unknown> {
  * an update check cannot crash its caller.
  */
 export async function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
-  const json = (await fetchRegistryJson(url)) as {
+  const document = await fetchRegistryDocument(url);
+  const json = (document.status === "ok" ? document.json : null) as {
     "dist-tags"?: { latest?: string };
     "time"?: Record<string, string>;
   } | null;

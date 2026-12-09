@@ -10,7 +10,7 @@ import {
 import {
   detectMinReleaseAgeMsForPm,
   fetchRegistryInfo,
-  fetchRegistryJson,
+  fetchRegistryDocument,
 } from "@argent/update-core";
 import { NPM_REGISTRY, PACKAGE_NAME } from "./constants.js";
 import { ownsGlobalInstall, type PackageManager, type ShellCommand } from "./package-manager.js";
@@ -155,7 +155,11 @@ export function argentCloudRefreshCommand(
 
 /** Why an available client update is not applied, for telemetry. */
 type ArgentCloudSkipReason =
-  "release_age" | "package_manager" | "standalone_client" | "not_from_registry";
+  | "release_age"
+  | "package_manager"
+  | "standalone_client"
+  | "not_from_registry"
+  | "registry_unreachable";
 
 /** Why a run left the client alone, the plan's reasons and the run's own. */
 export type ArgentCloudRefreshSkip = ArgentCloudSkipReason | "unwritable_prefix" | "no_terminal";
@@ -252,30 +256,56 @@ async function notFromRegistry(
   pm: PackageManager,
   packageRoot: string,
   argentVersion: string
-): Promise<string | null> {
+): Promise<Unsupported | null> {
+  const notRegistry = (reason: string): Unsupported => ({ reason, why: "not_from_registry" });
   if (!ownsGlobalInstall(pm, packageRoot)) {
-    return `this Argent is not a ${pm} global install from the npm registry (a linked checkout, for example), and a client update must not replace it`;
+    return notRegistry(
+      `this Argent is not a ${pm} global install from the npm registry (a linked checkout, for example), and a client update must not replace it`
+    );
   }
   if (pm !== "npm") {
     const spec = globalManifest(packageRoot)?.[PACKAGE_NAME];
     return spec === undefined || isRegistrySpec(spec)
       ? null
-      : `Argent was installed from ${spec}, not from the npm registry, and a client update must not replace it`;
+      : notRegistry(
+          `Argent was installed from ${spec}, not from the npm registry, and a client update must not replace it`
+        );
   }
   const installed = readJson(path.join(packageRoot, "package.json"));
-  const published = await fetchRegistryJson(
+  const published = await fetchRegistryDocument(
     `${NPM_REGISTRY}/${PACKAGE_NAME.replace("/", "%2f")}/${argentVersion}`
   );
-  if (!published || typeof published !== "object") {
-    return `Argent v${argentVersion} is not published on the npm registry, so it was installed from somewhere else`;
+  const manifest = published.status === "ok" ? (published.json as Record<string, unknown>) : null;
+  // A 200 that is not this version's manifest (an error document, a proxy's
+  // page) says nothing about the install either.
+  if (
+    published.status === "failed" ||
+    (published.status === "ok" &&
+      (!manifest ||
+        typeof manifest !== "object" ||
+        Array.isArray(manifest) ||
+        manifest.name !== PACKAGE_NAME ||
+        manifest.version !== argentVersion))
+  ) {
+    // Not a verdict on the install: the check could not be made this time.
+    return {
+      reason: `the npm registry did not answer, so Argent could not check that this Argent v${argentVersion} is the published one. Run \`argent update\` again later`,
+      why: "registry_unreachable",
+    };
   }
-  const manifest = published as Record<string, unknown>;
+  if (!manifest) {
+    return notRegistry(
+      `Argent v${argentVersion} is not published on the npm registry, so it was installed from somewhere else`
+    );
+  }
   if (
     !installed ||
     !sameDeps(installed.dependencies, manifest.dependencies) ||
     !sameDeps(installed.optionalDependencies, manifest.optionalDependencies)
   ) {
-    return `this Argent v${argentVersion} does not match the published one (a local tarball, for example), and the client update would replace it with the published one`;
+    return notRegistry(
+      `this Argent v${argentVersion} does not match the published one (a local tarball, for example), and the client update would replace it with the published one`
+    );
   }
   return null;
 }
@@ -322,9 +352,7 @@ export async function planArgentCloudRefresh(
   const unsupported = unsupportedRefresh(pm, packageRoot, cwd);
   if (unsupported) return { kind: "skip", installed, target, ...unsupported };
   const elsewhere = await notFromRegistry(pm, packageRoot, argentVersion);
-  if (elsewhere) {
-    return { kind: "skip", installed, target, reason: elsewhere, why: "not_from_registry" };
-  }
+  if (elsewhere) return { kind: "skip", installed, target, ...elsewhere };
   return {
     kind: "refresh",
     installed,

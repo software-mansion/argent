@@ -18,7 +18,12 @@ vi.mock("@argent/update-core", () => ({
     latest: { version: "1.6.0", publishedAt: null },
     times: registry.times,
   }),
-  fetchRegistryJson: async () => host.published,
+  fetchRegistryDocument: async () =>
+    host.published === "failed"
+      ? { status: "failed" }
+      : host.published === null
+        ? { status: "not-found" }
+        : { status: "ok", json: host.published },
   detectMinReleaseAgeMsForPm: async () => registry.minReleaseAgeMs,
 }));
 vi.mock("@argent/configuration-core", async (importOriginal) => ({
@@ -181,7 +186,11 @@ describe("planArgentCloudRefresh", () => {
     host.clientCode = null;
     host.owns = true;
     // The published manifest of the installed Argent: the same dependencies.
-    host.published = { dependencies: { "argent-cloud": "^1.5.2" } };
+    host.published = {
+      name: "@swmansion/argent",
+      version: "0.38.0",
+      dependencies: { "argent-cloud": "^1.5.2" },
+    };
   });
 
   afterEach(() => {
@@ -244,7 +253,11 @@ describe("planArgentCloudRefresh", () => {
     host.owns = true;
 
     // npm: a local tarball whose dependencies differ from the published release.
-    host.published = { dependencies: { "argent-cloud": "^1.5.0" } };
+    host.published = {
+      name: "@swmansion/argent",
+      version: "0.38.0",
+      dependencies: { "argent-cloud": "^1.5.0" },
+    };
     expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
       kind: "skip",
       why: "not_from_registry",
@@ -253,6 +266,18 @@ describe("planArgentCloudRefresh", () => {
     expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
       kind: "skip",
       why: "not_from_registry",
+    });
+    // A registry that does not answer, or answers with something other than
+    // the manifest, says nothing about the install.
+    host.published = { error: "Internal Server Error" };
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
+      why: "registry_unreachable",
+    });
+    host.published = "failed";
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "registry_unreachable",
+      reason: expect.stringContaining("the npm registry did not answer"),
     });
 
     // Yarn, pnpm, and Bun record the spec Argent was added with.

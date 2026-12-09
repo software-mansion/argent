@@ -455,6 +455,23 @@ describe("update — Argent Cloud client refresh", () => {
     expect(refreshEvents()).toEqual([{ package_manager: "npm", outcome: "declined" }]);
   });
 
+  it("cancels the run on Ctrl-C at the client prompt, as at the Argent prompt", async () => {
+    cloudRefresh.plan = plan("npm", ["install", "-g", "@swmansion/argent@99.0.0"]);
+    const cancel = Symbol("cancel");
+    promptsMock.confirm.mockResolvedValueOnce(cancel as never);
+    promptsMock.isCancel.mockImplementation(((v: unknown) => v === cancel) as never);
+    try {
+      await expect(update(["--global"])).rejects.toThrow(ExitSentinel);
+    } finally {
+      promptsMock.isCancel.mockImplementation((() => false) as never);
+    }
+
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(promptsMock.cancel).toHaveBeenCalledWith("Update cancelled.");
+    expect(ranRefresh("npm")).toHaveLength(0);
+    expect(refreshEvents()).toEqual([{ package_manager: "npm", outcome: "declined" }]);
+  });
+
   it("skips with a notice, and does not ask, without a terminal or --yes", async () => {
     cloudRefresh.plan = plan("npm", ["install", "-g", "@swmansion/argent@99.0.0"]);
     process.stdin.isTTY = undefined as unknown as true;

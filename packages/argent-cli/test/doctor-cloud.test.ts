@@ -202,7 +202,7 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
       status: "warn",
       label: "Argent Cloud: the client cannot read the login",
       detail: "Update Argent (`argent update`): this build is not compatible with the server.",
-      fix: "argent cloud status",
+      fix: "argent cloud status shows the error with the client's advice",
     });
   });
 
@@ -219,8 +219,47 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     expect(checks[1]).toMatchObject({
       status: "warn",
       label: "Argent Cloud: the client daemon does not answer",
+      // `daemon stop` hangs on a daemon that does not answer: name the process too.
+      fix: expect.stringMatching(
+        /^Run argent cloud status: .*press Ctrl-C, then argent cloud daemon stop \(this ends the Argent Cloud session it holds and releases its machine\); if that does not return within 10 seconds, stop only the process that owns \S+ \(`lsof /
+      ),
     });
   }, 10_000);
+
+  it("names the process that owns the socket when it does not speak the protocol", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        "echo \"error: the Argent Cloud daemon is not responding: something that does not speak this CLI's protocol owns the daemon socket (likely a daemon from an older build); stop it (\\`pkill -f '(sim-remote|argent-cloud) daemon'\\`) and retry\" >&2; exit 1"
+      )
+    );
+    await listen();
+
+    const check = argentCloudChecks(await probeArgentCloud())[1]!;
+    expect(check).toMatchObject({
+      status: "warn",
+      label: "Argent Cloud: a process that is not this client's daemon owns the daemon socket",
+      fix: expect.stringContaining("stop only the process that owns"),
+    });
+    expect(check.detail).not.toContain("pkill");
+    expect(check.fix).not.toContain("argent cloud status,");
+  });
+
+  it("warns that a socket path too long for the OS keeps the daemon from starting", async () => {
+    bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
+    const savedHome = process.env.HOME;
+    process.env.HOME = path.join(dir, "h".repeat(120));
+    try {
+      expect(argentCloudChecks(await probeArgentCloud())[1]).toMatchObject({
+        status: "warn",
+        label: "Argent Cloud: the client daemon cannot start, because its socket path is too long",
+        fix: "Use a shorter HOME",
+      });
+      expect(fs.existsSync(path.join(dir, "status-ran"))).toBe(false);
+    } finally {
+      process.env.HOME = savedHome;
+    }
+  });
 
   it("warns about a session name the client refuses, without asking a daemon", async () => {
     bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));

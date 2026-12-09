@@ -116,8 +116,17 @@ The client is part of the Argent install:
 - When a global install of Argent is already the newest release, `argent update` updates its client to the newest release that Argent’s `argent-cloud` range allows:
   - With npm, it reinstalls the same Argent release from the registry. With Yarn, it upgrades Argent. Both also update the other dependencies of Argent to the newest releases that their ranges allow. Yarn can also update dependencies that other global packages share with Argent. With pnpm and Bun, it updates only the client.
   - It asks first. With `--yes`, it does not ask. Without `--yes` and without a terminal, it does not update the client and tells you to run `argent update --yes --global`.
-  - It does not update the client and says why in these conditions: the newest release in the range is still held by your minimum release age, the global package directory is not writable, Bun is before 1.4, pnpm or Bun also manages a standalone `argent-cloud` global install, or Argent is not a registry install (for example, a linked checkout or a local tarball).
+  - It does not update the client and says why in these conditions: the newest release in the range is still held by your minimum release age, the global package directory is not writable, Bun is before 1.4, pnpm or Bun also manages a standalone `argent-cloud` global install, Argent is not a registry install (for example, a linked checkout or a local tarball), or the npm registry does not answer when `argent update` checks an npm install.
   - It does not update the client and says nothing in these conditions: every newer release in the range is still held by your minimum release age, pnpm is 11 or later, or the client cannot run on this platform. The `update-argent` tool also does not update the client.
   - A project-local install keeps the client version of its lockfile.
-- `argent doctor` warns when the client cannot run on one of the platforms above, when the running client daemon refuses the client or does not answer, and when `ARGENT_CLOUD_SESSION` is not a valid session name. Each warning shows a fix, for example `argent cloud daemon stop`. `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent doctor` shows a warning with a fix in these conditions:
+  - The client cannot run on one of the platforms above. On other platforms, `argent doctor --verbose` gives the reason as information.
+  - The client does not answer `--version`.
+  - The running client daemon refuses the client. The fix is `argent cloud daemon stop`, which releases the machine of the session.
+  - A process that is not a client daemon owns the daemon socket. The fix is to stop only that process.
+  - The client daemon does not answer `status` within 3 seconds.
+  - `status` fails for a different reason.
+  - `ARGENT_CLOUD_SESSION` is not a valid session name.
+  - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
+- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
 - `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

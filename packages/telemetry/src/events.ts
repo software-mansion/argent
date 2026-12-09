@@ -128,6 +128,7 @@ export const ARGENT_CLOUD_REFRESH_SKIP_REASONS = [
   "package_manager",
   "standalone_client",
   "not_from_registry",
+  "registry_unreachable",
   "unwritable_prefix",
   "no_terminal",
 ] as const;

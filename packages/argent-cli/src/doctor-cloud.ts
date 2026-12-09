@@ -35,8 +35,19 @@ type CloudLogin =
   | { state: "not-running" }
   /** The session name the client refuses, from `variable`. */
   | { state: "bad-session"; variable: string; name: string }
-  /** `status` failed; `daemon` when the running daemon refused this client. */
-  | { state: "unknown"; reason: string; daemon: boolean; timedOut?: boolean };
+  /** The daemon socket path is longer than the OS allows, so no daemon can listen. */
+  | { state: "long-socket"; socket: string; bytes: number; variable: string | null }
+  /**
+   * `status` failed: a daemon that refuses this client (`refused`), a socket
+   * owner that does not speak the protocol (`foreign`), no answer in time
+   * (`timeout`), or anything else.
+   */
+  | {
+      state: "unknown";
+      reason: string;
+      kind: "refused" | "foreign" | "timeout" | "other";
+      socket: string;
+    };
 
 export interface CloudProbe {
   client: ArgentCloudClient;
@@ -57,6 +68,12 @@ export function daemonSocket(env: NodeJS.ProcessEnv = process.env): string {
   const name = session ? `.sim-remote-daemon-${session}.sock` : ".sim-remote-daemon.sock";
   return path.join(os.homedir(), name);
 }
+
+/**
+ * The longest daemon socket path, in bytes: macOS's `sun_path` holds 104 with
+ * the closing NUL, and the client applies that limit on Linux too.
+ */
+const MAX_SOCKET_PATH_BYTES = 103;
 
 // The client's rule for a session name; it refuses any other.
 const SESSION_NAME = /^(?!\.)[a-z0-9._-]{1,32}$/;
@@ -107,7 +124,17 @@ async function clientVersion(bin: string): Promise<string | null> {
 async function clientLogin(bin: string, env: NodeJS.ProcessEnv): Promise<CloudLogin> {
   const bad = invalidSession(env);
   if (bad) return { state: "bad-session", ...bad };
-  if (!(await daemonListening(daemonSocket(env)))) return { state: "not-running" };
+  const socket = daemonSocket(env);
+  const bytes = Buffer.byteLength(socket);
+  if (bytes > MAX_SOCKET_PATH_BYTES) {
+    const variable = env.ARGENT_CLOUD_SESSION
+      ? "ARGENT_CLOUD_SESSION"
+      : env.SIM_REMOTE_SESSION
+        ? "SIM_REMOTE_SESSION"
+        : null;
+    return { state: "long-socket", socket, bytes, variable };
+  }
+  if (!(await daemonListening(socket))) return { state: "not-running" };
   try {
     await execFileAsync(bin, ["status", "--json"], {
       timeout: STATUS_TIMEOUT_MS,
@@ -126,13 +153,20 @@ async function clientLogin(bin: string, env: NodeJS.ProcessEnv): Promise<CloudLo
     if (e.killed) {
       return {
         state: "unknown",
-        reason: "`status` did not answer in time",
-        daemon: false,
-        timedOut: true,
+        reason: `\`status\` did not answer within ${STATUS_TIMEOUT_MS / 1000} seconds`,
+        kind: "timeout",
+        socket,
       };
     }
-    const reason = forArgentCloudUser(line || firstLine(e.message) || "`status` failed");
-    return { state: "unknown", reason, daemon: /running daemon/i.test(reason) };
+    const reason = forArgentCloudUser(line || firstLine(e.message) || "`status` failed")
+      // Its `pkill -f` would stop the daemons of every session.
+      .replace(/;? *stop it \(`pkill[^`]*`\)( and retry)?/, "");
+    const kind = /running daemon/i.test(reason)
+      ? "refused"
+      : /owns the daemon socket/i.test(reason)
+        ? "foreign"
+        : "other";
+    return { state: "unknown", reason, kind, socket };
   }
 }
 
@@ -226,24 +260,65 @@ export function argentCloudChecks(
       detail: `"${login.name}": a name has 1 to 32 characters from a-z, 0-9, ".", "_", and "-", and does not start with "."`,
       fix: `Set ${login.variable} to a valid name, or unset it`,
     });
-  } else if (login?.state === "unknown" && login.daemon) {
+  } else if (login?.state === "long-socket") {
     checks.push({
       status: "warn",
-      label: "Argent Cloud: the running client daemon refuses this client",
-      detail: login.reason,
-      fix: `${ARGENT_CLOUD_COMMAND} daemon stop (this ends the session it holds and releases its machine), then ${ARGENT_CLOUD_COMMAND} status`,
+      label: "Argent Cloud: the client daemon cannot start, because its socket path is too long",
+      detail: `${displayPath(login.socket)} has ${login.bytes} bytes; the OS allows ${MAX_SOCKET_PATH_BYTES}`,
+      fix: login.variable
+        ? `Use a shorter ${login.variable}, or a shorter HOME`
+        : "Use a shorter HOME",
     });
   } else if (login?.state === "unknown") {
-    checks.push({
-      status: "warn",
-      label: login.timedOut
-        ? "Argent Cloud: the client daemon does not answer"
-        : "Argent Cloud: the client cannot read the login",
-      detail: login.reason,
-      fix: login.timedOut
-        ? `${ARGENT_CLOUD_COMMAND} daemon stop, then ${ARGENT_CLOUD_COMMAND} status`
-        : `${ARGENT_CLOUD_COMMAND} status`,
-    });
+    checks.push(unknownLoginCheck(login, displayPath));
   }
   return checks;
+}
+
+/** Advice for a `status` that failed, one that does not send the user in circles. */
+function unknownLoginCheck(
+  login: Extract<CloudLogin, { state: "unknown" }>,
+  displayPath: (p: string) => string
+): CloudCheck {
+  const socket = displayPath(login.socket);
+  const releases = "this ends the Argent Cloud session it holds and releases its machine";
+  // `daemon stop` needs a daemon that answers; this one finds the process.
+  const killOwner = `stop only the process that owns ${socket} (\`lsof ${shellQuote(login.socket)}\` names it; ${releases})`;
+  switch (login.kind) {
+    case "refused":
+      return {
+        status: "warn",
+        label: "Argent Cloud: the running client daemon refuses this client",
+        detail: login.reason,
+        fix: `${ARGENT_CLOUD_COMMAND} daemon stop (${releases}), then ${ARGENT_CLOUD_COMMAND} status`,
+      };
+    case "foreign":
+      return {
+        status: "warn",
+        label: "Argent Cloud: a process that is not this client's daemon owns the daemon socket",
+        detail: login.reason,
+        fix: `${killOwner}, then ${ARGENT_CLOUD_COMMAND} status`,
+      };
+    case "timeout":
+      return {
+        status: "warn",
+        label: "Argent Cloud: the client daemon does not answer",
+        detail: login.reason,
+        fix:
+          `Run ${ARGENT_CLOUD_COMMAND} status: a busy daemon answers it later. If it does not answer within 30 seconds, press Ctrl-C, then ` +
+          `${ARGENT_CLOUD_COMMAND} daemon stop (${releases}); if that does not return within 10 seconds, ${killOwner}`,
+      };
+    case "other":
+      return {
+        status: "warn",
+        label: "Argent Cloud: the client cannot read the login",
+        detail: login.reason,
+        fix: `${ARGENT_CLOUD_COMMAND} status shows the error with the client's advice`,
+      };
+  }
+}
+
+/** `text` as one shell word. */
+function shellQuote(text: string): string {
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`;
 }

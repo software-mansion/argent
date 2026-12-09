@@ -422,6 +422,9 @@ export async function update(args: string[]): Promise<void> {
   // another target's update or the refresh. The caller aggregates — "failed"
   // carries the signal for the terminal telemetry event and exit code;
   // "updated" / "declined" / "noop" decide whether the refresh runs.
+  /** Ctrl-C at a prompt that does not end its target's update on its own. */
+  let cancelled = false;
+
   const applyUpdateForTarget = async (
     mode: InstallMode,
     projectRoot: string
@@ -824,7 +827,10 @@ export async function update(args: string[]): Promise<void> {
         !automatic &&
         trigger !== "mcp_update"
       ) {
-        await refreshArgentCloudForGlobal(pm, installed, runIn);
+        if ((await refreshArgentCloudForGlobal(pm, installed, runIn)) === "cancelled") {
+          cancelled = true;
+          return "declined";
+        }
       }
     }
     return "noop";
@@ -836,7 +842,7 @@ export async function update(args: string[]): Promise<void> {
     pm: PackageManager,
     installed: string,
     runIn: { cwd?: string; env?: NodeJS.ProcessEnv }
-  ): Promise<void> => {
+  ): Promise<"cancelled" | void> => {
     const packageRoot = getGloballyInstalledPackageRoot();
     if (!packageRoot) return;
     const plan = await planArgentCloudRefresh(pm, packageRoot, installed, runIn.cwd);
@@ -890,7 +896,12 @@ export async function update(args: string[]): Promise<void> {
         message: `Update the Argent Cloud client to v${plan.target}?`,
         initialValue: true,
       });
-      if (p.isCancel(proceed) || !proceed) {
+      if (p.isCancel(proceed)) {
+        // Ctrl-C cancels the run, as at the Argent update prompt.
+        report("declined");
+        return "cancelled";
+      }
+      if (!proceed) {
         report("declined");
         p.log.info(pc.dim("Skipped the Argent Cloud client update."));
         return;
@@ -1058,6 +1069,8 @@ export async function update(args: string[]): Promise<void> {
     const outcomes: Array<"updated" | "declined" | "noop" | "failed"> = [];
     let firstFailure: InstallerFailureSignal | null = null;
     for (const mode of targets) {
+      // Ctrl-C at an earlier target's prompt: no further prompts.
+      if (cancelled) break;
       const outcome = await applyUpdateForTarget(mode, projectRoot);
       if (typeof outcome === "object") {
         firstFailure ??= outcome.failed;
