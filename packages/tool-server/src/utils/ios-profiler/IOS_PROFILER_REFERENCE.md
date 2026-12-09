@@ -103,6 +103,10 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    most hangs, and the trace grows by gigabytes a minute. Leaks then carry no
    responsible frame (xctrace writes `(null)`, parsed as missing). The malloc
    path keeps the bundled template, which it needs for allocation history.
+   For an app that does not allow debugging, that capture prints no "Failed to
+   attach" issue, only Leaks' "Unable to acquire required task port", so the stop
+   takes that line on an iPhone for a failed attach. The stop reads the run issues
+   also when xctrace ended before it.
    The capture strategies do not apply: the Xcode 26.4+ `--device` deadlock is in
    the simulator handshake.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.

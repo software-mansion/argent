@@ -363,6 +363,39 @@ describe("native-profiler-stop and the run issues xctrace prints", () => {
         "Profile a development build of the app (one Xcode installs with debugging allowed)."
     );
   });
+
+  it("on a physical iPhone, takes Leaks' missing task port for a failed attach", async () => {
+    // What Xcode 27.2's xctrace printed with Time Profiler and Leaks, attached to
+    // Settings on an iPhone 15: nothing about the attach itself.
+    runIssues(
+      [
+        "* [Error] An error occurred trying to capture Leaks data.",
+        "\t* [Error] Unable to acquire required task port (2426:0)",
+      ].join("\n")
+    );
+    const api = await recording(IPHONE);
+    const result = await stopNativeProfilerIos(api);
+
+    expect(vi.mocked(exportIosTraceData)).not.toHaveBeenCalled();
+    expect(result.warning).toContain(
+      "xctrace could not attach to PM-sdbg, so nothing was recorded."
+    );
+    expect(result.warning).toContain("Profile a development build of the app");
+  });
+
+  it("on a physical iPhone, reads the run issues of an xctrace that ended before the stop", async () => {
+    runIssues("* [Error] Failed to attach to target process");
+    const api = await recording(IPHONE);
+    await endXctrace(api);
+
+    const result = await stopNativeProfilerIos(api);
+
+    expect(vi.mocked(exportIosTraceData)).not.toHaveBeenCalled();
+    expect(result.exportedFiles).toEqual({ cpu: null, hangs: null, leaks: null });
+    expect(result.warning).toContain("the app ended or restarted, or the iPhone disconnected");
+    expect(result.warning).not.toContain("simulator");
+    expect(result.warning).toContain("Profile a development build of the app");
+  });
 });
 
 describe("a native-profiler-stop that is still exporting", () => {

@@ -43,6 +43,7 @@ import {
   resolveDefaultTemplatePath,
   spawnXctraceRecording,
   xctraceProgressProbe,
+  xctraceOutputClosed,
   xctraceRunErrors,
 } from "./xctrace";
 
@@ -649,6 +650,41 @@ export interface IosStopResult {
   warning?: string;
 }
 
+const NOT_ATTACHED_EXPORT_SKIP = "xctrace did not attach to the app, so the trace holds no data.";
+
+/**
+ * The run issues xctrace printed when its recording ended, and whether it never
+ * attached to the app. On a Mac app or an iPhone, xctrace can fail to attach and
+ * still write an empty trace: on an iPhone, an app whose build does not allow
+ * debugging. There, a capture without the Allocations instrument reports only that
+ * Leaks could not get the app's task port.
+ */
+async function readRunIssues(
+  api: NativeProfilerSessionApi,
+  child: ChildProcess,
+  physicalIphone: boolean
+): Promise<{ attachFailed: boolean; issues?: string }> {
+  if (api.platform !== "macos" && !physicalIphone) return { attachFailed: false };
+  await xctraceOutputClosed(child);
+  const runErrors = xctraceRunErrors(child);
+  if (runErrors.length === 0) return { attachFailed: false };
+  const attachFailed = runErrors.some(
+    (line) =>
+      line.startsWith("Failed to attach to target process") ||
+      (physicalIphone && line.startsWith("Unable to acquire required task port"))
+  );
+  const reported = runErrors.join(" ");
+  const retry = physicalIphone
+    ? "Profile a development build of the app (one Xcode installs with debugging allowed)."
+    : "Call native-profiler-start again.";
+  const issues = attachFailed
+    ? `xctrace could not attach to ${api.appProcess}, so nothing was recorded. xctrace ` +
+      `reported: ${reported} ${retry}`
+    : `xctrace reported errors for this recording, so the data may be incomplete: ${reported}`;
+  process.stderr.write(`[native-profiler] ${issues}\n`);
+  return { attachFailed, issues };
+}
+
 export function stopNativeProfilerIos(api: NativeProfilerSessionApi): Promise<IosStopResult> {
   // A second stop while the first exports (a client that gave up on a slow stop
   // and sent it again) gets the first one's result, not "no active session".
@@ -671,7 +707,13 @@ async function stopXctraceRecording(api: NativeProfilerSessionApi): Promise<IosS
 
     const ended = api.recordingAppEnded;
     const suspensions = endSuspensionWatch(api);
-    const { files: exportedFiles, diagnostics } = await exportIosTraceData(traceFile, ended);
+    const physicalIphone = isIosPhysicalDevice(resolveDevice(api.deviceId));
+    const runIssues = exitInfo?.process
+      ? await readRunIssues(api, exitInfo.process, physicalIphone)
+      : { attachFailed: false };
+    const { files: exportedFiles, diagnostics } = runIssues.attachFailed
+      ? skippedTraceExport(NOT_ATTACHED_EXPORT_SKIP)
+      : await exportIosTraceData(traceFile, ended);
     api.exportedFiles = exportedFiles;
     // Pair the exports with the capture mode of the recording that just ended.
     api.mallocStackLogging = api.recordingMallocStackLogging;
@@ -689,8 +731,11 @@ async function stopXctraceRecording(api: NativeProfilerSessionApi): Promise<IosS
         `signal=${exitInfo?.signal ?? "?"}); exported the partial trace. ` +
         (api.platform === "macos"
           ? "Common causes: restart-app or launch-app started the app again, or xctrace was ended from outside. "
-          : "Common causes: attached app terminated, simulator daemon restart. ") +
+          : physicalIphone
+            ? "Common causes: the app ended or restarted, or the iPhone disconnected. "
+            : "Common causes: attached app terminated, simulator daemon restart. ") +
         "Call native-profiler-start again for a fresh recording.";
+    if (runIssues.issues) warning = `${warning} ${runIssues.issues}`;
     if (ended) warning = `${warning} ${APP_ENDED_NOTE}`;
     process.stderr.write(`[native-profiler] ${warning}\n`);
 
@@ -768,29 +813,13 @@ async function stopXctraceRecording(api: NativeProfilerSessionApi): Promise<IosS
   // After xctrace ended: it suspends the app until then.
   const suspensions = endSuspensionWatch(api);
 
-  // On a Mac app or an iPhone, xctrace can fail to attach and still write an empty
-  // trace: on an iPhone, an app whose build does not allow debugging.
   const physicalIphone = isIosPhysicalDevice(resolveDevice(api.deviceId));
-  const runErrors = api.platform === "macos" || physicalIphone ? xctraceRunErrors(child) : [];
-  const attachFailed = runErrors.some((line) =>
-    line.startsWith("Failed to attach to target process")
-  );
-  if (runErrors.length > 0) {
-    const reported = runErrors.join(" ");
-    const retry = physicalIphone
-      ? "Profile a development build of the app (one Xcode installs with debugging allowed)."
-      : "Call native-profiler-start again.";
-    const issues = attachFailed
-      ? `xctrace could not attach to ${api.appProcess}, so nothing was recorded. xctrace ` +
-        `reported: ${reported} ${retry}`
-      : `xctrace reported errors for this recording, so the data may be incomplete: ${reported}`;
-    process.stderr.write(`[native-profiler] ${issues}\n`);
-    warning = warning ? `${warning} ${issues}` : issues;
-  }
+  const { attachFailed, issues } = await readRunIssues(api, child, physicalIphone);
+  if (issues) warning = warning ? `${warning} ${issues}` : issues;
 
   // Each export of an empty trace waits out its timeout.
   const { files: exportedFiles, diagnostics } = attachFailed
-    ? skippedTraceExport("xctrace did not attach to the app, so the trace holds no data.")
+    ? skippedTraceExport(NOT_ATTACHED_EXPORT_SKIP)
     : await exportIosTraceData(api.traceFile, ended);
   api.exportedFiles = exportedFiles;
   // Pair the exports with the capture mode of the recording that just ended.
