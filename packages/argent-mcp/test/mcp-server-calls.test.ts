@@ -350,6 +350,31 @@ describe("startMcpServer tool calls", () => {
     expect(client.getInstructions()).not.toContain(".claude/");
   });
 
+  it("fits the sent instructions inside client truncation limits with core rules front-loaded", () => {
+    const instructions = client.getInstructions() ?? "";
+    // Claude Code drops server instructions past 4,096 chars without warning.
+    expect(instructions.length).toBeGreaterThan(0);
+    expect(instructions.length).toBeLessThanOrEqual(4096);
+
+    // Clients with tighter caps (2,000 chars) must still receive the cross-tool
+    // safety rules and every skill trigger named in the instructions.
+    const head = instructions.slice(0, 2000);
+    for (const marker of ["stop-all-simulator-servers", "Metro", "{{secret:NAME}}"]) {
+      expect(
+        head,
+        `expected ${marker} within the first 2,000 chars of server instructions`
+      ).toContain(marker);
+    }
+    const skills = [...new Set(instructions.match(/\bargent-[a-z0-9-]+\b/g) ?? [])];
+    expect(skills.length).toBeGreaterThan(0);
+    for (const skill of skills) {
+      expect(
+        head,
+        `expected skill ${skill} within the first 2,000 chars of server instructions`
+      ).toContain(skill);
+    }
+  });
+
   it("ends the tool-server request of a listing the client cancels", async () => {
     stub.hanging.add("/tools");
     const controller = new AbortController();
