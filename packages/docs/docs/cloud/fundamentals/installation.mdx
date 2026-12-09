@@ -22,7 +22,7 @@ Install the CLI with npm. This method needs Node.js 18 or newer. On a Mac, Node.
 
 <InstallCommand />
 
-Use the **Install script** tab on a computer without Node.js and in CI. The script downloads the latest CLI binary to `~/.local/bin/argent-cloud`. The script also checks the binary against `SHA256SUMS`.
+Use the **Install script** tab on a computer without Node.js, in CI, and on a computer where you use Argent. See [Use with Argent](#use-with-argent). The script downloads the latest CLI binary to `~/.local/bin/argent-cloud`. The script also checks the binary against `SHA256SUMS`.
 
 Check the installation. The command prints the usage of `argent-cloud`.
 
@@ -30,21 +30,24 @@ Check the installation. The command prints the usage of `argent-cloud`.
 argent-cloud --help
 ```
 
-If your shell does not find `argent-cloud`, add the install directory to `PATH` in your shell profile and open a new terminal:
+If your shell does not find `argent-cloud` after the install script, add this line to your shell profile and open a new terminal:
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"        # install script
-export PATH="$(npm prefix -g)/bin:$PATH"    # npm
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+If your shell does not find `argent-cloud` after the npm installation, run `npm prefix -g`. Add the `bin` directory in the directory that the command prints to `PATH` in your shell profile.
 
 To update the CLI to the latest release, run the install command again.
 
 To install a specific version, add the version to the command:
 
 ```bash
-npm install -g argent-cloud@1.5.1
-curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | ARGENT_CLOUD_VERSION=v1.5.1 sh
+npm install -g argent-cloud@1.6.0
+curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | ARGENT_CLOUD_VERSION=v1.6.0 sh
 ```
+
+npm has `argent-cloud` 1.5.1 and newer. The install script installs 1.4.0 and newer. Older releases have only `sim-remote-*` assets.
 
 To download the binary yourself:
 
@@ -99,6 +102,8 @@ In CI (`CI` set) or without a terminal, for example in a script or an agent, `lo
 ## Use with Argent
 
 Argent uses your `argent-cloud` login automatically. Use Argent Cloud CLI 1.3.2 or newer. Argent 0.36.0 and newer find `argent-cloud`. Older Argent releases look only for `sim-remote`.
+
+Argent looks for `argent-cloud` on `PATH` and in `~/.local/bin`. An editor can start Argent with a shorter `PATH` than your terminal. The npm installation puts `argent-cloud` in the global `bin` directory of npm, so Argent can miss it. The npm installation also needs `node` on the `PATH` of Argent. On a computer where you use Argent, install `argent-cloud` with the install script. To use a binary in a different location, set `ARGENT_CLOUD_BIN` to its path. See [Argent](/docs/cloud/integrations/argent).
 
 Run `argent run list-devices` to see the available devices. If you use a named login, set `ARGENT_CLOUD_SESSION` in your terminal and in the environment that starts Argent. See [Argent](/docs/cloud/integrations/argent).
 

@@ -28,7 +28,7 @@ function isSupported(): boolean {
  * Node.js and for CI. Both commands work on every supported platform.
  */
 export default function InstallCommand(): React.ReactElement {
-  /* True on the server and during hydration, so both renders agree. */
+  /* False on the server and during hydration, so both renders show no warning. */
   const isBrowser = useIsBrowser();
   const supported = isBrowser ? isSupported() : true;
 
@@ -37,7 +37,7 @@ export default function InstallCommand(): React.ReactElement {
       {supported ? null : (
         <Admonition type="warning">
           There is no <code>argent-cloud</code> binary for this operating system. Run the commands
-          on macOS (Apple Silicon) or Linux. See{" "}
+          on macOS (Apple Silicon) or Linux. On Windows, run them in WSL. See{" "}
           <Link to="/docs/cloud/fundamentals/supported-platforms">Supported platforms</Link>.
         </Admonition>
       )}
