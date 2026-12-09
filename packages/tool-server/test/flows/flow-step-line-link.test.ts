@@ -280,6 +280,19 @@ describe("a step line over a link", () => {
     expect(PNG.sync.read(await fs.readFile(baselinePath("rec"))).data[0]).toBe(10);
   });
 
+  it("saves no snapshot step whose baseline the client cannot write", async () => {
+    await start("rec");
+    await fs.mkdir(path.dirname(baselinePath("rec")), { recursive: true });
+    await fs.symlink(path.join(real, "gone.png"), baselinePath("rec"));
+
+    const { result, written } = await addStep("rec", "snapshot: home");
+
+    expect(result.message).toMatch(/^Not recorded: .*symbolic link to a missing file/);
+    expect(result).not.toHaveProperty("baselineWrites");
+    expect(written).toEqual([]);
+    expect(await savedSteps("rec")).toEqual([]);
+  });
+
   it("compares a snapshot taken again in the recording with the first image", async () => {
     await start("rec");
     await addStep("rec", "snapshot: home");

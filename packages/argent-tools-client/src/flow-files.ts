@@ -421,8 +421,12 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
   const tools = new Set<string>();
   const runs = new Set<string>();
   // Each baseline directory a run keys its snapshots in: the snapshot name
-  // prefixes a compare run reads, and whether a run of the call updates it.
-  const baselineDirs = new Map<string, { prefixes: Set<string>; updates: boolean }>();
+  // prefixes a compare run reads, whether a run of the call updates it, and
+  // whether a recorded step writes there the baselines it may also compare.
+  const baselineDirs = new Map<
+    string,
+    { prefixes: Set<string>; updates: boolean; recording: boolean }
+  >();
   // Each `e2e.baselinesDirectory` a run keys its baselines under. It may be
   // outside `roots` (a submodule beside the project), and is a root for the
   // baselines alone: getE2eBaselinesDirectory keeps it in the repository.
@@ -629,9 +633,11 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
       const entry = baselineDirs.get(run.baselineDir) ?? {
         prefixes: new Set<string>(),
         updates: false,
+        recording: false,
       };
       baselineDirs.set(run.baselineDir, entry);
       if (run.updates || run.recording) entry.updates = true;
+      if (run.recording) entry.recording = true;
       if (!run.updates) {
         const platform = run.platform === undefined ? "" : `${run.platform}-`;
         for (const name of snapshots) entry.prefixes.add(`${name}__${platform}`);
@@ -658,7 +664,7 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
       [...configuredDirs].map(async (d) => (await landing(d)).fence)
     );
     const fence = [...roots, ...configured];
-    for (const [dir, { prefixes, updates }] of baselineDirs) {
+    for (const [dir, { prefixes, updates, recording }] of baselineDirs) {
       const real = (await landing(dir)).fence;
       if (!fence.some((root) => isWithin(real, root))) continue;
       if (updates) opts.baselineDirs?.push(dir);
@@ -670,7 +676,9 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         const file = path.join(dir, name);
         if (tools.has(file)) continue;
         const member: FileInputMember = { role: "baseline", key: file, path: file };
-        const entry = await baselineEntry(file, fence, updates && !compared);
+        // A recorded step may write the baseline it compares, so that one is
+        // checked as a write target too.
+        const entry = await baselineEntry(file, fence, updates && (!compared || recording));
         if (entry.state === "refused") {
           emit({ ...member, state: "refused", error: entry.error }, `refused (${entry.error})`);
         } else if (entry.state === "missing") {
@@ -816,6 +824,7 @@ export async function collectStepMembers(
   const line = stepLineFlowText(args);
   const step = line === undefined ? recordedStep(args) : undefined;
   if (
+    (line === undefined && step === undefined) ||
     typeof name !== "string" ||
     !FLOW_NAME_PATTERN.test(name) ||
     !isResolvedAbsolute(projectRoot)

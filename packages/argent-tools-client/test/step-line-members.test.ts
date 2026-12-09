@@ -83,6 +83,18 @@ describe("a step line over a link", () => {
     ]);
   });
 
+  it("refuses a baseline of the step's snapshot that links to a missing file", async () => {
+    const dir = path.join(path.dirname(e2e(real, "rec.yaml")), "__baselines__", "rec");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.symlink(path.join(real, "gone.png"), path.join(dir, "home__ios-10x20.png"));
+
+    const members = await collect("snapshot: home");
+
+    expect(sent(members).slice(1)).toEqual([
+      ["baseline", path.join(dir, "home__ios-10x20.png"), "refused"],
+    ]);
+  });
+
   it("anchors a run: step on the real recording under a symlinked project folder", async () => {
     const link = path.join(os.tmpdir(), `client-step-line-link-${process.pid}-${Date.now()}`);
     await fs.symlink(real, link);
