@@ -201,6 +201,12 @@ export function isDeviceServiceUrn(urn: string, namespaces: readonly string[]): 
   return namespaces.some((ns) => urn.startsWith(`${ns}:`));
 }
 
+/** `portion`, the device id part of a URN, without its {@link URN_SUFFIXES} entry. */
+function withoutUrnSuffix(portion: string): string {
+  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
+  return portion.slice(0, portion.length - suffix.length);
+}
+
 /**
  * The device-id portion of `urn` under whichever of `namespaces` owns it, in
  * that namespace's own URN shape — {@link deviceIdOwningUrn}'s reading minus
@@ -231,8 +237,7 @@ function deviceIdOfUrn(urn: string, namespaces: readonly string[]): string | und
 async function isLentNativeDevtools(registry: Registry, urn: string): Promise<boolean> {
   const portion = deviceIdOfUrn(urn, [NATIVE_DEVTOOLS_NAMESPACE]);
   if (portion === undefined) return false;
-  const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
-  if (isExternalId(portion.slice(0, portion.length - suffix.length))) return true;
+  if (isExternalId(withoutUrnSuffix(portion))) return true;
 
   try {
     if (registry.getServiceState(urn) !== ServiceState.RUNNING) return false;
@@ -359,4 +364,40 @@ export function lastDeviceUse(
     lastUse.set(owner, Math.max(lastUse.get(owner) ?? 0, lastUsedAt));
   }
   return lastUse;
+}
+
+/** A device that a tool call used, as {@link deviceUsage} reports it. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows; for a provider's `ext:` id, the raw udid / serial. */
+  id: string;
+  /** Epoch ms of the last use; now while `busy`. */
+  lastUsedAt: number;
+  busy: boolean;
+}
+
+/**
+ * {@link lastDeviceUse} for every device that has a stamp, with no device list
+ * to match against. A provider's `ext:` id and its raw udid / serial are one
+ * device, and so are ids that differ only in case; the id keeps the spelling of
+ * the latest use.
+ */
+export function deviceUsage(services: ReadonlyMap<string, ServiceSnapshot>): DeviceUsage[] {
+  const byId = new Map<string, DeviceUsage>();
+  for (const [urn, { lastUsedAt, busy }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const portion = deviceIdOfUrn(urn, DEVICE_USE_NAMESPACES);
+    if (portion === undefined) continue;
+    const deviceId = withoutUrnSuffix(portion);
+    // A Metro logicalDeviceId, which names no device.
+    if (isLogicalKeyedDevice(deviceId)) continue;
+    const id = externalNativeId(deviceId);
+    const key = id.toLowerCase();
+    const seen = byId.get(key);
+    byId.set(key, {
+      id: seen && seen.lastUsedAt > lastUsedAt ? seen.id : id,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      busy: (seen?.busy ?? false) || busy === true,
+    });
+  }
+  return [...byId.values()];
 }

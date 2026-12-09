@@ -7,7 +7,7 @@ sidebar_custom_props:
   icon: plug
 ---
 
-This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run, and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
+This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run, and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link). The page also describes [`GET /device-usage`](#get-device-usage).
 
 ## `collect` in `GET /tools`
 
@@ -387,6 +387,26 @@ Current Argent clients send this header with each `POST /tools/<name>` call. It 
 ## The `x-argent-client-telemetry` header
 
 Current Argent clients send `x-argent-client-telemetry: off` with each `POST /tools/<name>` call when the user turned telemetry off. The tool-server then records no telemetry for the call or for the calls made inside it, failures included. The tool-server ignores other values: The header cannot turn telemetry on. See [Opt-out and a shared tool-server](/docs/reference/telemetry#opt-out-and-a-shared-tool-server).
+
+## `GET /device-usage`
+
+`GET /device-usage` returns the devices that tool calls on this tool-server use. The tool-server does not count this request as activity. Thus, a program that reads the route at an interval does not keep the tool-server running. The request needs the token of the tool-server, like the other routes.
+
+```json
+{
+  "devices": [
+    { "id": "64FF2A4E-8B3C-4E36-9F0A-1B2C3D4E5F60", "lastUsedAt": 1797000000000, "busy": false }
+  ]
+}
+```
+
+| Field        | Value                                                                                                                 |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `id`         | The id of the device in `list-devices`. For a device that a provider lends, its own udid or serial, not its `ext:` id |
+| `lastUsedAt` | The time of the last use, in epoch milliseconds. While `busy` is `true`, the time of the request                      |
+| `busy`       | `true` while a tool call uses the device                                                                              |
+
+A device is in the list under the same rules as `inUse` in `list-devices`. See [Devices and apps](/docs/reference/tools#devices-and-apps). The route does not check if the device runs. The Argent SDK reads this route from each tool-server. See [Device usage](/docs/reference/node-client#device-usage).
 
 ## Archive formats
 

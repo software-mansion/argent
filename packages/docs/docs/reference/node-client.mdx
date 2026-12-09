@@ -45,12 +45,24 @@ When `argent link` or `ARGENT_TOOLS_URL` names a remote tool-server, the client 
 | `options.onProgress(event)`       | Receives progress events from a long-running tool                                                                                                                                                                                   |
 | `options.signal`                  | An `AbortSignal`. When it aborts, the client stops the call. `listTools` also accepts it                                                                                                                                            |
 | `stopServer()`                    | Stops the local tool-server of the installed package, like `argent server stop`. Returns `false` when no tool-server runs. The next call starts a new tool-server                                                                   |
+| `getDeviceUsage()`                | Returns the devices that the tool-servers on this computer use: `id`, `lastUsedAt`, and `busy`. See [Device usage](#device-usage)                                                                                                   |
 | `listFlags()`                     | Returns the feature flags, like `argent flags`: `name`, `description`, and `enabled`                                                                                                                                                |
 | `ArgentToolError`                 | The error of a rejected or failed call: `message`, `code?`, `kind?`, and `issues?`                                                                                                                                                  |
 
 When `options.signal` aborts, the call throws the reason of the signal, not an `ArgentToolError`. The client closes the connection, and the tool-server then aborts the signal of the tool. Some tools stop (for example, `run-sequence` and `await-ui-element`). Other tools continue to the end. If the tool-server is not running, the call starts it first. An abort during the start takes effect when the start is complete.
 
 A validation failure sets `issues`. When the client cannot reach the tool-server, `callTool` and `listTools` throw a plain `Error`, not an `ArgentToolError`.
+
+## Device usage
+
+`getDeviceUsage()` reads [`GET /device-usage`](/docs/reference/tool-server-api#get-device-usage) from each tool-server of the current user on this computer. It merges the devices of all tool-servers by `id`. The function does not start a tool-server, and the tool-servers do not count the request as activity. Thus, a program can call the function at an interval. When no tool-server runs, the function returns an empty list. `argent link` and `ARGENT_TOOLS_URL` do not change the function.
+
+```js
+import { getDeviceUsage } from "@swmansion/argent/client";
+
+const usage = await getDeviceUsage();
+const recent = usage.filter((d) => d.busy || Date.now() - d.lastUsedAt < 10 * 60_000);
+```
 
 ## TypeScript
 

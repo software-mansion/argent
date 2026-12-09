@@ -9,6 +9,7 @@
 import { FLAG_REGISTRY, isFeatureEnabled } from "@argent/configuration-core";
 import {
   createToolsClient,
+  fetchDeviceUsage,
   getDeviceIdFromArgs,
   killToolServer,
   clientCloudProfile,
@@ -163,6 +164,25 @@ export function listFlags(): ArgentFlag[] {
     description,
     enabled: isFeatureEnabled(name),
   }));
+}
+
+/** A device that an Argent tool call used. */
+export interface DeviceUsage {
+  /** The id `list-devices` shows. For a device a provider lends, its own udid or serial, not the `ext:` id. */
+  id: string;
+  /** When a tool call last used the device, in ms since epoch. While `busy`, the time of the request. */
+  lastUsedAt: number;
+  /** A tool call is using the device now. */
+  busy: boolean;
+}
+
+/**
+ * The devices the Argent tool-servers on this machine use, merged by id. Starts
+ * no tool-server and does not count as activity, so a program can poll it.
+ * Empty when no tool-server runs.
+ */
+export function getDeviceUsage(): Promise<DeviceUsage[]> {
+  return fetchDeviceUsage();
 }
 
 /** `args` may be omitted only when the tool has no required argument. */
