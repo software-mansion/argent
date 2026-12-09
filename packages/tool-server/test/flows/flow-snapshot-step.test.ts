@@ -92,7 +92,9 @@ describe("snapshot step wiring", () => {
 
     const lastActionAt = vi.mocked(runSnapshot).mock.calls[0]![0].lastActionAt!;
     expect(lastActionAt).toBeGreaterThanOrEqual(startedAt);
-    expect(Date.now() - lastActionAt).toBeGreaterThanOrEqual(50);
+    // A wait that moved it would leave about 0 ms. Below 50: Node can fire a
+    // timer a millisecond early by `Date.now()`.
+    expect(Date.now() - lastActionAt).toBeGreaterThanOrEqual(40);
   });
 
   it("warms the capture backend only for a run with a snapshot or run: step", async () => {
