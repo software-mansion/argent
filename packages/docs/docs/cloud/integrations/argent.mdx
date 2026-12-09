@@ -65,7 +65,7 @@ The client has builds for macOS with Apple silicon and for Linux on x64 or arm64
 
 For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`, which `argent-cloud install-shims` sets for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
 
-The client that comes with Argent and an `argent-cloud` that you install yourself use the same client daemon when they use the same `ARGENT_CLOUD_SESSION`. A client from 1.6.0 takes over the daemon of an older client from 1.6.0 or later. The daemon keeps its login and continues to hold its sessions. A daemon from a client before 1.6.0 cannot give its session to a newer client, and the newer client refuses to use it. Stop that daemon once with `argent cloud daemon stop`. This releases the session that the daemon holds. Wait a few seconds, then run `argent cloud login` and `argent cloud acquire --platform ios` again.
+The client that comes with Argent and an `argent-cloud` that you install yourself use the same client daemon when they use the same `ARGENT_CLOUD_SESSION`. A client from 1.6.0 takes over the daemon of an older client from 1.6.0 or later. The daemon keeps its login and continues to hold its sessions. A daemon from a client before 1.6.0 cannot give its session to a newer client, and the newer client refuses to use it. Stop that daemon once with `argent cloud daemon stop`. This releases the session that the daemon holds. Then run `argent cloud login` and `argent cloud acquire --platform ios` again.
 
 `list-devices` gives the agent a note in these cases:
 
