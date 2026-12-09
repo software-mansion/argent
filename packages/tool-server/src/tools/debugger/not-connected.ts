@@ -159,6 +159,7 @@ export function trackDebuggerOutcome(
   params: { device_id?: string },
   ctx: ToolContext | undefined
 ): void {
+  if (ctx?.telemetryOff) return;
   let platform;
   try {
     // Classify the id the caller CONNECTED with, not the raw param: a forwarded

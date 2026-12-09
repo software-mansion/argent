@@ -4,10 +4,6 @@
 
 <p align="center"><a href="https://glama.ai/mcp/servers/software-mansion/argent"><img alt="software-mansion/argent MCP server" src="https://glama.ai/mcp/servers/software-mansion/argent/badges/score.svg" /></a></p>
 
-[![Ad](https://swm-delivery.com/www/images/zone-gh-argent-1?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-1&n=1)
-[![Ad](https://swm-delivery.com/www/images/zone-gh-argent-2?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-2&n=1)
-[![Ad](https://swm-delivery.com/www/images/zone-gh-argent-3?n=1)](https://swm-delivery.com/www/delivery/ck-slug.php?zoneid=zone-gh-argent-3&n=1)
-
 **[Argent](https://argent.swmansion.com)** 是一套为智能体优化的工具集，用于验证、检查和诊断移动应用、Web 应用和桌面应用。它为你的编程智能体提供在应用中点按操作的手指，以及检查应用和分析性能的高效工具。你可以用它确认改动是否生效或追查问题，操作更快，消耗的上下文也更少。
 
 Argent 覆盖移动端、Web、桌面和电视平台（[查看支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)）。它支持原生应用以及 React Native、Expo、Flutter 等框架。你可以通过 MCP 或 CLI 将它接入 Claude Code、Codex、Cursor 等智能体：

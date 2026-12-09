@@ -27,23 +27,23 @@ argent-cloud [OPTIONS] <COMMAND>
 | Command                            | Description                                                                                                                                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `argent-cloud login`               | Authenticate without reserving a session. See the options below. Prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                    |
-| `argent-cloud logout`              | Release every session of this login and log out. Prints `Logged out.` and never fails                                                                                                                  |
+| `argent-cloud logout`              | Release every session of this login and log out. Also ends and deletes a saved sign-in. Prints `Logged out.` and never fails                                                                           |
 | `argent-cloud acquire`             | Reserve a session. Accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                   |
 | `argent-cloud release`             | Release a session and stay logged in. Accepts `--lease <LEASE>` (needed when you hold more than one session), `--all`, and `--json`                                                                    |
 | `argent-cloud attach <MACHINE_ID>` | Switch the daemon to an iOS session that you already hold and release its previous session. Prints `Attached to <MACHINE_ID>.`                                                                         |
 | `argent-cloud list`                | Print every session that you hold. `*` marks the sessions of the current daemon. Prints `No leases.` when you hold none. Accepts `--json`                                                              |
-| `argent-cloud status`              | Print the server URL and the sessions of the current daemon. Accepts `--json` (which also lists the platforms that your login can use)                                                                 |
+| `argent-cloud status`              | Print the server URL, the account and the end of a saved sign-in, and the sessions of the current daemon. Accepts `--json` (which also lists the platforms that your login can use)                    |
 | `argent-cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. Accepts `--lease <LEASE>` and `--json`                         |
 | `argent-cloud keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping once and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
-| `argent-cloud daemon stop`         | Stop the background daemon. This releases every session of the daemon and logs you out. Prints `Daemon stopped.`                                                                                       |
+| `argent-cloud daemon stop`         | Stop the background daemon. This releases every session of the daemon and logs you out, but keeps a saved sign-in. Prints `Daemon stopped.`                                                            |
 
 `login` accepts these options:
 
-| Option            | Description                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable |
+| Option            | Description                                                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable. A bare `--api-key` asks for the key and hides the input |
 
-Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal asks for the key. The input is hidden, and the key stays out of the shell history. Without a terminal—for example, in a script, a CI job, or an agent—`login` does not ask and exits with a usage error.
+Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal signs you in with your dashboard account through the browser, or uses the saved sign-in from an earlier `login`. See [Sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set) or without a terminal—for example, in a script or an agent—`login` never opens the browser. With no other credential, it exits with a usage error.
 
 `acquire` accepts these options:
 

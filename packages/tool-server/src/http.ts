@@ -8,13 +8,16 @@ import {
   decodeClientSecrets,
   decodeSecretSourceSummaries,
   isFlagEnabled,
+  decodeClientFlags,
 } from "@argent/configuration-core";
 import { randomUUID, createHash } from "node:crypto";
 import { ARCHIVE_FORMATS } from "@argent/archive";
 import {
   FAILURE_CODES,
   CALLER_DEADLINE_HEADER,
+  CLIENT_FLAGS_HEADER,
   CLIENT_SECRETS_HEADER,
+  CLIENT_TELEMETRY_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
   type ClientSecrets,
   E2E_DIR_CLIENT_HEADER,
@@ -234,6 +237,8 @@ type InvocationMeta = {
   device_provider?: string;
   platform?: TelemetryPlatform;
   device_kind?: TelemetryDeviceKind;
+  /** The caller opted out of telemetry: the listener records nothing for the invocation. */
+  telemetryOff?: true;
 } & AiTelemetryProps;
 // Coarse context only: the raw device id (UDID / serial) infers a platform and is
 // never stored or forwarded; invalid_params carries schema-declared parameter
@@ -961,6 +966,14 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
       const name = req.params.name as string;
       const requestStartedAt = performance.now();
       const aiMeta = extractAiTelemetryMeta(req);
+      // A caller that opted out of telemetry has nothing recorded for its call,
+      // its failures and sub-tool calls included. Other callers keep this
+      // tool-server's own consent. Node joins a repeated header with ", ", and
+      // an "off" anywhere in it counts.
+      const telemetryOff = [req.headers[CLIENT_TELEMETRY_HEADER] ?? []]
+        .flat()
+        .flatMap((value) => value.split(","))
+        .some((value) => value.trim().toLowerCase() === "off");
       // "close" fires once. A caller that hangs up during the awaits below
       // (file inputs, the device grant, the dependency preflight) is gone
       // before the listeners further down exist, so it is noted from here.
@@ -974,7 +987,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         parsedDataForMeta: unknown = req.body,
         extraMeta?: Pick<HttpFailureMeta, "invalid_params">
       ): void => {
-        if (!options?.recordFailure) return;
+        if (!options?.recordFailure || telemetryOff) return;
         const failedDeviceArg = extractDeviceArg(parsedDataForMeta);
         const provider = failedDeviceArg ? externalProviderLabel(failedDeviceArg) : undefined;
         const attribution = inferDeviceAttribution(failedDeviceArg);
@@ -1047,6 +1060,19 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         noteReceivedSecrets(clientSecrets);
       }
 
+      let clientFlags: Record<string, boolean> | undefined;
+      const clientFlagsHeader = firstHeader(req.headers[CLIENT_FLAGS_HEADER]);
+      if (clientFlagsHeader !== undefined) {
+        try {
+          clientFlags = decodeClientFlags(clientFlagsHeader);
+        } catch (err) {
+          res.status(400).json({
+            error: `The ${CLIENT_FLAGS_HEADER} header ${err instanceof Error ? err.message : String(err)}.`,
+          });
+          return;
+        }
+      }
+
       // File boundary: turn client file-input wrappers back into plain
       // server-readable paths BEFORE schema validation, so the tool's zod schema
       // only ever sees the string params it declares. 422 on a file reachable
@@ -1066,7 +1092,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           req.body
         );
         // `error` in the zod issue shape: older CLIs `JSON.parse` it (see below).
-        const issues = [{ code: "custom", path: [], message: err.message }];
+        const { issues } = err;
         res.status(400).json({ error: JSON.stringify(issues), message: err.message, issues });
         return;
       }
@@ -1326,7 +1352,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
         ((childInvocationId: string, childArgs?: unknown) => () => void) | undefined;
       const recordInvocation = options?.recordInvocation;
       if (recordInvocation) {
-        const invocationMeta = extractInvocationMeta(Boolean(def.capability), parsedData, aiMeta);
+        const extracted = extractInvocationMeta(Boolean(def.capability), parsedData, aiMeta);
+        const invocationMeta = telemetryOff
+          ? { ...extracted, telemetryOff: true as const }
+          : extracted;
         if (invocationMeta) {
           releaseInvocationMeta = recordInvocation(toolInvocationId, invocationMeta);
           recordChildInvocation = (childInvocationId, childArgs) =>
@@ -1382,6 +1411,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             ? { reuseSettledTree: true }
             : {}),
           ...(clientSecrets ? { clientSecrets } : {}),
+          ...(clientFlags ? { clientFlags } : {}),
+          ...(telemetryOff ? { telemetryOff: true } : {}),
           ...(session ? { session } : {}),
           toolInvocationId,
           ...(recordChildInvocation ? { recordChildInvocation } : {}),

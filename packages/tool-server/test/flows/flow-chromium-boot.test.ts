@@ -338,6 +338,9 @@ describe("flow-execute chromium boot", () => {
         ["launch", 6000],
       ]);
       expect(result.durationMs).toBe(12000);
+      // The boot ran before step 1, so the settling launch starts when it ran, not before echo.
+      const bootedAt = result.startedAt + 6000;
+      expect(result.steps.map((s) => s.startedAt)).toEqual([bootedAt, bootedAt, bootedAt]);
     } finally {
       vi.useRealTimers();
     }

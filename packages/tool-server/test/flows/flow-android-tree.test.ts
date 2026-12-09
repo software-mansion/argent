@@ -390,6 +390,42 @@ describe("adaptFullAndroidHierarchyToDescribeResult", () => {
     expect(edge!.subtreeText).toBe("Row 5");
   });
 
+  it("drops views not visible to the user and their text", () => {
+    // A sheet faded to alpha 0: the helper marks it and every descendant.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.view.ViewGroup" resource-id="screen" package="com.acme.app" bounds="[0,0][1080,1920]">
+      <node index="0" class="android.widget.TextView" text="Home" package="com.acme.app" bounds="[0,100][1080,200]" />
+      <node index="1" class="android.view.ViewGroup" resource-id="sheet" package="com.acme.app" visible-to-user="false" bounds="[0,1200][1080,1920]">
+        <node index="0" class="android.widget.Button" resource-id="sheet-close" content-desc="Close" clickable="true" package="com.acme.app" visible-to-user="false" bounds="[40,1240][240,1340]" />
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const tree = adaptFullAndroidHierarchyToDescribeResult(xml, SCREEN_W, SCREEN_H);
+
+    expect(findAll(tree, { identifier: "sheet" })).toHaveLength(0);
+    expect(findAll(tree, { identifier: "sheet-close" })).toHaveLength(0);
+    expect(selectorToFrame(tree, { text: "Close" })).toBeUndefined();
+    expect(findAll(tree, { identifier: "screen" })[0]!.subtreeText).toBe("Home");
+  });
+
+  it("keeps a visible child of a zero-size wrapper not visible to the user", () => {
+    // Android reports a 0x0 view as not visible even when its children overflow it.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.view.ViewGroup" resource-id="anchor" package="com.acme.app" visible-to-user="false" bounds="[540,900][540,900]">
+      <node index="0" class="android.widget.Button" resource-id="fab" content-desc="Add" clickable="true" package="com.acme.app" bounds="[500,860][580,940]" />
+    </node>
+  </node>
+</hierarchy>`;
+    const tree = adaptFullAndroidHierarchyToDescribeResult(xml, SCREEN_W, SCREEN_H);
+
+    expect(findAll(tree, { identifier: "fab" })).toHaveLength(1);
+  });
+
   // Only scrollable ancestors clip: a badge hanging outside its plain parent
   // (a notification dot, an overlay) must not be pruned.
   it("keeps a badge overflowing a non-scrollable parent", () => {

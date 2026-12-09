@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+  baselineDirFor,
   baselineKeyFor,
   canonicalFlowPath,
   canonicalToolId,
@@ -20,6 +21,7 @@ import {
   pickE2eFile,
   wrapFailure,
 } from "@argent/registry";
+import { getE2eBaselinesDirectory } from "@argent/configuration-core";
 import type {
   ClientFileDirective,
   DeviceInfo,
@@ -60,7 +62,12 @@ import {
   mergeScriptEnv,
   type FlowScriptLogBudget,
 } from "./script/flow-script-executor";
-import { ClientProjectAccess, HostProjectAccess, type ProjectAccess } from "./project-access";
+import {
+  ClientProjectAccess,
+  clientBaselineDir,
+  HostProjectAccess,
+  type ProjectAccess,
+} from "./project-access";
 import {
   UPLOAD_STAGE_BY_KIND,
   prepareToolStepInputs,
@@ -81,7 +88,7 @@ import {
   leadingLaunchRefusal,
   loadRunHop,
   nestedRunRefusal,
-  retiredArgRefusal,
+  refusedArgRefusal,
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
@@ -278,6 +285,8 @@ export interface StepReport {
    * expand time themselves.
    */
   durationMs?: number;
+  /** When the runner started this step, in epoch ms. Set wherever `durationMs` is. */
+  startedAt?: number;
   /**
    * The step is from a `shutdown:` block: the test's own, or a fragment's,
    * which runs after the test's steps whatever their outcome.
@@ -358,6 +367,34 @@ function preflightFailure(refusal: PreflightRefusal): FailureError {
     failure_area: "tool_server",
     error_kind: "validation",
   });
+}
+
+/**
+ * The directory of a run's baselines ({@link ExecState.baselineDir}). In client
+ * mode it keys on the root flow's real file on the client (`clientCanonical`):
+ * the stem of the temp copy is the sanitized basename of the client's
+ * spelling, which a symlinked root flow does not share with its real file.
+ */
+export function runBaselineDir(root: RootTest, clientCanonical: string, flowName: string): string {
+  if (root.client) {
+    const key = baselineKeyFor(clientCanonical, flowName);
+    return clientBaselineDir(clientCanonical, key, root.client.input.baselineDir);
+  }
+  return baselineDirFor(root.canonicalPath, flowName, hostBaselinesDirectory);
+}
+
+/** The project's `e2e.baselinesDirectory`, refused as a validation failure when it leaves the repository. */
+function hostBaselinesDirectory(projectRoot: string): string | null {
+  try {
+    return getE2eBaselinesDirectory(projectRoot);
+  } catch (err) {
+    throw new FailureError(err instanceof Error ? err.message : String(err), {
+      error_code: FAILURE_CODES.FLOW_PROJECT_ROOT_INVALID,
+      failure_stage: "flow_run_validate",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  }
 }
 
 /** A nested run refused by the cycle or depth guard before anything ran. */
@@ -1124,10 +1161,9 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    */
   deviceIsExplicit: boolean;
   /**
-   * The ROOT flow file's canonical (realpath'd) directory — the anchor for
-   * snapshot baselines on this host ({@link clientFlowPath} anchors them on
-   * the client) and a chromium launch's relative app path, so a symlinked root
-   * flow anchors beside its real file. `run:` targets instead
+   * The ROOT flow file's canonical (realpath'd) directory: the anchor for a
+   * chromium launch's relative app path, so a symlinked root flow anchors
+   * beside its real file. `run:` targets instead
    * anchor to the containing flow file's own directory ({@link scopeFlowDir}).
    */
   flowsDir: string;
@@ -1142,19 +1178,14 @@ interface ExecState extends Omit<ActionEnv, "device"> {
    */
   project: ProjectAccess;
   /**
-   * The real CLIENT path of the root flow, set only when {@link project} is the
-   * client: snapshot baselines anchor and key beside it there, as they do
-   * beside {@link flowsDir} on this host.
+   * The directory of this run's snapshot baselines, keyed on the ROOT flow's
+   * real file ({@link baselineDirFor}): on this host, or the client's
+   * directory when {@link project} is the client. Deliberately NOT keyed on
+   * the run's caller-visible identity: the report's `flow`, the runStack
+   * seed's display name, and the CLI's `--output` directory all keep the
+   * as-written name.
    */
-  clientFlowPath?: string;
-  /**
-   * The `__baselines__/<segment>` this run's snapshots key their store under —
-   * the ROOT flow's CANONICAL stem, so the key agrees with {@link flowsDir}, or
-   * with {@link clientFlowPath} in client mode (see {@link baselineKeyFor}). Deliberately NOT the run's caller-visible
-   * identity: the report's `flow`, the runStack seed's display name, and the
-   * CLI's `--output` directory all keep the as-written name.
-   */
-  baselineKey: string;
+  baselineDir: string;
   updateBaselines: boolean;
   reports: StepReport[];
   stopped: boolean;
@@ -1602,9 +1633,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       };
       // Refused before the prerequisite handshake and before any step touches
       // the device: a mid-run refusal would land after earlier steps had already
-      // driven it (see findRetiredToolArg).
-      const retiredArg = retiredArgRefusal(toolSchemas(registry), flow, flowName);
-      if (retiredArg) throw preflightFailure(retiredArg);
+      // driven it (see findRefusedToolArg).
+      const refusedArg = refusedArgRefusal(toolSchemas(registry), flow, flowName);
+      if (refusedArg) throw preflightFailure(refusedArg);
       // Refused here for the same reason, though the file is sound: it is this
       // host that cannot run the step (see findUnrunnableScript). A validation
       // failure all the same, so a directory run goes on to its next e2e test.
@@ -1631,6 +1662,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       const nesting = nestedRunRefusal(enclosing, rootEntry);
       if (nesting !== undefined) throw nestingFailure(nesting.refusal);
       const seed: RunStackEntry[] = [...enclosing, rootEntry];
+      const baselineDir = runBaselineDir(root, rootEntry.canonical, flowName);
 
       // Run-time analog of validateFlow's e2e-has-prerequisite rule: parse sees
       // one file, but a leading `run:` chain crosses files — a fragment whose
@@ -1759,15 +1791,7 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
         flowsDir,
         viaUpload,
         project,
-        // In client mode the baselines live beside the root flow's real file
-        // on the client, so they anchor and key on that path: the stem of the
-        // temp copy is the sanitized basename of the client's spelling, which
-        // a symlinked root flow does not share with its real file.
-        ...(project.mode === "client" ? { clientFlowPath: rootEntry.canonical } : {}),
-        baselineKey: baselineKeyFor(
-          project.mode === "client" ? rootEntry.canonical : canonicalPath,
-          flowName
-        ),
+        baselineDir,
         updateBaselines: Boolean(params.updateBaselines),
         reports: [],
         stopped: false,
@@ -2515,9 +2539,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       continue;
     }
 
-    let startedAt = Date.now();
+    const startedAt = Date.now();
+    let settledBootMs = 0;
     if (step.kind === "launch" && state.hoistedBootMs !== undefined) {
-      startedAt -= state.hoistedBootMs;
+      settledBootMs = state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
     // A script's secret goes to its environment, not to the screen. A var
@@ -2554,7 +2579,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (report.status !== "skip" && !SCREEN_READING_STEPS.has(step.kind)) {
       state.lastActionAt = Date.now();
     }
-    if (report.status !== "skip") report.durationMs = Date.now() - startedAt;
+    if (report.status !== "skip") {
+      report.startedAt = startedAt;
+      report.durationMs = Date.now() - startedAt + settledBootMs;
+    }
     if ((report.status === "fail" || report.status === "error") && !report.artifacts) {
       const screen = await captureFailureScreen(state);
       if (screen) report.artifacts = { screen };
@@ -2807,6 +2835,7 @@ async function execWhenStep(
         ...marker,
         status: "error",
         reason: `could not evaluate when guard (${label}): ${probe.reason}`,
+        startedAt: guardStartedAt,
         durationMs: Date.now() - guardStartedAt,
       });
       state.stopped = true;
@@ -2822,6 +2851,7 @@ async function execWhenStep(
       ...marker,
       status: "skip",
       reason: `condition not met (${label}) — block skipped (${n} step${n === 1 ? "" : "s"})`,
+      startedAt: guardStartedAt,
       durationMs: Date.now() - guardStartedAt,
     });
     reportBlockSkipped(state, step.steps, inner, "when block skipped");
@@ -2834,6 +2864,7 @@ async function execWhenStep(
     ...marker,
     status: "pass",
     reason: `condition met (${label})`,
+    startedAt: guardStartedAt,
     durationMs: Date.now() - guardStartedAt,
   });
   await execSteps(state, step.steps, inner);
@@ -2862,6 +2893,7 @@ async function execRunStep(
       target: stepTarget(step),
       reason,
       ...depthOf(scope),
+      startedAt,
       durationMs: Date.now() - startedAt,
     });
     state.stopped = true;
@@ -2898,9 +2930,8 @@ async function execRunStep(
 
   // Marker for the composition point, then expand the fragment's steps inline,
   // one level deeper, attributed to the fragment. The fragment's own directory
-  // becomes the anchor for `run:` paths inside it; baselines stay anchored to
-  // the root flow (state.flowsDir, or state.clientFlowPath, and
-  // state.baselineKey).
+  // becomes the anchor for `run:` paths inside it; baselines stay in the
+  // directory of the root flow (state.baselineDir).
   pushReport(state, {
     index,
     kind: "run",
@@ -2908,6 +2939,7 @@ async function execRunStep(
     e2eTest: display,
     target: stepTarget(step),
     ...depthOf(scope),
+    startedAt,
     durationMs: Date.now() - startedAt,
   });
   const fragmentScope = childScope(scope, {
@@ -3204,10 +3236,8 @@ async function execLeafStep(
     case "snapshot": {
       try {
         const r = await runSnapshot(deviceEnv(state), {
-          flowsDir: state.flowsDir,
-          flowName: state.baselineKey,
+          baselineDir: state.baselineDir,
           project: state.project,
-          ...(state.clientFlowPath !== undefined ? { clientFlowPath: state.clientFlowPath } : {}),
           name: step.name,
           maxMismatch: step.maxMismatch ?? DEFAULT_MAX_MISMATCH,
           updateBaselines: state.updateBaselines,

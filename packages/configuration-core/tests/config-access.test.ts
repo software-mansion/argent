@@ -14,6 +14,7 @@ import {
   getAdditionalIosDeviceSets,
   getAndroidSdkRoot,
   getAndroidAdbServerPort,
+  getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
   UnknownConfigKeyError,
   ConfigScopeError,
@@ -346,6 +347,45 @@ describe("android.adbServerPort — project wins, a TCP port only", () => {
     expect(getAndroidAdbServerPort(opts())).toBe(5038);
     setConfigValue("android.adbServerPort", 6000, "project", opts());
     expect(getAndroidAdbServerPort(opts())).toBe(6000);
+  });
+});
+
+describe("e2e.baselinesDirectory, a directory inside the Git repository of the project", () => {
+  const writeProjectConfig = (projectRoot: string, value: string) => {
+    fs.mkdirSync(path.join(projectRoot, ".argent"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectRoot, ".argent", "config.json"),
+      JSON.stringify({ e2e: { baselinesDirectory: value } })
+    );
+  };
+
+  it("accepts a relative path only", () => {
+    expect(getE2eBaselinesDirectory(projectDir)).toBeNull();
+    for (const bad of ["/abs/shots", "~/shots", "C:\\shots"]) {
+      expect(() => setConfigValue("e2e.baselinesDirectory", bad, "project", opts())).toThrow(
+        ConfigValidationError
+      );
+    }
+    setConfigValue("e2e.baselinesDirectory", "testing/baselines", "project", opts());
+    expect(getE2eBaselinesDirectory(projectDir)).toBe(
+      path.join(projectDir, "testing", "baselines")
+    );
+  });
+
+  it("reaches a submodule beside an app in a subdirectory of the repository", () => {
+    const app = path.join(projectDir, "app");
+    writeProjectConfig(app, "../testing/baselines");
+    expect(getE2eBaselinesDirectory(app)).toBe(path.join(projectDir, "testing", "baselines"));
+  });
+
+  it("refuses a directory whose real path is outside the repository", () => {
+    writeProjectConfig(projectDir, "../outside");
+    expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);
+    writeProjectConfig(projectDir, "..shots");
+    expect(getE2eBaselinesDirectory(projectDir)).toBe(path.join(projectDir, "..shots"));
+    fs.symlinkSync(homeDir, path.join(projectDir, "link"));
+    writeProjectConfig(projectDir, "link/shots");
+    expect(() => getE2eBaselinesDirectory(projectDir)).toThrow(/outside/);
   });
 });
 
