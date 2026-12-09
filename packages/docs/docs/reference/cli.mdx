@@ -97,8 +97,9 @@ See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the s
 `argent cloud` runs the Argent Cloud client that Argent installs as its `argent-cloud` dependency. It does not run an `argent-cloud` on `PATH`.
 
 - `argent cloud` gives all arguments to the client. For example, `argent cloud login` runs `argent-cloud login`.
-- The client uses the terminal of the command and gets the signals that `argent cloud` gets.
-- `argent cloud` exits with the exit code of the client.
+- The client uses the terminal of the command. Its hints and errors name `argent cloud` commands.
+- On Node.js 22.15 or later (or 23.11 or later), the client replaces the `argent` process. It then gets all the signals and its exit status is the exit status of the command.
+- On an earlier Node.js, `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
 - `argent cloud --help` lists the commands of the client.
 
 The client has builds for these platforms:
@@ -106,4 +107,6 @@ The client has builds for these platforms:
 - macOS on Apple silicon
 - Linux on x64 or arm64, with glibc 2.35 or later
 
-On other platforms, `argent cloud` shows why it cannot run the client and exits with code `1`. On Windows, install Argent in WSL. To use a different client binary, set [`ARGENT_CLOUD_BIN`](/docs/reference/configuration#devices).
+On other platforms, `argent cloud` shows why it cannot run the client and exits with code `1`. On Windows, install Argent in WSL. On an Apple silicon Mac, use the arm64 build of Node.js: under Rosetta, Argent cannot run the client. To use a different client binary for development, set [`ARGENT_DEV_CLOUD_BIN`](/docs/reference/configuration#devices).
+
+The bundled client and a standalone `argent-cloud` use the same background process, the daemon. A client from version 1.6.0 replaces an earlier 1.6 or later daemon and keeps its session and leases. It cannot replace a daemon from a release before 1.6.0. Then the client and `list-devices` tell you to stop that daemon with `argent cloud daemon stop`. This command releases the machine that the daemon holds.

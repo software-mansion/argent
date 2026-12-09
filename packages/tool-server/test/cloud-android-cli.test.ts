@@ -16,7 +16,11 @@ import {
   release,
   sessionAllowsAndroid,
 } from "../src/utils/cloud-android/cli";
-import { ArgentCloudUnavailableError, argentCloudBin } from "../src/utils/argent-cloud-bin";
+import {
+  ArgentCloudUnavailableError,
+  argentCloudBin,
+  forgetArgentCloudBin,
+} from "../src/utils/argent-cloud-bin";
 
 const CONFIG = { baseUrl: "https://cloud.example.com", apiKey: "secret-key" };
 
@@ -183,11 +187,22 @@ describe("the Argent Cloud client's lease verbs", () => {
   });
 
   it("reports why there is no client to run, and runs nothing", async () => {
-    const message = "There is no argent-cloud build for Windows. Install it inside WSL instead.";
+    const message =
+      "There is no Argent Cloud client for Windows. To use Argent Cloud, install and run Argent inside WSL.";
     vi.mocked(argentCloudBin).mockRejectedValueOnce(new ArgentCloudUnavailableError(message));
     await expect(
       acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
     ).rejects.toMatchObject({ kind: "missing", message });
     expect(calls()).toEqual([]);
+  });
+
+  it("resolves the client again after a spawn finds no binary, as the iOS path does", async () => {
+    vi.mocked(argentCloudBin).mockResolvedValueOnce(path.join(dir, "gone", "argent-cloud"));
+    const forget = vi.mocked(forgetArgentCloudBin);
+    forget.mockClear();
+    await expect(
+      acquire(CONFIG, { adbKeyPath: "/k", timeoutSecs: 0, timeoutMs: 10_000 })
+    ).rejects.toMatchObject({ kind: "missing" });
+    expect(forget).toHaveBeenCalled();
   });
 });

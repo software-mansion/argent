@@ -24,6 +24,10 @@ import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
 import { ArgentCloudUnavailableError, argentCloudCommand } from "../../utils/argent-cloud-bin";
+import {
+  rememberArgentCloudLogin,
+  usedArgentCloudRecently,
+} from "../../utils/argent-cloud-login-memory";
 import { resolveAndroidBinary } from "../../utils/android-binary";
 import {
   withRemotePrefix,
@@ -226,7 +230,14 @@ type ListDevicesResult = {
 
 /** The Argent Cloud client bundled with Argent, as far as list-devices can tell. */
 type CloudState =
-  { state: "unavailable"; reason: string } | { state: "logged-out" | "logged-in" | "unknown" };
+  | {
+      state: "unavailable";
+      reason: string;
+      /** No client for this machine however Argent is installed (an Intel Mac, Windows). */
+      unsupportedHere: boolean;
+    }
+  | { state: "unknown"; reason: string }
+  | { state: "logged-out" | "logged-in" };
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
 
@@ -239,24 +250,80 @@ function argentCloudOffer(): string {
   );
 }
 
+/** What the agent does about a client error that names a running daemon. */
+function daemonAdvice(reason: string): string {
+  if (!/running daemon/i.test(reason)) return "";
+  return (
+    ` Stopping that daemon ends the Argent Cloud session it holds and releases its machine, so ask the user first: ` +
+    `they run \`${argentCloudCommand()} daemon stop\` in their own terminal, wait a few seconds, and call list-devices again.`
+  );
+}
+
 /**
- * Why no iOS target can appear, and what would change that. Only for a host
- * that cannot run local simulators: every Mac with Xcode has the bundled cloud
- * client too, so a login note there would be noise on every call.
+ * Why Argent Cloud simulators are missing, and what would change that. On a
+ * host that cannot run local simulators every state but logged-in gets a note.
+ * On a Mac with Xcode, which has the bundled client too, a plain "not logged
+ * in" would be noise on every call: it is reported only to someone who used
+ * Argent Cloud here recently, and a client that cannot run on an Intel Mac is
+ * not reported at all. Every other failure is.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
-  cloud: CloudState
+  cloud: CloudState,
+  usedCloudRecently: boolean
 ): string | null {
-  if (host.localIos) return null;
+  if (cloud.state === "logged-in") return null;
+  const cmd = argentCloudCommand();
+  if (host.localIos) {
+    switch (cloud.state) {
+      case "logged-out":
+        return usedCloudRecently
+          ? `iOS: the Argent Cloud client is not logged in any more, so no Argent Cloud simulators are listed. To list them again, the user runs \`${cmd} login\` in their own terminal.`
+          : null;
+      case "unavailable":
+        return cloud.unsupportedHere
+          ? null
+          : `iOS: Argent Cloud simulators are not listed because Argent cannot run its Argent Cloud client: ${cloud.reason}`;
+      case "unknown":
+        return `iOS: Argent Cloud simulators could not be listed: ${cloud.reason}${daemonAdvice(cloud.reason)}`;
+    }
+  }
   const local = host.darwin
     ? "iOS: no local simulators because `simctl` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed."
     : "iOS: this machine cannot run iOS simulators (they need macOS with Xcode).";
-  if (cloud.state === "logged-out") return `${local} ${argentCloudOffer()}`;
-  if (cloud.state === "unavailable") {
-    return `${local} Argent Cloud simulators cannot be used here either: ${cloud.reason}`;
+  switch (cloud.state) {
+    case "logged-out":
+      return `${local} ${argentCloudOffer()}`;
+    case "unavailable":
+      return `${local} Argent Cloud simulators cannot be used here either: ${cloud.reason}`;
+    case "unknown":
+      return `${local} Argent Cloud simulators could not be listed either: ${cloud.reason}${daemonAdvice(cloud.reason)}`;
   }
-  return null;
+}
+
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/**
+ * The client's own words in a `sim-remote.ts` error: its `error:` line and its
+ * hints, without the command. A hint about a running daemon is left out: the
+ * note gives its own advice there (`daemonAdvice`).
+ */
+function clientFailure(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const lines = text
+    .replace(/^[\s\S]*? failed: /, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const error = lines.find((l) => l.startsWith("error:"));
+  const reason = (error ? error.slice("error:".length) : (lines[0] ?? "")).trim();
+  if (!reason) return "the client failed without a reason.";
+  const hints = /running daemon/i.test(reason)
+    ? []
+    : lines
+        .filter((l) => l.startsWith("hint:"))
+        .map((l) => sentence(l.slice("hint:".length).trim()));
+  return [sentence(reason), ...hints].join(" ");
 }
 
 const CLOUD_ANDROID_OFFER_NOTE =
@@ -383,9 +450,9 @@ async function remoteFoldableTypes(
 }
 
 /**
- * Remote iOS simulators via the Argent Cloud client, with its state. A client
- * that cannot run or a logged-out one lists nothing and is reported through a
- * note, not as an error; any other failure lists nothing and says nothing.
+ * Remote iOS simulators via the Argent Cloud client, with its state. Any
+ * failure lists nothing and is reported through a note (see `iosReachNote`),
+ * not as an error.
  */
 async function listRemoteIosSimulators(): Promise<{
   devices: IosRemoteDevice[];
@@ -423,19 +490,36 @@ async function listRemoteIosSimulators(): Promise<{
         ? { foldable: true as const }
         : {}),
     }));
+    await rememberArgentCloudLogin();
     return { devices: out, cloud: { state: "logged-in" } };
   } catch (err) {
     if (err instanceof ArgentCloudUnavailableError) {
-      return { devices: [], cloud: { state: "unavailable", reason: err.message } };
+      return {
+        devices: [],
+        cloud: { state: "unavailable", reason: err.message, unsupportedHere: err.unsupportedHere },
+      };
     }
     if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
       return {
         devices: [],
-        cloud: { state: "unavailable", reason: "the Argent Cloud client could not be started." },
+        cloud: {
+          state: "unavailable",
+          reason: "the Argent Cloud client could not be started. Reinstall Argent.",
+          unsupportedHere: false,
+        },
+      };
+    }
+    if ((simRemoteExecError(err) as { killed?: boolean }).killed) {
+      return {
+        devices: [],
+        cloud: { state: "unknown", reason: "the Argent Cloud client did not answer in time." },
       };
     }
     const loggedOut = err instanceof Error && /not logged in/i.test(err.message);
-    return { devices: [], cloud: { state: loggedOut ? "logged-out" : "unknown" } };
+    return {
+      devices: [],
+      cloud: loggedOut ? { state: "logged-out" } : { state: "unknown", reason: clientFailure(err) },
+    };
   }
 }
 
@@ -725,7 +809,13 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
       ),
       withDeadline(
         listRemoteIosSimulators(),
-        { devices: [], cloud: { state: "unknown" } as CloudState },
+        {
+          devices: [],
+          cloud: {
+            state: "unknown",
+            reason: `the Argent Cloud client did not answer within ${BRANCH_DEADLINE_MS / 1000} seconds.`,
+          } as CloudState,
+        },
         "ios-remote"
       ),
       withDeadline(
@@ -923,7 +1013,8 @@ Use when starting a session to discover target ids. Returns { devices, notes? }.
     ]);
     const iosNote = iosReachNote(
       { localIos, darwin: process.platform === "darwin" },
-      iosRemote.cloud
+      iosRemote.cloud,
+      iosRemote.cloud.state === "logged-out" && localIos ? await usedArgentCloudRecently() : false
     );
 
     const foldableTimedOut = external

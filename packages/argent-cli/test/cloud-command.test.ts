@@ -8,7 +8,7 @@ import * as path from "node:path";
 const bundled = vi.hoisted(() => ({ binaryPath: vi.fn<() => string>() }));
 vi.mock("argent-cloud", () => bundled);
 
-import { cloud } from "../src/cloud.js";
+import { cloud, replaceProcess } from "../src/cloud.js";
 
 class ExitError extends Error {
   constructor(public code: number) {
@@ -17,7 +17,10 @@ class ExitError extends Error {
 }
 
 let dir: string;
-let saved: { path?: string; bin?: string };
+let saved: { path?: string; bin?: string; shimBin?: string };
+type Execve = (file: string, args: string[], env: NodeJS.ProcessEnv) => never;
+const proc = process as { execve?: Execve };
+const realExecve = proc.execve;
 
 /** A fake client that records its argv[0] and arguments, then exits with `status`. */
 function fakeClient(file: string, status: number): string {
@@ -38,16 +41,26 @@ function ran(): string[] | null {
 describe.skipIf(process.platform === "win32")("argent cloud", () => {
   beforeEach(() => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-cloud-cmd-")));
-    saved = { path: process.env.PATH, bin: process.env.ARGENT_CLOUD_BIN };
+    saved = {
+      path: process.env.PATH,
+      bin: process.env.ARGENT_DEV_CLOUD_BIN,
+      shimBin: process.env.ARGENT_CLOUD_BIN,
+    };
+    delete process.env.ARGENT_DEV_CLOUD_BIN;
     delete process.env.ARGENT_CLOUD_BIN;
+    // Never replace the test worker: the spawn path runs unless a test sets one.
+    proc.execve = undefined;
     bundled.binaryPath.mockReset();
     process.exitCode = undefined;
   });
 
   afterEach(() => {
     process.env.PATH = saved.path;
-    if (saved.bin === undefined) delete process.env.ARGENT_CLOUD_BIN;
-    else process.env.ARGENT_CLOUD_BIN = saved.bin;
+    if (saved.bin === undefined) delete process.env.ARGENT_DEV_CLOUD_BIN;
+    else process.env.ARGENT_DEV_CLOUD_BIN = saved.bin;
+    if (saved.shimBin === undefined) delete process.env.ARGENT_CLOUD_BIN;
+    else process.env.ARGENT_CLOUD_BIN = saved.shimBin;
+    proc.execve = realExecve;
     process.exitCode = undefined;
     vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -82,10 +95,10 @@ describe.skipIf(process.platform === "win32")("argent cloud", () => {
     expect(fs.readFileSync(path.join(dir, "name"), "utf8")).toBe("argent cloud");
   });
 
-  it("runs ARGENT_CLOUD_BIN instead of the bundled binary", async () => {
+  it("runs ARGENT_DEV_CLOUD_BIN instead of the bundled binary", async () => {
     bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), 0));
     const dev = fakeClient(path.join(dir, "dev", "argent-cloud"), 0);
-    process.env.ARGENT_CLOUD_BIN = dev;
+    process.env.ARGENT_DEV_CLOUD_BIN = dev;
 
     await cloud(["--version"]);
 
@@ -93,12 +106,55 @@ describe.skipIf(process.platform === "win32")("argent cloud", () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it("ignores ARGENT_CLOUD_BIN, which the client's shims export", async () => {
+    const bin = fakeClient(path.join(dir, "pkg", "bin", "argent-cloud"), 0);
+    bundled.binaryPath.mockReturnValue(bin);
+    process.env.ARGENT_CLOUD_BIN = fakeClient(path.join(dir, "standalone", "argent-cloud"), 0);
+
+    await cloud(["--version"]);
+
+    expect(ran()).toEqual([bin, "--version"]);
+  });
+
+  it("replaces itself with the client through execve where Node has it", async () => {
+    const bin = fakeClient(path.join(dir, "pkg", "bin", "argent-cloud"), 0);
+    bundled.binaryPath.mockReturnValue(bin);
+    // A real execve never returns; this one throws, which the spawn path covers.
+    const execve = vi.fn<Execve>(() => {
+      throw new Error("ENOEXEC");
+    });
+    proc.execve = execve;
+
+    await cloud(["login"]);
+
+    expect(execve).toHaveBeenCalledWith(
+      bin,
+      [bin, "login"],
+      expect.objectContaining({ ARGENT_CLOUD_COMMAND_NAME: "argent cloud" })
+    );
+    expect(ran()).toEqual([bin, "login"]);
+  });
+
+  it("does not try execve on a file that cannot run, since a failed execve aborts Node", () => {
+    const execve = vi.fn<Execve>();
+    proc.execve = execve;
+    const notExecutable = path.join(dir, "argent-cloud");
+    fs.writeFileSync(notExecutable, "#!/bin/sh\n", { mode: 0o644 });
+    // Executable, but neither a script nor a binary: execve fails with ENOEXEC.
+    const notRunnable = path.join(dir, "argent-cloud-garbage");
+    fs.writeFileSync(notRunnable, "garbage\n", { mode: 0o755 });
+
+    replaceProcess(notExecutable, ["status"], {});
+    replaceProcess(notRunnable, ["status"], {});
+
+    expect(execve).not.toHaveBeenCalled();
+  });
+
   it("prints why there is no client and exits 1, running nothing", async () => {
-    const message = "There is no argent-cloud build for Windows. Install it inside WSL instead.";
     bundled.binaryPath.mockImplementation(() => {
-      throw Object.assign(new Error(message), {
+      throw Object.assign(new Error("argent-cloud is not installed"), {
         name: "ArgentCloudBinaryError",
-        code: "UNSUPPORTED_PLATFORM",
+        code: "BINARY_NOT_INSTALLED",
       });
     });
     const onPath = path.join(dir, "path");
@@ -111,7 +167,11 @@ describe.skipIf(process.platform === "win32")("argent cloud", () => {
 
     await expect(cloud(["login"])).rejects.toEqual(new ExitError(1));
 
-    expect(errors).toHaveBeenCalledWith(`argent cloud: ${message}`);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^argent cloud: The Argent Cloud client is not installed: .*Reinstall Argent/
+      )
+    );
     expect(ran()).toBeNull();
   });
 });

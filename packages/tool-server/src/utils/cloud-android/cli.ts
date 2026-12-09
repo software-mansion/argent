@@ -5,7 +5,9 @@ import {
   ArgentCloudUnavailableError,
   argentCloudBin,
   argentCloudCommand,
+  argentCloudEnv,
   asArgentCloudCommand,
+  forgetArgentCloudBin,
 } from "../argent-cloud-bin";
 import type { CloudAndroidConfig } from "./config";
 
@@ -93,7 +95,7 @@ async function run(
     throw err;
   }
   const cmd = `${argentCloudCommand()} ${args[0]}`;
-  const env = { ...process.env };
+  const env = argentCloudEnv();
   const session = "session" in config ? config.session : cloudAndroidSession(config);
   if (session) env[SESSION_ENV] = session;
   else delete env[SESSION_ENV];
@@ -130,6 +132,8 @@ async function run(
     };
     child.on("error", (err: NodeJS.ErrnoException) => {
       done();
+      // Resolve the client again next time, as `sim-remote.ts` does.
+      if (err.code === "ENOENT") forgetArgentCloudBin();
       reject(
         new ArgentCloudCliError(
           `the Argent Cloud client (${bin}) did not start: ${err.message}`,
@@ -252,7 +256,7 @@ export async function heldAndroidLeases(config: CloudAndroidConfig): Promise<Cli
   return (leases ?? []).filter((l) => l.platform === "android" && l.held_here && l.adb_serial);
 }
 
-/** Discovery is read-only. Older clients omit platforms and offer no shared Android target. */
+/** Discovery is read-only. A login without Android lists no `android` among its platforms. */
 export async function sessionAllowsAndroid(
   config: { session: string },
   timeoutMs: number

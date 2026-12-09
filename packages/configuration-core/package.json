@@ -12,7 +12,7 @@
     "typecheck:tests": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "argent-cloud": "^1.5.2",
+    "argent-cloud": "^1.6.0",
     "dotenv": "^18.0.8"
   },
   "devDependencies": {

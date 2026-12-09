@@ -140,8 +140,13 @@ export {
 // The Argent Cloud client Argent runs, shared by the tool-server and the CLI.
 export {
   resolveArgentCloudClient,
+  argentCloudClientEnv,
+  forArgentCloudUser,
+  isArgentCloudUnsupportedHere,
+  __resetArgentCloudPlatformForTests,
   ARGENT_CLOUD_COMMAND,
-  ARGENT_CLOUD_BIN_ENV,
+  ARGENT_CLOUD_COMMAND_NAME_ENV,
+  ARGENT_DEV_CLOUD_BIN_ENV,
   type ArgentCloudClient,
   type ArgentCloudClientErrorCode,
 } from "./argent-cloud.js";

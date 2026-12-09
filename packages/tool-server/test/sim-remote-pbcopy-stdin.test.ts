@@ -22,14 +22,14 @@ describe.skipIf(process.platform === "win32")("simctlPbcopy", () => {
     writeFileSync(bin, `#!/bin/sh\necho "$@" > "${dir}/args"\ncat > "${dir}/stdin"\n`);
     chmodSync(bin, 0o755);
     // On PATH, an installed `argent-cloud` would be found first.
-    envBin = process.env.ARGENT_CLOUD_BIN;
-    process.env.ARGENT_CLOUD_BIN = bin;
+    envBin = process.env.ARGENT_DEV_CLOUD_BIN;
+    process.env.ARGENT_DEV_CLOUD_BIN = bin;
     forgetArgentCloudBin();
   });
 
   afterEach(() => {
-    if (envBin === undefined) delete process.env.ARGENT_CLOUD_BIN;
-    else process.env.ARGENT_CLOUD_BIN = envBin;
+    if (envBin === undefined) delete process.env.ARGENT_DEV_CLOUD_BIN;
+    else process.env.ARGENT_DEV_CLOUD_BIN = envBin;
     forgetArgentCloudBin();
     rmSync(dir, { recursive: true, force: true });
   });

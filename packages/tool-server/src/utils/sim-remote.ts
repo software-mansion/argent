@@ -7,15 +7,18 @@ const execFileAsync = promisify(execFile);
 /**
  * Thin wrapper around the Argent Cloud client bundled with Argent (see `argent-cloud-bin`).
  *
- * Failures throw with the CLI's stderr appended, so auth and orchestrator-side
- * errors reach the agent verbatim. Commands taking a device id strip a
- * `remote:` prefix, so callers need not normalise first.
+ * Failures throw with the client's stderr appended, so auth and orchestrator-side
+ * errors reach the agent, with commands the client names spelled as
+ * `argent cloud …` and its update advice as an Argent update
+ * (`asArgentCloudCommand`). Commands taking a device id strip a `remote:`
+ * prefix, so callers need not normalise first.
  */
 
 import { stripRemotePrefix } from "./device-info";
 import {
   argentCloudBin,
   argentCloudCommand,
+  argentCloudEnv,
   asArgentCloudCommand,
   forgetArgentCloudBin,
 } from "./argent-cloud-bin";
@@ -43,6 +46,7 @@ async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
       signal: options?.signal,
+      env: argentCloudEnv(),
     });
     if (options?.stdin !== undefined) {
       // The async execFile takes no `input`. A CLI that exited early breaks
@@ -63,7 +67,7 @@ async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout
 }
 
 /**
- * Shape of `sim-remote simctl list devices --json`, mirroring Apple's
+ * Shape of the client's `simctl list devices --json`, mirroring Apple's
  * `xcrun simctl list devices --json`.
  */
 interface SimRemoteDevice {
@@ -94,7 +98,7 @@ export async function simctlListDevices(options?: {
 }
 
 // A simulator's runtime kind is fixed at creation, so memoize it per-UDID and
-// keep the `sim-remote simctl list` round-trip off repeated calls. Only
+// keep the client's `simctl list` round-trip off repeated calls. Only
 // successful lookups are cached.
 const remoteRuntimeKindCache = new Map<string, "mobile" | "tv">();
 
@@ -198,7 +202,7 @@ export async function simctlPrivacy(
 
 /**
  * Remote analogue of `xcrun simctl status_bar <udid> <action> ...` — overrides
- * or clears the remote simulator's status bar. `sim-remote simctl` forwards its
+ * or clears the remote simulator's status bar. The client's `simctl` forwards its
  * arguments verbatim, so the argv is the local one minus the udid.
  */
 export async function simctlStatusBar(
@@ -386,7 +390,7 @@ export async function screenRecordFetch(
   );
 }
 
-/** What `sim-remote fold --json` prints. */
+/** What the client's `fold --json` prints. */
 const remoteFoldSchema = z.object({
   /** The angle the hinge was moved to, in degrees. */
   hinge_angle: z.number(),
@@ -433,9 +437,9 @@ const moqInfoSchema = z.object({
 export type MoqInfo = z.infer<typeof moqInfoSchema>;
 
 /**
- * Whether the CLI refused `args` because this binary or router lacks that
- * subcommand (unknown subcommand on older CLIs, or no lease API on older
- * routers for `stream-info`).
+ * Whether the client refused a stream command because it or the router lacks
+ * it: no lease API on an older router for `stream-info`, or no `moq-info` in
+ * a client that dropped it.
  */
 function isUnsupportedStreamCommand(err: unknown): boolean {
   const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };

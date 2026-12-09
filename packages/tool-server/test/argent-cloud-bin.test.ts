@@ -10,15 +10,20 @@ vi.unmock("../src/utils/argent-cloud-bin");
 const bundled = vi.hoisted(() => ({ binaryPath: vi.fn<() => string>() }));
 vi.mock("argent-cloud", () => bundled);
 
+import { __resetArgentCloudPlatformForTests } from "@argent/configuration-core";
 import {
   ArgentCloudUnavailableError,
+  __resetArgentCloudBinForTests,
   argentCloudBin,
   argentCloudUnavailableReason,
   forgetArgentCloudBin,
 } from "../src/utils/argent-cloud-bin";
 import { moqInfo, simctlListDevices } from "../src/utils/sim-remote";
 
-const ENV_KEYS = ["PATH", "HOME", "ARGENT_CLOUD_BIN"] as const;
+const ENV_KEYS = ["PATH", "HOME", "ARGENT_DEV_CLOUD_BIN", "ARGENT_CLOUD_BIN"] as const;
+const realPlatform = process.platform;
+const setPlatform = (platform: NodeJS.Platform) =>
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
 const saved: Record<string, string | undefined> = {};
 
 let root: string;
@@ -52,9 +57,11 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     await mkdir(pathDir, { recursive: true });
     process.env.PATH = `${pathDir}:/usr/bin:/bin`;
     process.env.HOME = join(root, "home");
+    delete process.env.ARGENT_DEV_CLOUD_BIN;
     delete process.env.ARGENT_CLOUD_BIN;
     bundled.binaryPath.mockReset().mockReturnValue(bundledBin);
-    forgetArgentCloudBin();
+    __resetArgentCloudBinForTests();
+    __resetArgentCloudPlatformForTests();
   });
 
   afterEach(async () => {
@@ -62,7 +69,10 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
-    forgetArgentCloudBin();
+    setPlatform(realPlatform);
+    vi.restoreAllMocks();
+    __resetArgentCloudBinForTests();
+    __resetArgentCloudPlatformForTests();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -76,27 +86,129 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     await expect(simctlListDevices()).resolves.toEqual({ devices: { bundled: [] } });
   });
 
-  it("runs ARGENT_CLOUD_BIN instead of the bundled client", async () => {
+  it("runs ARGENT_DEV_CLOUD_BIN instead of the bundled client", async () => {
     await client(listJson("bundled"));
-    process.env.ARGENT_CLOUD_BIN = await stub(join(root, "dev"), "argent-cloud", listJson("dev"));
+    process.env.ARGENT_DEV_CLOUD_BIN = await stub(
+      join(root, "dev"),
+      "argent-cloud",
+      listJson("dev")
+    );
     await expect(simctlListDevices()).resolves.toEqual({ devices: { dev: [] } });
   });
 
-  it("runs nothing when ARGENT_CLOUD_BIN is not executable", async () => {
+  it("runs nothing when ARGENT_DEV_CLOUD_BIN is not executable", async () => {
     await client(listJson("bundled"));
-    process.env.ARGENT_CLOUD_BIN = join(root, "missing", "argent-cloud");
+    process.env.ARGENT_DEV_CLOUD_BIN = join(root, "missing", "argent-cloud");
     await expect(simctlListDevices()).rejects.toThrow(ArgentCloudUnavailableError);
-    expect(await argentCloudUnavailableReason()).toMatch(/ARGENT_CLOUD_BIN is set to .*missing/);
+    expect(await argentCloudUnavailableReason()).toMatch(
+      /ARGENT_DEV_CLOUD_BIN is set to .*missing/
+    );
   });
 
-  it("reports the argent-cloud message where there is no build, and falls back to nothing", async () => {
+  it("words a missing build for an Argent user, and falls back to nothing", async () => {
     await stub(pathDir, "argent-cloud", listJson("path"));
-    const message = "There is no argent-cloud build for Windows. Install it inside WSL instead.";
+    setPlatform("win32");
     bundled.binaryPath.mockImplementation(() => {
-      throw binaryError("UNSUPPORTED_PLATFORM", message);
+      throw binaryError(
+        "UNSUPPORTED_PLATFORM",
+        "There is no argent-cloud build for Windows. Install it inside WSL instead."
+      );
     });
-    expect(await argentCloudUnavailableReason()).toBe(message);
-    await expect(simctlListDevices()).rejects.toThrow(message);
+    const reason = await argentCloudUnavailableReason();
+    expect(reason).toBe(
+      "There is no Argent Cloud client for Windows. To use Argent Cloud, install and run Argent inside WSL."
+    );
+    setPlatform(realPlatform);
+    await expect(simctlListDevices()).rejects.toThrow(ArgentCloudUnavailableError);
+  });
+
+  it("tells an Argent user to reinstall Argent, not argent-cloud, when the platform package is missing", async () => {
+    bundled.binaryPath.mockImplementation(() => {
+      throw binaryError(
+        "BINARY_NOT_INSTALLED",
+        "@swmansion/argent-cloud-darwin-arm64 is not installed, so argent-cloud has no binary to run. Reinstall argent-cloud with optional dependencies enabled (without --omit=optional, --no-optional or --ignore-optional)."
+      );
+    });
+    const reason = await argentCloudUnavailableReason();
+    expect(reason).toMatch(
+      /^The Argent Cloud client is not installed: @swmansion\/argent-cloud-darwin-arm64 is missing.*Reinstall Argent with optional dependencies enabled/
+    );
+    expect(reason).not.toMatch(/Reinstall argent-cloud/);
+  });
+
+  it("refuses a glibc older than 2.35 before running anything", async () => {
+    await client(listJson("bundled"));
+    setPlatform("linux");
+    const report = vi
+      .spyOn(process.report, "getReport")
+      .mockReturnValue({ header: { glibcVersionRuntime: "2.31" } } as never);
+    expect(await argentCloudUnavailableReason()).toBe(
+      "The Argent Cloud client needs glibc 2.35 or later, and this system has glibc 2.31."
+    );
+    expect(bundled.binaryPath).not.toHaveBeenCalled();
+
+    __resetArgentCloudPlatformForTests();
+    report.mockReturnValue({ header: { glibcVersionRuntime: "2.39" } } as never);
+    expect(await argentCloudBin()).toBe(bundledBin);
+  });
+
+  it("ignores ARGENT_CLOUD_BIN, which the client's Maestro and Appium shims export", async () => {
+    await client(listJson("bundled"));
+    process.env.ARGENT_CLOUD_BIN = await stub(
+      join(root, "standalone"),
+      "argent-cloud",
+      listJson("x")
+    );
+    expect(await argentCloudBin()).toBe(bundledBin);
+    process.env.ARGENT_CLOUD_BIN = await stub(
+      join(root, "standalone"),
+      "sim-remote",
+      listJson("x")
+    );
+    expect(await argentCloudUnavailableReason()).toBeNull();
+  });
+
+  it("keeps running the same path after argent-cloud is upgraded in place", async () => {
+    await client(listJson("old"));
+    await simctlListDevices();
+    // The module Node loaded first expects the old platform package now.
+    bundled.binaryPath.mockImplementation(() => {
+      throw binaryError(
+        "BINARY_NOT_INSTALLED",
+        "argent-cloud 1.6.0 needs @swmansion/argent-cloud-darwin-arm64@1.6.0, but found 1.6.1 at /x. Reinstall argent-cloud with optional dependencies enabled."
+      );
+    });
+    forgetArgentCloudBin();
+    await client(listJson("new"));
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { new: [] } });
+
+    forgetArgentCloudBin();
+    await rm(bundledBin);
+    expect(await argentCloudUnavailableReason()).toMatch(
+      /is at 1\.6\.1, but Argent's argent-cloud needs 1\.6\.0\. Reinstall Argent\. If Argent or its Argent Cloud client was updated while the tool-server ran, restart the tool-server: run `argent server stop`/
+    );
+  });
+
+  it("does not fall back to an earlier client when the override becomes unusable", async () => {
+    await client(listJson("bundled"));
+    await simctlListDevices();
+    forgetArgentCloudBin();
+    process.env.ARGENT_DEV_CLOUD_BIN = join(root, "missing", "argent-cloud");
+    expect(await argentCloudUnavailableReason()).toMatch(/ARGENT_DEV_CLOUD_BIN is set to/);
+  });
+
+  it("runs the client with ARGENT_CLOUD_COMMAND_NAME, so it names `argent cloud`", async () => {
+    await client(`echo "{\\"devices\\":{\\"$ARGENT_CLOUD_COMMAND_NAME\\":[]}}"`);
+    await expect(simctlListDevices()).resolves.toEqual({ devices: { "argent cloud": [] } });
+  });
+
+  it("turns the client's advice to update argent-cloud into an Argent update", async () => {
+    await client(
+      `echo 'error: the server does not support this client\n  hint: Update argent-cloud: this build is not compatible with the server.' >&2; exit 1`
+    );
+    await expect(simctlListDevices()).rejects.toThrow(
+      /hint: Update Argent \(`argent update`\): this build is not compatible/
+    );
   });
 
   it("resolves again after the cached binary disappears", async () => {
@@ -122,13 +234,13 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     await expect(simctlListDevices()).rejects.toThrow(/hint: Run: argent cloud login/);
   });
 
-  it("refuses an ARGENT_CLOUD_BIN whose name does not start with argent-cloud", async () => {
+  it("refuses an ARGENT_DEV_CLOUD_BIN whose name does not start with argent-cloud", async () => {
     await client(listJson("bundled"));
     for (const name of ["sim-remote", "custom-argent-cloud"]) {
-      process.env.ARGENT_CLOUD_BIN = await stub(join(root, "dev"), name, listJson("dev"));
+      process.env.ARGENT_DEV_CLOUD_BIN = await stub(join(root, "dev"), name, listJson("dev"));
       expect(await argentCloudUnavailableReason()).toMatch(/does not start with argent-cloud/);
     }
-    process.env.ARGENT_CLOUD_BIN = await stub(
+    process.env.ARGENT_DEV_CLOUD_BIN = await stub(
       join(root, "dev"),
       "argent-cloud-dev",
       listJson("dev")
@@ -136,12 +248,12 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     await expect(simctlListDevices()).resolves.toEqual({ devices: { dev: [] } });
   });
 
-  it("resolves a relative ARGENT_CLOUD_BIN to an absolute path", async () => {
+  it("resolves a relative ARGENT_DEV_CLOUD_BIN to an absolute path", async () => {
     const dev = await stub(join(root, "dev"), "argent-cloud", listJson("dev"));
     const cwd = process.cwd();
     process.chdir(root);
     try {
-      process.env.ARGENT_CLOUD_BIN = "dev/argent-cloud";
+      process.env.ARGENT_DEV_CLOUD_BIN = "dev/argent-cloud";
       expect(await argentCloudBin()).toBe(join(process.cwd(), "dev", "argent-cloud"));
       expect(await realpath(await argentCloudBin())).toBe(await realpath(dev));
     } finally {
@@ -158,7 +270,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
       throw new SyntaxError("Unexpected token in JSON");
     });
     expect(await argentCloudUnavailableReason()).toMatch(
-      /could not find its binary: Unexpected token in JSON\. Reinstall Argent\./
+      /could not find the Argent Cloud client: Unexpected token in JSON\. Reinstall Argent\./
     );
   });
 
