@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { FAILURE_CODES, FailureError } from "@argent/registry";
 import { MACOS_APP_ID_PREFIX, isIosPhysicalUdid } from "../device-info";
+import { externalNativeId } from "../external-devices";
 import { trackedMacosAppKind, trackedMacosAppVendorId } from "../macos-app-kind";
 import type { CDPTarget } from "./discovery";
 
@@ -286,7 +287,8 @@ export function selectTarget(
       }
       if (
         !named &&
-        isIosPhysicalUdid(deviceId) &&
+        // A provider's iPhone is `ext:<provider>:<udid>`.
+        isIosPhysicalUdid(externalNativeId(deviceId)) &&
         !pool.some(
           (t) => t.deviceName !== undefined && PHYSICAL_APPLE_DEVICE_NAMES.has(t.deviceName)
         )

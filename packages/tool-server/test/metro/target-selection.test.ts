@@ -142,6 +142,13 @@ describe("selectTarget", () => {
       expect(getFailureSignal(err)).toMatchObject(MISMATCH_SIGNAL);
       expect(err.message).toMatch(/Local Network/);
     });
+
+    it("refuses a simulator's runtime for a provider's iPhone too", () => {
+      const err = thrownBy(() =>
+        selectTarget([iosTarget("com.example.app")], 8081, { deviceId: `ext:acme:${PHONE_UDID}` })
+      );
+      expect(getFailureSignal(err)).toMatchObject(MISMATCH_SIGNAL);
+    });
   });
 
   it("falls back to C++ connection", () => {
