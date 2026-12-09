@@ -447,9 +447,10 @@ function afterTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
 // Ranking among an anchor's followers. Position first, then frame AREA so that
 // coincident top-left corners — a container and the label leaf flush inside it,
 // an everyday flattened-tree shape — resolve to the smaller, more specific
-// element (the "smallest frame wins" doctrine `selectorToFrame` ranks by), then the individual extents, which separate shapes
-// equal area cannot. Only frames identical on all four fields fall back to tree
-// order, and those are indistinguishable to act on anyway.
+// element (the "smallest frame wins" doctrine `selectorToFrame` ranks by), then
+// the individual extents, which separate shapes equal area cannot. Only frames
+// identical on all four fields fall back to tree order, and those are
+// indistinguishable to act on anyway.
 function comparePick(a: DescribeFrame, b: DescribeFrame): number {
   return frameArea(a) - frameArea(b) || a.width - b.width || a.height - b.height;
 }

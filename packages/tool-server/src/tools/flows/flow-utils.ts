@@ -1322,8 +1322,8 @@ type YamlFlowFile = {
  * exact inverse (bare string ⇒ loose, map ⇒ strict). Collapsing a strict text
  * selector too would promote it to loose on re-parse, sending it through the
  * identifier-first fallback it was never verified against — e.g. a
- * recorder-captured `{ text: "Save" }` hijacked by a `testID="save"` elsewhere
- * on screen.
+ * recorded `{ text: "Save" }` hijacked by a `testID="save"` elsewhere on
+ * screen.
  */
 export function selectorToYaml(sel: FlowSelector): YamlSelector {
   // `parseSelector` accepts a closed key set, so anything else serializes into a

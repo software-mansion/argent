@@ -42,8 +42,8 @@ export interface DescribeNode {
   typedValue?: boolean;
   // `label` is not the element's own: a clickable view with no label took the
   // text of the views inside it, as `describe` does. A `text` check, a
-  // `next` pick and a `next`/`after` anchor take a match inside it over it, and
-  // the recorder never names a scope by it. Set by the Android flow adapter and
+  // `next` pick and a `next`/`after` anchor take a match inside it over it.
+  // Set by the Android flow adapter and
   // Chromium's runner read (an element with a state named by the text inside
   // it); the describe tool leaves it unset.
   borrowedLabel?: boolean;

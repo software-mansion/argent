@@ -161,7 +161,7 @@ function gestureTargetLabel(
  *
  * Undefined only for a step carrying no travel, which `parseFlow` rejects
  * ("swipe needs exactly one of `direction`, `to`, or `by`") and nothing else
- * builds — `swipe` has no recorder spelling.
+ * builds.
  */
 function swipeLabel(
   step: Extract<FlowStep, { kind: "swipe" }>,
@@ -294,13 +294,10 @@ interface FlowStepDefinition<S extends FlowStep> {
 /** `tap` and `long-press` address a point the same way: a selector, else raw coordinates. */
 const POINT_GESTURE_STEP: FlowStepDefinition<Extract<FlowStep, { kind: "tap" | "long-press" }>> = {
   // `times` (tap) and `duration` (long-press) change what replays, so a summary
-  // line that drops them misdescribes the file. `times` has a second reason:
-  // `tap` is one of the kinds the recorder builds, and the recorder echoes this
-  // line alone rather than the growing YAML, so it is the author's only per-step
-  // view of what was appended. `long-press` has no recorder path, so it reaches
-  // an author only through flow-finish-recording's `summary`, which returns
-  // `flowFile` beside it. Neither kind carries a `delayMs` (only `tool` steps
-  // do), so no delayLabel here.
+  // line that drops them misdescribes the file. A step line echoes this line
+  // alone rather than the growing YAML, so it is the author's only per-step
+  // view of what was appended. Neither kind carries a `delayMs` (only `tool`
+  // steps do), so no delayLabel here.
   //
   // Four replay-affecting fields render on neither surface — `type.submit`,
   // `await.timeout`, `idle.timeout`, `idle.stableFor` — so a summary line alone
