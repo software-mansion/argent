@@ -104,6 +104,7 @@ function isLargeImage(n: DescribeNode): boolean {
 function needsBounds(n: DescribeNode): boolean {
   if (
     n.scrollable ||
+    n.clipped ||
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||

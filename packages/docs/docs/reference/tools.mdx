@@ -320,6 +320,8 @@ By default, `screenshot` captures an Apple TV simulator frame as JPEG and resize
 
 On Chromium, `describe` reports a zero-area frame when a rotated container fully clips an element along one axis.
 
+On Android, `describe` shows `(x,y,w,h)` for an element that its container or the screen cuts, such as a list row that is partly scrolled out of its list. These bounds cover only the visible part of the element. Scroll to show the rest of the element before you tap it. A tree from `uiautomator dump` (`source: "uiautomator"`), Jetpack Compose elements, and the elements of a web page in a WebView show such an element as `@(x,y)`.
+
 On Chromium, `describe` shows the current value of a text field or a select element. It does not show the value of a password field, a one-time code field, or a payment card field.
 
 On Android, Chrome 158 and later does not give the page of a regular tab to the accessibility tree. In this case, `describe` reads the DOM of the visible tab through the DevTools socket of the browser:
