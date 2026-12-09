@@ -239,6 +239,17 @@ afterEach(() => {
 });
 
 describe("list-devices", () => {
+  // These cases model a Mac with Xcode: the simctl mocks answer, and the cloud
+  // client is logged out, which adds no note there. On a Linux CI runner the
+  // real platform would add the "cannot run iOS simulators" note to each.
+  const realPlatform = process.platform;
+  beforeEach(() =>
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true })
+  );
+  afterEach(() =>
+    Object.defineProperty(process, "platform", { value: realPlatform, configurable: true })
+  );
+
   it("merges iOS simulators and Android devices into a single tagged array", async () => {
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "xcrun" && args[0] === "simctl" && args[1] === "list") {
@@ -1016,6 +1027,15 @@ describe("list-devices", () => {
  * already in use, so the plain row is the one that goes.
  */
 describe("list-devices — external provider shadows", () => {
+  // Modeled on a Mac with Xcode, like the "list-devices" cases above.
+  const realPlatform = process.platform;
+  beforeEach(() =>
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true })
+  );
+  afterEach(() =>
+    Object.defineProperty(process, "platform", { value: realPlatform, configurable: true })
+  );
+
   const CLAIMED_UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 
   let temporaryDirectory: string;
