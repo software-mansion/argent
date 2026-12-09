@@ -1398,6 +1398,31 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(logEntries.find((e) => e.event === "auto_screenshot")?.reason).toBe("tree-unchanged");
   });
 
+  it("triggers a screenshot when a tap leaves the tree unchanged but drops describe's hint", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      ...Array.from(
+        { length: 12 },
+        (_, i) => `  AXButton "Row ${i}" @(0.5,${(0.1 + i * 0.05).toFixed(2)})`
+      ),
+    ].join("\n");
+    describeHint = "Argent could not verify all pre-boot accessibility settings.";
+    await tap();
+
+    // The read recovered and the tap changed nothing: only the hint line is gone.
+    describeHint = undefined;
+    const second = await tap();
+    expect(textOf(second)).toContain("--- Screen after action ---");
+
+    const reasons = readFileSync(join(TEST_HOME, "mcp-calls.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((entry) => entry.event === "auto_screenshot")
+      .map((entry) => entry.reason);
+    expect(reasons.slice(-2)).toEqual(["degraded-tree", "tree-unchanged"]);
+  });
+
   it("still captures a screenshot for visual-spatial gestures even on a rich settled tree", async () => {
     describeText = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",

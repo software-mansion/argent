@@ -162,6 +162,27 @@ describe("describe ax-service adapter", () => {
     });
   });
 
+  it("prints the bounds of a row the screen edge cuts, and a point for a row on screen", () => {
+    const root = adaptAXDescribeToDescribeResult({
+      alertVisible: false,
+      elements: [
+        {
+          label: "Language & Region",
+          frame: { x: 0.04, y: 0.9, width: 0.92, height: 0.06 },
+          traits: ["button"],
+        },
+        {
+          label: "Trackpad",
+          frame: { x: 0.04, y: 0.96, width: 0.92, height: 0.06 },
+          traits: ["button"],
+        },
+      ],
+    });
+    const out = formatDescribeTree(root, { source: "ax-service" });
+    expect(out).toContain('AXButton "Language & Region" @(0.5,0.93)');
+    expect(out).toContain('AXButton "Trackpad" (0.04,0.96,0.92,0.04)');
+  });
+
   it("drops elements with zero-size frames after clamping", () => {
     const node = adaptAXElement({
       label: "Offscreen",
