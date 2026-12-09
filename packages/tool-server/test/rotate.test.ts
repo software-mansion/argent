@@ -130,6 +130,29 @@ describe("rotate tool", () => {
     expect(readAndroidSurfaceRotation).toHaveBeenCalledTimes(1);
   });
 
+  it("bounds a hung Android rotation read to the timeout without a lock note", async () => {
+    vi.useFakeTimers();
+    vi.mocked(readAndroidSurfaceRotation).mockReturnValue(new Promise(() => {}));
+
+    const run = rotateTool.execute({}, { udid: ANDROID_SERIAL, orientation: "LandscapeLeft" });
+    const settled = expect(run).resolves.toEqual({ orientation: "LandscapeLeft" });
+    await vi.advanceTimersByTimeAsync(ANDROID_ROTATION_TIMEOUT_MS);
+    await settled;
+  });
+
+  it("stops waiting for Android rotation when aborted", async () => {
+    vi.useFakeTimers();
+    vi.mocked(readAndroidSurfaceRotation).mockResolvedValue(0);
+    const controller = new AbortController();
+
+    const run = rotateTool.execute({}, { udid: ANDROID_SERIAL, orientation: "LandscapeLeft" }, {
+      signal: controller.signal,
+    } as never);
+    await vi.advanceTimersByTimeAsync(50);
+    controller.abort();
+    await expect(run).resolves.toEqual({ orientation: "LandscapeLeft" });
+  });
+
   it.each([IOS_UDID, REMOTE_IOS_UDID])("rotates %s without probing adb", async (udid) => {
     await expect(rotateTool.execute({}, { udid, orientation: "Portrait" })).resolves.toEqual({
       orientation: "Portrait",

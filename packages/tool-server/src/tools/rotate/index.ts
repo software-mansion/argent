@@ -7,7 +7,7 @@ import { ADB_DEVICES_TIMEOUT_MS, isAndroidTv } from "../../utils/adb";
 import { UnsupportedOperationError } from "../../utils/capability";
 import { androidDevtoolsRotationPeek } from "../../utils/android-devtools-rotation-peek";
 import { readAndroidSurfaceRotation, type RotationPeek } from "../../utils/device-orientation";
-import { sleep } from "../../utils/timing";
+import { settleWithin, sleepOrAbort } from "../../utils/timing";
 
 interface Result {
   orientation: string;
@@ -54,21 +54,30 @@ const ANDROID_ROTATION_POLL_MS = 100;
 
 /**
  * Wait until the Android display reports `rotation`. True once it does, false
- * when it does not within the timeout, and null when the rotation cannot be
- * read, which ends the wait at once.
+ * when it stays at another rotation through the timeout, and null when the
+ * rotation cannot be read or the call is aborted.
  */
 async function awaitAndroidRotation(
   serial: string,
   rotation: number,
-  peek: RotationPeek
+  peek: RotationPeek,
+  signal?: AbortSignal
 ): Promise<boolean | null> {
   const deadline = Date.now() + ANDROID_ROTATION_TIMEOUT_MS;
+  let sawReading = false;
   for (;;) {
-    const current = await readAndroidSurfaceRotation(serial, peek);
-    if (current === null) return null;
-    if (current === rotation) return true;
-    if (Date.now() >= deadline) return false;
-    await sleep(ANDROID_ROTATION_POLL_MS);
+    if (signal?.aborted) return null;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return sawReading ? false : null;
+    const read = await settleWithin(readAndroidSurfaceRotation(serial, peek), remaining, signal);
+    if (read.type === "aborted") return null;
+    if (read.type === "timeout") return sawReading ? false : null;
+    if (read.type === "error" || read.value === null) return null;
+    sawReading = true;
+    if (read.value === rotation) return true;
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    if (!(await sleepOrAbort(Math.min(ANDROID_ROTATION_POLL_MS, left), signal))) return null;
   }
 }
 
@@ -98,7 +107,7 @@ Returns { orientation, note? }. Fails on a TV target, or if the target device is
     // The simulator-server is resolved in execute, after the Android TV check, so a
     // TV is refused without first starting one.
     services: () => ({}),
-    async execute(_services, params) {
+    async execute(_services, params, ctx) {
       const device = resolveDevice(params.udid);
       if (device.platform === "android" && (await isAndroidTvForRotate(device.id)))
         throw new UnsupportedOperationError("rotate", device, "Android TV has a fixed orientation");
@@ -109,7 +118,8 @@ Returns { orientation, note? }. Fails on a TV target, or if the target device is
         const turned = await awaitAndroidRotation(
           device.id,
           ANDROID_SURFACE_ROTATION[params.orientation],
-          androidDevtoolsRotationPeek(registry, device)
+          androidDevtoolsRotationPeek(registry, device),
+          ctx?.signal
         );
         if (turned === false) {
           return {
