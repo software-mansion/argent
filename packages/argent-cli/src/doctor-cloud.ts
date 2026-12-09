@@ -231,7 +231,7 @@ export function argentCloudChecks(
       status: "warn",
       label: "Argent Cloud: the running client daemon refuses this client",
       detail: login.reason,
-      fix: `${ARGENT_CLOUD_COMMAND} daemon stop (this ends the session it holds and releases its machine), wait a few seconds, then ${ARGENT_CLOUD_COMMAND} status`,
+      fix: `${ARGENT_CLOUD_COMMAND} daemon stop (this ends the session it holds and releases its machine), then ${ARGENT_CLOUD_COMMAND} status`,
     });
   } else if (login?.state === "unknown") {
     checks.push({
