@@ -67,6 +67,21 @@ describe.skipIf(process.platform === "win32")("argent cloud", () => {
     expect(process.exitCode).toBe(3);
   });
 
+  it("tells the client to print its commands as `argent cloud`", async () => {
+    const bin = path.join(dir, "pkg", "bin", "argent-cloud");
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(
+      bin,
+      `#!/bin/sh\nprintf '%s' "$ARGENT_CLOUD_COMMAND_NAME" > "${path.join(dir, "name")}"\n`,
+      { mode: 0o755 }
+    );
+    bundled.binaryPath.mockReturnValue(bin);
+
+    await cloud(["status"]);
+
+    expect(fs.readFileSync(path.join(dir, "name"), "utf8")).toBe("argent cloud");
+  });
+
   it("runs ARGENT_CLOUD_BIN instead of the bundled binary", async () => {
     bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), 0));
     const dev = fakeClient(path.join(dir, "dev", "argent-cloud"), 0);

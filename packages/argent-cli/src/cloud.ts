@@ -45,14 +45,19 @@ function relaySignals(child: ChildProcess): () => void {
 
 /**
  * Runs `bin` by its path, so `argv[0]` keeps its `argent-cloud` name: the
- * binary picks its command set by that name.
+ * binary picks its command set by that name. `ARGENT_CLOUD_COMMAND_NAME` makes
+ * the client print `argent cloud …` in its own hints, since the bundled binary
+ * is not on `PATH`. Older clients ignore it.
  */
 function runInherited(
   bin: string,
   args: string[]
 ): Promise<{ code: number; signal?: NodeJS.Signals }> {
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { stdio: "inherit" });
+    const child = spawn(bin, args, {
+      stdio: "inherit",
+      env: { ...process.env, ARGENT_CLOUD_COMMAND_NAME: "argent cloud" },
+    });
     const stopRelaying = relaySignals(child);
     child.on("error", (err) => {
       stopRelaying();
