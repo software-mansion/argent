@@ -4197,9 +4197,9 @@ export function secretVarProblem(step: FlowStep, vars: FlowVars): string | undef
 
 /**
  * Why a field of the step's own body holds a reference it cannot, or
- * undefined. A recorder asks it of a call before the call runs.
+ * undefined.
  */
-export function stepReferenceProblem(step: FlowStep): string | undefined {
+function stepReferenceProblem(step: FlowStep): string | undefined {
   for (const field of outputReferenceFields(step)) {
     if (!holdsReferenceMarker(field.value)) continue;
     const locator = escapeInline(

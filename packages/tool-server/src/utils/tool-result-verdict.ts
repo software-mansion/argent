@@ -10,7 +10,7 @@ import { AWAIT_UI_ELEMENT_TOOL_ID, isUnmetWaitResult, type UnmetWaitCause } from
  * it off the note of a result without the field; the other wait tools always
  * carry `cause`.
  */
-export function unmetWaitCause(tool: string, result: unknown): UnmetWaitCause {
+function unmetWaitCause(tool: string, result: unknown): UnmetWaitCause {
   if (tool === AWAIT_UI_ELEMENT_TOOL_ID) return unmetUiWaitCause(result);
   const carried = (result as { cause?: unknown } | null)?.cause;
   return carried === "unreadable" || carried === "cancelled" ? carried : "unmet";

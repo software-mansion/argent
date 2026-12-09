@@ -582,12 +582,12 @@ function withPanelKinds(step: FlowStep, reports: StepReport[]): FlowStep {
  * that does not exist yet is a save panel's file. The answer writes that file,
  * so a replay would infer an open panel, and the save panel would stay open.
  */
-export function withRecordedPanelKind(
+function withRecordedPanelKind(
   command: string,
   args: Record<string, unknown>,
   toolResult: unknown,
   // The action that ran: a recorded `action: "{{output:...}}"` is still a stub.
-  ranAction: unknown = args.action
+  ranAction: unknown
 ): Record<string, unknown> {
   if (command !== "file-panel" || ranAction !== "stub" || args.panelKind !== undefined) {
     return args;
