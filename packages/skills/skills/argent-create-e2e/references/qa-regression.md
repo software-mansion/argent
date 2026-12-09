@@ -1,6 +1,6 @@
 # Create a QA regression e2e test
 
-Load `argent-create-e2e` as the authoring engine. Follow its required references for recorder syntax, selectors, polish, platform exceptions, and repair. This guide adds the QA contract and completion gate.
+Load `argent-create-e2e` as the authoring engine. Follow its required references for step lines, selectors, platform exceptions, and repair. This guide adds the QA contract and completion gate.
 
 **Vega** supports `launch: { vega: ... }`, `await:`/`assert:` selectors, `snapshot:`, and `idle`. Network checks are unavailable on Vega. Navigate with recorded `tool: tv-remote` steps and type with `tool: keyboard`, which leaves item 5 with nothing to govern. A D-pad path is relative to where focus already is, so gate every move with item 4's identity check rather than assuming the cursor landed. Load `argent-targets` and read `references/tv.md` for focus reading and remote navigation.
 
@@ -13,7 +13,7 @@ Load `argent-create-e2e` as the authoring engine. Follow its required references
 A QA e2e test is complete only when:
 
 1. The test is standalone as defined in `argent-create-e2e`. In-test setup proves a deterministic data baseline. Repeated runs do not accumulate artifacts or require manual cleanup.
-2. The first walkthrough recorded every action and live structural check. Only the three documented polish insertions are unrecorded.
+2. The first walkthrough recorded every step live. No step was added after `e2e-finish-recording`.
 3. Every requirement maps to an executable check: `await:`, `assert:`, a reviewed `snapshot:`, or `tool: await-network-request`. Echoes and screenshots are not verdicts. A negative UI check needs the same stable selector established as visible earlier.
 4. Every screen change has destination identity followed by `idle` readiness.
 5. Targets satisfy the stable-selector and coordinate-fallback rules. QA keeps coordinates only for genuinely unlabeled targets. Vacuous on Vega, which has no coordinate targets.
@@ -69,15 +69,15 @@ The initial Light check establishes the selector used by the later `hidden` chec
 
 Follow `argent-create-e2e`'s start order and live-authoring cycle. Record each structural contract check when its state appears.
 
-Record a planned snapshot as a `snapshot:` step when its stable state shows, or add it during polish. A recorded snapshot writes its baseline; examine the image. If direct recovery changes state, re-record the affected behavior. A recovered walkthrough is not proof.
+Record a planned snapshot as a `snapshot:` step when its stable state shows. A recorded snapshot writes its baseline, or replaces it and says `Baseline updated`. Examine the image. If direct recovery changes state, re-record the affected behavior. A recovered walkthrough is not proof.
 
 ## 3. Make evidence discriminating
 
-- **State change:** prove the new state and the old state's absence when both can otherwise match.
+- **State change:** prove the new state and the old state's absence when both can otherwise match. For the on/off, selected, or disabled state of a control, use `checked`, `selected`, or `disabled` in the selector.
 - **Cancel/persistence:** cross the commit boundary. After cancel or save, leave, re-enter, then verify the stored state: unchanged after cancel or updated after save.
 - **Absence:** prove the containing screen and record the same stable selector as `visible`, then the action, then `hidden`. Do not add an unestablished `hidden` check only to strengthen a positive baseline. In a collection, viewport absence is not global absence. Use fixed seeded position, count, empty state, or other collection-wide evidence.
 - **Overlays:** use the create-e2e [obscured-target procedure](reliability-and-recovery.md#obscured-targets-and-persistent-overlays).
-- **Repeated controls:** prefer an id. Otherwise use a YAML-only scope. An action whose selector matches several elements is not recorded: add a scope. During polish, change an unstable scope. Prefer `within` a stable container. Use `text.in` to prove rendered membership inside that container.
+- **Repeated controls:** prefer an id. Otherwise use a YAML-only scope. An action whose selector matches several elements is not recorded: add a scope. Choose a stable scope before you send the step. Prefer `within` a stable container. Use `text.in` to prove rendered membership inside that container.
 - **Dynamic content:** assert controlled state or stable app chrome. Use anchored structure for unavoidable dynamic values and disclose the dependency.
 - **Visual state:** snapshot only a correct, settled, deterministic screen. Use full screen for global changes and `cropOn` for one component.
 - **Network requests:** record capture inside the test, after `launch:`, so both replays establish their own capture window. On Android, start just before the triggering action and stop after the wait. For many related requests, stop after the last wait. A wait requires a match, so use it only for requests the app must send. See [Network capture](live-authoring.md#network-capture).
@@ -86,7 +86,7 @@ Never put acceptance evidence inside `when:`. Use `when:` only for optional setu
 
 ## 4. Finish and audit
 
-Complete the create-e2e polish and blocking audit. Then:
+Complete the create-e2e blocking audit. Then:
 
 1. Map every contract row to an executed action or hard check.
 2. Build a navigation table with one row per screen change, naming both the identity gate and the readiness gate. A row missing either is a blocking defect.
@@ -96,17 +96,17 @@ Complete the create-e2e polish and blocking audit. Then:
 | ------------------ | ----------- | ------------------------- | --------- |
 | Tap `settings-tab` | Settings    | `settings-screen` visible | `idle`    |
 
-Repair a missing gate as the create-e2e blocking audit says: record identity live on the restored screen, and add `idle` in YAML as one of the three permitted polish insertions. Re-record any missing action or other structural check.
+Repair a missing gate as the create-e2e blocking audit says: record identity and `idle` live on the restored screen. Re-record any missing action or other structural check.
 
 ## 5. Prove two consecutive passes
 
 After the last edit and audit, set the streak to zero:
 
 1. Choose one runner for both passes. Use `e2e-execute` locally or `argent e2e run <name> --platform <platform>` for CI. Switching runners resets the streak.
-2. Seed, review, and freeze snapshot baselines. Baseline updates do not count as passes.
+2. The recording seeds the snapshot baselines. Review and freeze them. Baseline updates do not count as passes.
 3. Before mobile pass 1, recycle Argent services for this test's device: two warm passes are correlated evidence, because a fixed timing margin can pass twice simply because environment speed did not change. Scope `stop-all-simulator-servers` to `devices: [<device>]`. Never omit the scope: step 7 restarts this proof often, and every bare call sweeps the devices of all other agents. Use the MCP call for `e2e-execute`, or `argent run stop-all-simulator-servers --devices <device>` from the CLI's install. The reset must not change app or account data. For Chromium, let the runner boot the declared app and omit `device`. Vega owns no recyclable Argent services, so the teardown is a no-op there and both passes are warm.
 4. Run from the test's launch and setup without baseline-update mode. Count a pass only when `ok: true` and every acceptance check executed. A false `when:` can skip optional setup only. An errored step does not advance the streak, and the count mixes two kinds: read each reason. One that could not run (an unreadable tree under `idle`, an unresolvable `run:` target) is environment: fix it and rerun. **A failed `launch:` also scores `errored`, and it is a verdict about the app**; an app that no longer installs or starts is the regression this test exists to catch, so report it instead of rerunning. The exception is a reason that names an environment fix, such as an Argent update or `boot-device`: do that fix, then rerun.
-5. Resolve every passing-step warning before completion. Also resolve recorded-wait warnings from `e2e-finish-recording`. Follow [Live waits and checks](live-authoring.md#live-waits-and-checks). For runner warnings, `await: { idle: true }` raises [six different warnings](e2e-yaml.md#idle-readiness), each with its own repair, so read which one it is first. Inspect the screen, disclose the cause, and verify that surrounding acceptance checks use stable elements rather than stillness. A [selector-less gesture](e2e-yaml.md#directives) warning means the gesture was dispatched blind during a tree-source outage: do what the failure reason in the warning says, then rerun. Accepting that warning needs an app that serves no tree, which cannot satisfy this contract anyway.
+5. Resolve every passing-step warning before completion. For runner warnings, `await: { idle: true }` raises [six different warnings](e2e-yaml.md#idle-readiness), each with its own repair, so read which one it is first. Inspect the screen, disclose the cause, and verify that surrounding acceptance checks use stable elements rather than stillness. A [selector-less gesture](e2e-yaml.md#directives) warning means the gesture was dispatched blind during a tree-source outage: do what the failure reason in the warning says, then rerun. Accepting that warning needs an app that serves no tree, which cannot satisfy this contract anyway.
 6. Run the same YAML again immediately with the same runner. Do not manually reset app or account data.
 7. Reset the streak after any failure, edit, re-recording, baseline update, or state-changing manual recovery. Repair through `argent-create-e2e`, audit again, and restart with fresh services.
 

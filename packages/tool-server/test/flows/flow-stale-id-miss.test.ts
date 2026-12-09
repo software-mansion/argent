@@ -31,7 +31,7 @@ const NO_MOVE =
 const OLDER_FLOW =
   "Or an e2e test recorded on an iOS simulator by an older Argent can carry an id or role from " +
   "the view hierarchy, such as an SF Symbol name on an icon inside a button; re-record the " +
-  "step, or target the control `describe` shows there.";
+  "step, or target the control `e2e-tree` shows there.";
 // The remedy of a step that neither waited nor scrolled.
 const NOT_THERE_REMEDY = "add an await or scroll-to step before this one";
 
@@ -168,7 +168,7 @@ describe.concurrent("a selector miss on an id", () => {
       "Either the element is not there at this moment (a banner or sheet that already closed, " +
         `a list row not loaded yet): ${NOT_THERE_REMEDY}. ${OLDER_FLOW}`
     );
-    expect(reason).toContain("re-record the step, or target the control `describe` shows there");
+    expect(reason).toContain("re-record the step, or target the control `e2e-tree` shows there");
     expect(reason).not.toContain("if it is off-screen");
     expect(extraReads(sim)).toBe(1);
   }, 20_000);
@@ -289,7 +289,7 @@ describe.concurrent("a selector miss on an id", () => {
         "AXButton, AXTextField, AXLink, AXImage, AXStaticText, AXTabBar, AXAdjustable and " +
         "AXGroup. A role from another tree (the view hierarchy that an older Argent recorded " +
         "on, a physical iPhone, or another platform) never matches here; re-record the step, " +
-        "or target the control `describe` shows there."
+        "or target the control `e2e-tree` shows there."
     );
     expect(reason).not.toContain("by an older Argent can carry");
     expect(extraReads(sim)).toBe(0);

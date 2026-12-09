@@ -481,8 +481,8 @@ function actedNote(acted: string, withTree: boolean): string {
   return (
     `The step ${acted}, and the e2e test file does not have this change.` +
     (withTree ? " The tree shows the screen now." : "") +
-    " Before the next step, send a step that brings back the screen that the e2e test file " +
-    "expects (for example a scroll-to in the other direction, or a launch)."
+    " Before the next step, bring back the screen that the e2e test file expects with direct " +
+    "tool calls, not e2e-add-step: a step you send is saved."
   );
 }
 

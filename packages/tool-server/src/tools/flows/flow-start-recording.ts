@@ -54,9 +54,7 @@ const zodSchema = z.object({
   executionPrerequisite: z
     .string()
     .optional()
-    .describe(
-      "Fragments only: entry state assumed. Omit for standalone tests (Chromium records as a fragment, then add `launch: { chromium: <app path> }` and remove this)."
-    ),
+    .describe("Fragments only: entry state assumed. Omit for standalone tests."),
   requires: z
     .object({
       platform: z

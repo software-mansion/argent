@@ -150,7 +150,7 @@ export const flowFinishRecordingTool: ToolDefinition<
 > = {
   id: "e2e-finish-recording",
   description: `Finalize an open e2e recording (runs pending fragment cleanup first).
-Use when all steps have been recorded and you are ready to polish or replay the YAML.
+Use when all steps have been recorded and you are ready to replay the YAML.
 Returns \`{ message, path, steps, shutdownSteps?, fragmentShutdown?, summary, e2eTestFile, savedTo }\`. Fails if no recording is open for \`name\` + \`project_root\`.`,
   zodSchema,
   destructive: true,

@@ -1,6 +1,6 @@
 # Live authoring
 
-Read this file before creating or changing an e2e test. Exercise the saved path through the recorder. Perform syntax cleanup only after finishing.
+Read this file before creating or changing an e2e test. Send each step through the recorder in its final form.
 
 - [Live authoring](#live-authoring)
   - [Recorder contract](#recorder-contract)
@@ -17,7 +17,7 @@ Read this file before creating or changing an e2e test. Exercise the saved path 
     - [Live waits and checks](#live-waits-and-checks)
     - [Network capture](#network-capture)
     - [Wrong turns](#wrong-turns)
-  - [Finish and polish](#finish-and-polish)
+  - [Finish](#finish)
   - [Worked example](#worked-example)
   - [Blocking audit](#blocking-audit)
   - [Replay](#replay)
@@ -33,8 +33,8 @@ Obey these lifecycle rules:
 1. Give each concurrent recording its own device and a name unique to the task. A start on a device that another live recording holds is refused. Another caller can also take over the same `name` + `project_root` pair without an ownership check. The pair is keyed by the file the filesystem resolves to, not the spelling you passed, so a differently-cased name or a symlinked `.argent/e2e` collides too. That collision is reported: the second start says `restarted`, and the first recording's next call fails naming both spellings.
 2. Treat `e2e-start-recording` as destructive. It truncates the named YAML even when it holds a finished or committed test. `restarted` reports only a displaced live take.
 3. If a call says the recording is inactive, do not restart under that name. The completed take can still be on disk. Copy it aside or record under a fresh name.
-4. Send each step as YAML: `e2e-add-step { name, project_root, udid, step: "tap: { id: save }" }`. The step runs on `udid` with the code of a replay and is saved only when it passes. Read `recorded` and `tree` after each step; send `tree: false` to skip the tree. If `recorded` is absent, nothing was saved and the file did not change: read `message`, correct the step, and send it again. If the message says that the step changed the screen before it failed, read the `tree` in the answer and send a step that brings the screen back before the next one. The `command` form is removed. To see the whole file mid-recording, read it at `savedTo`. A `null` `savedTo` means only the write on your side failed: the step is still in the recording, the next step rewrites the whole file, and `e2e-finish-recording` returns `e2eTestFile` regardless.
-5. Edit or reorder the YAML only after `e2e-finish-recording`.
+4. Send each step as YAML: `e2e-add-step { name, project_root, udid, step: "tap: { id: save }" }`. The step runs on `udid` with the code of a replay and is saved only when it passes. Read `recorded`, `resolved`, `warning`, and `tree` after each step. Send `tree: false` to skip the tree. If `recorded` is absent, nothing was saved and the file did not change: read `message`, correct the step, and send it again. If the message says that the step changed the screen before it failed, read the `tree` in the answer. Then bring the screen back with direct tool calls, not `e2e-add-step`, before the next step. The `command` form is removed. To see the whole file mid-recording, read it at `savedTo`. A `null` `savedTo` means only the write on your side failed: the step is still in the recording, the next step rewrites the whole file, and `e2e-finish-recording` returns `e2eTestFile` regardless.
+5. Edit the YAML only after `e2e-finish-recording`.
 6. Set vars with `e2e-start-recording.vars` or call `e2e-set-vars` directly before recording steps that use them. For a fragment that expects a caller's var, set a recording default or add a fallback. See [Vars](e2e-yaml.md#vars) before adding references to the YAML.
 
 ## Record cleanup after the main steps
@@ -45,7 +45,7 @@ A fragment recorded as `run:` in the main list usually defers cleanup until the 
 
 Save `toolResult.restore` from the recorded `system-settings` change. Check `toolResult.notes` for side effects and values the tool cannot restore. If the map has entries, record a `system-settings:` step with the saved map and `shutdown: true` after the last main step. If you abandon the recording, apply the map with a direct `system-settings` call.
 
-For an uploaded fragment or one that starts its own Chromium app, read the message for cleanup that ran immediately. If later steps need the state it removed, record the fragment's main steps individually and its cleanup with `shutdown: true`. Replace those steps after `e2e-finish-recording`. See [Shutdown](e2e-yaml.md#shutdown) for replay order.
+If a `run:` step fails, its fragment's cleanup runs in the call: read the message. See [Shutdown](e2e-yaml.md#shutdown) for replay order.
 
 ## Start in the correct order
 
@@ -66,17 +66,13 @@ On iOS, direct `launch-app` and `restart-app` calls both give a runner tree.
 
 **The app sets the window size; no boot argument overrides it.** Electron ignores `--window-size`: the size comes from the app's own `BrowserWindow` options, and Argent never resizes the window. Boot a fresh target with `boot-device` and `electronAppPath`, then take one `screenshot` and record its pixel dimensions: that capture size is the snapshot device class ([E2E YAML: Snapshots](e2e-yaml.md#snapshots-and-cli-runs)) and must match when CI replays. If the app sizes its window from host or session state, say so in the report.
 
-After boot, start the recorder before the first in-app action. Record the first-screen wait. `restart-app` has no Chromium support, so a recorded Chromium test is a fragment until polish writes its launch in (and removes any `executionPrerequisite` the recording declared). During polish, add the matching launch:
+After boot, start the recorder before the first in-app action. Send the launch as the first step line, then the first-screen wait:
 
-```yaml
-steps:
-  - launch:
-      chromium:
-        path: ../../app
-        args: ["--enable-feature-flag"]
+```text
+launch: { chromium: { path: ../../app, args: ["--enable-feature-flag"] } }
 ```
 
-A relative path resolves from the folder of the test being run. Copy the live boot arguments verbatim, and omit `args` when the boot passed none. This packaging exception represents the boot already exercised live. It does not permit a rehearsed UI path.
+The step attaches to the window you booted. It does not restart the app, and it does not check the path or the arguments. A replay boots the app from them, so copy the boot path and arguments exactly. Omit `args` when the boot passed none. A relative path resolves from the folder of the test.
 
 ### Fragments
 
@@ -90,17 +86,17 @@ Reach each screen through the app's UI. Do not replace tested navigation with `o
 
 For every action:
 
-1. **Discover without mutation.** Use `describe` or `screenshot`. On iOS, take selectors from `describe`; on other platforms, from `e2e-tree`. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
+1. **Discover without mutation.** Read `e2e-tree`: it is the tree that the runner uses. Copy ids and texts from it. Use `screenshot` to see the screen. Use `describe` only for a control that is not in `e2e-tree`. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
 2. **Choose a durable target.** Prefer a stable id, then stable text or an accessibility label. On Android React Native, use `debugger-component-tree` for ids that trimmed accessibility output omits.
 3. **Add an echo.** Name the current state, action, and expected outcome before the action can fail.
-4. **Execute through `e2e-add-step`** with the step as YAML in `step`. Inspect the result and the `recorded` line immediately.
-5. **Verify immediately.** Record outcome checks when their states first appear. After navigation, prove identity then readiness: record the identity check live, and add the readiness gate during polish.
+4. **Send the step through `e2e-add-step`** as YAML in `step`. Read `recorded`, `resolved`, and `warning` immediately.
+5. **Check immediately.** Record outcome checks when their states first appear. After navigation, record identity, then readiness.
 
 ### Record identity, then readiness, after every navigation
 
 1. Record `await: { visible: ... }` on an element unique to the destination.
 2. If a specific control marks application readiness, record another visible wait on that control before the next action.
-3. During polish, add `await: { idle: true }` after the identity check.
+3. Record `await: { idle: true }` after the identity check.
 
 A shared tab bar, source element, or positional id does not prove navigation. `idle` cannot identify the screen or prove application data is ready. Keep the control wait because asynchronous loading can continue after stillness. If the screen intentionally moves, disclose it and gate the next action on a stable element. Read [E2E YAML: Prove a navigation](e2e-yaml.md#prove-a-navigation-identity-then-readiness) for the directive semantics.
 
@@ -116,33 +112,29 @@ Without step 1, `hidden` also passes for a typo or an element that never existed
 
 ### Taps
 
-Read the element's id or text from `e2e-tree`, then record `tap: { id: ... }` or `tap: { text: ... }`. When other elements match the text as exactly, the step is not recorded and the answer lists them: add a scope, such as `tap: { text: Edit, within: { id: card-grace } }` or `tap: { text: Follow, next: { text: alice.bsky } }`. `resolved` in the answer shows the element each selector matched: check it is the one you meant. A `role` alone matches as a case-insensitive substring, so a replay screen with a second control of that role can win the [ranking](e2e-yaml.md#the-runner-tree-and-describe). A point tap (`tap: { x: 0.5, y: 0.82 }`) is the last choice: use it only through the [coordinate fallback gate](reliability-and-recovery.md#coordinate-fallback-gate). A tap on an element under a sheet, a scrim, or the on-screen keyboard fails with the cover's name: record the dismissal of the cover first. During polish, replace a data anchor, such as a username, with a stable one.
+Read the element's id or text from `e2e-tree`, then record `tap: { id: ... }` or `tap: { text: ... }`. When other elements match the text as exactly, the step is not recorded and the answer lists them: add a scope, such as `tap: { text: Edit, within: { id: card-grace } }` or `tap: { text: Follow, next: { text: alice.bsky } }`. `resolved` in the answer shows the element each selector matched: check it is the one you meant. A `role` alone matches as a case-insensitive substring, so a replay screen with a second control of that role can win the [ranking](e2e-yaml.md#the-runner-tree-and-e2e-tree). A point tap (`tap: { x: 0.5, y: 0.82 }`) is the last choice: use it only through the [coordinate fallback gate](reliability-and-recovery.md#coordinate-fallback-gate). A tap on an element under a sheet, a scrim, or the on-screen keyboard fails with the cover's name: record the dismissal of the cover first. Do not anchor on data, such as a username: choose a stable anchor before you send the step.
 
 Record text with a `type:` step, never with taps on the letter keys of the on-screen keyboard. Some platforms expose the keyboard as one large node, so a key tap can replay on the wrong key while reporting success.
 
 ### Typing
 
-Record `type: { into: <selector>, text: ... }`. It taps the field, types the text, and presses Enter unless `submit: false`. Verify the complete value with `describe` or an app validation marker.
+Record `type: { into: <selector>, text: ... }`. It taps the field, types the text, and presses Enter unless `submit: false`. Record a check of the complete value, such as `assert: { text: { in: <field>, equals: ... } }`, or an app validation marker.
 
-**Never `describe` or `screenshot` a non-secure field you just filled from `{{secret:…}}`.** Only a password field is redacted; a plain text input hands the resolved value back into your context, and an API key or token typed into one is the ordinary case. Submit or navigate away first, then verify the resulting screen.
-
-**`describe` marks the field being typed into as `focused` on Chromium and the iOS simulator.** There, read it before recording `type:`. Elsewhere, the value check afterwards is what proves the keys landed.
+**Never call `describe`, `e2e-tree`, or `screenshot` on a non-secure field you just filled from `{{secret:…}}`.** Only a password field is redacted; a plain text input hands the resolved value back into your context, and an API key or token typed into one is the ordinary case. Submit or navigate away first, then verify the resulting screen.
 
 If characters are lost, restore the field with direct calls. Do not record a duplicate typing step. The `type:` focus wait never fails the step, so keep the committed-value check. Store credentials as `{{secret:NAME}}`. Never record a literal credential.
 
 ### Scrolling and swiping
 
-Record the required live gesture. During polish:
+- To bring an element into view, send `scroll-to:` with a selector.
+- For a swipe that is the gesture under test - swipe-to-dismiss, paging a carousel, revealing a row action - send `swipe:`. Put `from` on the gesture's **subject** (the card being dismissed, the row being revealed), not on the content under the finger.
+- Send a raw gesture as a `tool:` step only for what `swipe` does not express: an edge swipe (system back), a multi-touch `gesture-custom`, or exotic velocity control.
 
-- Convert element-seeking movement to selector-based `scroll-to`.
-- Convert a swipe that is a gesture in its own right - swipe-to-dismiss, paging a carousel, revealing a row action - to `swipe:`, anchoring `from` on the gesture's **subject** (the card being dismissed, the row being revealed), not on whatever content happened to be under the finger.
-- Retain a raw gesture tool only for what `swipe` deliberately doesn't express - an edge swipe (system back), a multi-touch `gesture-custom`, or exotic velocity control.
-
-For every retained raw gesture, add an echo and a recorded result check.
+For every raw gesture step, add an echo and a recorded result check.
 
 ### Live waits and checks
 
-Record `await:` and `assert:` steps through `e2e-add-step`. A wait that does not hold is not saved: the message gives the reason, and the file does not change.
+Record each wait and check as an `await:` or `assert:` step. The step reads the runner tree, as a replay does. A wait that does not hold is not saved: the message gives the reason, and the file does not change. Do not use a direct `await-ui-element` call as a check of the test: it reads the `describe` tree.
 
 A stale `hidden` whose selector matches nothing replays as a silent pass: the unfalsifiable gate that [Record absence in three steps](#record-absence-in-three-steps) exists to prevent. Never proceed as though the gate passed.
 
@@ -163,35 +155,13 @@ A recorded `tool:` step keeps its `bundleId` on every platform. If app IDs diffe
 
 ### Wrong turns
 
-Stop immediately. Restore the last valid screen with direct MCP calls, not `e2e-add-step`. Continue only from verified state. Remove the bad step after finishing. If recovery changed or skipped meaningful behavior, re-record that portion live.
+If a saved step did the wrong thing, stop immediately. Restore the last valid screen with direct MCP calls, not `e2e-add-step`. Continue only from verified state. Remove the bad step after finishing. If recovery changed or skipped meaningful behavior, re-record that portion live.
 
-## Finish and polish
+## Finish
 
-Call `e2e-finish-recording`, then read the saved YAML. Apply only meaning-preserving conversions:
+Call `e2e-finish-recording`, then read the saved YAML. It holds the steps as you sent them. Before the first replay, change it only to remove wrong or superseded steps, or to reword an echo. If a step or check is missing, restore its preceding state and record it. Do not add remembered behavior directly to YAML.
 
-| Recorded form                              | Finished form                                                      |
-| ------------------------------------------ | ------------------------------------------------------------------ |
-| focus tap + `tool: keyboard`               | `type:`                                                            |
-| text `keyboard` + `key: enter` `keyboard`  | submitted `type:` without Enter in its text                        |
-| `tool: await-ui-element`                   | `await:` or `assert:`                                              |
-| element-seeking movement                   | `scroll-to:`                                                       |
-| `tool: gesture-swipe` as the action itself | `swipe:` with `from` on the gesture's subject                      |
-| coordinate tap or long-press               | strict selector after the fallback gate                            |
-| `tool: gesture-pinch`                      | selector-based `pinch:` with `scale = endDistance / startDistance` |
-| `tool: gesture-rotate`                     | selector-based `rotate:` with `by = endAngle - startAngle`         |
-| sibling `tool: e2e-execute`                | recorder-captured `run:`                                           |
-
-Copy the recorded `selector:` map when you convert a wait. Do not use the loose bare-string form. E2E YAML accepts `identifier`; rename it to `id` only for style. Convert `textMatch: equals` to `equals:` and other text checks to `contains:`.
-
-Only these unrecorded insertions are allowed, at states observed live:
-
-- A planned `snapshot:` for pixel-level evidence.
-- `await: { idle: true }` after a navigation identity check.
-- The Chromium launch that packages the live boot.
-
-Keep raw forms only when conversion changes behavior. Examples include point-anchored or panning pinch, an edge swipe or one with exotic velocity control, or rotation with a tested start angle, radius, pivot, duration, or speed. Keep screenshots for human evidence. Use `snapshot:` for automated visual comparison. Read [E2E YAML](e2e-yaml.md) for syntax.
-
-If polish reveals a missing action or structural check, restore its preceding state and record it. Do not add remembered behavior directly to YAML.
+Send a raw `tool:` step only when no directive expresses the action. Examples include a point-anchored or panning pinch, an edge swipe or one with exotic velocity control, or a rotation with a tested start angle, radius, pivot, duration, or speed. Keep screenshots for human evidence. Use `snapshot:` for automated visual comparison. Read [E2E YAML](e2e-yaml.md) for syntax.
 
 ## Worked example
 
@@ -199,18 +169,20 @@ If polish reveals a missing action or structural check, restore its preceding st
 
 ```text
 e2e-start-recording { TEST, udid: "ABC" }
-e2e-add-echo { TEST, message: "Restart Acme Notes; expect Home" }
+e2e-add-echo { TEST, message: "Restart Acme Notes. Expect Home" }
 e2e-add-step { TEST, udid: "ABC", step: "launch: com.acme.notes" }
 e2e-add-step { TEST, udid: "ABC", step: "await: { visible: { id: home-screen } }" }
-e2e-add-echo { TEST, message: "On Home; open Settings" }
+e2e-add-step { TEST, udid: "ABC", step: "await: { idle: true }" }
+e2e-add-echo { TEST, message: "On Home. Open Settings" }
 e2e-tree { udid: "ABC" }
 # the tab bar lists: Button "Settings" id=settings-tab
 e2e-add-step { TEST, udid: "ABC", step: "tap: { id: settings-tab }" }
 e2e-add-step { TEST, udid: "ABC", step: "await: { visible: { id: settings-screen } }" }
+e2e-add-step { TEST, udid: "ABC", step: "await: { idle: true }" }
 e2e-finish-recording { TEST }
 ```
 
-After meaning-preserving conversion:
+The saved file holds the same steps (shown here in flow style):
 
 ```yaml
 version: 2
@@ -247,14 +219,14 @@ The condition grep matches a condition key with a scalar after it (`visible: Sav
 Resolve every hit and confirm:
 
 - Every element action uses a stable selector unless the fallback gate cleared and documented it.
-- **No `role:` stands as the only key under a `tap:`/`long-press:`.** The recorder warned when it wrote it. Replace it, or clear it through the fallback gate. A `role:` beside another field or a scope (`has`, `within`, `after`, `next`) needs no defence.
-- Every element-seeking gesture became `scroll-to`.
+- **No `role:` stands as the only key under a `tap:`/`long-press:`.** Add an id, a text, or a scope. A `role:` beside another field or a scope (`has`, `within`, `after`, `next`) needs no defence.
+- No raw gesture seeks an element. Use `scroll-to` for that.
 - No device id or literal credential remains.
 - Every selector-bearing condition uses an explicit selector map without positional or data-derived values.
 - Every fixed wait has an echo and a following hard check. Prefer a condition or `idle`.
 - No `open-url` replaces tested navigation.
-- Every snapshot is intentional, deterministic, non-mutating, and ready for reviewed baseline creation.
-- The standalone launch and real first-screen gate are present. Only Chromium permits an inserted launch.
+- Every snapshot is intentional, deterministic, and non-mutating, and you examined its baseline.
+- The standalone launch and real first-screen gate are present.
 - Every screen change has a destination-only identity check and an `idle` readiness check (`await: { idle: true }`). Record a missing one live on the restored screen.
 - Every `hidden` check follows a `visible` check on the same stable selector and the removing action. A proven containing screen is not a substitute, because it is no evidence the selector itself ever resolved.
 
