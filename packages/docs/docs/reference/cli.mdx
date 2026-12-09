@@ -31,6 +31,7 @@ sidebar_custom_props:
 | `argent secrets`   | List the secrets a `{{secret:NAME}}` placeholder can resolve, and their sources                                                                                                                                                                                                                                              |
 | `argent providers` | Inspect and manage external device providers: `list` / `check` / `publish` / `withdraw` / `prune`. See [Device providers](./device-providers.mdx)                                                                                                                                                                            |
 | `argent telemetry` | Manage telemetry: `status` / `enable` / `disable`. Add `--scope project` to write the committed project file. `false` in either scope turns telemetry off                                                                                                                                                                    |
+| `argent cloud`     | Run the [Argent Cloud](/docs/cloud/integrations/argent) client that comes with Argent: `argent cloud <command>` runs `argent-cloud <command>`. See [`argent cloud`](#argent-cloud)                                                                                                                                           |
 
 Run `argent --help` for the full set of options, and `argent --version` to print the installed version.
 
@@ -90,3 +91,21 @@ argent server start --port 0 --detach --json
 ```
 
 See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the state of that tool-server apart from the global install.
+
+## `argent cloud`
+
+`argent cloud` runs the Argent Cloud client that Argent installs as its `argent-cloud` dependency. It does not run an `argent-cloud` on `PATH`.
+
+- `argent cloud` gives all arguments to the client. For example, `argent cloud login` runs `argent-cloud login`.
+- The client uses the terminal of the command. Its hints and errors name `argent cloud` commands.
+- `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
+- `argent cloud --help` lists the commands of the client.
+
+The client has builds for these platforms:
+
+- macOS on Apple silicon
+- Linux on x64 or arm64, with glibc 2.35 or later
+
+On other platforms, `argent cloud` shows why it cannot run the client and exits with code `1`. On Windows, install Argent in WSL. On an Apple silicon Mac, use the arm64 build of Node.js: under Rosetta, Argent cannot run the client. To use a different client binary for development, set [`ARGENT_DEV_CLOUD_BIN`](/docs/reference/configuration#devices).
+
+The bundled client and a standalone `argent-cloud` use the same background process, the daemon. A client from version 1.6.0 replaces an earlier 1.6 or later daemon and keeps its session and leases. It cannot replace a daemon from a release before 1.6.0. Then the client and `list-devices` tell you to stop that daemon with `argent cloud daemon stop`. This command releases the machine that the daemon holds.
