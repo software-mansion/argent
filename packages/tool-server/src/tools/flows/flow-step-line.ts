@@ -194,8 +194,8 @@ type ClientFiles = NonNullable<Parameters<typeof runRecordingStep>[2]["client"]>
  * The files of a step line over a link: those the client sent with the call,
  * anchored on the recording's real file on the client, which the client sends
  * too. A step that a replay over the link refuses is refused here, and so is
- * every step that reads project files when the client sent none (an older
- * client).
+ * every step that reads project files from a client that did not send the
+ * recording: an older client sends an empty list.
  */
 function clientFiles(
   registry: Registry,
@@ -203,14 +203,13 @@ function clientFiles(
   session: RecordingSession,
   step: FlowStep
 ): ClientFiles {
-  const members = ctx?.fileInputs?.project_root?.members;
-  const project = new ClientProjectAccess(members ?? {});
+  const project = new ClientProjectAccess(ctx?.fileInputs?.project_root?.members ?? {});
   const self = project.member(path.dirname(session.filePath), path.basename(session.filePath));
   const canonical = self?.canonical ?? session.filePath;
   assertUploadSelfContained(
     registry,
     { executionPrerequisite: "", steps: [step] },
-    members && { project, rootCanonical: canonical },
+    self && { project, rootCanonical: canonical },
     { subject: "This step", arrival: "it arrived over a link" }
   );
   const key = baselineKeyFor(canonical, session.name);

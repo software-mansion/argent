@@ -124,8 +124,9 @@ async function clientModules(): Promise<ClientModules> {
 
 /**
  * A call as the argent client makes it over a link: the files the call reads
- * go with it (`send` false: an older client, which sends none), and the
- * client writes the files the result returns.
+ * go with it (`send` false: a client older than this tool-server, which sends
+ * an empty list for a step line), and the client writes the files the result
+ * returns.
  */
 async function linked<T>(
   tool: ToolDefinition<any, T>,
@@ -134,14 +135,12 @@ async function linked<T>(
 ): Promise<{ result: T; written: string[] }> {
   const client = await clientModules();
   const baselineDirs: string[] = [];
-  const wire = send
-    ? await client.prepareFileInputs(tool.fileInputs ?? [], args, {
-        includeContent: true,
-        collectStepMembers: client.collectStepMembers,
-        collectMembers: client.collectFlowMembers,
-        baselineDirs,
-      })
-    : args;
+  const wire = await client.prepareFileInputs(tool.fileInputs ?? [], args, {
+    includeContent: true,
+    collectStepMembers: send ? client.collectStepMembers : async () => [],
+    collectMembers: client.collectFlowMembers,
+    baselineDirs,
+  });
   const boundary = await resolveFileInputs(tool, wire);
   try {
     const result = await tool.execute({}, boundary.args, {
@@ -327,20 +326,25 @@ describe("a step line over a link", () => {
     expect(await savedSteps("rec")).toEqual([]);
   });
 
-  it("refuses a run: step from a client that sends no files, before anything runs", async () => {
-    await start("rec");
-    await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+  it.each([
+    ["run: login.yaml", "run: steps for a client that sends their fragments with the call."],
+    ["snapshot: home", "snapshot: steps for a client that sends their baselines with the call."],
+  ])(
+    "refuses %s from an older client that sends no files, before anything runs",
+    async (step, reason) => {
+      await start("rec");
+      await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
 
-    const err = await addStep("rec", "run: login.yaml", false).then(
-      () => undefined,
-      (e: unknown) => e as Error
-    );
+      const err = await addStep("rec", step, false).then(
+        () => undefined,
+        (e: unknown) => e as Error
+      );
 
-    expect(err?.message).toContain(
-      "This tool-server runs run: steps for a client that sends their fragments with the call."
-    );
-    expect(calls).toEqual([]);
-  });
+      expect(err?.message).toContain(`This tool-server runs ${reason}`);
+      expect(calls).toEqual([]);
+      expect(await savedSteps("rec")).toEqual([]);
+    }
+  );
 
   it("records an e2e test that replays with and without the link", async () => {
     await start("rec");
