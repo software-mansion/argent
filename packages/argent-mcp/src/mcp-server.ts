@@ -59,6 +59,7 @@ import { toMcpToolList } from "./tool-mapping.js";
 import { listDevicesText } from "./list-devices-text.js";
 import { nativeNetworkLogsText } from "./native-network-logs-text.js";
 import { debuggerLogRegistryText } from "./debugger-log-registry-text.js";
+import { getSkillText } from "./get-skill-text.js";
 import { showsSchemaKeywords } from "./keyword-facts.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { getInstalledVersion } from "./installed-version.js";
@@ -412,7 +413,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
             ? nativeNetworkLogsText(result)
             : toolId === "debugger-log-registry"
               ? debuggerLogRegistryText(result)
-              : undefined;
+              : toolId === "get-skill"
+                ? getSkillText(result)
+                : undefined;
       let content: ContentBlock[];
       if (compactText !== undefined) {
         content = [{ type: "text" as const, text: escapeControlChars(compactText) }];
