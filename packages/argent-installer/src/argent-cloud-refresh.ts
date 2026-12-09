@@ -2,9 +2,18 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import semver from "semver";
-import { detectMinReleaseAgeMsForPm, fetchRegistryInfo } from "@argent/update-core";
+import {
+  ARGENT_DEV_CLOUD_BIN_ENV,
+  isArgentCloudUnsupportedHere,
+  resolveArgentCloudClient,
+} from "@argent/configuration-core";
+import {
+  detectMinReleaseAgeMsForPm,
+  fetchRegistryInfo,
+  fetchRegistryJson,
+} from "@argent/update-core";
 import { NPM_REGISTRY, PACKAGE_NAME } from "./constants.js";
-import type { PackageManager, ShellCommand } from "./package-manager.js";
+import { ownsGlobalInstall, type PackageManager, type ShellCommand } from "./package-manager.js";
 
 // `argent update` with Argent already current: the Argent Cloud client that
 // came with it (the `argent-cloud` dependency) can still be behind the newest
@@ -106,6 +115,24 @@ function globalManifest(packageRoot: string): Record<string, string> | null {
  * keep their lockfile then, so they need an explicit update; Yarn clears the
  * lock entries of the exact spec Argent was added with.
  */
+/**
+ * What else the refresh command changes, for the prompt: npm and Yarn reach
+ * the client only by reinstalling Argent itself.
+ */
+export function argentCloudRefreshSideEffect(
+  pm: PackageManager,
+  argentVersion: string
+): string | null {
+  switch (pm) {
+    case "npm":
+      return `npm reinstalls Argent v${argentVersion} to do this, which also updates Argent's other dependencies to the newest releases their ranges allow.`;
+    case "yarn":
+      return "Yarn upgrades Argent to do this, which also updates Argent's other dependencies to the newest releases their ranges allow, and can update dependencies that other global packages share with Argent.";
+    default:
+      return null;
+  }
+}
+
 export function argentCloudRefreshCommand(
   pm: PackageManager,
   argentVersion: string,
@@ -126,10 +153,31 @@ export function argentCloudRefreshCommand(
   }
 }
 
+/** Why an available client update is not applied, for telemetry. */
+type ArgentCloudSkipReason =
+  "release_age" | "package_manager" | "standalone_client" | "not_from_registry";
+
+/** Why a run left the client alone, the plan's reasons and the run's own. */
+export type ArgentCloudRefreshSkip = ArgentCloudSkipReason | "unwritable_prefix" | "no_terminal";
+
+/** What a run did about an available client update. */
+export type ArgentCloudRefreshOutcome =
+  "updated" | "not_landed" | "declined" | "skipped" | "stop_failed";
+
 export type ArgentCloudRefreshPlan =
   | { kind: "refresh"; installed: string | null; target: string; command: ShellCommand }
-  /** An update is available, but this run cannot apply it safely. */
-  | { kind: "skip"; installed: string | null; target: string; reason: string };
+  /**
+   * An update is available, but this run cannot apply it safely. `quiet` when
+   * the user can do nothing about it, so a run says nothing.
+   */
+  | {
+      kind: "skip";
+      installed: string | null;
+      target: string;
+      reason: string;
+      why: ArgentCloudSkipReason;
+      quiet?: boolean;
+    };
 
 function pmVersion(pm: PackageManager, cwd?: string): string | null {
   try {
@@ -146,22 +194,88 @@ function pmVersion(pm: PackageManager, cwd?: string): string | null {
   }
 }
 
+type Unsupported = { reason: string; why: ArgentCloudSkipReason; quiet?: boolean };
+
 /** Why `pm` cannot update only Argent's `argent-cloud`, or null when it can. */
-function unsupportedRefresh(pm: PackageManager, packageRoot: string, cwd?: string): string | null {
+function unsupportedRefresh(
+  pm: PackageManager,
+  packageRoot: string,
+  cwd?: string
+): Unsupported | null {
   if (pm !== "pnpm" && pm !== "bun") return null;
   // Both update every `argent-cloud` in the global project, a standalone
   // install listed beside Argent included.
   if (globalManifest(packageRoot)?.[ARGENT_CLOUD_PACKAGE]) {
-    return `a standalone ${ARGENT_CLOUD_PACKAGE} is installed globally with ${pm}, and ${pm} would update it too`;
+    return {
+      reason: `a standalone ${ARGENT_CLOUD_PACKAGE} is installed globally with ${pm}, and ${pm} would update it too`,
+      why: "standalone_client",
+    };
   }
   const version = pmVersion(pm, cwd);
   // pnpm 11 installs each global package apart and updates top-level ones
   // only; Bun before 1.4 adds the package it updates as a direct dependency.
+  // Nothing to do about pnpm 11 but wait for the next Argent release, which
+  // brings the newest client: no line on every run.
   if (pm === "pnpm" && (!version || semver.gte(version, "11.0.0"))) {
-    return `pnpm ${version ?? "(unknown version)"} cannot update a dependency of a global package`;
+    return {
+      reason: `pnpm ${version ?? "(unknown version)"} cannot update a dependency of a global package`,
+      why: "package_manager",
+      quiet: true,
+    };
   }
   if (pm === "bun" && (!version || semver.lt(version, "1.4.0"))) {
-    return `Bun ${version ?? "(unknown version)"} cannot update a dependency of a global package`;
+    return {
+      reason: `Bun ${version ?? "(unknown version)"} cannot update a dependency of a global package; Bun 1.4 or later can`,
+      why: "package_manager",
+    };
+  }
+  return null;
+}
+
+function isRegistrySpec(spec: string): boolean {
+  return spec.length > 0 && !spec.includes(":") && !spec.includes("/");
+}
+
+const sameDeps = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(Object.entries((a as Record<string, string>) ?? {}).sort()) ===
+  JSON.stringify(Object.entries((b as Record<string, string>) ?? {}).sort());
+
+/**
+ * Why the global install of Argent may not be the published release, or null
+ * when it is: npm and Yarn reinstall Argent itself from the registry on the
+ * way, which would replace a linked checkout or a local tarball. Linked
+ * checkouts are told apart as automatic updates tell them apart. npm keeps no
+ * record of a tarball install, so its manifest is compared with the published
+ * one of that version.
+ */
+async function notFromRegistry(
+  pm: PackageManager,
+  packageRoot: string,
+  argentVersion: string
+): Promise<string | null> {
+  if (!ownsGlobalInstall(pm, packageRoot)) {
+    return `this Argent is not a ${pm} global install from the npm registry (a linked checkout, for example), and a client update must not replace it`;
+  }
+  if (pm !== "npm") {
+    const spec = globalManifest(packageRoot)?.[PACKAGE_NAME];
+    return spec === undefined || isRegistrySpec(spec)
+      ? null
+      : `Argent was installed from ${spec}, not from the npm registry, and a client update must not replace it`;
+  }
+  const installed = readJson(path.join(packageRoot, "package.json"));
+  const published = await fetchRegistryJson(
+    `${NPM_REGISTRY}/${PACKAGE_NAME.replace("/", "%2f")}/${argentVersion}`
+  );
+  if (!published || typeof published !== "object") {
+    return `Argent v${argentVersion} is not published on the npm registry, so it was installed from somewhere else`;
+  }
+  const manifest = published as Record<string, unknown>;
+  if (
+    !installed ||
+    !sameDeps(installed.dependencies, manifest.dependencies) ||
+    !sameDeps(installed.optionalDependencies, manifest.optionalDependencies)
+  ) {
+    return `this Argent v${argentVersion} does not match the published one (a local tarball, for example), and the client update would replace it with the published one`;
   }
   return null;
 }
@@ -177,6 +291,13 @@ export async function planArgentCloudRefresh(
   argentVersion: string,
   cwd?: string
 ): Promise<ArgentCloudRefreshPlan | null> {
+  // No client can run here (Windows, an Intel Mac, Rosetta, musl, an old
+  // glibc): nothing to offer, however new a release is.
+  const client = await resolveArgentCloudClient({
+    ...process.env,
+    [ARGENT_DEV_CLOUD_BIN_ENV]: undefined,
+  });
+  if (!client.ok && isArgentCloudUnsupportedHere(client.code)) return null;
   const current = readInstalledArgentCloud(packageRoot);
   if (!current) return null;
   const info = await fetchRegistryInfo(`${NPM_REGISTRY}/${ARGENT_CLOUD_PACKAGE}`);
@@ -195,10 +316,15 @@ export async function planArgentCloudRefresh(
       installed,
       target,
       reason: `v${newest} is still held by your minimum-release-age policy`,
+      why: "release_age",
     };
   }
   const unsupported = unsupportedRefresh(pm, packageRoot, cwd);
-  if (unsupported) return { kind: "skip", installed, target, reason: unsupported };
+  if (unsupported) return { kind: "skip", installed, target, ...unsupported };
+  const elsewhere = await notFromRegistry(pm, packageRoot, argentVersion);
+  if (elsewhere) {
+    return { kind: "skip", installed, target, reason: elsewhere, why: "not_from_registry" };
+  }
   return {
     kind: "refresh",
     installed,

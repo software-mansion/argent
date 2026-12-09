@@ -14,14 +14,13 @@ export interface RegistryInfo {
 }
 
 /**
- * Fetches the full packument (not `/latest`) — only it carries the `time` map
- * the release-age gate needs. Resolves null on any failure; never throws, so
- * an update check cannot crash its caller.
+ * Fetches a JSON document from the registry. Resolves null on any failure,
+ * a status other than 200 included; never throws.
  */
-export function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
+export function fetchRegistryJson(url: string): Promise<unknown> {
   return new Promise((resolve) => {
     let resolved = false;
-    const safeResolve = (value: RegistryInfo | null) => {
+    const safeResolve = (value: unknown) => {
       if (!resolved) {
         resolved = true;
         resolve(value);
@@ -42,20 +41,7 @@ export function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
       });
       res.on("end", () => {
         try {
-          const json = JSON.parse(body) as {
-            "dist-tags"?: { latest?: string };
-            "time"?: Record<string, string>;
-          };
-          const latestVersion = json["dist-tags"]?.latest;
-          if (!latestVersion) {
-            safeResolve(null);
-            return;
-          }
-          const times = json.time ?? {};
-          safeResolve({
-            latest: { version: latestVersion, publishedAt: times[latestVersion] ?? null },
-            times,
-          });
+          safeResolve(JSON.parse(body));
         } catch {
           safeResolve(null);
         }
@@ -69,4 +55,23 @@ export function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
       safeResolve(null);
     });
   });
+}
+
+/**
+ * Fetches the full packument (not `/latest`) — only it carries the `time` map
+ * the release-age gate needs. Resolves null on any failure; never throws, so
+ * an update check cannot crash its caller.
+ */
+export async function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
+  const json = (await fetchRegistryJson(url)) as {
+    "dist-tags"?: { latest?: string };
+    "time"?: Record<string, string>;
+  } | null;
+  const latestVersion = json?.["dist-tags"]?.latest;
+  if (!json || !latestVersion) return null;
+  const times = json.time ?? {};
+  return {
+    latest: { version: latestVersion, publishedAt: times[latestVersion] ?? null },
+    times,
+  };
 }

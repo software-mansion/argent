@@ -743,8 +743,10 @@ const HELP = `Usage: argent doctor [--verbose]
 
 Check why argent might not work in this project: the install, the editor MCP
 entries, the skills and rules, the Xcode and Android toolchains, and the Argent
-Cloud client and its login. The command changes nothing. It prints advice for
-each failed check.
+Cloud client and its login. The command changes nothing, except as any Argent
+Cloud client command does: asking the running client daemon for the login
+hands an older daemon to Argent's client, and starts a new daemon if the
+running one stopped during the check. It prints advice for each failed check.
 
 Options:
   --verbose    Also list the checks that passed

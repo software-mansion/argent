@@ -8,12 +8,29 @@ const registry = vi.hoisted(() => ({
   minReleaseAgeMs: 0,
   pmVersion: "10.34.9",
 }));
+const host = vi.hoisted(() => ({
+  clientCode: null as string | null,
+  owns: true,
+  published: null as unknown,
+}));
 vi.mock("@argent/update-core", () => ({
   fetchRegistryInfo: async () => ({
     latest: { version: "1.6.0", publishedAt: null },
     times: registry.times,
   }),
+  fetchRegistryJson: async () => host.published,
   detectMinReleaseAgeMsForPm: async () => registry.minReleaseAgeMs,
+}));
+vi.mock("@argent/configuration-core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@argent/configuration-core")>()),
+  resolveArgentCloudClient: async () =>
+    host.clientCode
+      ? { ok: false, code: host.clientCode, message: "no client here" }
+      : { ok: true, path: "/x/argent-cloud", source: "bundled" },
+}));
+vi.mock("../src/package-manager.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/package-manager.js")>()),
+  ownsGlobalInstall: () => host.owns,
 }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -161,6 +178,10 @@ describe("planArgentCloudRefresh", () => {
     registry.times = { "1.5.2": ago(30), "1.5.3": ago(10), "1.6.0": ago(1) };
     registry.minReleaseAgeMs = 0;
     registry.pmVersion = "10.34.9";
+    host.clientCode = null;
+    host.owns = true;
+    // The published manifest of the installed Argent: the same dependencies.
+    host.published = { dependencies: { "argent-cloud": "^1.5.2" } };
   });
 
   afterEach(() => {
@@ -204,11 +225,58 @@ describe("planArgentCloudRefresh", () => {
     expect((await planArgentCloudRefresh("yarn", argent, "0.38.0"))?.kind).toBe("refresh");
   });
 
-  it("skips pnpm 11 and Bun before 1.4", async () => {
+  it("offers nothing where no client can run", async () => {
+    host.clientCode = "UNSUPPORTED_PLATFORM";
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toBeNull();
+    host.clientCode = "UNSUPPORTED_NODE";
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toBeNull();
+    // A missing platform package is what a refresh can fix.
+    host.clientCode = "BINARY_NOT_INSTALLED";
+    expect((await planArgentCloudRefresh("npm", argent, "0.38.0"))?.kind).toBe("refresh");
+  });
+
+  it("skips an Argent that is not a registry install", async () => {
+    host.owns = false;
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "not_from_registry",
+    });
+    host.owns = true;
+
+    // npm: a local tarball whose dependencies differ from the published release.
+    host.published = { dependencies: { "argent-cloud": "^1.5.0" } };
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "not_from_registry",
+    });
+    host.published = null;
+    expect(await planArgentCloudRefresh("npm", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "not_from_registry",
+    });
+
+    // Yarn, pnpm, and Bun record the spec Argent was added with.
+    write(path.join(root, "package.json"), {
+      dependencies: { "@swmansion/argent": "file:/tmp/argent.tgz" },
+    });
+    expect(await planArgentCloudRefresh("yarn", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      reason: expect.stringContaining("file:/tmp/argent.tgz"),
+    });
+  });
+
+  it("skips pnpm 11 quietly, and Bun before 1.4 with a reason", async () => {
     registry.pmVersion = "11.1.0";
-    expect((await planArgentCloudRefresh("pnpm", argent, "0.38.0"))?.kind).toBe("skip");
+    expect(await planArgentCloudRefresh("pnpm", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "package_manager",
+      quiet: true,
+    });
     registry.pmVersion = "1.3.9";
-    expect((await planArgentCloudRefresh("bun", argent, "0.38.0"))?.kind).toBe("skip");
+    expect(await planArgentCloudRefresh("bun", argent, "0.38.0")).toMatchObject({
+      kind: "skip",
+      why: "package_manager",
+    });
     registry.pmVersion = "1.4.5";
     expect((await planArgentCloudRefresh("bun", argent, "0.38.0"))?.kind).toBe("refresh");
   });

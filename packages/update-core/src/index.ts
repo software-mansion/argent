@@ -8,6 +8,6 @@ export {
 } from "./config-parse";
 export { detectMinReleaseAgeMs, detectMinReleaseAgeMsForPm } from "./min-release-age";
 export type { PackageManagerName } from "./min-release-age";
-export { fetchRegistryInfo } from "./registry";
+export { fetchRegistryInfo, fetchRegistryJson } from "./registry";
 export type { VersionAt, RegistryInfo } from "./registry";
 export { pickInstallableTarget } from "./pick-target";

@@ -113,6 +113,31 @@ interface InstallationSkillRefreshResultProps extends FailureTelemetryProps {
   failed_count: number;
 }
 
+/** What `argent update` did about the Argent Cloud client of a current global install. */
+export const ARGENT_CLOUD_REFRESH_OUTCOMES = [
+  "updated",
+  "not_landed",
+  "declined",
+  "skipped",
+  "stop_failed",
+] as const;
+
+/** Why `argent update` left the Argent Cloud client alone. */
+export const ARGENT_CLOUD_REFRESH_SKIP_REASONS = [
+  "release_age",
+  "package_manager",
+  "standalone_client",
+  "not_from_registry",
+  "unwritable_prefix",
+  "no_terminal",
+] as const;
+
+interface InstallationArgentCloudRefreshProps {
+  package_manager: "npm" | "yarn" | "pnpm" | "bun";
+  outcome: (typeof ARGENT_CLOUD_REFRESH_OUTCOMES)[number];
+  skip_reason?: (typeof ARGENT_CLOUD_REFRESH_SKIP_REASONS)[number];
+}
+
 type InstallationPackageActionTrigger = "init" | "update" | "mcp_update";
 
 type InstallationPackageAction =
@@ -372,6 +397,7 @@ export interface EventPropertyMap {
   "installation:skill_install": InstallationSkillInstallProps;
   "installation:skill_refresh_result": InstallationSkillRefreshResultProps;
   "installation:package_action": InstallationPackageActionProps;
+  "installation:argent_cloud_refresh": InstallationArgentCloudRefreshProps;
   "installation:cli_update_start": InstallationCliUpdateStartProps;
   "installation:cli_update_complete": InstallationCliUpdateCompleteProps;
   "installation:cli_update_fail": InstallationCliUpdateFailProps;
@@ -405,6 +431,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "installation:skill_install",
   "installation:skill_refresh_result",
   "installation:package_action",
+  "installation:argent_cloud_refresh",
   "installation:cli_update_start",
   "installation:cli_update_complete",
   "installation:cli_update_fail",

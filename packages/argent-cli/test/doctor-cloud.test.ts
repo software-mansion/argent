@@ -37,9 +37,9 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     // A short path: a Unix socket path has a length limit.
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "adc-")));
     fs.mkdirSync(path.join(dir, "home"));
-    saved = { home: process.env.HOME, bin: process.env.ARGENT_CLOUD_BIN };
+    saved = { home: process.env.HOME, bin: process.env.ARGENT_DEV_CLOUD_BIN };
     process.env.HOME = path.join(dir, "home");
-    delete process.env.ARGENT_CLOUD_BIN;
+    delete process.env.ARGENT_DEV_CLOUD_BIN;
     server = null;
     bundled.binaryPath.mockReset();
   });
@@ -48,8 +48,8 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     if (server) await new Promise((resolve) => server!.close(resolve));
     if (saved.home === undefined) delete process.env.HOME;
     else process.env.HOME = saved.home;
-    if (saved.bin === undefined) delete process.env.ARGENT_CLOUD_BIN;
-    else process.env.ARGENT_CLOUD_BIN = saved.bin;
+    if (saved.bin === undefined) delete process.env.ARGENT_DEV_CLOUD_BIN;
+    else process.env.ARGENT_DEV_CLOUD_BIN = saved.bin;
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -88,6 +88,20 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     });
   });
 
+  it("reads an expired login as logged out", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        "echo 'error: your session is no longer valid' >&2; exit 1"
+      )
+    );
+    await listen();
+
+    expect(argentCloudChecks(await probeArgentCloud())[1]?.label).toBe(
+      "Argent Cloud: not logged in"
+    );
+  });
+
   it("starts no client daemon to read the login", async () => {
     bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
 
@@ -112,23 +126,22 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
     );
   });
 
-  it("names the ARGENT_CLOUD_BIN override", async () => {
+  it("names the ARGENT_DEV_CLOUD_BIN override", async () => {
     bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
-    process.env.ARGENT_CLOUD_BIN = fakeClient(path.join(dir, "dev", "argent-cloud"), "exit 0");
+    process.env.ARGENT_DEV_CLOUD_BIN = fakeClient(path.join(dir, "dev", "argent-cloud"), "exit 0");
 
     const checks = argentCloudChecks(await probeArgentCloud());
 
     expect(checks[0]).toEqual({
       status: "ok",
-      label: "Argent Cloud client v1.5.3 from ARGENT_CLOUD_BIN",
-      detail: process.env.ARGENT_CLOUD_BIN,
+      label: "Argent Cloud client v1.5.3 from ARGENT_DEV_CLOUD_BIN",
+      detail: process.env.ARGENT_DEV_CLOUD_BIN,
     });
   });
 
-  it("gives binaryPath()'s reason when there is no client", async () => {
-    const message = "argent-cloud has no build for win32-x64. Use WSL.";
+  it("gives the reason when there is no client, as info only where no client can run", async () => {
     bundled.binaryPath.mockImplementation(() => {
-      throw Object.assign(new Error(message), {
+      throw Object.assign(new Error("argent-cloud has no build for win32-x64."), {
         name: "ArgentCloudBinaryError",
         code: "UNSUPPORTED_PLATFORM",
       });
@@ -137,7 +150,7 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
       {
         status: "info",
         label: "Argent Cloud client: not available on this platform",
-        detail: message,
+        detail: expect.stringMatching(/^There is no Argent Cloud client for /),
       },
     ]);
 
@@ -151,9 +164,78 @@ describe.skipIf(process.platform === "win32")("argent doctor: Argent Cloud", () 
       {
         status: "warn",
         label: "Argent Cloud client cannot run",
-        detail: "@swmansion/argent-cloud-darwin-arm64 is not installed.",
+        detail: expect.stringContaining("optional dependencies"),
         fix: "Reinstall Argent, with optional dependencies",
       },
     ]);
+  });
+
+  it("warns, with `argent cloud daemon stop`, when the running daemon refuses the client", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        "echo 'error: the running daemon is from a release before 1.6.0, which cannot hand its session to this client' >&2; exit 1"
+      )
+    );
+    await listen();
+
+    const checks = argentCloudChecks(await probeArgentCloud());
+
+    expect(checks[1]).toMatchObject({
+      status: "warn",
+      label: "Argent Cloud: the running client daemon refuses this client",
+      detail: expect.stringContaining("release before 1.6.0"),
+      fix: expect.stringContaining("argent cloud daemon stop"),
+    });
+  });
+
+  it("warns when `status` fails for another reason, in Argent's words", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(
+        path.join(dir, "pkg", "argent-cloud"),
+        "echo 'error: Update argent-cloud: this build is not compatible with the server.' >&2; exit 1"
+      )
+    );
+    await listen();
+
+    expect(argentCloudChecks(await probeArgentCloud())[1]).toEqual({
+      status: "warn",
+      label: "Argent Cloud: the client cannot read the login",
+      detail: "Update Argent (`argent update`): this build is not compatible with the server.",
+      fix: "argent cloud status",
+    });
+  });
+
+  it("does not wait long for a daemon that does not answer", async () => {
+    bundled.binaryPath.mockReturnValue(
+      fakeClient(path.join(dir, "pkg", "argent-cloud"), "sleep 30")
+    );
+    await listen();
+
+    const started = Date.now();
+    const checks = argentCloudChecks(await probeArgentCloud());
+
+    expect(Date.now() - started).toBeLessThan(6_000);
+    expect(checks[1]).toMatchObject({
+      status: "warn",
+      label: "Argent Cloud: the client daemon does not answer",
+    });
+  }, 10_000);
+
+  it("warns about a session name the client refuses, without asking a daemon", async () => {
+    bundled.binaryPath.mockReturnValue(fakeClient(path.join(dir, "pkg", "argent-cloud"), "exit 0"));
+    const saved = process.env.ARGENT_CLOUD_SESSION;
+    process.env.ARGENT_CLOUD_SESSION = "My Session";
+    try {
+      const checks = argentCloudChecks(await probeArgentCloud());
+      expect(checks[1]).toMatchObject({
+        status: "warn",
+        label: "Argent Cloud: ARGENT_CLOUD_SESSION is not a session name the client accepts",
+      });
+      expect(fs.existsSync(path.join(dir, "status-ran"))).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.ARGENT_CLOUD_SESSION;
+      else process.env.ARGENT_CLOUD_SESSION = saved;
+    }
   });
 });

@@ -86,10 +86,26 @@ const cloudRefresh = vi.hoisted(() => ({
   plan: null as import("../src/argent-cloud-refresh.js").ArgentCloudRefreshPlan | null,
   landed: "1.5.2" as string | null,
 }));
-vi.mock("../src/argent-cloud-refresh.js", () => ({
+vi.mock("../src/argent-cloud-refresh.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/argent-cloud-refresh.js")>()),
   planArgentCloudRefresh: vi.fn(async () => cloudRefresh.plan),
   readInstalledArgentCloud: vi.fn(() => ({ range: "^1.5.2", version: cloudRefresh.landed })),
 }));
+// A blocked global target for the client refresh, or the real probe.
+const globalTargetOverride = vi.hoisted(() => ({
+  value: undefined as
+    ReturnType<typeof import("../src/global-prefix.js").probeGlobalInstallTarget> | undefined,
+}));
+vi.mock("../src/global-prefix.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/global-prefix.js")>();
+  return {
+    ...original,
+    probeGlobalInstallTarget: vi.fn(
+      (pm: import("../src/package-manager.js").PackageManager) =>
+        globalTargetOverride.value ?? original.probeGlobalInstallTarget(pm)
+    ),
+  };
+});
 // Mutable install topology read through the utils mock — tests flip these to
 // stage "the global install landed at v99" or "no global install at all".
 const topologyState = vi.hoisted(() => ({
@@ -165,6 +181,7 @@ beforeEach(() => {
   topologyState.globalRoot = undefined;
   cloudRefresh.plan = null;
   cloudRefresh.landed = "1.5.2";
+  globalTargetOverride.value = undefined;
   launchPaths.value = null;
   launchPaths.globalFirstOnPath = true;
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-update-decline-"));
@@ -376,10 +393,20 @@ describe("update — Argent Cloud client refresh", () => {
         c[0] === bin && ["install", "update", "upgrade"].includes((c[1] as string[])[0]!)
     );
 
+  let savedTty: boolean | undefined;
   beforeEach(() => {
     topologyState.globalVersion = "99.0.0";
     topologyState.globalRoot = path.join(tmpDir, "global", "@swmansion", "argent");
+    savedTty = process.stdin.isTTY;
+    process.stdin.isTTY = true;
   });
+  afterEach(() => {
+    process.stdin.isTTY = savedTty as true;
+  });
+  const refreshEvents = () =>
+    telemetryMock.track.mock.calls
+      .filter((c: unknown[]) => c[0] === "installation:argent_cloud_refresh")
+      .map((c: unknown[]) => c[1]);
 
   it("refreshes the client of a current global install with the package manager's command", async () => {
     cloudRefresh.plan = plan("pnpm", ["update", "-g", "--depth", "Infinity", "argent-cloud"]);
@@ -399,6 +426,7 @@ describe("update — Argent Cloud client refresh", () => {
     const { killToolServerForInstallDir } = await import("@argent/tools-client");
     expect(killToolServerForInstallDir).toHaveBeenCalledWith(topologyState.globalRoot);
     expect(promptsMock.log.success).toHaveBeenCalledWith("Argent Cloud client updated to v1.5.3.");
+    expect(refreshEvents()).toEqual([{ package_manager: "npm", outcome: "updated" }]);
     expect(telemetryMock.track).toHaveBeenCalledWith(
       "installation:cli_update_complete",
       expect.anything()
@@ -417,6 +445,79 @@ describe("update — Argent Cloud client refresh", () => {
     expect(ranRefresh("npm")).toHaveLength(0);
     // Declining the client refresh is not declining the Argent update.
     expect(promptsMock.cancel).not.toHaveBeenCalled();
+    // npm reinstalls Argent to get there, and says so.
+    const said = promptsMock.log.message.mock.calls.map((c: unknown[]) =>
+      stripVTControlCharacters(String(c[0]))
+    );
+    expect(said).toContain(
+      "npm reinstalls Argent v99.0.0 to do this, which also updates Argent's other dependencies to the newest releases their ranges allow."
+    );
+    expect(refreshEvents()).toEqual([{ package_manager: "npm", outcome: "declined" }]);
+  });
+
+  it("skips with a notice, and does not ask, without a terminal or --yes", async () => {
+    cloudRefresh.plan = plan("npm", ["install", "-g", "@swmansion/argent@99.0.0"]);
+    process.stdin.isTTY = undefined as unknown as true;
+
+    await update(["--global"]);
+
+    expect(promptsMock.confirm).not.toHaveBeenCalled();
+    expect(ranRefresh("npm")).toHaveLength(0);
+    const info = promptsMock.log.info.mock.calls.map((c: unknown[]) =>
+      stripVTControlCharacters(String(c[0]))
+    );
+    expect(info).toContain(
+      "Skipped the Argent Cloud client update: there is no terminal to ask in. Run argent update --yes --global to update it."
+    );
+    expect(refreshEvents()).toEqual([
+      { package_manager: "npm", outcome: "skipped", skip_reason: "no_terminal" },
+    ]);
+  });
+
+  it("checks the global directory before it asks", async () => {
+    cloudRefresh.plan = plan("npm", ["install", "-g", "@swmansion/argent@99.0.0"]);
+    globalTargetOverride.value = { blocked: true, nixStore: false } as never;
+
+    await update(["--global"]);
+
+    expect(promptsMock.confirm).not.toHaveBeenCalled();
+    expect(ranRefresh("npm")).toHaveLength(0);
+    expect(refreshEvents()).toEqual([
+      { package_manager: "npm", outcome: "skipped", skip_reason: "unwritable_prefix" },
+    ]);
+  });
+
+  it("leaves the client alone for the update-argent tool", async () => {
+    cloudRefresh.plan = plan("npm", ["install", "-g", "@swmansion/argent@99.0.0"]);
+    vi.stubEnv("ARGENT_UPDATE_TRIGGER", "mcp_update");
+    try {
+      await update(["--yes", "--global"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(ranRefresh("npm")).toHaveLength(0);
+    expect(refreshEvents()).toEqual([]);
+  });
+
+  it("says nothing about a skip the user cannot act on", async () => {
+    cloudRefresh.plan = {
+      kind: "skip",
+      installed: "1.5.2",
+      target: "1.5.3",
+      reason: "pnpm 11.0.0 cannot update a dependency of a global package",
+      why: "package_manager",
+      quiet: true,
+    };
+
+    await update(["--yes", "--global"]);
+
+    const said = [...promptsMock.log.warn.mock.calls, ...promptsMock.log.info.mock.calls].map(
+      (c: unknown[]) => stripVTControlCharacters(String(c[0]))
+    );
+    expect(said.some((line) => line.includes("Argent Cloud"))).toBe(false);
+    expect(refreshEvents()).toEqual([
+      { package_manager: "npm", outcome: "skipped", skip_reason: "package_manager" },
+    ]);
   });
 
   it("only warns when the client does not land, and the update still succeeds", async () => {
@@ -441,7 +542,8 @@ describe("update — Argent Cloud client refresh", () => {
       kind: "skip",
       installed: "1.5.2",
       target: "1.5.3",
-      reason: "pnpm 11.0.0 cannot update a dependency of a global package",
+      reason: "Bun 1.3.9 cannot update a dependency of a global package",
+      why: "package_manager",
     };
 
     await update(["--yes", "--global"]);
@@ -452,7 +554,7 @@ describe("update — Argent Cloud client refresh", () => {
       stripVTControlCharacters(String(c[0]))
     );
     expect(info).toContain(
-      "Skipped the Argent Cloud client update: pnpm 11.0.0 cannot update a dependency of a global package."
+      "Skipped the Argent Cloud client update: Bun 1.3.9 cannot update a dependency of a global package."
     );
   });
 

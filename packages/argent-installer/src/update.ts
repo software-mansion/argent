@@ -55,7 +55,13 @@ import { reportSkillRefresh } from "./skills.js";
 import { reportRetiredFiles } from "./retired-files.js";
 import { PACKAGE_NAME } from "./constants.js";
 import { resolveInstallableUpdateTarget } from "./update-target.js";
-import { planArgentCloudRefresh, readInstalledArgentCloud } from "./argent-cloud-refresh.js";
+import {
+  argentCloudRefreshSideEffect,
+  planArgentCloudRefresh,
+  readInstalledArgentCloud,
+  type ArgentCloudRefreshOutcome,
+  type ArgentCloudRefreshSkip,
+} from "./argent-cloud-refresh.js";
 import { writeCliRecord } from "./cli-record.js";
 import { killToolServer, killToolServerForInstallDir } from "@argent/tools-client";
 import { finalizeTelemetry } from "./telemetry-finalize.js";
@@ -807,13 +813,16 @@ export async function update(args: string[]): Promise<void> {
       // to decide.
       // Only when Argent is the newest release: Yarn's upgrade re-resolves
       // Argent's own spec too.
+      // Not from the update-argent tool, which passes `--yes` for an agent,
+      // so nobody would approve the refresh.
       if (
         mode === "global" &&
         globallyInstalled &&
         installed &&
         latest === installed &&
         requestedVersion === null &&
-        !automatic
+        !automatic &&
+        trigger !== "mcp_update"
       ) {
         await refreshArgentCloudForGlobal(pm, installed, runIn);
       }
@@ -832,22 +841,57 @@ export async function update(args: string[]): Promise<void> {
     if (!packageRoot) return;
     const plan = await planArgentCloudRefresh(pm, packageRoot, installed, runIn.cwd);
     if (!plan) return;
+    const report = (outcome: ArgentCloudRefreshOutcome, skipReason?: ArgentCloudRefreshSkip) =>
+      track("installation:argent_cloud_refresh", {
+        package_manager: pm,
+        outcome,
+        ...(skipReason && { skip_reason: skipReason }),
+      });
+    const skip = (reason: string, why: ArgentCloudRefreshSkip) => {
+      report("skipped", why);
+      p.log.info(pc.dim(`Skipped the Argent Cloud client update: ${reason}.`));
+    };
+    if (plan.kind === "skip" && plan.quiet) {
+      report("skipped", plan.why);
+      return;
+    }
     p.log.warn(
       `Argent Cloud client update available: ` +
         `${pc.yellow(plan.installed ? `v${plan.installed}` : "not installed")} -> ${pc.green(`v${plan.target}`)}`
     );
     if (plan.kind === "skip") {
-      p.log.info(pc.dim(`Skipped the Argent Cloud client update: ${plan.reason}.`));
+      skip(plan.reason, plan.why);
+      return;
+    }
+    // Before the prompt: a yes that cannot be carried out helps nobody.
+    const globalTarget = probeGlobalInstallTarget(pm);
+    if (globalTarget?.blocked) {
+      skip(
+        globalTarget.nixStore
+          ? "Argent's global package directory is inside the read-only Nix store"
+          : "Argent's global package directory is not writable by this user",
+        "unwritable_prefix"
+      );
       return;
     }
     const cmdStr = formatShellCommand(plan.command);
     if (!nonInteractive) {
+      if (!process.stdin.isTTY) {
+        skip(
+          `there is no terminal to ask in. Run ${pc.cyan("argent update --yes --global")} to update it`,
+          "no_terminal"
+        );
+        return;
+      }
+      const sideEffect = argentCloudRefreshSideEffect(pm, installed);
+      if (sideEffect) p.log.message(pc.dim(sideEffect));
       p.log.message(pc.dim("  Press y for yes, n for no, enter to confirm."));
       const proceed = await p.confirm({
         message: `Update the Argent Cloud client to v${plan.target}?`,
         initialValue: true,
       });
       if (p.isCancel(proceed) || !proceed) {
+        report("declined");
         p.log.info(pc.dim("Skipped the Argent Cloud client update."));
         return;
       }
@@ -858,6 +902,7 @@ export async function update(args: string[]): Promise<void> {
     try {
       await killToolServerForInstallDir(packageRoot);
     } catch (err) {
+      report("stop_failed");
       p.log.warn(`Could not stop the running tool server, so the client was not updated: ${err}`);
       return;
     }
@@ -876,6 +921,7 @@ export async function update(args: string[]): Promise<void> {
         return landed !== null && !isNewerVersion(plan.target, landed);
       }
     );
+    report(reached ? "updated" : "not_landed");
     if (reached) {
       p.log.success(`Argent Cloud client updated to v${landed}.`);
       return;

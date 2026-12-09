@@ -8,6 +8,8 @@ import {
   NETWORK_FAILURES,
 } from "@argent/registry";
 import {
+  ARGENT_CLOUD_REFRESH_OUTCOMES,
+  ARGENT_CLOUD_REFRESH_SKIP_REASONS,
   DEBUGGER_TOOL_OUTCOMES,
   DEVICE_KINDS,
   PLATFORMS,
@@ -207,6 +209,11 @@ export const ALLOWED: ValidatorMap = {
     retry_count: COUNT,
     last_attempt_duration_ms: DURATION_MS,
     ...FAILURE_SIGNAL,
+  },
+  "installation:argent_cloud_refresh": {
+    package_manager: PACKAGE_MANAGER,
+    outcome: oneOf(ARGENT_CLOUD_REFRESH_OUTCOMES),
+    skip_reason: oneOf(ARGENT_CLOUD_REFRESH_SKIP_REASONS),
   },
   "installation:cli_update_start": {},
   "installation:cli_update_complete": {

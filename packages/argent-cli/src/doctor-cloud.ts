@@ -4,8 +4,10 @@ import * as path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  ARGENT_CLOUD_BIN_ENV,
   ARGENT_CLOUD_COMMAND,
+  ARGENT_DEV_CLOUD_BIN_ENV,
+  argentCloudClientEnv,
+  forArgentCloudUser,
   resolveArgentCloudClient,
   type ArgentCloudClient,
 } from "@argent/configuration-core";
@@ -13,7 +15,9 @@ import {
 const execFileAsync = promisify(execFile);
 
 const VERSION_TIMEOUT_MS = 5_000;
-const STATUS_TIMEOUT_MS = 10_000;
+// A daemon that answers at all answers `status` at once; one that does not
+// must not hold up the rest of the report.
+const STATUS_TIMEOUT_MS = 3_000;
 const SOCKET_PROBE_TIMEOUT_MS = 1_000;
 
 type CheckStatus = "ok" | "warn" | "error" | "info";
@@ -29,7 +33,10 @@ type CloudLogin =
   | { state: "logged-in" }
   | { state: "logged-out" }
   | { state: "not-running" }
-  | { state: "unknown"; reason: string };
+  /** The session name the client refuses, from `variable`. */
+  | { state: "bad-session"; variable: string; name: string }
+  /** `status` failed; `daemon` when the running daemon refused this client. */
+  | { state: "unknown"; reason: string; daemon: boolean; timedOut?: boolean };
 
 export interface CloudProbe {
   client: ArgentCloudClient;
@@ -40,13 +47,32 @@ export interface CloudProbe {
 
 // The client keeps its login in a daemon it starts on its first command. The
 // daemon listens here; `status` would start one, and doctor changes nothing,
-// so it asks only a daemon that already runs. A named session (the client's
+// so it asks only a daemon that already runs. A daemon from an older 1.6 or
+// later client is handed to Argent's newer client on `status`, as on any
+// command. A named session (the client's
 // ARGENT_CLOUD_SESSION, or its legacy SIM_REMOTE_SESSION) has its own daemon.
 // A daemon that exits between this probe and `status` still gets restarted.
 export function daemonSocket(env: NodeJS.ProcessEnv = process.env): string {
   const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION;
   const name = session ? `.sim-remote-daemon-${session}.sock` : ".sim-remote-daemon.sock";
   return path.join(os.homedir(), name);
+}
+
+// The client's rule for a session name; it refuses any other.
+const SESSION_NAME = /^(?!\.)[a-z0-9._-]{1,32}$/;
+
+/** The session name the client would refuse, or null. */
+function invalidSession(
+  env: NodeJS.ProcessEnv = process.env
+): { variable: string; name: string } | null {
+  const variable = env.ARGENT_CLOUD_SESSION
+    ? "ARGENT_CLOUD_SESSION"
+    : env.SIM_REMOTE_SESSION
+      ? "SIM_REMOTE_SESSION"
+      : null;
+  if (!variable) return null;
+  const name = env[variable]!;
+  return SESSION_NAME.test(name) ? null : { variable, name };
 }
 
 function daemonListening(socket: string): Promise<boolean> {
@@ -68,7 +94,10 @@ function firstLine(text: unknown): string {
 
 async function clientVersion(bin: string): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(bin, ["--version"], { timeout: VERSION_TIMEOUT_MS });
+    const { stdout } = await execFileAsync(bin, ["--version"], {
+      timeout: VERSION_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
     return /(\d+\.\d+\.\d+\S*)/.exec(stdout)?.[1] ?? (firstLine(stdout) || null);
   } catch {
     return null;
@@ -76,16 +105,34 @@ async function clientVersion(bin: string): Promise<string | null> {
 }
 
 async function clientLogin(bin: string, env: NodeJS.ProcessEnv): Promise<CloudLogin> {
+  const bad = invalidSession(env);
+  if (bad) return { state: "bad-session", ...bad };
   if (!(await daemonListening(daemonSocket(env)))) return { state: "not-running" };
   try {
-    await execFileAsync(bin, ["status", "--json"], { timeout: STATUS_TIMEOUT_MS });
+    await execFileAsync(bin, ["status", "--json"], {
+      timeout: STATUS_TIMEOUT_MS,
+      // A hard deadline: a client that ignores SIGTERM must not hold the report.
+      killSignal: "SIGKILL",
+      env: argentCloudClientEnv(env),
+    });
     return { state: "logged-in" };
   } catch (err) {
     const e = err as { stderr?: unknown; killed?: boolean; message?: string };
     const line = firstLine(e.stderr).replace(/^error:\s*/i, "");
-    if (/^not logged in\b/i.test(line)) return { state: "logged-out" };
-    if (e.killed) return { state: "unknown", reason: "`status` did not answer in time" };
-    return { state: "unknown", reason: line || firstLine(e.message) || "`status` failed" };
+    // As the Android lease code reads it: an expired login is a logged-out one.
+    if (/^(not logged in|your session is no longer valid)\b/i.test(line)) {
+      return { state: "logged-out" };
+    }
+    if (e.killed) {
+      return {
+        state: "unknown",
+        reason: "`status` did not answer in time",
+        daemon: false,
+        timedOut: true,
+      };
+    }
+    const reason = forArgentCloudUser(line || firstLine(e.message) || "`status` failed");
+    return { state: "unknown", reason, daemon: /running daemon/i.test(reason) };
   }
 }
 
@@ -101,7 +148,7 @@ export async function probeArgentCloud(env: NodeJS.ProcessEnv = process.env): Pr
 
 /**
  * The Argent Cloud section: the client Argent runs (bundled, or the
- * `ARGENT_CLOUD_BIN` override), why there is none, and its login. A standalone
+ * `ARGENT_DEV_CLOUD_BIN` override), why there is none, and its login. A standalone
  * `argent-cloud` install is not Argent's and is not reported.
  */
 export function argentCloudChecks(
@@ -126,8 +173,10 @@ export function argentCloudChecks(
         detail: client.message,
         fix:
           client.code === "OVERRIDE_UNUSABLE"
-            ? `Fix or unset ${ARGENT_CLOUD_BIN_ENV}`
-            : "Reinstall Argent, with optional dependencies",
+            ? `Fix or unset ${ARGENT_DEV_CLOUD_BIN_ENV}`
+            : client.code === "UNSUPPORTED_NODE"
+              ? "Install the arm64 build of Node.js, then reinstall Argent with it"
+              : "Reinstall Argent, with optional dependencies",
       },
     ];
   }
@@ -137,7 +186,7 @@ export function argentCloudChecks(
     client.source === "override"
       ? {
           status: "ok",
-          label: `Argent Cloud client${version} from ${ARGENT_CLOUD_BIN_ENV}`,
+          label: `Argent Cloud client${version} from ${ARGENT_DEV_CLOUD_BIN_ENV}`,
           detail: displayPath(client.path),
         }
       : {
@@ -170,11 +219,30 @@ export function argentCloudChecks(
       label: "Argent Cloud login: not checked",
       detail: `The client is not running. \`${ARGENT_CLOUD_COMMAND} status\` starts it and shows the login`,
     });
+  } else if (login?.state === "bad-session") {
+    checks.push({
+      status: "warn",
+      label: `Argent Cloud: ${login.variable} is not a session name the client accepts`,
+      detail: `"${login.name}": a name has 1 to 32 characters from a-z, 0-9, ".", "_", and "-", and does not start with "."`,
+      fix: `Set ${login.variable} to a valid name, or unset it`,
+    });
+  } else if (login?.state === "unknown" && login.daemon) {
+    checks.push({
+      status: "warn",
+      label: "Argent Cloud: the running client daemon refuses this client",
+      detail: login.reason,
+      fix: `${ARGENT_CLOUD_COMMAND} daemon stop (this ends the session it holds and releases its machine), wait a few seconds, then ${ARGENT_CLOUD_COMMAND} status`,
+    });
   } else if (login?.state === "unknown") {
     checks.push({
-      status: "info",
-      label: "Argent Cloud login: unknown",
+      status: "warn",
+      label: login.timedOut
+        ? "Argent Cloud: the client daemon does not answer"
+        : "Argent Cloud: the client cannot read the login",
       detail: login.reason,
+      fix: login.timedOut
+        ? `${ARGENT_CLOUD_COMMAND} daemon stop, then ${ARGENT_CLOUD_COMMAND} status`
+        : `${ARGENT_CLOUD_COMMAND} status`,
     });
   }
   return checks;
