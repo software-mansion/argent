@@ -139,17 +139,15 @@ describe("flag-parser array + -json interleave never throws a raw error", () => 
   });
 });
 
-// A tool (like flow-add-step) whose schema declares its own `args` field — a
-// JSON string holding the recorded step's tool arguments. Mirrors the schema the
-// registry advertises for the real tool (zodObjectToJsonSchema over
-// packages/tool-server/src/tools/flows/flow-add-step.ts): recordings are keyed by
-// `name` + `project_root`, so both are required.
+// e2e-add-step. Mirrors the schema the registry advertises for the real tool
+// (zodObjectToJsonSchema over packages/tool-server/src/tools/flows/flow-add-step.ts):
+// recordings are keyed by `name` + `project_root`, so both are required.
 //
 // This fixture is hand-copied: `@argent/cli` does not depend on the tool-server,
 // so it cannot derive the schema. The guard that catches drift lives where the
-// schema does — `flow-tools.test.ts`'s "the flow-add-step schema the CLI tests
+// schema does — `flow-tools.test.ts`'s "the e2e-add-step schema the CLI tests
 // hand-copy". If that fails, this fixture is what it is telling you to update.
-const flowAddStepSchema: JsonSchema = {
+const e2eAddStepSchema: JsonSchema = {
   type: "object",
   properties: {
     name: { type: "string" },
@@ -157,12 +155,20 @@ const flowAddStepSchema: JsonSchema = {
     step: { type: "string" },
     udid: { type: "string" },
     tree: { type: "boolean" },
-    command: { type: "string" },
-    args: { type: "string" },
-    delayMs: { type: "integer" },
     shutdown: { type: "boolean" },
   },
   required: ["name", "project_root"],
+};
+
+// A tool whose schema declares its own `args` field, a JSON string, beside a
+// numeric field.
+const ownArgsSchema: JsonSchema = {
+  type: "object",
+  properties: {
+    command: { type: "string" },
+    args: { type: "string" },
+    delayMs: { type: "integer" },
+  },
 };
 
 // A tool (like gesture-tap) with NO `args` field — here `--args` must stay the
@@ -177,20 +183,20 @@ const gestureTapSchema: JsonSchema = {
   required: ["udid", "x", "y"],
 };
 
-describe("parseFlags — schema-aware --args", () => {
-  it("routes the recording identity through the plain scalar path", () => {
+describe("parseFlags — e2e-add-step", () => {
+  it("routes the recording identity and the step through the plain scalar path", () => {
     const result = parseFlags(
       [
         "--name",
         "checkout-e2e",
         "--project_root",
         "/Users/dev/My Projects/demo-app",
-        "--command",
-        "gesture-tap",
-        "--args",
-        '{"udid":"X"}',
+        "--udid",
+        "SIM-1",
+        "--step",
+        "tap: { id: save-button }",
       ],
-      flowAddStepSchema
+      e2eAddStepSchema
     );
     expect(result.args.name).toBe("checkout-e2e");
     // `project_root` is the only schema field carrying an underscore, so it pins
@@ -199,26 +205,27 @@ describe("parseFlags — schema-aware --args", () => {
     // would reject the step for a missing `project_root`. The value also holds a
     // space: argv arrives already split, so it must survive whole.
     expect(result.args.project_root).toBe("/Users/dev/My Projects/demo-app");
-    expect(result.args.command).toBe("gesture-tap");
-    expect(result.args.args).toBe('{"udid":"X"}');
+    expect(result.args.step).toBe("tap: { id: save-button }");
     expect(result.rawArgs).toBeNull();
   });
 
   it("routes the recording identity through the inline --field=<value> form too", () => {
     const result = parseFlags(
-      ["--name=checkout-e2e", "--project_root=/Users/dev/demo-app", "--command=screenshot"],
-      flowAddStepSchema
+      ["--name=checkout-e2e", "--project_root=/Users/dev/demo-app", "--step=wait: 500"],
+      e2eAddStepSchema
     );
     expect(result.args.name).toBe("checkout-e2e");
     expect(result.args.project_root).toBe("/Users/dev/demo-app");
-    expect(result.args.command).toBe("screenshot");
+    expect(result.args.step).toBe("wait: 500");
     expect(result.rawArgs).toBeNull();
   });
+});
 
+describe("parseFlags — schema-aware --args", () => {
   it("treats --args as the tool's own string field (space-separated form)", () => {
     const result = parseFlags(
       ["--command", "gesture-tap", "--args", '{"udid":"X","x":0.5}'],
-      flowAddStepSchema
+      ownArgsSchema
     );
     expect(result.args.command).toBe("gesture-tap");
     // The raw JSON string is passed through untouched into the `args` field...
@@ -230,7 +237,7 @@ describe("parseFlags — schema-aware --args", () => {
   it("treats --args=<value> inline form as the tool's own field", () => {
     const result = parseFlags(
       ["--command", "gesture-tap", '--args={"udid":"X","x":0.5}'],
-      flowAddStepSchema
+      ownArgsSchema
     );
     expect(result.args.command).toBe("gesture-tap");
     expect(result.args.args).toBe('{"udid":"X","x":0.5}');
@@ -240,7 +247,7 @@ describe("parseFlags — schema-aware --args", () => {
   it("still parses sibling fields alongside the --args field", () => {
     const result = parseFlags(
       ["--command", "screenshot", "--args", "{}", "--delayMs", "250"],
-      flowAddStepSchema
+      ownArgsSchema
     );
     expect(result.args.command).toBe("screenshot");
     expect(result.args.args).toBe("{}");
@@ -253,23 +260,22 @@ describe("parseFlags — schema-aware --args", () => {
     // whole-payload stdin sentinel must not fire, so `rawArgs` stays null and
     // nothing is read from stdin. This is the inverse of the no-`args` case
     // below; asserting it here guards against a refactor that moved the `-`
-    // sentinel ahead of the `properties.args === undefined` gate and started
-    // routing flow-add-step's `--args -` to stdin.
-    const result = parseFlags(["--command", "gesture-tap", "--args", "-"], flowAddStepSchema);
+    // sentinel ahead of the `properties.args === undefined` gate.
+    const result = parseFlags(["--command", "gesture-tap", "--args", "-"], ownArgsSchema);
     expect(result.args.command).toBe("gesture-tap");
     expect(result.args.args).toBe("-");
     expect(result.rawArgs).toBeNull();
   });
 
   it("treats --args=- inline form as the literal field value too", () => {
-    const result = parseFlags(["--command", "gesture-tap", "--args=-"], flowAddStepSchema);
+    const result = parseFlags(["--command", "gesture-tap", "--args=-"], ownArgsSchema);
     expect(result.args.args).toBe("-");
     expect(result.rawArgs).toBeNull();
   });
 });
 
 // A hypothetical future tool that OWNS its top-level `args` field but as an
-// object / array of objects (flow-add-step's is a string). The whole-payload
+// object / array of objects (`ownArgsSchema`'s is a string). The whole-payload
 // `--args '<json>'` hatch is disabled for any tool that owns `args`, so the
 // error text must NOT suggest that dead-end form — only `--<field>-json` works.
 const objectArgsSchema: JsonSchema = {
