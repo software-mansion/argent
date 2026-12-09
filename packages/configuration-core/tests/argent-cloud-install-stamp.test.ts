@@ -3,7 +3,7 @@
  * changed, so the stamp must stay the same while nothing is reinstalled.
  */
 import { describe, expect, it } from "vitest";
-import { argentCloudInstallStamp } from "../src/argent-cloud";
+import { argentCloudInstallStamp } from "../src/argent-cloud.js";
 
 describe("argentCloudInstallStamp", () => {
   it("stays the same while nothing is reinstalled, and covers every platform package", () => {
