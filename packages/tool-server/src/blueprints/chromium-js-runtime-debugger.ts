@@ -11,7 +11,7 @@ import type { SourceResolver } from "../utils/debugger/source-resolver";
 import { LogFileWriter, detachedCopy, type RichLogEntry } from "../utils/debugger/log-file-writer";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
 import { recordReapedSession } from "../utils/reaped-sessions";
-import { networkSecretRedactor } from "../tools/network/network-secrets";
+import { networkSecretRedactor, redactStackTrace } from "../tools/network/network-secrets";
 import type { JsRuntimeDebuggerApi } from "./js-runtime-debugger";
 
 export const CHROMIUM_JS_RUNTIME_DEBUGGER_NAMESPACE = "ChromiumJsRuntimeDebugger";
@@ -214,18 +214,15 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
       Number.isFinite(fields.timestamp) &&
       replays.isReplay(domain, replayKey(chromium.server.tabs.activeTargetId(), fields));
 
-    const record = (
-      domain: ReplayDomain,
-      fields: RecordedFields,
-      { redactSecrets = false } = {}
-    ) => {
+    const record = (domain: ReplayDomain, fields: RecordedFields) => {
       if (isReplay(domain, fields)) return;
+      const redact = networkSecretRedactor();
       logWriter.write({
         id: nextLogId++,
         timestamp: consoleTimestampToIso(fields.timestamp),
         level: fields.level,
-        message: redactSecrets ? networkSecretRedactor()(fields.message) : fields.message,
-        stackTrace: fields.stackTrace,
+        message: redact(fields.message),
+        stackTrace: redactStackTrace(fields.stackTrace, redact),
       });
     };
 
@@ -241,7 +238,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
 
     const onBrowserEvent = (method: string, params: Record<string, unknown>) => {
       if (method === "Log.entryAdded") {
-        record("Log", browserLogMessage(params), { redactSecrets: true });
+        record("Log", browserLogMessage(params));
       } else if (method === "Runtime.exceptionThrown") {
         record("Runtime", uncaughtExceptionMessage(params));
       }

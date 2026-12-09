@@ -13,6 +13,8 @@ import {
 } from "./debugger-service-ref";
 import { guardModuleLoadErrors } from "../../utils/debugger/scripts/guard-module-errors";
 import { metroPortField } from "../../utils/debugger/metro-port";
+import { networkSecretRedactor, redactNetworkResult } from "../network/network-secrets";
+import { formatErrorForAgent } from "../../utils/format-error";
 
 const zodSchema = z.object({
   port: metroPortField,
@@ -47,8 +49,9 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
   services: (params) => ({
     debugger: debuggerServiceRef(params),
   }),
-  async execute(services, params) {
+  async execute(services, params, ctx) {
     const api = services.debugger as JsRuntimeDebuggerApi;
+    const redact = networkSecretRedactor(ctx);
     let result: unknown;
     try {
       // Chromium has no Metro module loader, and a page's CSP may forbid eval.
@@ -64,21 +67,25 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
         err instanceof Error &&
         getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_CDP_RUNTIME_EXCEPTION
       ) {
+        const redactedMessage = redact(err.message);
+        const fullChain = formatErrorForAgent(err);
         throw new FailureError(
-          err.message,
+          redactedMessage,
           {
             error_code: FAILURE_CODES.DEBUGGER_EVALUATE_EXPRESSION_THREW,
             failure_stage: "debugger_evaluate_expression",
             failure_area: "tool_server",
             error_kind: "unknown",
           },
-          { cause: err }
+          // Keep the original cause only when neither the error nor its cause
+          // chain carried a secret, so `formatErrorForAgent` cannot pull raw text back out.
+          redact(fullChain) === fullChain ? { cause: err } : undefined
         );
       }
       throw err;
     }
     return {
-      result,
+      result: redactNetworkResult(result, redact),
       deviceName: api.deviceName,
       appName: api.appName,
       logicalDeviceId: api.logicalDeviceId,

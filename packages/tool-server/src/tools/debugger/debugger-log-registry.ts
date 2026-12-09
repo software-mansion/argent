@@ -19,6 +19,7 @@ import {
   trackDebuggerOutcome,
   type DebuggerNotConnectedResult,
 } from "./not-connected";
+import { networkSecretRedactor } from "../network/network-secrets";
 
 interface LogRegistryResponse extends LogStats {
   status: "connected";
@@ -108,8 +109,22 @@ Returns \`{ status: "connected", file, entries, clusters, note? }\` (\`note\` fl
         // No socket-state gate (unlike debugger-status): captured logs are
         // readable over a dead socket.
         const stats = api.logWriter.getStats();
-        const clusters = api.logWriter.getClusters(20);
-        const entries = api.logWriter.getRecent(params.tail ?? DEFAULT_TAIL, params.levels);
+        const redact = networkSecretRedactor(ctx);
+        const redactEntryMessage = (msg: string) =>
+          msg.endsWith("…") ? `${redact(msg.slice(0, -1), { cut: true })}…` : redact(msg);
+        // Cluster messages are sliced at 200 chars without an ellipsis in LogFileWriter.
+        const redactClusterMessage = (msg: string) => redact(msg, { cut: msg.length >= 200 });
+        const clusters = api.logWriter.getClusters(20).map((cluster) => ({
+          ...cluster,
+          message: redactClusterMessage(cluster.message),
+          ...(cluster.sourceFile !== undefined ? { sourceFile: redact(cluster.sourceFile) } : {}),
+        }));
+        const entries = api.logWriter
+          .getRecent(params.tail ?? DEFAULT_TAIL, params.levels)
+          .map((entry) => ({
+            ...entry,
+            message: redactEntryMessage(entry.message),
+          }));
 
         trackDebuggerOutcome("debugger-log-registry", "connected", params, ctx);
         const response: LogRegistryResponse = {

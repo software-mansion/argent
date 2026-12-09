@@ -89,3 +89,40 @@ export function redactNetworkResult<T>(
   };
   return walk(result, []) as T;
 }
+
+interface RedactableStackTrace {
+  description?: string;
+  callFrames: Array<{
+    functionName: string;
+    scriptId: string;
+    url: string;
+    lineNumber: number;
+    columnNumber: number;
+  }>;
+  parent?: RedactableStackTrace;
+}
+
+/**
+ * A copy of a CDP `StackTrace` with every frame's `url`, `functionName`,
+ * `description`, and nested async `parent` redacted.
+ */
+export function redactStackTrace<T extends RedactableStackTrace>(
+  stackTrace: T | undefined,
+  redact: SecretRedactor
+): T | undefined {
+  if (!stackTrace || redact.names.size === 0) return stackTrace;
+  return {
+    ...stackTrace,
+    ...(stackTrace.description !== undefined
+      ? { description: redact(stackTrace.description) }
+      : {}),
+    callFrames: stackTrace.callFrames.map((frame) => ({
+      ...frame,
+      functionName: redact(frame.functionName),
+      url: redact(frame.url),
+    })),
+    ...(stackTrace.parent !== undefined
+      ? { parent: redactStackTrace(stackTrace.parent, redact) }
+      : {}),
+  };
+}

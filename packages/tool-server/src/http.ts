@@ -101,6 +101,7 @@ import { renderFlagGated } from "./utils/flag-gated-text";
 import { directCallFailure } from "./utils/tool-result-verdict";
 import { ARGENT_HOME_HEADER, argentHomeId, isLocalConnection } from "./utils/argent-home-id";
 import { noteReceivedSecrets } from "./utils/received-secrets";
+import { networkSecretRedactor } from "./tools/network/network-secrets";
 import {
   deviceIdForInvalidation,
   invalidateSettledTree,
@@ -1462,27 +1463,51 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             : {};
         // A failure the tool returned rather than threw, so a client that only
         // checks for an error (`argent run`'s exit status) still sees it.
-        const failure = directCallFailure(name, data);
+        const rawFailure = directCallFailure(name, data);
+        let responseData = data;
+        let failure: string | undefined;
+        if (rawFailure !== undefined) {
+          const redactFailure = networkSecretRedactor(
+            clientSecrets ? { clientSecrets, artifacts: registry.artifacts } : undefined
+          );
+          failure = redactFailure(rawFailure);
+          if (typeof data === "string") {
+            responseData = redactFailure(data);
+          } else if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+            const record = data as Record<string, unknown>;
+            const copy: Record<string, unknown> = { ...record };
+            for (const key of ["error", "message", "reason", "detail"] as const) {
+              if (typeof record[key] === "string") copy[key] = redactFailure(record[key]);
+            }
+            responseData = copy;
+          }
+        }
         const failurePayload = failure !== undefined ? { failure } : {};
         if (wantsStream) {
           writeLine({
             event: "result",
-            data,
+            data: responseData,
             ...notePayload,
             ...profilingPayload,
             ...failurePayload,
           });
           res.end();
         } else {
-          res.json({ data, ...notePayload, ...profilingPayload, ...failurePayload });
+          res.json({ data: responseData, ...notePayload, ...profilingPayload, ...failurePayload });
         }
       } catch (err: unknown) {
+        const redactError = networkSecretRedactor(
+          clientSecrets ? { clientSecrets, artifacts: registry.artifacts } : undefined
+        );
         /**
          * Attribution, applied once here rather than at ~30 throw sites. A
          * failure on a provider-supplied device names the provider and points
          * at ITS issue tracker, keeping those reports out of argent's queue.
+         * Secrets are redacted before appending the provider hint so a thrown
+         * message cannot leak any secret exposed to argent.
          */
-        const attribute = (message: string): string => {
+        const attribute = (rawMessage: string): string => {
+          const message = redactError(rawMessage);
           if (!deviceArg || !isExternalId(deviceArg)) return message;
           const hint = externalSupportHint(deviceArg);
           if (!hint) return message;
@@ -1553,7 +1578,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           return;
         }
         if (getFailureSignal(err)?.error_code === FAILURE_CODES.TOOL_INPUT_INVALID) {
-          res.status(400).json({ error: formatErrorForAgent(err), ...errorSignalFields(err) });
+          res.status(400).json({
+            error: redactError(formatErrorForAgent(err)),
+            ...errorSignalFields(err),
+          });
           return;
         }
         const notImplementedErr = findErrorInCauseChain(err, NotImplementedOnPlatformError);
@@ -1562,7 +1590,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
             error: attribute(notImplementedErr.message),
             toolId: notImplementedErr.toolId,
             platform: notImplementedErr.platform,
-            hint: notImplementedErr.hint,
+            hint: notImplementedErr.hint ? redactError(notImplementedErr.hint) : undefined,
             ...errorSignalFields(err),
           });
           return;

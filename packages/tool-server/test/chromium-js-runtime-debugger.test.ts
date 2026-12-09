@@ -536,6 +536,82 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
         await instance.dispose();
       }
     });
+
+    it("redacts secrets from Runtime.consoleAPICalled messages and stacks", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received, write } = await captureLogs();
+      try {
+        fake.events.emit("consoleAPICalled", {
+          type: "log",
+          timestamp: 1710000001.5,
+          args: [{ type: "string", value: "token=zq7SECRETval991" }],
+          stackTrace: {
+            description: "async fetch zq7SECRETval991",
+            callFrames: [
+              {
+                functionName: "submit_zq7SECRETval991",
+                url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                lineNumber: 12,
+                columnNumber: 4,
+                scriptId: "1",
+              },
+            ],
+            parent: {
+              callFrames: [
+                {
+                  functionName: "parentFn",
+                  url: "http://127.0.0.1/parent.js?k=zq7SECRETval991",
+                  lineNumber: 1,
+                  columnNumber: 1,
+                  scriptId: "2",
+                },
+              ],
+            },
+          },
+        });
+        expect(received()[0].message).toBe("token={{secret:APIKEY}}");
+        expect(JSON.stringify(write.mock.calls)).not.toContain("zq7SECRETval991");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain("token={{secret:APIKEY}}");
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("redacts secrets from Runtime.exceptionThrown messages and stacks", async () => {
+      vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
+      const { fake, instance, received, write } = await captureLogs();
+      try {
+        fake.events.emit("event", "Runtime.exceptionThrown", {
+          timestamp: 1710000002.5,
+          exceptionDetails: {
+            text: "Uncaught",
+            exception: {
+              type: "object",
+              description: "Error: rejected zq7SECRETval991\n    at http://127.0.0.1/app.js:1:1",
+            },
+            stackTrace: {
+              callFrames: [
+                {
+                  functionName: "auth",
+                  url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                  lineNumber: 7,
+                  columnNumber: 2,
+                  scriptId: "2",
+                },
+              ],
+            },
+          },
+        });
+        expect(received()[0].message).toBe("Uncaught Error: rejected {{secret:APIKEY}}");
+        expect(JSON.stringify(write.mock.calls)).not.toContain("zq7SECRETval991");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
   });
 
   it("records uncaught errors and unhandled rejections from Runtime.exceptionThrown", async () => {

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { CLIENT_SECRETS_HEADER, Registry, type ToolDefinition } from "@argent/registry";
 import { createRunSequenceTool } from "../src/tools/run-sequence";
 import { resolveSecretPlaceholders } from "../src/utils/secrets";
+import { __resetReceivedSecretsForTesting } from "../src/utils/received-secrets";
 
 vi.mock("../src/utils/update-checker", () => ({
   getUpdateState: vi.fn(() => ({
@@ -45,6 +46,7 @@ describe(`HTTP ${CLIENT_SECRETS_HEADER} header`, () => {
 
   afterEach(() => {
     handle?.dispose();
+    __resetReceivedSecretsForTesting();
     vi.clearAllMocks();
   });
 
@@ -119,5 +121,63 @@ describe(`HTTP ${CLIENT_SECRETS_HEADER} header`, () => {
       });
     expect(res.status).toBe(200);
     expect(typed).toEqual(["from-client"]);
+  });
+
+  it("redacts secrets from thrown tool errors in JSON and NDJSON responses", async () => {
+    const registry = new Registry();
+    registry.registerTool({
+      id: "boom",
+      description: "stub",
+      zodSchema: z.object({}),
+      services: () => ({}),
+      execute: async () => {
+        throw new Error("upstream rejected token s3cr3t-err-val-77");
+      },
+    } as ToolDefinition<Record<string, never>>);
+    handle = createHttpApp(registry);
+
+    const jsonRes = await supertest(handle.app)
+      .post("/tools/boom")
+      .set(CLIENT_SECRETS_HEADER, encode({ ERR_TOK: "s3cr3t-err-val-77" }))
+      .send({});
+    expect(jsonRes.status).toBe(500);
+    expect(jsonRes.body.error).toContain("{{secret:ERR_TOK}}");
+    expect(jsonRes.body.error).not.toContain("s3cr3t-err-val-77");
+
+    // A later call without the header still redacts via receivedSecrets.
+    const streamRes = await supertest(handle.app)
+      .post("/tools/boom")
+      .set("Accept", "application/x-ndjson")
+      .send({});
+    expect(streamRes.status).toBe(200);
+    const lines = streamRes.text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; error?: string });
+    expect(lines.at(-1)?.event).toBe("error");
+    expect(lines.at(-1)?.error).toContain("{{secret:ERR_TOK}}");
+    expect(lines.at(-1)?.error).not.toContain("s3cr3t-err-val-77");
+  });
+
+  it("redacts secrets from returned directCallFailure text", async () => {
+    const registry = new Registry();
+    registry.registerTool({
+      id: "debugger-inspect-element",
+      description: "stub",
+      zodSchema: z.object({}),
+      services: () => ({}),
+      execute: async () => ({ error: "bad value s3cr3t-fail-val-88" }),
+    } as ToolDefinition<Record<string, never>>);
+    handle = createHttpApp(registry);
+
+    const res = await supertest(handle.app)
+      .post("/tools/debugger-inspect-element")
+      .set(CLIENT_SECRETS_HEADER, encode({ FAIL_TOK: "s3cr3t-fail-val-88" }))
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.failure).toContain("{{secret:FAIL_TOK}}");
+    expect(res.body.failure).not.toContain("s3cr3t-fail-val-88");
+    expect(res.body.data.error).toContain("{{secret:FAIL_TOK}}");
+    expect(res.body.data.error).not.toContain("s3cr3t-fail-val-88");
   });
 });

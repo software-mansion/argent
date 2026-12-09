@@ -1,10 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import * as fs from "node:fs";
 import * as v8 from "node:v8";
 import * as vm from "node:vm";
-import { Registry } from "@argent/registry";
+import { Registry, type ToolContext } from "@argent/registry";
 import { LogFileWriter } from "../../src/utils/debugger/log-file-writer";
 import { createDebuggerLogRegistryTool } from "../../src/tools/debugger/debugger-log-registry";
+import {
+  JS_RUNTIME_DEBUGGER_NAMESPACE,
+  jsRuntimeDebuggerBlueprint,
+  type JsRuntimeDebuggerApi,
+} from "../../src/blueprints/js-runtime-debugger";
 import { scopeTempHome } from "../helpers/temp-home";
+import { startMockMetroCdp } from "./metro-cdp-harness";
 
 scopeTempHome("argent-log-registry-home-");
 
@@ -110,5 +117,96 @@ describe("Log Registry recent entries", () => {
     expect(parse({ levels: ["warning"] }).success).toBe(true);
     expect(parse({ levels: ["warn"] }).success).toBe(false);
     expect(parse({ levels: [] }).success).toBe(false);
+  });
+
+  describe("secret redaction", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("redacts secrets in React Native consoleAPICalled entries and the log file", async () => {
+      vi.stubEnv("ARGENT_SECRET_RN_KEY", "rn-s3cr3t-val-42");
+      const metro = await startMockMetroCdp();
+      const registry = new Registry();
+      registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
+      try {
+        const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+          `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${metro.port}:dev-1`
+        );
+        api.cdp.events.emit("consoleAPICalled", {
+          type: "log",
+          timestamp: 1710000001.5,
+          args: [{ type: "string", value: "auth=rn-s3cr3t-val-42" }],
+          stackTrace: {
+            callFrames: [
+              {
+                functionName: "login",
+                url: "http://127.0.0.1/index.bundle?k=rn-s3cr3t-val-42",
+                lineNumber: 10,
+                columnNumber: 2,
+                scriptId: "1",
+              },
+            ],
+          },
+        });
+
+        expect(api.logWriter.getRecent(5)[0]?.message).toBe("auth={{secret:RN_KEY}}");
+        const file = fs.readFileSync(api.logWriter.getStats().file, "utf8");
+        expect(file).toContain("auth={{secret:RN_KEY}}");
+        expect(file).not.toContain("rn-s3cr3t-val-42");
+      } finally {
+        await registry.dispose();
+        await metro.close();
+      }
+    });
+
+    it("redacts caller secrets at read time in entries (including truncated lines) and clusters", async () => {
+      const metro = await startMockMetroCdp();
+      const registry = new Registry();
+      registry.registerBlueprint(jsRuntimeDebuggerBlueprint);
+      const tool = createDebuggerLogRegistryTool(registry);
+      try {
+        const api = await registry.resolveService<JsRuntimeDebuggerApi>(
+          `${JS_RUNTIME_DEBUGGER_NAMESPACE}:${metro.port}:dev-2`
+        );
+        // Simulate log lines buffered before the client sent clientSecrets.
+        api.logWriter.write({
+          id: 10,
+          timestamp: new Date(1710000000000).toISOString(),
+          level: "error",
+          message: "failed with tok-from-client-99",
+        });
+        api.logWriter.write({
+          id: 11,
+          timestamp: new Date(1710000001000).toISOString(),
+          level: "log",
+          // 294 chars + first 5 chars of secret -> truncated at 299 + "…"
+          message: `${"x".repeat(293)} tok-from-client-99`,
+        });
+        api.logWriter.write({
+          id: 12,
+          timestamp: new Date(1710000002000).toISOString(),
+          level: "warning",
+          // Cluster slices at 200 chars without an ellipsis, splitting the secret mid-token.
+          message: `${"y".repeat(193)} tok-from-client-99`,
+        });
+
+        const ctx = {
+          clientSecrets: new Map([["CLIENT_TOK", "tok-from-client-99"]]),
+        } as unknown as ToolContext;
+        const result = await tool.execute({}, { port: metro.port, device_id: "dev-2" }, ctx);
+        expect(result.status).toBe("connected");
+        if (result.status !== "connected") return;
+
+        expect(result.entries[0]?.message).toBe("failed with {{secret:CLIENT_TOK}}");
+        expect(result.entries[1]?.message).toBe(`${"x".repeat(293)} {{secret:CLIENT_TOK}}…`);
+        const clusterMessages = result.clusters.map((c) => c.message);
+        expect(clusterMessages.join("\n")).not.toContain("tok-from");
+        expect(clusterMessages).toContain(`${"y".repeat(193)} {{secret:CLIENT_TOK}}`);
+      } finally {
+        await registry.dispose();
+        await metro.close();
+      }
+    });
   });
 });
