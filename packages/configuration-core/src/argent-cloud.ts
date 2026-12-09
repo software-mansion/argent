@@ -119,7 +119,8 @@ function underRosetta(): boolean {
   if (process.platform !== "darwin" || process.arch !== "x64") return translated;
   try {
     translated =
-      execFileSync("sysctl", ["-in", "sysctl.proc_translated"], {
+      // By its full path: a PATH without /usr/sbin would read as "not translated".
+      execFileSync("/usr/sbin/sysctl", ["-in", "sysctl.proc_translated"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 2_000,
@@ -187,8 +188,46 @@ function binaryNotInstalled(err: Error): string {
  * command set by its own name, which must start with `argent-cloud`. Give it
  * `argentCloudClientEnv()` as its environment.
  */
+type ArgentCloudModule = { binaryPath: () => string };
+
+/**
+ * Loads `argent-cloud`. Node keeps a module it loaded, so after an in-place
+ * upgrade the first copy still expects the old platform package. `fresh`
+ * drops that copy first where Argent runs as CommonJS (the tool-server
+ * bundle); an ES module cannot be dropped, but the CLI runs too briefly to
+ * see an upgrade.
+ */
+/** Whether `require` loaded `argent-cloud` in this process, so it can load it again. */
+let loadedByRequire = false;
+
+function requiredEntry(): string | undefined {
+  try {
+    const entry = require.resolve("argent-cloud");
+    // Once seen, a load that failed half-way (a reinstall in progress) still
+    // counts: falling back to `import()` would bring back the stale copy.
+    if (require.cache[entry]) loadedByRequire = true;
+    return loadedByRequire ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadArgentCloud(fresh: boolean): Promise<ArgentCloudModule> {
+  // Only a copy that `require` loaded can be dropped and loaded again.
+  const entry = fresh && typeof require === "function" ? requiredEntry() : undefined;
+  if (entry) {
+    const dir = path.dirname(entry) + path.sep;
+    for (const key of Object.keys(require.cache)) {
+      if (key.startsWith(dir)) delete require.cache[key];
+    }
+    return require("argent-cloud") as ArgentCloudModule;
+  }
+  return import("argent-cloud");
+}
+
 export async function resolveArgentCloudClient(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: { fresh?: boolean } = {}
 ): Promise<ArgentCloudClient> {
   const raw = env[ARGENT_DEV_CLOUD_BIN_ENV]?.trim();
   if (raw) {
@@ -221,7 +260,7 @@ export async function resolveArgentCloudClient(
   }
   let binaryPath: () => string;
   try {
-    ({ binaryPath } = await import("argent-cloud"));
+    ({ binaryPath } = await loadArgentCloud(options.fresh ?? false));
   } catch {
     return {
       ok: false,

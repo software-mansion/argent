@@ -185,7 +185,26 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     forgetArgentCloudBin();
     await rm(bundledBin);
     expect(await argentCloudUnavailableReason()).toMatch(
-      /is at 1\.6\.1, but Argent's argent-cloud needs 1\.6\.0\. Reinstall Argent\. If Argent or its Argent Cloud client was updated while the tool-server ran, restart the tool-server: run `argent server stop`/
+      /is at 1\.6\.1, but Argent's argent-cloud needs 1\.6\.0\. Reinstall Argent\. If you reinstalled Argent while the tool-server ran and this message stays, restart the tool-server: run `argent server stop`/
+    );
+  });
+
+  it("asks for a restart when a reinstall changed the platform package after a first failed resolve", async () => {
+    bundled.binaryPath.mockImplementation(() => {
+      throw binaryError(
+        "BINARY_NOT_INSTALLED",
+        "@swmansion/argent-cloud-darwin-arm64 is not installed, so argent-cloud has no binary to run."
+      );
+    });
+    expect(await argentCloudUnavailableReason()).not.toMatch(/argent server stop/);
+    bundled.binaryPath.mockImplementation(() => {
+      throw binaryError(
+        "BINARY_NOT_INSTALLED",
+        "argent-cloud 1.6.1 needs @swmansion/argent-cloud-darwin-arm64@1.6.1, but found 1.6.2 at /x. Reinstall argent-cloud with optional dependencies enabled."
+      );
+    });
+    expect(await argentCloudUnavailableReason()).toMatch(
+      /restart the tool-server: run `argent server stop`/
     );
   });
 

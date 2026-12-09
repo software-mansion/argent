@@ -1295,7 +1295,7 @@ describe("boot-device — non-iOS device id passed as `udid`", () => {
     await expect(
       tool.execute!({}, { udid: "remote:11111111-1111-1111-1111-111111111111" })
     ).rejects.toThrow(
-      /Argent Cloud client bundled with Argent cannot run here: No argent-cloud build here\./
+      /Argent cannot run its Argent Cloud client here: No argent-cloud build here\./
     );
   });
 

@@ -47,4 +47,34 @@ describe("Argent Cloud login memory", () => {
       lastLoggedInAt: 10 * DAY,
     });
   });
+
+  it("sees a login that another tool-server recorded", async () => {
+    const mine = await load();
+    expect(await mine.usedArgentCloudRecently(10 * DAY)).toBe(false);
+    const other = await load();
+    await other.rememberArgentCloudLogin(10 * DAY);
+    expect(await mine.usedArgentCloudRecently(10 * DAY + 60_000)).toBe(true);
+  });
+
+  it("does not trust a time in the future, and replaces it", async () => {
+    const memory = await load();
+    await memory.rememberArgentCloudLogin(500 * DAY);
+    expect(await memory.usedArgentCloudRecently(10 * DAY)).toBe(false);
+    await memory.rememberArgentCloudLogin(10 * DAY);
+    expect(await memory.usedArgentCloudRecently(11 * DAY)).toBe(true);
+  });
+
+  it("keeps each client session apart", async () => {
+    const memory = await load();
+    await memory.rememberArgentCloudLogin(10 * DAY, { ARGENT_CLOUD_SESSION: "ci" });
+    expect(await memory.usedArgentCloudRecently(11 * DAY, {})).toBe(false);
+    expect(await memory.usedArgentCloudRecently(11 * DAY, { ARGENT_CLOUD_SESSION: "ci" })).toBe(
+      true
+    );
+    expect(await memory.usedArgentCloudRecently(11 * DAY, { SIM_REMOTE_SESSION: "ci" })).toBe(true);
+    await memory.rememberArgentCloudLogin(10 * DAY, { ARGENT_CLOUD_SESSION: "__proto__" });
+    expect(
+      await memory.usedArgentCloudRecently(11 * DAY, { ARGENT_CLOUD_SESSION: "__proto__" })
+    ).toBe(true);
+  });
 });

@@ -26,6 +26,8 @@ export class ArgentCloudUnavailableError extends Error {
 let cachedBin: string | undefined;
 /** The last bundled path that resolved in this process, kept when the cache is cleared. */
 let lastBundled: string | undefined;
+/** Whether this process resolved the client before, so a resolve loads `argent-cloud` again. */
+let resolvedBefore = false;
 
 async function isExecutableFile(file: string): Promise<boolean> {
   try {
@@ -43,26 +45,31 @@ async function isExecutableFile(file: string): Promise<boolean> {
  * install recovers without a restart.
  *
  * Node keeps the `argent-cloud` module it loaded first, so after an in-place
- * upgrade its `binaryPath()` expects the old platform package and throws. The
- * upgrade puts the new binary at the same path, so the last path that resolved
- * is used again while it runs; otherwise the message asks for a restart.
+ * upgrade its `binaryPath()` expects the old platform package and throws. A
+ * later resolve therefore loads the module again. Where that cannot be done,
+ * the last bundled path is used again while it runs (the upgrade puts the new
+ * binary there); otherwise the message asks for a restart.
  *
  * @throws ArgentCloudUnavailableError when there is none.
  */
 export async function argentCloudBin(): Promise<string> {
   if (cachedBin) return cachedBin;
-  const client = await resolveArgentCloudClient();
+  const client = await resolveArgentCloudClient(process.env, { fresh: resolvedBefore });
+  const firstResolve = !resolvedBefore;
+  resolvedBefore = true;
   if (!client.ok) {
     // Only the stale module's complaint about the platform package: any other
     // failure (an unusable override, a removed package) is reported.
-    const upgraded = lastBundled !== undefined && client.code === "BINARY_NOT_INSTALLED";
-    if (upgraded && (await isExecutableFile(lastBundled!))) {
+    const stale = client.code === "BINARY_NOT_INSTALLED";
+    if (stale && lastBundled !== undefined && (await isExecutableFile(lastBundled))) {
       cachedBin = lastBundled;
-      return lastBundled!;
+      return lastBundled;
     }
     throw new ArgentCloudUnavailableError(
-      upgraded
-        ? `${client.message} If Argent or its Argent Cloud client was updated while the tool-server ran, restart the tool-server: run \`argent server stop\`, and the next tool call starts it again.`
+      // After the first resolve, the platform package may have changed under a
+      // module this process cannot load again.
+      stale && !firstResolve
+        ? `${client.message} If you reinstalled Argent while the tool-server ran and this message stays, restart the tool-server: run \`argent server stop\`, and the next tool call starts it again.`
         : client.message,
       // Not under Rosetta, where an arm64 Node fixes it.
       client.code === "UNSUPPORTED_PLATFORM"
@@ -112,4 +119,5 @@ export function forgetArgentCloudBin(): void {
 export function __resetArgentCloudBinForTests(): void {
   cachedBin = undefined;
   lastBundled = undefined;
+  resolvedBefore = false;
 }

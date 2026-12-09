@@ -98,8 +98,7 @@ See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the s
 
 - `argent cloud` gives all arguments to the client. For example, `argent cloud login` runs `argent-cloud login`.
 - The client uses the terminal of the command. Its hints and errors name `argent cloud` commands.
-- On Node.js 22.15 or later (or 23.11 or later), the client replaces the `argent` process. It then gets all the signals and its exit status is the exit status of the command.
-- On an earlier Node.js, `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
+- `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
 - `argent cloud --help` lists the commands of the client.
 
 The client has builds for these platforms:

@@ -1542,7 +1542,14 @@ describe("list-devices — platform reach notes", () => {
   /** The cloud client answers per `cloud`; adb lists nothing; the emulator lists one AVD. */
   function mockHost(opts: {
     simctl: "ok" | "missing";
-    cloud: "unsupported" | "not-installed" | "logged-out" | "logged-in" | "refused";
+    cloud:
+      | "unsupported"
+      | "not-installed"
+      | "logged-out"
+      | "logged-in"
+      | "refused"
+      | "no-machine"
+      | "no-daemon";
   }) {
     vi.mocked(argentCloudBin).mockReset().mockResolvedValue("sim-remote");
     if (opts.cloud === "unsupported") {
@@ -1565,6 +1572,19 @@ describe("list-devices — platform reach notes", () => {
           return Object.assign(new Error("Command failed"), {
             code: 1,
             stderr: "error: not logged in\n  hint: Run: argent-cloud login\n",
+          });
+        }
+        if (opts.cloud === "no-machine") {
+          return Object.assign(new Error("Command failed"), {
+            code: 1,
+            stderr: "error: you no longer hold a machine\n  hint: Run: argent-cloud acquire\n",
+          });
+        }
+        if (opts.cloud === "no-daemon") {
+          return Object.assign(new Error("Command failed"), {
+            code: 1,
+            stderr:
+              "error: the Argent Cloud daemon is not responding: timed out waiting for the Argent Cloud daemon to start\n  hint: Try: argent cloud daemon stop, then re-run the command.\n",
           });
         }
         if (opts.cloud === "refused") {
@@ -1638,8 +1658,58 @@ describe("list-devices — platform reach notes", () => {
 
     mockHost({ simctl: "ok", cloud: "logged-out" });
     expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: the Argent Cloud client is not logged in any more, so no Argent Cloud simulators are listed. To list them again, the user runs `argent cloud login` in their own terminal.",
+      "iOS: the Argent Cloud client is not logged in any more, so no Argent Cloud simulators are listed. To list them again, the user runs `argent cloud login` and then `argent cloud acquire --platform ios` in their own terminal.",
     ]);
+  });
+
+  it("says nothing on a Mac with Xcode about a login that holds no iOS machine", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "no-machine" });
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "no-machine" });
+    expect((await listDevicesTool.execute!({}, {})).notes![0]).toBe(
+      "iOS: this machine cannot run iOS simulators (they need macOS with Xcode). The Argent Cloud client is logged in but holds no iOS machine. To list Argent Cloud simulators, the user runs `argent cloud acquire --platform ios` in their own terminal."
+    );
+  });
+
+  it("does not bother someone who does not use Argent Cloud with a client failure on a Mac with Xcode", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "no-daemon" });
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+  });
+
+  it("asks to stop only the process that owns the daemon socket, not every daemon", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "refused" });
+    execFileMock.mockImplementation((cmd: string, args: string[]) => {
+      if (cmd === "sim-remote") {
+        return Object.assign(new Error("Command failed"), {
+          code: 1,
+          stderr:
+            "error: the Argent Cloud daemon is not responding: something that does not speak this CLI's protocol owns the daemon socket (likely a daemon from an older build); stop it (`pkill -f '(sim-remote|argent-cloud) daemon'`) and retry\n",
+        });
+      }
+      if (cmd === "xcrun" && args[0] === "simctl") return { stderr: "", stdout: simctlJson() };
+      if (cmd === "xcrun" && args[0] === "--find") return { stderr: "", stdout: "/x/simctl\n" };
+      return { stderr: "", stdout: "" };
+    });
+    const [note] = (await listDevicesTool.execute!({}, {})).notes!;
+    expect(note).not.toContain("pkill");
+    expect(note).toContain("owns the daemon socket (likely a daemon from an older build).");
+    expect(note).toMatch(
+      /they stop only the process that owns \S+\.sim-remote-daemon\.sock \(`lsof /
+    );
+  });
+
+  it("does not advise stopping a daemon that could not start", async () => {
+    setPlatform("linux");
+    mockHost({ simctl: "missing", cloud: "no-daemon" });
+    const [note] = (await listDevicesTool.execute!({}, {})).notes!;
+    expect(note).toContain("timed out waiting for the Argent Cloud daemon to start.");
+    expect(note).toContain("cannot start when HOME is not writable");
+    expect(note).not.toContain("daemon stop");
   });
 
   it("says why on a Mac with Xcode when Argent cannot run its client", async () => {
@@ -1663,6 +1733,9 @@ describe("list-devices — platform reach notes", () => {
 
   it("keeps the client's hints, with its update advice as an Argent update", async () => {
     setPlatform("darwin");
+    // A recent Argent Cloud user: a failing client is news to them.
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+    await listDevicesTool.execute!({}, {});
     mockHost({ simctl: "ok", cloud: "logged-out" });
     execFileMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "sim-remote") {

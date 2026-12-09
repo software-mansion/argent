@@ -14,8 +14,9 @@ export { DependencyMissingError };
 const CACHE_TTL_MS = 60_000;
 type CacheEntry = { available: boolean; checkedAt: number };
 const cache = new Map<ToolDependency, CacheEntry>();
-// Why the Argent Cloud client is missing, as `argent-cloud` words it: no build
-// for this platform, or its platform package not installed.
+// Why there is no Argent Cloud client to run, in Argent's words: no build for
+// this platform, its platform package not installed, or an unusable
+// `ARGENT_DEV_CLOUD_BIN`.
 let argentCloudMissingReason: string | null = null;
 
 // This text is what the LLM sees on a missing-dep failure, so each hint says
@@ -30,7 +31,7 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
   "emulator":
     "Android Emulator not found. Install via Android Studio → SDK Manager → Emulator, or `sdkmanager 'emulator'`. If installed, ensure `emulator` is on PATH or point `$ANDROID_HOME` (or the `android.sdkRoot` config key) at the SDK root (the resolver checks `<root>/emulator/emulator`). Only required to launch new Android emulators via `boot-device`.",
   // Replaced by the reason the bundled client cannot run; see `probe`.
-  "sim-remote": "The Argent Cloud client bundled with Argent cannot run here.",
+  "sim-remote": "Argent cannot run its Argent Cloud client here.",
   "vega":
     "Vega SDK CLI not found. Install the Amazon Vega SDK and run `source ~/vega/env` so `vega` (or its `kepler` alias) is on PATH; the resolver also checks `~/vega/bin/vega`. Only required for Vega (Fire TV) devices.",
   "harmony-emulator":
@@ -41,7 +42,7 @@ const INSTALL_HINTS: Record<ToolDependency, string> = {
 
 function installHint(dep: ToolDependency): string {
   if (dep !== "sim-remote" || !argentCloudMissingReason) return INSTALL_HINTS[dep];
-  return `The Argent Cloud client bundled with Argent cannot run here: ${argentCloudMissingReason} Only required for remote iOS simulators.`;
+  return `Argent cannot run its Argent Cloud client here: ${argentCloudMissingReason} Only required for remote iOS simulators.`;
 }
 
 async function probe(dep: ToolDependency): Promise<boolean> {
