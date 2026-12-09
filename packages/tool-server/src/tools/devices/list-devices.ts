@@ -255,7 +255,7 @@ function daemonAdvice(reason: string): string {
   if (!/running daemon/i.test(reason)) return "";
   return (
     ` Stopping that daemon ends the Argent Cloud session it holds and releases its machine, so ask the user first: ` +
-    `they run \`${argentCloudCommand()} daemon stop\` in their own terminal, wait a few seconds, and call list-devices again.`
+    `they run \`${argentCloudCommand()} daemon stop\` in their own terminal, and then call list-devices again.`
   );
 }
 
