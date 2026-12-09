@@ -2,25 +2,18 @@
 sidebar_position: 1
 sidebar_label: Getting started
 title: Getting started with Argent Cloud
-description: Set up Argent Cloud with an API key and the argent-cloud CLI, then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
+description: Set up Argent Cloud with the argent-cloud CLI and your dashboard account, then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
 sidebar_custom_props:
   icon: rocket
 ---
 
 Argent Cloud is a platform from Software Mansion that hosts iOS simulators on dedicated Apple hardware. AI coding agents, such as Claude Code or Cursor Cloud Agents, use these simulators to run, debug, and test iOS and React Native apps. CI pipelines on Linux use them in the same way.
 
-You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
+You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-1. Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
-2. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
-
-   ```bash
-   export ARGENT_CLOUD_API_KEY="paste-your-key-here"
-   ```
-
-3. Open a new terminal (or restart your IDE or desktop app) so the key loads. Start your agent and paste this prompt:
+Start your agent and paste this prompt. The agent installs the CLI and then asks you to sign in: run `argent-cloud login` in your own terminal, sign in to the dashboard in the browser that opens, and click **Allow**.
 
 <Prompt label="Paste this prompt into your agent">
 {`
@@ -30,9 +23,10 @@ Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 1. Download the sim-remote asset for this platform from
    https://github.com/software-mansion/sim-remote-releases/releases/latest
    and save it as ~/.local/bin/argent-cloud, make it executable, then check it with argent-cloud --help.
-2. If neither ARGENT_CLOUD_API_KEY nor SIM_REMOTE_API_KEY is set, stop and ask me to set ARGENT_CLOUD_API_KEY.
-   I generate the key at https://dashboard.argent.swmansion.com/. Never ask for, print, or store the key.
-   Then run \`argent-cloud login\` and \`argent-cloud acquire --platform ios\`.
+2. If ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY is set, run \`argent-cloud login\`.
+   Otherwise, stop and ask me to run \`argent-cloud login\` in my own terminal, which signs me in
+   through the browser, and wait until I confirm. Never ask for, print, or store an API key.
+   Then run \`argent-cloud acquire --platform ios\`.
 3. Run \`argent-cloud simctl list devices available\`, pick an iPhone,
    boot it, and wait with \`argent-cloud simctl bootstatus <UDID> -b\`.
 4. If you have Argent tools, confirm the simulator shows up in list-devices as a remote device.
@@ -45,6 +39,8 @@ Do not run argent-cloud logout or release. I want to keep the session.
 </Prompt>
 
 When the agent finishes, it replies with the session ID and the UDID of a booted simulator. Ask it to run your app there.
+
+To use an API key instead of your account, generate one in the [dashboard](https://dashboard.argent.swmansion.com/), add `export ARGENT_CLOUD_API_KEY="paste-your-key-here"` to `~/.zshrc` (`~/.bashrc` on Linux), and open a new terminal (or restart your IDE or desktop app) before you start the agent.
 
 ## Set up by hand
 
@@ -62,20 +58,14 @@ If your shell does not find `argent-cloud`, add `export PATH="$HOME/.local/bin:$
 
 ### Step 2: Log in and reserve a session
 
-Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
-
-```bash
-export ARGENT_CLOUD_API_KEY="paste-your-key-here"
-```
-
-If you keep your dotfiles in a repository, do not commit the key.
-
-Open a new terminal so the key loads, log in, and reserve a session:
+Log in and reserve a session:
 
 ```bash
 argent-cloud login
 argent-cloud acquire --platform ios
 ```
+
+`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in as usual and click **Allow**. To log in with an API key instead, see [Authentication](/docs/cloud/fundamentals/installation#authentication).
 
 `acquire` reserves a session for you and prints its ID:
 
@@ -114,7 +104,7 @@ The hosted simulator has no window on your screen. Take a screenshot to see it:
 argent-cloud simctl io <UDID> screenshot shot.png
 ```
 
-To watch and control the simulator live, open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) and log in with the same API key. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
+To watch and control the simulator live, open [Viewer](https://dashboard.argent.swmansion.com/viewer) in the dashboard. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
 ### Step 5: Log out
 

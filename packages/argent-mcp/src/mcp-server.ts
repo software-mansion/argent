@@ -380,7 +380,7 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       args: params.arguments,
     });
     try {
-      const { result, outputHint, note, profiling } = await callTool(
+      const { result, outputHint, note, profiling, failure } = await callTool(
         params.name,
         params.arguments,
         { signal: callSignal }
@@ -391,7 +391,9 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
         event: "tool_result",
         name: params.name,
         durationMs: Date.now() - t0,
-        isError: false,
+        isError: failure !== undefined,
+        // Under `error`, like a thrown failure, so the call observer shows it.
+        ...(failure !== undefined ? { error: failure } : {}),
         result,
       });
 
@@ -551,6 +553,15 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (note) {
         content = [{ type: "text" as const, text: note }, ...content];
       }
+      // The tool returned a failure instead of throwing it: a failed e2e test,
+      // an unmet wait, a debugger with no connection. The result still holds
+      // what the agent needs to recover, so it stays, led by the reason.
+      if (failure !== undefined) {
+        content = [
+          { type: "text" as const, text: escapeControlChars(`Failed: ${failure}`) },
+          ...content,
+        ];
+      }
       content = [...content, ...whatsNewBlocks()];
 
       // The client gave up on this call (an interrupt, its tool timeout), and
@@ -559,7 +570,15 @@ export async function startMcpServer(options: StartMcpServerOptions): Promise<vo
       if (treeUdid !== undefined && signal.aborted) trees.forget(treeUdid);
       if (screenshotUdid !== undefined && signal.aborted) screenshots.forget(screenshotUdid);
 
-      return { content: joinTextOnlyContent(content) };
+      // Marked an error only when it holds no image: some clients (Claude Code)
+      // pass only the text of an error result to the model, and the screen is
+      // what the agent needs to recover from a failed test or an unmet wait.
+      // The `Failed: ` line still leads the result either way.
+      const marksError = failure !== undefined && content.every((block) => block.type === "text");
+      return {
+        ...(marksError ? { isError: true } : {}),
+        content: joinTextOnlyContent(content),
+      };
     } catch (err) {
       if (treeUdid !== undefined) trees.forget(treeUdid);
       if (screenshotUdid !== undefined) screenshots.forget(screenshotUdid);

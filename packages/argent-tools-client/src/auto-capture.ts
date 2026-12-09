@@ -185,6 +185,8 @@ const COORD_TAIL_RE = /\s+(?:@\([^)]+\)|\([^)]+\)(?:\s+tap=\([^)]+\))?)$/;
 const QUOTED_LABEL_RE = /^\S+\s+"((?:\\.|[^"\\])*)"/;
 const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(y>=(\d+(?:\.\d+)?)\)/;
 const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
+// An `id="..."` names an element but says nothing about what it shows.
+const TEXT_LABEL_RE = /^\S+\s+"| (?:value|hint)="/;
 // SpringBoard shows an iOS app as a scene card while the app launches, returns
 // from a system alert, or sits in the app switcher. The tree then holds the
 // card but none of the app's own elements.
@@ -278,18 +280,32 @@ function isSignificantOpaqueSurface(trimmed: string): boolean {
 }
 
 /**
- * True when `nextTree` matches `prevTree` (ignoring a single trailing newline)
- * or differs only in 1–2 lines that gained/lost `[focused]` (such as a clicked
- * button in Chromium) or non-interactive static-text lines whose digits ticked
- * (such as a live clock, timer, or counter).
+ * The tree without a single trailing newline and without the `Hint:` line that
+ * {@link describedTree} puts first. The hint is a note about the read, not
+ * screen content: it comes and goes as a read degrades and recovers. A tree
+ * that carries one is captured as `degraded-tree` before this comparison counts.
+ */
+function comparableTree(tree: string): string {
+  const body = tree.endsWith("\n") ? tree.slice(0, -1) : tree;
+  if (!body.startsWith("Hint: ")) return body;
+  const end = body.indexOf("\n");
+  return end === -1 ? "" : body.slice(end + 1);
+}
+
+/**
+ * True when `nextTree` matches `prevTree` (ignoring a single trailing newline
+ * and the leading `Hint:` line) or differs only in 1–2 lines that gained/lost
+ * `[focused]` (such as a clicked button in Chromium) or non-interactive
+ * static-text lines whose digits ticked (such as a live clock, timer, or
+ * counter).
  */
 export function isEffectivelyUnchangedTree(
   prevTree: string | undefined,
   nextTree: string
 ): boolean {
   if (prevTree === undefined) return false;
-  const a = prevTree.endsWith("\n") ? prevTree.slice(0, -1) : prevTree;
-  const b = nextTree.endsWith("\n") ? nextTree.slice(0, -1) : nextTree;
+  const a = comparableTree(prevTree);
+  const b = comparableTree(nextTree);
   if (a === b) return true;
 
   const linesA = a.split("\n");
@@ -389,11 +405,14 @@ function inspectTreeForVisualNeed(
   let unlabeledControls = 0;
   let hasLargeImage = false;
   let hasLargeUnlabeledImage = false;
+  let webViewIndent: number | undefined;
   const flatPoints: { x: number; y: number; label: string }[] = [];
   let underKeyboardCount = 0;
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i]!;
+    if (webViewIndent !== undefined && el.indent <= webViewIndent) webViewIndent = undefined;
+    const inWebContent = webViewIndent !== undefined;
     if (OPAQUE_VISUAL_ROLES.has(el.role)) {
       if (
         !(hasBrowserWebContent && el.role === "SurfaceView") &&
@@ -407,6 +426,7 @@ function inspectTreeForVisualNeed(
       if ((!next || next.indent <= el.indent) && isSignificantOpaqueSurface(el.trimmed)) {
         return "opaque-visual-surface";
       }
+      webViewIndent ??= el.indent;
     }
     if (IOS_SCENE_CARD_ID_RE.test(el.trimmed) && isSignificantOpaqueSurface(el.trimmed)) {
       return "opaque-visual-surface";
@@ -424,6 +444,10 @@ function inspectTreeForVisualNeed(
       if (m) {
         const area = Number(m[3]) * Number(m[4]);
         if (area >= 0.35) {
+          // Web content read through accessibility (Android Chrome without CDP)
+          // exposes `<canvas>` as an image, often with only its HTML id. The
+          // browser's own toolbar keeps `namedCount` high, so do not weigh it.
+          if (inWebContent && !TEXT_LABEL_RE.test(el.trimmed)) return "opaque-visual-surface";
           hasLargeImage = true;
           if (!readable) hasLargeUnlabeledImage = true;
         }

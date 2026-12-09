@@ -50,6 +50,9 @@ export interface DescribeNode {
   // Per axis a scroll container cuts the element along, where a wheel scrolls it
   // against that scroller: a point hit-tested on screen, else the window's centre.
   clipAnchors?: { x?: DescribePoint; y?: DescribePoint };
+  // The screen edge cuts the element (iOS simulator): `frame` is only the part
+  // on screen, so the agent should scroll before tapping it.
+  screenClipped?: boolean;
   checkable?: boolean;
   checked?: boolean;
   disabled?: boolean;
@@ -87,6 +90,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       clipAnchors: z
         .object({ x: describePointSchema.optional(), y: describePointSchema.optional() })
         .optional(),
+      screenClipped: z.boolean().optional(),
       checkable: z.boolean().optional(),
       checked: z.boolean().optional(),
       disabled: z.boolean().optional(),

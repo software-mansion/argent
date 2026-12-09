@@ -86,6 +86,11 @@ const BOUNDS_ROLES = new Set([
   "AXWebArea",
 ]);
 
+// Android reports no dialog role: an alert dialog's panel (platform, AppCompat,
+// and Material) is the view with the framework's `parentPanel` id, under
+// whatever widget class it has (AppCompat's reports as `LinearLayoutCompat`).
+const ANDROID_DIALOG_PANEL_ID_RE = /:id\/parentPanel$/;
+
 function crossesScreenEdge(f: DescribeFrame): boolean {
   return f.x < 0 || f.y < 0 || f.x + f.width > 1 || f.y + f.height > 1;
 }
@@ -106,7 +111,9 @@ function needsBounds(n: DescribeNode): boolean {
     n.scrollable ||
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
+    ANDROID_DIALOG_PANEL_ID_RE.test(n.identifier ?? "") ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||
+    n.screenClipped ||
     crossesScreenEdge(n.frame) ||
     isZeroArea(n.frame)
   ) {
@@ -135,8 +142,8 @@ function clamp01(n: number): number {
   return Math.min(1, Math.max(0, clampFinite(n)));
 }
 
-function fmtLocation(n: DescribeNode, raw: boolean): string {
-  if (raw || needsBounds(n)) {
+function fmtLocation(n: DescribeNode, fullFrame: boolean): string {
+  if (fullFrame || needsBounds(n)) {
     return `${fmtFrame(n.frame)}${fmtTapPoint(n)}`;
   }
   if (n.tapPoint) {
@@ -247,7 +254,12 @@ function hasIosState(n: DescribeNode): boolean {
   return Boolean(n.hint || n.disabled || n.selected);
 }
 
-function formatLine(n: DescribeNode, indent: number, source: DescribeSource, raw: boolean): string {
+function formatLine(
+  n: DescribeNode,
+  indent: number,
+  source: DescribeSource,
+  fullFrame: boolean
+): string {
   const pad = "  ".repeat(indent);
   // With `AutomationEnabled` set (cloud iOS sims), a text input reports its
   // placeholder as both label and value; printing it twice costs bytes for no signal.
@@ -261,7 +273,7 @@ function formatLine(n: DescribeNode, indent: number, source: DescribeSource, raw
   const flagPart = formatFlags(n, source);
   const annotations = `${labelPart}${valuePart}${idPart}${hintPart}${flagPart}`.trim();
   const annotated = annotations ? ` ${annotations}` : "";
-  return `${pad}${n.role}${annotated} ${fmtLocation(n, raw)}`;
+  return `${pad}${n.role}${annotated} ${fmtLocation(n, fullFrame)}`;
 }
 
 // Small normalized tolerance (~2pt on a phone) for iOS cells whose inner
@@ -477,8 +489,12 @@ function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): 
  * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
  * utility and action identifiers in the same band so app-drawn and web keyboards
  * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
+ * Every other node is printed with `formatNode`.
  */
-function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource): string[] {
+function collapseSoftwareKeyboard(
+  nodes: DescribeNode[],
+  formatNode: (n: DescribeNode) => string
+): string[] {
   const isCandidateBandKey = (n: DescribeNode): boolean =>
     n.frame.y >= 0.42 &&
     (n.role === "AXGroup" || n.role === "AXButton") &&
@@ -504,7 +520,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
     }
   }
   if (utilityMarkers.size < 2 || !hasActionKey) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
+    return nodes.map(formatNode);
   }
 
   // Group single-letter keys into horizontal rows (matching y and height within
@@ -560,7 +576,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
     }
   }
   if (distinctLetters.size < 18) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
+    return nodes.map(formatNode);
   }
 
   let minX = Infinity;
@@ -575,7 +591,7 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
   // A software keyboard spans most of the screen width; a narrow vertical A-Z
   // index strip does not.
   if (maxX - minX < 0.6) {
-    return nodes.map((n) => formatLine(n, 1, source, false));
+    return nodes.map(formatNode);
   }
 
   const bandTop = minY - 0.015;
@@ -600,9 +616,42 @@ function collapseSoftwareKeyboard(nodes: DescribeNode[], source: DescribeSource)
       }
       continue;
     }
-    lines.push(formatLine(n, 1, source, false));
+    lines.push(formatNode(n));
   }
   return lines;
+}
+
+const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
+
+const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
+
+function isSameSize(a: DescribeFrame, b: DescribeFrame): boolean {
+  return Math.abs(a.width - b.width) <= CONTAIN_EPS && Math.abs(a.height - b.height) <= CONTAIN_EPS;
+}
+
+/**
+ * The iOS reads are flat and report no container roles: an alert, a popover, or
+ * a web `<dialog>` arrives as an `AXGroup` whose frame encloses its controls
+ * (Safari's "Close All Tabs" confirmation and the system location prompt are
+ * two). That frame is the only trace of the container's extent, so such a group
+ * keeps its bounds. Excluded:
+ * - A group that spans the whole screen (the Settings toolbar, a popover's
+ *   dismiss region): its frame tells nothing its point does not.
+ * - A group with a same-sized `AXGroup` elsewhere on screen: that is a list row
+ *   or a card, which is routine, while a container is one of a kind.
+ * The read has no z-order, so the test is geometric: a control drawn over a
+ * group (a floating toolbar over a web page) counts as enclosed.
+ */
+function isFlatContainerGroup(n: DescribeNode, nodes: readonly DescribeNode[]): boolean {
+  if (n.role !== "AXGroup") return false;
+  const f = n.frame;
+  if (frameContains(f, FULL_SCREEN)) return false;
+  if (!nodes.some((o) => o !== n && FLAT_CONTROL_ROLES.has(o.role) && frameContains(f, o.frame))) {
+    return false;
+  }
+  return !nodes.some(
+    (o) => o !== n && o.role === "AXGroup" && isSameSize(o.frame, f) && !frameContains(f, o.frame)
+  );
 }
 
 function renderFlat(
@@ -619,7 +668,8 @@ function renderFlat(
     return sorted.map((n) => formatLine(n, 1, source, true));
   }
   const kept = pruneFlatDuplicates(sorted);
-  return collapseSoftwareKeyboard(kept, source);
+  const containers = new Set(kept.filter((n) => isFlatContainerGroup(n, kept)));
+  return collapseSoftwareKeyboard(kept, (n) => formatLine(n, 1, source, containers.has(n)));
 }
 
 function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boolean {
