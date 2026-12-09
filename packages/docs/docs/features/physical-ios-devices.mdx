@@ -78,6 +78,7 @@ Each tool that does not exist on hardware fails with a `not supported on ios dev
 - The agent changes an app permission in the Settings app of the phone, not with the permissions tool.
 - Use the phone’s Settings app to change device-wide settings such as dark mode or text size.
 - JavaScript debugging and React profiling work on a development build that loads its bundle from Metro over the network. In the phone’s Settings app, allow the app Local Network access, or the app cannot reach Metro. When other devices use the same Metro, give the `debugger-*` and `react-profiler-*` tools the app’s `logicalDeviceId` instead of the device ID.
-- Native profiling, native view inspection, network capture, and paste work on a simulator only. The exception is [iOS launch performance](/docs/features/ios-launch-performance), which works on a physical iPhone and prefers it.
+- Native view inspection, network capture, and paste work on a simulator only.
+- Argent uses Xcode Instruments to [profile development builds](/docs/features/profiling) on a physical iPhone. Argent prefers a physical iPhone for [iOS launch measurements](/docs/features/ios-launch-performance).
 
 The device appears in the device list as an iOS entry with kind `device`, with state `connected` while the cable is attached. Argent drives the device with the same interaction tools it uses on simulators. The [tools reference](/docs/reference/tools#devices-and-apps) contains all tools and describes how a physical device appears in `list-devices`.

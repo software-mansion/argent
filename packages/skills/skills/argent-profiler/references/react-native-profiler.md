@@ -1,6 +1,6 @@
 This workflow is complementary to [React Native optimization](react-native-optimization.md), not a replacement for it.
 
-Physical iPhone: the React profiler works; the native profiler and `profiler-combined-report` need a simulator, so skip the native half. When other devices share the Metro, pass the iPhone app's `logicalDeviceId` from the error.
+Physical iPhone: works as on a simulator, with the native profiler too. When other devices share the Metro, pass the iPhone app's `logicalDeviceId` from the error.
 
 Mac profiling supports react-native-macos 0.76 or later and React Native built for Mac Catalyst.
 Start Metro, then load `argent-targets` and read `references/macos.md` to launch a Debug build with Hermes. In

@@ -1,4 +1,4 @@
-Physical iPhone (`kind: "device"`): Metro debugging and React profiling work on a Debug build that loads its bundle from Metro over the network; native profiling needs a simulator. Exception: measure and profile app launch on the iPhone with `native-profiler-launch-analysis` (load `argent-profiler` and read `references/native-profiler.md` §4).
+Physical iPhone (`kind: "device"`): Metro debugging and React profiling work on a Debug build that loads its bundle from Metro over the network. For native performance on a physical iPhone, load `argent-profiler` and read `references/native-profiler.md`.
 
 react-native-macos app: start Metro (§1.2), then load `argent-targets` and read `references/macos.md` instead of `run-macos`.
 

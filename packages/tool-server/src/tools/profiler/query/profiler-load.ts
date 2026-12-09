@@ -516,7 +516,8 @@ Returns a session list or loaded summary. Fails if \`session_id\` or its files a
   },
   // The Hermes, xctrace and perfetto formats this loads have no Chromium
   // equivalent; the gate fails at the call site, not inside the trace parser.
-  // Physical iPhones load the xctrace sessions native-profiler-launch-analysis writes.
+  // Physical iPhones load the xctrace sessions native-profiler-stop and
+  // native-profiler-launch-analysis write.
   capability: { ...RN_ONLY_TOOL_CAPABILITY, apple: { simulator: true, device: true } },
   // load_native re-parses the whole export, which can outlast the 30s MCP fetch
   // timeout; an aborted call is replayed, not cancelled.

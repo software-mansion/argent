@@ -54,6 +54,15 @@ describe("parseLeaksXml", () => {
     });
   });
 
+  it("reads a physical iPhone's (null) frame and library as missing", () => {
+    const [leak] = parseLeaksXml(
+      `<row leaked-object="Swift.StringStorage" size="64" responsible-frame="(null)" count="1" responsible-library="(null)" address="0x107c1c240"/>`
+    );
+
+    expect(leak).toMatchObject({ responsibleFrame: "Unknown", responsibleLibrary: "" });
+    expect(isLeakAttributed(leak!.responsibleFrame)).toBe(false);
+  });
+
   it("returns [] for empty / non-leak XML rather than throwing", () => {
     expect(parseLeaksXml("")).toEqual([]);
     expect(parseLeaksXml("<trace-query-result></trace-query-result>")).toEqual([]);
