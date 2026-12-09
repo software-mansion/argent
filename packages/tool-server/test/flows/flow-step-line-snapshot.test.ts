@@ -476,7 +476,7 @@ describe("a snapshot step line", () => {
     }
   });
 
-  it("is refused over a link before anything runs", async () => {
+  it("is refused over a link from a client that sends no baselines, before anything runs", async () => {
     await start("link");
 
     const err = await addStep("link", "snapshot: home", { linked: true }).then(
@@ -484,9 +484,8 @@ describe("a snapshot step line", () => {
       (e: unknown) => e as Error
     );
 
-    expect(err?.message).toBe(
-      "Nothing ran: over a link, a step line cannot use project files. Record this step " +
-        "without a link."
+    expect(err?.message).toContain(
+      "This tool-server runs snapshot: steps for a client that sends their baselines with the call."
     );
     expect(calls.filter((c) => c.tool === "screenshot")).toEqual([]);
   });

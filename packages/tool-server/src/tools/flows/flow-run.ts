@@ -1251,10 +1251,11 @@ export interface RecordingStepInput {
   /** The recording's file: the anchor of `run:` targets, `script:` paths, and baselines. */
   filePath: string;
   /**
-   * The call is over a link. The caller refuses each step that reads or
-   * writes project files, so the run gets none.
+   * The call is over a link: the step reads the files the client sent with
+   * it, anchored on the recording's real file on the client (`canonical`),
+   * and keys its baselines in the client's `baselineDir`.
    */
-  linked: boolean;
+  client?: { project: ClientProjectAccess; canonical: string; baselineDir: string };
   /** The e2e test's name. */
   display: string;
   projectRoot: string;
@@ -1305,8 +1306,9 @@ export async function runRecordingStep(
   const { run } = input;
   const since = runStateFields(run);
   const snapshotsBefore = new Map(run.snapshotApps);
-  const canonicalPath = input.linked ? input.filePath : await canonicalFlowPath(input.filePath);
-  const project = input.linked ? new ClientProjectAccess({}) : new HostProjectAccess();
+  const { client } = input;
+  const canonicalPath = client?.canonical ?? (await canonicalFlowPath(input.filePath));
+  const project = client?.project ?? new HostProjectAccess();
   const baselines = new StagedBaselines(project);
   const state: ExecState = {
     registry,
@@ -1323,9 +1325,8 @@ export async function runRecordingStep(
     flowsDir: path.dirname(canonicalPath),
     viaUpload: false,
     project: baselines,
-    baselineDir: input.linked
-      ? ""
-      : baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
+    baselineDir:
+      client?.baselineDir ?? baselineDirFor(canonicalPath, input.display, hostBaselinesDirectory),
     updateBaselines: false,
     reports: [],
     stopped: false,

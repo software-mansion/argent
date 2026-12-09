@@ -392,6 +392,12 @@ interface MemberRun {
   hop: number;
   updates: boolean;
   platform: string | undefined;
+  /**
+   * A step line of a recording: its snapshots write their baselines, and a
+   * snapshot the recording took before compares with that image, of any
+   * platform, since the client does not know the step's.
+   */
+  recording?: true;
 }
 
 /**
@@ -625,9 +631,8 @@ function memberCollector(roots: string[], opts: PrepareFileInputsOptions) {
         updates: false,
       };
       baselineDirs.set(run.baselineDir, entry);
-      if (run.updates) {
-        entry.updates = true;
-      } else {
+      if (run.updates || run.recording) entry.updates = true;
+      if (!run.updates) {
         const platform = run.platform === undefined ? "" : `${run.platform}-`;
         for (const name of snapshots) entry.prefixes.add(`${name}__${platform}`);
       }
@@ -790,9 +795,11 @@ function stepLineFlowText(args: Record<string, unknown>): string | undefined {
  * `.argent/flows/` for one that predates `.argent/e2e/`.
  *
  * A call that sends `step` gets the same walk as a replay of that step from
- * the recording file, in a scan only: over a link the tool-server refuses a
- * step that reads project files, and on this machine it reads them in place.
- * The scan finds the placeholders of the e2e tests its `run:` steps reach.
+ * the recording file, with the recording itself, whose real path anchors the
+ * step on the tool-server. Its snapshots write their baselines, and one the
+ * recording took before compares with that image, so their directory takes
+ * the writes and their baselines go with their bytes. A scan finds the
+ * placeholders of the e2e tests the step's `run:` steps reach.
  */
 export async function collectStepMembers(
   args: Record<string, unknown>,
@@ -805,34 +812,41 @@ export async function collectStepMembers(
   if (
     typeof name !== "string" ||
     !FLOW_NAME_PATTERN.test(name) ||
-    !isResolvedAbsolute(projectRoot) ||
-    (line !== undefined && !opts.scanOnly)
+    !isResolvedAbsolute(projectRoot)
   ) {
     return [];
   }
   const recording = path.join(recordingDirFor(projectRoot), `${name}.yaml`);
+  const canonical = (await landing(recording)).canonical;
+  const collector = memberCollector(
+    opts.scanOnly
+      ? [path.parse(recording).root]
+      : await closureRoots(recording, canonical, projectRoot),
+    opts
+  );
   if (line !== undefined) {
-    const canonical = (await landing(recording)).canonical;
-    const collector = memberCollector([path.parse(recording).root], opts);
+    const baselineDir = collector.runBaselineDir(canonical, name);
+    // The tool-server anchors the step on the recording's real file, and keys
+    // its baselines in the directory the client names.
+    if (!opts.scanOnly) {
+      const self = await collector.flow(path.dirname(recording), path.basename(recording));
+      self.member.baselineDir = baselineDir;
+    }
     await collector.walk([
       {
         canonical,
         text: line,
-        baselineDir: collector.runBaselineDir(canonical, name),
+        baselineDir,
         hop: 0,
         updates: false,
         platform: undefined,
+        recording: true,
       },
     ]);
+    await collector.sendBaselines();
     return collector.members;
   }
   if (step === undefined) return [];
-  const collector = memberCollector(
-    opts.scanOnly
-      ? [path.parse(recording).root]
-      : await closureRoots(recording, (await landing(recording)).canonical, projectRoot),
-    opts
-  );
   await collector.toolFiles(step);
   if (canonicalToolId(step.tool) === "e2e-execute") {
     const self = await collector.flow(path.dirname(recording), path.basename(recording));
