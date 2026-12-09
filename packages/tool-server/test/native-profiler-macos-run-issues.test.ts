@@ -118,6 +118,7 @@ beforeEach(() => {
 
 const MAC = "macos-app-com.example.runissues";
 const IOS = "6DBF83B4-0000-0000-0000-000000000001";
+const IPHONE = "00008120-000000000000001E";
 
 /** Ends the stub from outside, as when xctrace ends without a stop. */
 async function endXctrace(api: NativeProfilerSessionApi): Promise<void> {
@@ -339,6 +340,28 @@ describe("native-profiler-stop and the run issues xctrace prints", () => {
     expect(vi.mocked(exportIosTraceData)).toHaveBeenCalledWith(api.traceFile, false);
     expect(result.exportedFiles.cpu).toBe("/tmp/cpu.xml");
     expect(result.warning).toBeUndefined();
+  });
+
+  it("on a physical iPhone app that does not allow debugging, exports nothing and says to profile a development build", async () => {
+    // What Xcode 27.2's xctrace printed attached to Calculator on an iPhone 15.
+    runIssues(
+      [
+        "* [Error] Failed to attach to target process",
+        "",
+        "\t* [Error] Instruments could not acquire the necessary privileges to profile the target application.",
+      ].join("\n")
+    );
+    const api = await recording(IPHONE);
+    const result = await stopNativeProfilerIos(api);
+
+    expect(vi.mocked(exportIosTraceData)).not.toHaveBeenCalled();
+    expect(result.exportedFiles).toEqual({ cpu: null, hangs: null, leaks: null });
+    expect(result.warning).toBe(
+      "xctrace could not attach to PM-sdbg, so nothing was recorded. xctrace reported: " +
+        "Failed to attach to target process " +
+        "Instruments could not acquire the necessary privileges to profile the target application. " +
+        "Profile a development build of the app (one Xcode installs with debugging allowed)."
+    );
   });
 });
 

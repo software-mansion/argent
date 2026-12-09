@@ -3,6 +3,7 @@ import { FAILURE_CODES, FailureError, subprocessFailureMetadata } from "@argent/
 import { promises as fs } from "fs";
 import type { NativeProfilerSessionApi } from "../../../../blueprints/native-profiler-session";
 import { externalNativeId } from "../../../../utils/external-devices";
+import { isIosPhysicalDevice, resolveDevice } from "../../../../utils/device-info";
 import { describeReapedSession, takeReapedSession } from "../../../../utils/reaped-sessions";
 import { deviceSetForUdid, simctlArgsForUdidSync } from "../../../../utils/ios-device-sets";
 import { armSimulator } from "../../../../utils/simulator-watcher";
@@ -767,16 +768,21 @@ async function stopXctraceRecording(api: NativeProfilerSessionApi): Promise<IosS
   // After xctrace ended: it suspends the app until then.
   const suspensions = endSuspensionWatch(api);
 
-  // On a Mac app, xctrace can fail to attach and still write an empty trace.
-  const runErrors = api.platform === "macos" ? xctraceRunErrors(child) : [];
+  // On a Mac app or an iPhone, xctrace can fail to attach and still write an empty
+  // trace: on an iPhone, an app whose build does not allow debugging.
+  const physicalIphone = isIosPhysicalDevice(resolveDevice(api.deviceId));
+  const runErrors = api.platform === "macos" || physicalIphone ? xctraceRunErrors(child) : [];
   const attachFailed = runErrors.some((line) =>
     line.startsWith("Failed to attach to target process")
   );
   if (runErrors.length > 0) {
     const reported = runErrors.join(" ");
+    const retry = physicalIphone
+      ? "Profile a development build of the app (one Xcode installs with debugging allowed)."
+      : "Call native-profiler-start again.";
     const issues = attachFailed
       ? `xctrace could not attach to ${api.appProcess}, so nothing was recorded. xctrace ` +
-        `reported: ${reported} Call native-profiler-start again.`
+        `reported: ${reported} ${retry}`
       : `xctrace reported errors for this recording, so the data may be incomplete: ${reported}`;
     process.stderr.write(`[native-profiler] ${issues}\n`);
     warning = warning ? `${warning} ${issues}` : issues;

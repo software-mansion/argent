@@ -92,6 +92,19 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    `ARGENT_IOS_CAPTURE=all-processes` on a healthy host is refused the same way, but
    the error names the forced override as the cause (its own failure code) rather
    than blaming a degraded Xcode that isn't present.
+   **Physical iPhone** (`platforms/ios-device.ts`): `xcrun devicectl` replaces
+   simctl: `device info apps` lists the developer-installed apps (the only ones
+   Instruments can attach to) and `device info processes` gives their pids. The
+   recording attaches by pid, or with `malloc_stack_logging` launches the app by
+   bundle id (`--launch -- <bundleId>`) after `devicectl device process terminate`.
+   Without `template_path`, the attached capture records `Time Profiler` plus
+   `--instrument Leaks` instead of the bundled template: on a phone, the
+   Allocations instrument takes most of the app's CPU, Instruments then misses
+   most hangs, and the trace grows by gigabytes a minute. Leaks then carry no
+   responsible frame (xctrace writes `(null)`, parsed as missing). The malloc
+   path keeps the bundled template, which it needs for allocation history.
+   The capture strategies do not apply: the Xcode 26.4+ `--device` deadlock is in
+   the simulator handshake.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.
 5. **Safety timeout** — auto-SIGINTs after 10 minutes if `stop` is never called.
 

@@ -1,4 +1,4 @@
-Physical iPhone (`kind: "device"`): Metro debugging and profiling tools reject it. Use a simulator. Exception: measure and profile app launch on the iPhone with `native-profiler-launch-analysis` (load `argent-profiler` and read `references/native-profiler.md` §4).
+Physical iPhone (`kind: "device"`): Metro debugging and React profiling tools reject it. Use a simulator. Native profiling works on the iPhone: `native-profiler-*` and `native-profiler-launch-analysis` (load `argent-profiler` and read `references/native-profiler.md`).
 
 react-native-macos app: start Metro (§1.2), then load `argent-targets` and read `references/macos.md` instead of `run-macos`.
 
