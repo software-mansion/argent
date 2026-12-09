@@ -2133,7 +2133,7 @@ const OLDER_FLOW =
   "an e2e test recorded on an iOS simulator by an older Argent can carry an id or role from the " +
   "view hierarchy, such as an SF Symbol name on an icon inside a button";
 
-const RE_RECORD = "re-record the step, or target the control `describe` shows there.";
+const RE_RECORD = "re-record the step, or target the control `e2e-tree` shows there.";
 
 function isIosSimulatorEnv(env: ActionEnv): boolean {
   const { platform, kind } = env.device;

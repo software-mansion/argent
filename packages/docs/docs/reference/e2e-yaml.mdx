@@ -77,7 +77,6 @@ On an iOS simulator, local or remote, the version sets how Argent runs the e2e t
 
 - On other platforms and on a physical iPhone, the version has no effect, except that a version 1 e2e test cannot set `from` in `scroll-to`, a [state field](#state-fields) in a selector, or a `has` scope.
 - A `run:` fragment resolves its selectors on the tree of the e2e test that runs it, with the rules of that e2e test. Only its coordinates follow its own version. An e2e test that a `tool: e2e-execute` step runs uses its own version.
-- When you record `e2e-execute` of a version 1 e2e test on an iOS simulator, the recorder writes a `run:` step. That step replays the e2e test on the accessibility tree. The message of `e2e-add-step` warns about this difference.
 - A selector from `describe` can miss in a version 1 e2e test.
 - On an iOS simulator, the steps of a version 1 e2e test do not get the rules that came with version 2. For example, a run of whitespace does not match one space in `id` and `text`, and a toggle does not have the role `AXSwitch`. The rules for the [on-screen keyboard](#on-screen-keyboard) and for covered elements do not apply either. For text fields, see [Conditions](#conditions). A `tool:` step runs the tool itself: for example, `tool: await-ui-element` reads the `describe` tree in a version 1 e2e test too.
 
@@ -147,7 +146,7 @@ A shutdown script receives output from the main steps and earlier shutdown steps
 
 A fragment recorded as a `run:` in the main list normally defers its cleanup. Later main steps can use the state the fragment created. Deferred cleanup runs in reverse order before the first `e2e-add-step` or `e2e-add-script` call with `shutdown: true`. If neither call occurs, `e2e-finish-recording` runs the cleanup. Restarting the recording also runs deferred cleanup from the recording it replaces.
 
-A fragment cleans up within its own call when you record it in the shutdown list, upload it over a link, or start a Chromium app that closes at the end of the call. Check the tool message for whether cleanup already ran.
+A fragment cleans up within its own call when you record it in the shutdown list, or when its step fails and Argent saves no step. Check the tool message for whether cleanup already ran.
 
 If cancellation interrupts deferred cleanup, the affected fragments stay queued for another shutdown call or for finish. If finish is canceled while cleanup remains queued, the recording stays open. Check the tool result before retrying. Cleanup can run even if the tool then refuses the new step.
 
@@ -281,7 +280,7 @@ A selector can scope its matches by the frames of other elements:
 
 ### Runner tree and discovery tree
 
-The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). An element has the mark `covered` when a tap at its center would reach something else, such as a dialog, a bar, or the on-screen keyboard. The lines at the top name each cover and count the elements it covers. A covered element counts as hidden for `assert`, `await`, and `when`, and a tap on it fails. On Chromium, one dialog can give several cover names, one for each element that a covered point reaches. With more than four covers, the three largest show and one line counts the rest. The center of a frame is the point for a `tap: { x, y }` step. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
+The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). An element has the mark `covered` when a tap at its center would reach something else, such as a dialog, a bar, or the on-screen keyboard. The lines at the top name each cover and count the elements it covers. A covered element counts as hidden for `assert`, `await`, and `when`, and a tap on it fails. On Chromium, one dialog can give several cover names, one for each element that a covered point reaches. With more than four covers, the three largest show and one line counts the rest. The center of a frame is the point for a `tap: { x, y }` step. Copy the ids, texts, and roles of a selector from `e2e-tree`. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
 
 | Platform        | Runner tree                                                                                | `describe` tree            |
 | --------------- | ------------------------------------------------------------------------------------------ | -------------------------- |
@@ -295,7 +294,7 @@ The runner resolves a selector against the runner tree. `e2e-tree` prints it: on
 
 On an iOS simulator, a version 1 e2e test resolves selectors on the native view hierarchy of the app. As a `run:` fragment, it uses the tree of the e2e test that runs it. See [File version](#file-version).
 
-On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. Copy ids, text and roles from `describe`. On an iOS simulator, a toggle has the role `AXSwitch` in e2e tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
+On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. On an iOS simulator, a toggle has the role `AXSwitch` in e2e tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
 
 - The runner removes the elements that are scrolled or clipped out of view.
 - In a web page scrolled by more than the height of its web view, the runner also removes the web elements of which no part shows: an element that a CSS `overflow` clips, and an element under a fixed header or footer.
@@ -369,7 +368,7 @@ More rules:
 - When the `within` selector of a `scroll-to` matches only a part of a label, the step gets the part warning. The step keeps the warning when it later finds its target, and when a later read no longer shows the container.
 - An exact match of a `text` selector gets no warning. A second exact match past the cut is not in the tree.
 - When a dialog, a sheet or an alert covers the target, the reason says that the target is covered, not that the tree was cut.
-- When `e2e-add-step` records a wait, it checks the wait on the runner tree. On a cut tree, the message of the tool says that this check is no proof. A wait that does not hold there is recorded as unknown, not as a wait that fails.
+- `e2e-add-step` runs a step as a replay does. It saves a step that passes on a cut tree, and its answer holds the warning.
 - A version 1 e2e test on an iOS simulator does not get these warnings.
 
 To make a step that has this warning reliable, reduce what the screen shows before the step. For example, close a long list or web page. After a `hidden` condition, add an `await: { visible: ... }` step for an element of the next screen.
@@ -406,12 +405,12 @@ To enter text, use a `type` step, not taps on the letter keys. The `type` step a
 
 ### Selectors on Mac apps
 
-Copy control identifiers and `AX` roles from `describe`. The runner uses the same app tree.
+Copy control identifiers and `AX` roles from `e2e-tree`, which prints the runner tree.
 
 - **Select controls inside a window or dialog.** Windows, sheets, alerts, popovers, and scroll bars cannot be selector targets, even with an identifier. To wait for a sheet, select a button inside it.
 - **Use identifiers for password fields.** Password fields expose no text value. An `id` or `role` selector can match them.
 - **Expect foreground controls to take priority.** When several elements match, menus and combo box lists come first, then the uppermost dialog, then the window. While you record, a match behind them still counts, so the step fails until a scope leaves one element. Text checks prefer a matching paragraph over its containing editor.
-- **Keep recorded coordinates when position matters.** Sliders, disclosure triangles, and canvas clicks can behave differently at the element’s center. Argent preserves coordinates for these clicks when needed.
+- **Tap a point when position matters.** A click on a slider, a stepper, a disclosure triangle, or a canvas can do something different at the center of the element. For such a click, write `tap: { x, y }`. Find the point with a direct `gesture-tap` first, because `e2e-add-step` saves each step that passes. Then bring the control back to its start state before the agent sends the step.
 
 ## Directives
 
@@ -482,11 +481,11 @@ On each platform, `scroll-to` scrolls on while another element covers the center
 
 A scroll container can cut the `scroll-to` target at the edge that the scroll reveals. Argent then scrolls inside that container, also with no `within`, until the target is fully inside it. When the scrolls stop moving the target, the step passes with the target still cut. Android reports only the part of an element that shows, so a whole target that ends exactly on the container's edge reads as cut, and the step scrolls once before it passes. At the top of a list, that scroll can trigger pull-to-refresh. This rule applies on iOS, Android, Chromium, and Mac apps. It does not apply to `version: 1` e2e tests.
 
-The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click (for example, to open a context menu). Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`. A recorded `gesture-tap` with `button: "right"` becomes a `tap` with `button: right`.
+The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click (for example, to open a context menu). Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`.
 
 With tap options, put the selector or `{ x, y }` under `on`. On a Mac app, `modifiers` can hold any combination of `control`, `option`, `shift`, and `command`. For example, `tap: { on: "Row 2", modifiers: [command] }` Command-clicks the row. You can combine `modifiers` with `times` or `button`.
 
-An empty list leaves the tap unmodified. On other platforms, a nonempty list makes the step fail before Argent looks for the target. Recording a `gesture-tap` preserves the keys for replay. See [Mac click behavior and troubleshooting](/docs/reference/tools#clicks-with-modifier-keys).
+An empty list leaves the tap unmodified. On other platforms, a nonempty list makes the step fail before Argent looks for the target. See [Mac click behavior and troubleshooting](/docs/reference/tools#clicks-with-modifier-keys).
 
 A direction in `swipe` and `scroll-to` is the direction that the user sees. Coordinates in `tap: { x, y }` and in the `from`, `to`, and `by` of `swipe` use the space of the `describe` frames, which is the UI as the user sees it. Both are also true for a landscape UI (for example, on a rotated device or an unfolded foldable). See [Rotated devices](/docs/reference/tools#rotated-devices).
 
@@ -538,7 +537,7 @@ Use the map form for an e2e test that runs on more than one platform:
 
 A run on a remote simulator uses the `ios` entry. If the map has no `ios` entry, the run uses the `native` entry.
 
-When the agent records `restart-app` with `launchArgs` on iOS, Argent saves a `launch` step with a `native` id and an `ios: { app, args }` entry.
+To record a launch with arguments on iOS, write the `launch` step with an `ios: { app, args }` entry.
 
 An Android app that starts from a non-launcher activity has no `launch:` form. Record `restart-app` with `activity` as a `tool` step and keep the e2e test as a fragment.
 
@@ -575,7 +574,7 @@ The `launch` step restarts the app using the same rules as [`restart-app`](/docs
 
 Without a macOS selection, automatic device detection excludes Mac apps. Recorded tests with `launch: <bundle id>` need `--platform macos` or `--device`.
 
-A Mac launch accepts `{ app, args }` for launch arguments. Without `args`, the app receives no arguments. When recording a restart with arguments, Argent saves them under `macos`.
+A Mac launch accepts `{ app, args }` for launch arguments. Without `args`, the app receives no arguments. To record a launch with arguments, write the `launch` step with `macos: { app, args }`.
 
 A launch from another git worktree produces a warning, including builds in that worktree’s Xcode DerivedData folder. Start the intended build before retrying. Worktree warnings are unavailable for [tests over a link](#e2e-tests-over-a-link).
 
@@ -623,7 +622,7 @@ On Chromium and on a Mac app, Argent runs a swipe as a mouse drag. On Vega, a sw
 - fold: { posture: closed }
 ```
 
-A `fold` step moves the hinge of a foldable iOS simulator (for example, the iPhone Duo) or of a foldable Android emulator. The step takes a posture (`closed`, `half-open`, or `open`) or an angle from 0 to 180 degrees. The step waits until the device accepts input again. When you record an e2e test, Argent saves a call to the `fold` tool as a `fold` step.
+A `fold` step moves the hinge of a foldable iOS simulator (for example, the iPhone Duo) or of a foldable Android emulator. The step takes a posture (`closed`, `half-open`, or `open`) or an angle from 0 to 180 degrees. The step waits until the device accepts input again.
 
 After a `fold` step:
 
@@ -768,8 +767,6 @@ A version 1 e2e test on an iOS simulator reads the view hierarchy of the app, al
 - `matches` never reads a text field as empty.
 - The runner knows a text field by the class name of its view. The name must contain `TextField`, `TextView`, or `SearchField`. Argent does not read the text in a text field of a different class (for example, a `UITextField` subclass with the name `AmountField`). For such a field, `matches: '^$'` passes also when the field contains text.
 
-On an iOS simulator, Argent does not use the text in a text field as the selector of a recorded tap.
-
 A negative condition passes before the element appears, for a typo, and on the wrong screen. First prove the screen and the same selector with `visible`. Then perform the action and check `hidden`.
 
 ### Prove a navigation
@@ -816,7 +813,7 @@ The guard accepts one `exists`, `visible`, `hidden`, or `text` condition, an [`o
 - run: ../shared/login.yaml
 ```
 
-A `run:` path resolves against the directory of the e2e test file that contains the step. When nothing is there, the e2e test file is in `.argent/e2e/` or `.argent/flows/`, and the path has no `/`, Argent looks in the other of these directories. The `.yaml` suffix is optional. When you record a nested `e2e-execute` of an e2e test that is only in the other directory, the recorder writes its path from the recording (for example, `run: ../flows/login.yaml`).
+A `run:` path resolves against the directory of the e2e test file that contains the step. When nothing is there, the e2e test file is in `.argent/e2e/` or `.argent/flows/`, and the path has no `/`, Argent looks in the other of these directories. The `.yaml` suffix is optional.
 
 | Platform     | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -876,7 +873,7 @@ Set defaults with `e2e-start-recording`, or call `e2e-set-vars` during a recordi
 
 `e2e-add-step` uses the recording’s vars during the call and saves the references. When you record a fragment that needs a caller’s var, set a recording default or provide a fallback.
 
-When `e2e-add-step` records `e2e-execute` as `run:`, the fragment inherits the recording’s vars. If the call supplies `vars`, Argent keeps the `tool: e2e-execute` step with those overrides.
+A `run:` fragment that you record inherits the recording’s vars.
 
 ## Snapshots
 
@@ -1117,7 +1114,7 @@ Argent redacts resolved secrets from output strings using the same rules as scri
 
 Record scripts one at a time. `e2e-add-script` resolves `env` references using the recording’s vars and prior output. It returns the updated object in `outputJson`. If `outputTruncated` is true, later steps can still read the full object.
 
-`e2e-add-step` resolves references before running the call, then saves the original references in a `tool:` step. If a reference fails to resolve, the tool runs and records nothing. A call recorded as a `run:` fragment shares the recording’s output. Editing the YAML during recording does not update the output object.
+`e2e-add-step` resolves the references of a step when the step runs, with the recording’s vars and output. Argent saves the step with its references as you sent them. When a reference does not resolve, the step fails, and Argent saves nothing. A `run:` fragment that you record shares the recording’s output. Editing the YAML during recording does not update the output object.
 
 ### Module type
 

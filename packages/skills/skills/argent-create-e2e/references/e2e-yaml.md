@@ -1,12 +1,12 @@
 # E2E YAML
 
-Read this reference when polishing, composing, or manually reviewing an e2e test.
+Read this reference when writing steps, composing tests, or reviewing an e2e test.
 
 - [E2E YAML](#e2e-yaml)
   - [File shape and test type](#file-shape-and-test-type)
     - [Old e2e tests](#old-e2e-tests)
   - [Selectors](#selectors)
-    - [The runner tree and `describe`](#the-runner-tree-and-describe)
+    - [The runner tree and `e2e-tree`](#the-runner-tree-and-e2e-tree)
     - [Relational scopes](#relational-scopes)
   - [Directives](#directives)
     - [`swipe`](#swipe)
@@ -56,7 +56,7 @@ To replay an old e2e test, do not change it. To change an old e2e test, edit the
 
 1. Set `version: 2` as the first line. Change the `version: 1` line, or add the line if the file has no `version` key. Two `version` lines make the file invalid.
 2. Replay the e2e test.
-3. Replace each selector that fails with a selector from `describe`. If the test ran in a landscape or upside-down UI, also replace its `tap`, `long-press`, `swipe` and `tool:` coordinates with ones from `describe`. Then replay again.
+3. Replace each selector that fails with a selector from `e2e-tree`. If the test ran in a landscape or upside-down UI, also replace its `tap`, `long-press`, `swipe` and `tool:` coordinates with ones from the `e2e-tree` frames. Then replay again.
 
 Do not add recorded steps to an old e2e test that does not have `version: 2`.
 
@@ -73,29 +73,31 @@ Use values that meet the [stable-selector definition](../SKILL.md#stable-selecto
 
 All provided fields must match. `id` is exact and case-insensitive. `text` and `role` are case-insensitive substrings. A run of whitespace, including a no-break space, matches one space in `id` and `text`. An unqualified Android id also matches its qualified resource id. `identifier` is accepted as an alias, but `id` is canonical. Never author a bare string. It is loose shorthand that tries id before text.
 
+To require a state, add `checked`, `selected`, or `disabled` (`true` or `false`). `e2e-tree` shows them as the marks `checked`, `unchecked`, `selected`, and `disabled`:
+
+```yaml
+{ role: Switch, checked: true, next: { text: Wi-Fi } }
+{ id: tab-home, selected: true }
+{ id: submit, disabled: true }
+```
+
+`checked: false` matches only an element that shows `checked` or `unchecked`, not a label beside a switch. A state field does not name an element: keep an `id`, `text`, `role`, or scope beside it. On Android, the controls of a web page have no on/off state: use a native control or a snapshot there.
+
 Use single quotes for anchored, case-sensitive regexes:
 
 ```yaml
 { text: { matches: '^Order #\d+$' } }
 ```
 
-### The runner tree and `describe`
+### The runner tree and `e2e-tree`
 
-YAML selectors resolve against the runner tree. On some platforms, live discovery shows a different view of the screen:
+YAML selectors resolve against the runner tree. `e2e-tree` prints it on every platform except HarmonyOS: one line for each element in reading order, with role, label, value, id, marks, and frame. Copy ids, texts, and roles from `e2e-tree`, not from `describe`: `describe` can omit or merge elements that the runner has. Never use `native-full-hierarchy` or `native-find-views` to find or verify a YAML selector.
 
-| Platform | Runner tree                                                | `describe` / `await-ui-element` | Important difference                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------- | ---------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| iOS      | accessibility tree                                         | same tree                       | The runner tree drops elements out of view. On a simulator it keeps elements under an alert, sheet, popover, or system alert, marked with the cover; `describe` omits them. They count as hidden, `exists` finds them, and a tap on them fails. The runner tree also keeps unlabeled scrolling containers and unlabeled containers that carry an id. On a simulator, a selector does not match a text field by the text in the field, except the `into` of a `type` step. On a simulator the runner tree also has the controls the accessibility tree leaves out (in a view with no size, or inside an element such as a list row), found by the Argent library; `describe` does not show them; select them by id or text |
-| Android  | full accessibility hierarchy                               | trimmed interactables           | Discovery can omit testID containers or merge nodes. Elements under a dialog, sheet, or permission window are absent; a miss then says a dialog is on top, and to scroll if the dialog's list scrolls. The runner tree also has a tappable, named control drawn outside a parent with no height or no width (a React Native app's header can be); `describe` omits it. It reads as visible, unless another window covers it, even when the app clipped it or made it transparent, so `hidden` fails on it                                                                                                                                                                                                                 |
-| Chromium | filtered DOM nodes with id, label, value, click, or focus  | shorter DOM walk                | Projections and node limits differ (12,000 vs. 5,000)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Vega     | toolkit page source                                        | same source                     | Same elements, different shape                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Mac app  | elements with an id, label, value, clickable role or focus | full app tree, nested           | The runner tree keeps elements under a sheet, popover, alert, or another window of the app, marked with the cover; `describe` omits them. They count as hidden, `exists` finds them, and a tap on them fails                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-
-On iOS, find selectors with `describe`. An `id`, `text`, or `role` that `describe` shows resolves at replay. On a simulator, the text in a text field is the exception: check it with a `text` condition on the field. An unlabeled container that carries an id also resolves, but `describe` does not print it. So does a control the accessibility tree leaves out (in a view with no size, or a button in a list row): record a tap on it while the app's Argent library is connected. The recorder writes its id or text. Never use `native-full-hierarchy` or `native-find-views` to find or verify a YAML selector.
-
-On Android and Chromium, an id absent from `describe` can still resolve in an e2e test. Find it with `e2e-tree`, which prints the runner tree with frames in reading order. Chromium exposes password fields to the runner as `[password]`; select them by id or role.
-
-For the recorder's cross-tree warning on a recorded wait, see [Live waits and checks](live-authoring.md#live-waits-and-checks). On iOS and Vega both read the same source, so a mismatch usually means the screen changed or a `text` check selected a different element. On iOS and Android it also means the wait matched only a key of the on-screen keyboard, which conditions do not see.
+- An element with the mark `covered` is behind a cover that the lines at the top name. It counts as hidden for `assert`, `await`, and `when:`, `exists` finds it, and a tap on it fails. Close the cover or wait for it to go first.
+- On an iOS simulator, a selector does not match a text field by the text in the field, except the `into` of a `type` step. Check that text with a `text` condition on the field.
+- On an iOS simulator, `e2e-tree` also has the controls that the Argent library in the app finds (in a view with no size, or a button in a list row). Record a step on them while the library is connected.
+- On Android, elements under a dialog, sheet, or permission window are absent. A miss then says that a dialog is on top, and to scroll if the dialog's list scrolls. A tappable, named control drawn outside a parent with no height or no width reads as visible, also when the app clipped it or made it transparent, so `hidden` fails on it. Another window over it still hides it.
+- Chromium shows password fields as `[password]`. Select them by id or role.
 
 Each runner tree read stops at a size limit (for example 12,000 nodes on Android and Chromium). If a step has the warning "The UI tree was cut", do not trust an absence: add `await: { visible: ... }` for an element of the next screen. In an action and in a scope (`has:`, `within:`, `after:`, `next:`), use the full text or the id. A miss on a cut tree says so in its reason; reduce what the screen shows (close a long list or web page) instead of adding a `scroll-to`.
 
@@ -112,7 +114,7 @@ With the on-screen keyboard up, its keys, prediction bar and other buttons are i
 When several nodes match, the directive decides:
 
 - **Actions** (`tap`, `long-press`, `type`, `scroll-to`, `pinch`, `rotate`) take the most specific visible match: an app element beats a keyboard key, then an element the user sees beats one Android reports as hidden, then exact text/id beats substring, then an uncovered element beats a covered one, then the smallest frame, then reading order. While recording, an action fails and lists the matches when the element it presses matches several: the target of `tap`, `long-press`, `pinch`, and `rotate`, the `into` of `type`, and the `from` or `within` of `swipe` and `scroll-to` (not the `scroll-to` target). Add `within`, `next`, `has`, or a role.
-- **Conditions** (`await`, `assert`, `when:`) do not rank, and do not see the keyboard. `exists`/`visible` hold if any match qualifies and `hidden` only if none does; `text` reads the first visible match in reading order. On Android, an element Android reports as hidden from the user (transparent, or behind another window such as the keyboard) exists but is not visible. The runner ignores that mark on a tappable, named control drawn outside a parent with no height or no width (see the table above); another window over it still hides it.
+- **Conditions** (`await`, `assert`, `when:`) do not rank, and do not see the keyboard. `exists`/`visible` hold if any match qualifies and `hidden` only if none does; `text` reads the first visible match in reading order. On Android, an element Android reports as hidden from the user (transparent, or behind another window such as the keyboard) exists but is not visible. The runner ignores that mark on a tappable, named control drawn outside a parent with no height or no width (see [The runner tree and `e2e-tree`](#the-runner-tree-and-e2e-tree)); another window over it still hides it.
 
 A container that aggregates a child's text therefore splits them: `tap` hits the leaf while `text.in` reads the container, so `equals` fails against correct UI. Use an `id` or a [relational scope](#relational-scopes) when an action and a check must agree, and a stricter selector when ranking can still choose the wrong element.
 
@@ -141,7 +143,9 @@ Scopes can combine and nest, with at most six scope keys. Use strict selectors f
 
 Directives stop the test on failure and skip later steps. The available directives are `launch`, `tap`, `long-press`, `swipe`, `type`, `scroll-to`, `pinch`, `rotate`, `fold`, `system-settings`, `await`, `assert`, `wait`, `snapshot`, `run`, `script`, `when`, `echo`, and `tool`.
 
-`fold` folds or unfolds a foldable iOS simulator or Android emulator. Write a posture (`fold: closed`, `fold: half-open`, `fold: open`) or an angle from 0 to 180 (`fold: 120`). The step waits until the device accepts input again. A recorded `fold` tool call becomes a `fold:` step. After a `fold` step:
+`tool` runs an Argent tool that no directive expresses. Write its name and its arguments, without a device id: the runner gives it the device of the run. For example, `{ tool: tv-remote, args: { button: down, repeat: 3 } }`.
+
+`fold` folds or unfolds a foldable iOS simulator or Android emulator. Write a posture (`fold: closed`, `fold: half-open`, `fold: open`) or an angle from 0 to 180 (`fold: 120`). The step waits until the device accepts input again. After a `fold` step:
 
 - The coordinates change with the panel. Selectors resolve against a new tree.
 - A `snapshot` baseline is valid only for the posture that made it.
@@ -150,7 +154,7 @@ Directives stop the test on failure and skip later steps. The available directiv
 
 `system-settings` takes the tool's `settings` map, for example `system-settings: { appearance: dark }`. Put it before `launch:` so the app starts with the requested settings. If a running app needs a change to `language` or `region`, relaunch it. Use a platform guard for platform-specific keys when both targets support the tool. A guard for `ios` also matches physical iPhones and remote simulators, which cannot run `system-settings`. See [how to record cleanup](live-authoring.md#record-cleanup-after-the-main-steps).
 
-Use the launch map for cross-platform tests. A bare launch applies everywhere and becomes an app path on Chromium. The map takes `native:`, `ios:`, `android:`, `vega:`, `macos:`, and `chromium:`. `native:` is one id shared by iOS, Android, Vega, and macOS, and a per-platform key overrides it for that platform. `macos:` takes a Mac app's bundle id. `chromium:` accepts a relative or absolute app path. `ios:` and `macos:` also accept `{ app, args }`; Argent passes `args` to the app at launch. A launch that declares no id for the run's platform is an error, not a cue to switch platforms. A run on a remote simulator uses the `ios:` id, or the `native:` id when the map has no `ios:` key, so no test needs a key for a remote run. On an iOS simulator, `launch:` waits up to 15 s until the app is in the foreground. A permission prompt at launch does not fail it. On timeout, the step fails and names the app that was in front. See [The runner tree and `describe`](#the-runner-tree-and-describe).
+Use the launch map for cross-platform tests. A bare launch applies everywhere and becomes an app path on Chromium. The map takes `native:`, `ios:`, `android:`, `vega:`, `macos:`, and `chromium:`. `native:` is one id shared by iOS, Android, Vega, and macOS, and a per-platform key overrides it for that platform. `macos:` takes a Mac app's bundle id. `chromium:` accepts a relative or absolute app path. `ios:` and `macos:` also accept `{ app, args }`; Argent passes `args` to the app at launch. A launch that declares no id for the run's platform is an error, not a cue to switch platforms. A run on a remote simulator uses the `ios:` id, or the `native:` id when the map has no `ios:` key, so no test needs a key for a remote run. On an iOS simulator, `launch:` waits up to 15 s until the app is in the foreground. A permission prompt at launch does not fail it. On timeout, the step fails and names the app that was in front. See [The runner tree and `e2e-tree`](#the-runner-tree-and-e2e-tree).
 
 ```yaml
 - launch: { native: com.acme.app, chromium: ../../app }
@@ -190,7 +194,7 @@ Only the direction presets carry OS-edge margins. A resolved `from` point is use
 
 On Chromium a swipe is a mouse drag (`gesture-drag`), so a `from` on an `<img>`, an `<a href>` or a `draggable="true"` node starts the browser's native drag-and-drop: the page gets `pointerdown` then `pointercancel` and sees no travel. On Vega, `swipe` fails upfront like the other touch directives.
 
-`type` presses Enter in a second `keyboard` call unless `submit: false`. A polished focus tap plus one text-only `keyboard` call usually needs `submit: false`. Store external values as `{{secret:NAME}}`; the runner resolves them from the same sources as the `keyboard` tool. The runner redacts every resolved value, so do not use a placeholder for content a report must show.
+`type` presses Enter in a second `keyboard` call unless `submit: false`. Store external values as `{{secret:NAME}}`; the runner resolves them from the same sources as the `keyboard` tool. The runner redacts every resolved value, so do not use a placeholder for content a report must show.
 
 A **selector-less gesture** (a coordinate `tap`/`long-press`/`swipe`, or a `pinch`/`rotate` with no `on:`) resolves no frame, so a tree source it cannot read does not fail it. It settles best effort, dispatches anyway, and the step **passes carrying a warning** that quotes the source's own error. That green says the gesture was sent, not that it landed: one aimed at a moving element can miss it entirely. Restore the tree source. The quoted error names the fix. Accept the warning only where the app serves no tree at all, and put an explicit `wait:` before a gesture that follows a transition: after the first such gesture, later ones skip the settle window until a tree read succeeds again or the app relaunches.
 
@@ -248,7 +252,7 @@ It **never fails a run.** Every outcome short of a clean settle passes with a wa
 
 Only a tree source this step could not read stops the run, as an errored step: one still failing when the wait ends, one that wedges after answering, one that answers with an empty tree it flags as degraded (an unattached Vega toolkit, an AX service asking to be relaunched), or one that never answers (raise `timeout` before suspecting the app). The run is then not ok and every later step is skipped. A single failed read is not that: the hold restarts from the next good read. The same outage stops no [selector-less gesture](#directives), which needs no frame and passes with its own warning instead.
 
-`idle` proves readiness only and never identifies the screen, so it cannot serve as acceptance evidence or replace the identity gate. Gate the next action on a stable element. Add `idle` during polish after each screen change, not after every step.
+`idle` proves readiness only and never identifies the screen, so it cannot serve as acceptance evidence or replace the identity gate. Gate the next action on a stable element. Record `idle` after each screen change, not after every step.
 
 ## Optional divergences
 
@@ -272,7 +276,7 @@ Inspect `shutdownFailed` and the steps marked `shutdown: true` before rerunning.
 
 ## Composition and platform limits
 
-A `run:` target is a YAML path resolved against the directory of the test file containing the step, so `../shared/login.yaml` reaches a sibling directory rather than the project root. The `.yaml` suffix is optional: `run: login` and `run: login.yaml` both name `login.yaml` beside the test. A bare name that is missing beside a test in `.argent/e2e/` is also looked up in `.argent/flows/`, and the reverse. The recorder writes a nested test that is only in the other directory by its path, for example `run: ../flows/login.yaml`.
+A `run:` target is a YAML path resolved against the directory of the test file containing the step, so `../shared/login.yaml` reaches a sibling directory rather than the project root. The `.yaml` suffix is optional: `run: login` and `run: login.yaml` both name `login.yaml` beside the test. A bare name that is missing beside a test in `.argent/e2e/` is also looked up in `.argent/flows/`, and the reverse.
 
 `run:` steps and `tool: e2e-execute` steps make one chain of tests. A step that closes a cycle in that chain, such as a test that runs itself through `tool: e2e-execute`, fails with a reason that contains `cyclic e2e test reference:`. A step that makes the chain longer than 20 tests fails with a reason that contains `max run depth exceeded`.
 
@@ -344,7 +348,7 @@ A screenshot is human evidence. A `snapshot:` is executable visual verification.
 
 Do not use a snapshot as the only proof of navigation, persistence, data, accessibility state, logs, or network behavior. Avoid unstable timestamps, live data, ads, animation, and device drift. First establish deterministic state, identity, and readiness.
 
-Baselines live beside the test, under `.argent/e2e/__baselines__/<name>/`, or under `<dir>/<test path in .argent/e2e without .yaml>/` when `.argent/config.json` sets `e2e.baselinesDirectory`. They are keyed by platform and full-capture geometry; `cropOn` also contributes its selector. A run on a remote simulator uses `ios` in the key, so it uses the same baseline as a local iOS run with the same capture geometry. Seed from a known-good state with `--update-baselines`. A recorded `snapshot:` step writes its baseline when it is saved; a later snapshot of the recording with the same name and `cropOn` compares with it. A test that a `tool: e2e-execute` step runs keeps its own baselines, and `--update-baselines` updates them too unless the step sets `updateBaselines` itself. A run on a remote simulator with `--update-baselines` rewrites the same baseline file that a local run uses, and its step reason says that a remote simulator wrote it. Inspect every baseline and require user review. Do not commit it yourself. Baseline creation or update is not a test pass. Never update a baseline only to make a diff pass. The default `maxMismatch` is 0.5 percent.
+Baselines live beside the test, under `.argent/e2e/__baselines__/<name>/`, or under `<dir>/<test path in .argent/e2e without .yaml>/` when `.argent/config.json` sets `e2e.baselinesDirectory`. They are keyed by platform and full-capture geometry; `cropOn` also contributes its selector. A run on a remote simulator uses `ios` in the key, so it uses the same baseline as a local iOS run with the same capture geometry. Seed from a known-good state with `--update-baselines`. A recorded `snapshot:` step writes its baseline when it is saved. If the baseline file exists, the step replaces it and the answer says `Baseline updated`. A later snapshot of the recording with the same name and `cropOn` compares with it. A test that a `tool: e2e-execute` step runs keeps its own baselines, and `--update-baselines` updates them too unless the step sets `updateBaselines` itself. A run on a remote simulator with `--update-baselines` rewrites the same baseline file that a local run uses, and its step reason says that a remote simulator wrote it. Inspect every baseline and require user review. Do not commit it yourself. Baseline creation or update is not a test pass. Never update a baseline only to make a diff pass. The default `maxMismatch` is 0.5 percent.
 
 Pin `--platform` and `--device` for iOS, Android, or Vega. For Chromium the device class is the window's own pixel size, which the app sets and no launch argument changes: pass `--platform chromium` and omit `--device` so the runner boots the declared app path instead of attaching to a running window of another size. A window sized from host or session state produces a key CI cannot reproduce, and the step fails for a missing baseline. For a Mac app, pass `--platform macos` and omit `--device`; the key holds the window size in points, so a new window size needs new baselines. The runner pins mobile status bars during visual runs and live recordings. `--output <dir>` writes failed snapshots' images and failed steps' screenshots under `<dir>/<name>/` for CI artifact upload.
 

@@ -1,6 +1,6 @@
 # Reliability and recovery
 
-Read this file for selector warnings, raw coordinates, unavailable trees, swallowed actions, overlays, or replay failures.
+Read this file for point taps, unavailable trees, swallowed actions, overlays, or replay failures.
 
 - [Coordinate fallback gate](#coordinate-fallback-gate)
 - [Tree source recovery](#tree-source-recovery)
@@ -17,28 +17,27 @@ Use this target order:
 2. Narrow, stable text or accessibility label.
 3. A stable role only when it is unique.
 4. `scroll-to` plus one of those selectors for an off-screen target.
-5. Raw coordinates only after the checks below.
+5. A point tap only after the checks below.
 
-Convert element-seeking swipes to `scroll-to`. Keep a coordinate swipe only when the gesture itself is the tested action and no directive expresses it.
+Use `scroll-to`, not a swipe, to seek an element. Send a coordinate swipe only when the gesture itself is the tested action and no directive expresses it.
 
-### Run the gate when capture warns
+### Run the gate when a control is not in `e2e-tree`
 
-Work this gate as soon as capture warns that it kept a raw point or recorded a role alone. Keep the source screen available and do these checks:
+Run this gate before you send a point tap. Keep the source screen available and do these checks:
 
-1. **iOS:** use `describe` first. An id or text that `describe` shows resolves in the e2e test. An unlabelled container that carries an id also resolves, but `describe` does not print it. Try a scope or a different element before coordinates. Never use `native-find-views` or `native-full-hierarchy` for YAML selectors.
-2. **Other platforms:** use `e2e-tree`, which prints the runner tree; `describe` can omit runner elements. For React Native on Android, also `debugger-component-tree`, for testIDs. Verify candidates in step 3.
-3. Test each candidate in a scratch fragment with `assert: { visible: <candidate> }` on the valid screen. Inspect every failure before trying a better id, label, app, or container.
-4. If source is available, inspect its `testID`, `accessibilityIdentifier`, or `resource-id`. If none exists, report the missing stable id as the real fix.
+1. Look for the control in `e2e-tree`: an id, a text, or a label, or a row or parent that does the same thing. An unlabelled container that carries an id is in `e2e-tree` too. For React Native on Android, also use `debugger-component-tree` for testIDs. Never use `native-find-views` or `native-full-hierarchy` for YAML selectors.
+2. Send each candidate as the step. A step that does not match is not saved, so the failed step is the test of the candidate. Read every failure before you try a better id, label, or container. If a step passes, make sure that `resolved` names the control you meant. If not, follow [Wrong turns](live-authoring.md#wrong-turns).
+3. If source is available, inspect its `testID`, `accessibilityIdentifier`, or `resource-id`. If none exists, report the missing stable id as the real fix.
 
-An unavailable tree makes the candidate test void. It proves the tree was absent, not that the selector failed, so it never authorizes coordinates. Relevant failures include an iOS accessibility tree that could not be read, an unreachable Android helper, an unreachable Chromium CDP session, or missing Vega page source. The recorder quotes the same reason back in its `selector capture failed` warning, so read that warning before treating it as a verdict about the element. On iOS, the reason names the remedy. Restore the tree and repeat the test.
+An unavailable tree makes the candidate test void. It proves the tree was absent, not that the selector failed, so it never authorizes coordinates. Relevant failures include an iOS accessibility tree that could not be read, an unreachable Android helper, an unreachable Chromium CDP session, or missing Vega page source. The step's reason names the tree that could not be read. On iOS, the reason names the remedy. Restore the tree and repeat the test.
 
-Keep coordinates only for a genuinely unlabeled target or after all plausible labeled candidates fail against a working runner tree. Add an echo naming the target and a hard check on the action's outcome. Report the point, discovery results, and candidate failures. Re-record every uncleared point.
+Use a point tap only for a genuinely unlabeled target or after all plausible labeled candidates fail against a working runner tree. Send `echo: "COORDINATE TAP: <target and reason>"`, then `tap: { x, y }` with the center of the control, then a hard check on the action's outcome. Report the point, discovery results, and candidate failures.
 
 QA e2e tests are stricter. They can keep a coordinate only for a genuinely unlabeled target. Failed selector candidates alone are insufficient.
 
 ## Tree source recovery
 
-While the required source is down, selector failures and raw-point capture are void. Restore the source and re-record affected taps.
+While the required source is down, a selector step fails because of the source, not the selector. Restore the source and send the step again.
 
 | Platform      | Symptom                                         | Recovery                                                                         |
 | ------------- | ----------------------------------------------- | -------------------------------------------------------------------------------- |
@@ -47,9 +46,9 @@ While the required source is down, selector failures and raw-point capture are v
 | Chromium      | No reachable CDP session                        | Boot again with `electronAppPath` and remote debugging                           |
 | Vega          | Toolkit returns no page source                  | Relaunch an app built with automation support                                    |
 
-On an iOS simulator, the runner tree is the `describe` tree. When a tree read fails, the step reason ends with the fix. The fix is to update argent, boot the simulator again, wait for the app or relaunch it, or add a `tool: launch-app` step when another app is in front. Do that fix, then rerun. System apps (`com.apple.*`) record and replay like any other app.
+On an iOS simulator, when a tree read fails, the step reason ends with the fix. The fix is to update argent, boot the simulator again, wait for the app or relaunch it, or add a `tool: launch-app` step when another app is in front. Do that fix, then rerun. System apps (`com.apple.*`) record and replay like any other app.
 
-On Android, healthy `describe` output does not prove the runner tree is available. It can fall back to legacy `uiautomator`, while the runner refuses that trimmed fallback.
+On Android, healthy `describe` output does not prove the runner tree is available. It can fall back to legacy `uiautomator`, while the runner refuses that trimmed fallback. Read `e2e-tree` to check the runner tree.
 
 ## Strong transition gates
 
@@ -91,7 +90,7 @@ An iOS step that errors because the Argent library in the app is not connected i
 Then:
 
 1. Record the first failure or divergence index and message.
-2. Look at the failed step's `screen` capture, then `describe` the current screen. Use React Native discovery when needed. After a `{{secret:…}}` step there is no capture: move off the field that holds the secret before you `describe` or take a `screenshot`.
+2. Look at the failed step's `screen` capture, then read `e2e-tree` of the current screen. Use React Native discovery when needed. After a `{{secret:…}}` step there is no capture: move off the field that holds the secret before you read `e2e-tree` or take a `screenshot`.
 3. Compare actual state with the preceding echo and expected destination.
 4. Classify the cause: selector, screen, missing element, readiness, stale data, optional interstitial, or product behavior.
 5. State the diagnosis in one sentence before correcting it.

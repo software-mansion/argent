@@ -10,10 +10,16 @@ import {
   parseFlow,
 } from "../../src/tools/flows/flow-utils";
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
+import { parseStepLine } from "../../src/tools/flows/flow-step-line";
 
 const FLOW_YAML = path.resolve(
   __dirname,
   "../../../skills/skills/argent-create-e2e/references/e2e-yaml.md"
+);
+
+const LIVE_AUTHORING = path.resolve(
+  __dirname,
+  "../../../skills/skills/argent-create-e2e/references/live-authoring.md"
 );
 
 /**
@@ -40,6 +46,21 @@ describe("create-flow selector-scope docs", () => {
     for (const snippet of snippets) {
       expect(() => parseFlow(`version: 2\nsteps:\n  - ${snippet}\n`), snippet).not.toThrow();
     }
+  });
+});
+
+describe("create-flow step-line docs", () => {
+  it("keeps every step line the references show parsable", () => {
+    const text = readFileSync(LIVE_AUTHORING, "utf8");
+    const steps = [...text.matchAll(/step: "((?:[^"\\]|\\.)+)"/g)].map((m) =>
+      m[1]!.replace(/\\"/g, '"')
+    );
+    const chromium = between(LIVE_AUTHORING, "### Chromium standalone tests", "### Fragments");
+    steps.push(...[...chromium.matchAll(/^(launch: .+)$/gm)].map((m) => m[1]!));
+    const directives = between(FLOW_YAML, "## Directives", "### `swipe`");
+    steps.push(...[...directives.matchAll(/`(\{ tool: .+? \} \})`/g)].map((m) => m[1]!));
+    expect(steps.length).toBeGreaterThan(5);
+    for (const step of steps) expect(() => parseStepLine(step), step).not.toThrow();
   });
 });
 
