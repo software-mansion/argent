@@ -274,18 +274,32 @@ function isSignificantOpaqueSurface(trimmed: string): boolean {
 }
 
 /**
- * True when `nextTree` matches `prevTree` (ignoring a single trailing newline)
- * or differs only in 1–2 lines that gained/lost `[focused]` (such as a clicked
- * button in Chromium) or non-interactive static-text lines whose digits ticked
- * (such as a live clock, timer, or counter).
+ * The tree without a single trailing newline and without the `Hint:` line that
+ * {@link describedTree} puts first. The hint is a note about the read, not
+ * screen content: it comes and goes as a read degrades and recovers. A tree
+ * that carries one is captured as `degraded-tree` before this comparison counts.
+ */
+function comparableTree(tree: string): string {
+  const body = tree.endsWith("\n") ? tree.slice(0, -1) : tree;
+  if (!body.startsWith("Hint: ")) return body;
+  const end = body.indexOf("\n");
+  return end === -1 ? "" : body.slice(end + 1);
+}
+
+/**
+ * True when `nextTree` matches `prevTree` (ignoring a single trailing newline
+ * and the leading `Hint:` line) or differs only in 1–2 lines that gained/lost
+ * `[focused]` (such as a clicked button in Chromium) or non-interactive
+ * static-text lines whose digits ticked (such as a live clock, timer, or
+ * counter).
  */
 export function isEffectivelyUnchangedTree(
   prevTree: string | undefined,
   nextTree: string
 ): boolean {
   if (prevTree === undefined) return false;
-  const a = prevTree.endsWith("\n") ? prevTree.slice(0, -1) : prevTree;
-  const b = nextTree.endsWith("\n") ? nextTree.slice(0, -1) : nextTree;
+  const a = comparableTree(prevTree);
+  const b = comparableTree(nextTree);
   if (a === b) return true;
 
   const linesA = a.split("\n");
