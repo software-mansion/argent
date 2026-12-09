@@ -6,7 +6,7 @@ const dist = path.resolve(import.meta.dirname, "..", "dist");
 
 // `argent-cloud` is proprietary: Argent depends on it, but none of its code may
 // be bundled into Argent's tarball. Every bundle loads it at run time instead.
-const BUNDLES_THAT_LOAD_IT = ["tool-server.cjs", "cli-cmds.mjs"];
+const BUNDLES_THAT_LOAD_IT = ["tool-server.cjs", "cli-cmds.mjs", "installer.mjs"];
 // Strings only `argent-cloud`'s own index.js has.
 // (`@swmansion/argent-cloud-sdk` is a separate, bundled package.)
 const ITS_CODE = [

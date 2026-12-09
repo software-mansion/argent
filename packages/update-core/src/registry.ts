@@ -13,25 +13,30 @@ export interface RegistryInfo {
   times: Record<string, string>;
 }
 
-/**
- * Fetches the full packument (not `/latest`) — only it carries the `time` map
- * the release-age gate needs. Resolves null on any failure; never throws, so
- * an update check cannot crash its caller.
- */
-export function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
+/** A registry document, or why there is none. */
+type RegistryDocument =
+  | { status: "ok"; json: unknown }
+  /** The registry answered 404: no such package or version. */
+  | { status: "not-found" }
+  /** Anything else: a timeout, a dropped connection, a 5xx, a body that is not JSON. */
+  | { status: "failed" };
+
+/** Fetches a JSON document from the registry. Never throws. */
+export function fetchRegistryDocument(url: string): Promise<RegistryDocument> {
   return new Promise((resolve) => {
     let resolved = false;
-    const safeResolve = (value: RegistryInfo | null) => {
+    const safeResolve = (value: RegistryDocument) => {
       if (!resolved) {
         resolved = true;
         resolve(value);
       }
     };
+    const failed = () => safeResolve({ status: "failed" });
 
     const req = https.get(url, { timeout: REQUEST_TIMEOUT_MS }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
-        safeResolve(null);
+        safeResolve(res.statusCode === 404 ? { status: "not-found" } : { status: "failed" });
         return;
       }
 
@@ -42,31 +47,38 @@ export function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
       });
       res.on("end", () => {
         try {
-          const json = JSON.parse(body) as {
-            "dist-tags"?: { latest?: string };
-            "time"?: Record<string, string>;
-          };
-          const latestVersion = json["dist-tags"]?.latest;
-          if (!latestVersion) {
-            safeResolve(null);
-            return;
-          }
-          const times = json.time ?? {};
-          safeResolve({
-            latest: { version: latestVersion, publishedAt: times[latestVersion] ?? null },
-            times,
-          });
+          safeResolve({ status: "ok", json: JSON.parse(body) });
         } catch {
-          safeResolve(null);
+          failed();
         }
       });
-      res.on("error", () => safeResolve(null));
+      res.on("error", failed);
     });
 
-    req.on("error", () => safeResolve(null));
+    req.on("error", failed);
     req.on("timeout", () => {
       req.destroy();
-      safeResolve(null);
+      failed();
     });
   });
+}
+
+/**
+ * Fetches the full packument (not `/latest`) — only it carries the `time` map
+ * the release-age gate needs. Resolves null on any failure; never throws, so
+ * an update check cannot crash its caller.
+ */
+export async function fetchRegistryInfo(url: string): Promise<RegistryInfo | null> {
+  const document = await fetchRegistryDocument(url);
+  const json = (document.status === "ok" ? document.json : null) as {
+    "dist-tags"?: { latest?: string };
+    "time"?: Record<string, string>;
+  } | null;
+  const latestVersion = json?.["dist-tags"]?.latest;
+  if (!json || !latestVersion) return null;
+  const times = json.time ?? {};
+  return {
+    latest: { version: latestVersion, publishedAt: times[latestVersion] ?? null },
+    times,
+  };
 }
