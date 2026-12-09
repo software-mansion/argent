@@ -851,6 +851,42 @@ describe("evaluateAdaptiveScreenshot", () => {
     }
   });
 
+  it("captures when the iOS tree shows the app only as a SpringBoard scene card", () => {
+    // Read right after a system permission alert is answered: SpringBoard still
+    // shows Maps as a scene card, and the status bar is the only other content.
+    const statusBar = [
+      '  AXStaticText "15:10" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.204,0.037)',
+      '  AXImage "Wi-Fi" id="wifi" @(0.785,0.037)',
+      '  AXGroup "Cellular" value="No signal" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.715,0.036)',
+      '  AXGroup "100% battery power" value="Not charging" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.865,0.037)',
+      '  AXGroup value="SSID, 3 of 3 Wi-Fi bars" id="3 of 3 Wi-Fi bars" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.784,0.037)',
+    ];
+    const evaluateCard = (card: string) =>
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", bundleId: "com.apple.springboard" },
+        treeText: [
+          "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+          card,
+          ...statusBar,
+        ].join("\n"),
+        treeUnchanged: false,
+      });
+    for (const card of [
+      '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" @(0.5,0.5)',
+      '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" (0,0,1,1)',
+    ]) {
+      expect(evaluateCard(card)).toEqual({ capture: true, reason: "opaque-visual-surface" });
+    }
+    expect(
+      evaluateCard(
+        '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" (0.95,0,0.05,0.05)'
+      )
+    ).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
   it("captures on occluded flat AX overlays (e.g. iOS Settings search suggestions over root rows)", () => {
     const settingsSearchOverlay = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",

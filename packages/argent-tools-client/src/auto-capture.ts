@@ -187,6 +187,10 @@ const KEYBOARD_SUMMARY_Y_RE = /^\[software keyboard visible \(y>=(\d+(?:\.\d+)?)
 const READABLE_TEXT_RE = /^\S+\s+"| (?:value|hint|id)="/;
 // An `id="..."` names an element but says nothing about what it shows.
 const TEXT_LABEL_RE = /^\S+\s+"| (?:value|hint)="/;
+// SpringBoard shows an iOS app as a scene card while the app launches, returns
+// from a system alert, or sits in the app switcher. The tree then holds the
+// card but none of the app's own elements.
+const IOS_SCENE_CARD_ID_RE = / id="card:[^"]*:sceneID:/;
 const CLICKABLE_FLAG_RE = /\[[^\]]*\bclickable\b/;
 const INTERACTIVE_STATE_RE = /\[[^\]]*\b(?:clickable|focused|checked|selected)\b/;
 
@@ -423,6 +427,9 @@ function inspectTreeForVisualNeed(
         return "opaque-visual-surface";
       }
       webViewIndent ??= el.indent;
+    }
+    if (IOS_SCENE_CARD_ID_RE.test(el.trimmed) && isSignificantOpaqueSurface(el.trimmed)) {
+      return "opaque-visual-surface";
     }
 
     const readable = READABLE_TEXT_RE.test(el.trimmed);
