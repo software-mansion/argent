@@ -19,6 +19,10 @@ sidebar_custom_props:
 | Linux    | x86_64        | glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later) |
 | Linux    | arm64         | glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later) |
 
+There is no build for Windows, for Intel Macs, or for Linux with musl (for example, Alpine). On Windows, install `argent-cloud` in WSL.
+
+The npm installation also needs Node.js 18 or newer. On a Mac, Node.js must be the Apple silicon build. With an Intel build of Node.js under Rosetta, npm installs `argent-cloud`, but `argent-cloud` does not run. See [Installation](/docs/cloud/fundamentals/installation#install-argent-cloud).
+
 ## Hosted devices
 
 Argent Cloud hosts these devices:

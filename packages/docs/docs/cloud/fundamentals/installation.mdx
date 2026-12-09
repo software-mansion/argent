@@ -18,9 +18,11 @@ To let your AI agent do the installation, use the prompt in [Getting started](/d
 
 ## Install `argent-cloud`
 
-Run the command for your platform. It downloads the latest CLI binary to `~/.local/bin/argent-cloud`.
+Install the CLI with npm. This method needs Node.js 18 or newer. On a Mac, Node.js must be the Apple silicon build, not an Intel build under Rosetta.
 
 <InstallCommand />
+
+Use the **Install script** tab on a computer without Node.js and in CI. The script downloads the latest CLI binary to `~/.local/bin/argent-cloud`. The script also checks the binary against `SHA256SUMS`.
 
 Check the installation. The command prints the usage of `argent-cloud`.
 
@@ -28,19 +30,39 @@ Check the installation. The command prints the usage of `argent-cloud`.
 argent-cloud --help
 ```
 
-If your shell does not find `argent-cloud`, add this line to your shell profile and open a new terminal:
+If your shell does not find `argent-cloud` after the install script, add this line to your shell profile and open a new terminal:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-To download the binary yourself, get the asset for your platform from the [releases page](https://github.com/software-mansion/sim-remote-releases/releases/latest), save it as `~/.local/bin/argent-cloud`, and make it executable:
+If your shell does not find `argent-cloud` after the npm installation, run `npm prefix -g`. Add the `bin` directory in the directory that the command prints to `PATH` in your shell profile.
 
-| Asset                                  | Platform             |
-| -------------------------------------- | -------------------- |
-| `sim-remote-aarch64-apple-darwin`      | macOS, Apple silicon |
-| `sim-remote-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
-| `sim-remote-aarch64-unknown-linux-gnu` | Linux, arm64         |
+To update the CLI to the latest release, run the install command again.
+
+To install a specific version, add the version to the command:
+
+```bash
+npm install -g argent-cloud@1.6.0
+curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | ARGENT_CLOUD_VERSION=v1.6.0 sh
+```
+
+npm has `argent-cloud` 1.5.1 and newer. The install script installs 1.4.0 and newer. Older releases have only `sim-remote-*` assets.
+
+To download the binary yourself:
+
+1. Get the asset for your platform from the [releases page](https://github.com/software-mansion/argent-cloud/releases/latest).
+2. Check the asset against `SHA256SUMS`.
+3. Save the asset as `argent-cloud` in a directory on your `PATH`.
+4. Make the file executable with `chmod +x`.
+
+The release has one asset for each platform:
+
+| Asset                                    | Platform             |
+| ---------------------------------------- | -------------------- |
+| `argent-cloud-aarch64-apple-darwin`      | macOS, Apple silicon |
+| `argent-cloud-x86_64-unknown-linux-gnu`  | Linux, x86_64        |
+| `argent-cloud-aarch64-unknown-linux-gnu` | Linux, arm64         |
 
 ## Authentication
 
@@ -92,7 +114,7 @@ The same binary serves the older `sim-remote` command name for backward compatib
 | `argent-cloud` | No                         | `acquire --platform ios`, `list`, `status`, and `stream-info` |
 | `sim-remote`   | Yes                        | `acquire` (no `--platform`), `list-machines`, and `moq-info`  |
 
-If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`:
+If scripts call `sim-remote`, or you installed `sim-remote` with earlier docs, point that name at `argent-cloud`. The install script does this when it finds `~/.local/bin/sim-remote`. The npm package installs only the `argent-cloud` name, so use the install script if you need `sim-remote`. To make the link by hand:
 
 ```bash
 ln -sf "$HOME/.local/bin/argent-cloud" "$HOME/.local/bin/sim-remote"
