@@ -1,9 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { DescribeNode } from "../../src/tools/describe/contract";
 import {
-  nodeAtPoint,
   selectorToFrame,
-  deriveSelector,
   evaluateCondition,
   findAll,
   identifierMatches,
@@ -66,76 +64,6 @@ describe("whitespace folding", () => {
 });
 
 describe("ui-tree-match", () => {
-  it("nodeAtPoint returns the smallest element under a point", () => {
-    // (0.2, 0.15) sits inside both the button and the surrounding group; the
-    // button has the smaller area and wins.
-    const hit = nodeAtPoint(root, { x: 0.2, y: 0.15 });
-    expect(hit?.label).toBe("Login");
-  });
-
-  it("nodeAtPoint keeps an element of a front layer over a smaller one behind it", () => {
-    const sheet = node({
-      label: "Sheet",
-      layer: 1,
-      frame: { x: 0, y: 0, width: 0.5, height: 0.5 },
-    });
-    const behind = node({ label: "Behind", frame: { x: 0.1, y: 0.1, width: 0.1, height: 0.1 } });
-    const tree = node({ frame: { x: 0, y: 0, width: 1, height: 1 }, children: [sheet, behind] });
-    expect(nodeAtPoint(tree, { x: 0.15, y: 0.15 })?.label).toBe("Sheet");
-  });
-
-  describe("nodeAtPoint past a cover", () => {
-    // A sheet over the bottom of a list, as the iOS tree serves it: one layer,
-    // the list's elements whose centre the sheet holds covered by it.
-    const SHEET = 'AXOther "Share"';
-    const sheet = () => node({ label: "Share", frame: { x: 0, y: 0.6, width: 1, height: 0.4 } });
-    const done = () =>
-      node({
-        role: "AXButton",
-        label: "Done",
-        frame: { x: 0.75, y: 0.62, width: 0.25, height: 0.1 },
-      });
-    const list = (rows: DescribeNode[]) =>
-      node({ identifier: "list", frame: { x: 0, y: 0.1, width: 1, height: 0.8 }, children: rows });
-
-    it("returns the button of the sheet, not a smaller covered element behind it", () => {
-      const star = node({
-        label: "Star",
-        frame: { x: 0.8, y: 0.6, width: 0.05, height: 0.05 },
-        coveredBy: SHEET,
-      });
-      const tree = node({
-        frame: { x: 0, y: 0, width: 1, height: 1 },
-        children: [list([star]), sheet(), done()],
-      });
-      expect(nodeAtPoint(tree, { x: 0.82, y: 0.63 })?.label).toBe("Done");
-    });
-
-    it("returns a covered element tapped where it shows, not the container holding it", () => {
-      // The row's centre (0.5, 0.62) is under the sheet; the tap is above it.
-      const row = node({
-        label: "Row 3",
-        frame: { x: 0, y: 0.52, width: 1, height: 0.2 },
-        coveredBy: SHEET,
-      });
-      const nested = node({
-        frame: { x: 0, y: 0, width: 1, height: 1 },
-        children: [list([row]), sheet(), done()],
-      });
-      expect(nodeAtPoint(nested, { x: 0.5, y: 0.55 })).toBe(row);
-      // A flow tree is flat: the list is the row's sibling, not its parent.
-      const flat = node({
-        frame: { x: 0, y: 0, width: 1, height: 1 },
-        children: [list([]), row, sheet(), done()],
-      });
-      expect(nodeAtPoint(flat, { x: 0.5, y: 0.55 })).toBe(row);
-    });
-  });
-
-  it("nodeAtPoint returns undefined when nothing is under the point", () => {
-    expect(nodeAtPoint(root, { x: 0.95, y: 0.95 })).toBeUndefined();
-  });
-
   it("selectorToFrame resolves the first visible match", () => {
     const frame = selectorToFrame(root, { text: "Welcome" });
     expect(frame).toMatchObject({ x: 0.1, y: 0.3 });
@@ -188,7 +116,7 @@ describe("ui-tree-match", () => {
 
   it("selectorToFrame prefers the smallest of several exact matches", () => {
     // Both the inner AXGroup and its leaf text are exactly "Inner Touchable";
-    // the leaf (smaller, more specific) wins — same philosophy as nodeAtPoint.
+    // the leaf (smaller, more specific) wins.
     const frame = selectorToFrame(aggregated, { text: "Inner Touchable" });
     expect(frame).toMatchObject({ x: 0.37, y: 0.57 });
   });
@@ -203,105 +131,6 @@ describe("ui-tree-match", () => {
       ],
     });
     expect(selectorToFrame(rows, { text: "Row item" })).toMatchObject({ y: 0.2 });
-  });
-
-  it("deriveSelector prefers identifier, then text, then specific role", () => {
-    expect(
-      deriveSelector(
-        node({ identifier: "id1", label: "x", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } })
-      )
-    ).toEqual({ identifier: "id1" });
-    expect(
-      deriveSelector(node({ label: "Hi", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ text: "Hi" });
-    // generic role → no stable selector
-    expect(
-      deriveSelector(node({ role: "AXGroup", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toBeNull();
-    // specific role → role selector
-    expect(
-      deriveSelector(node({ role: "AXButton", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ role: "AXButton" });
-  });
-
-  it("deriveSelector takes no text from a toggle's state or a password's value", () => {
-    const frame = { x: 0, y: 0, width: 0.1, height: 0.1 };
-    // A switch's "0"/"1" flips with every tap: it names no element.
-    expect(deriveSelector(node({ role: "AXSwitch", value: "0", checked: false, frame }))).toEqual({
-      role: "AXSwitch",
-    });
-    expect(deriveSelector(node({ role: "AXSwitch", value: "1", checked: true, frame }))).toEqual({
-      role: "AXSwitch",
-    });
-    // Its label still names it.
-    expect(
-      deriveSelector(node({ role: "AXSwitch", label: "Wi-Fi", value: "1", checked: true, frame }))
-    ).toEqual({ text: "Wi-Fi" });
-    expect(
-      deriveSelector(node({ role: "AXTextField", value: "hunter2", password: true, frame }))
-    ).toEqual({ role: "AXTextField" });
-    expect(
-      deriveSelector(
-        node({ role: "AXTextField", label: "Password", value: "•••", password: true, frame })
-      )
-    ).toEqual({ text: "Password" });
-    // A value that is no state stays text: Chromium puts a button's own text there.
-    expect(deriveSelector(node({ role: "button", value: "Edit", frame }))).toEqual({
-      text: "Edit",
-    });
-    expect(deriveSelector(node({ role: "AXStaticText", value: "0", frame }))).toEqual({
-      text: "0",
-    });
-  });
-
-  it("deriveSelector refuses invisible-only text (icon-font PUA glyphs, zero-width chars)", () => {
-    const frame = { x: 0, y: 0, width: 0.1, height: 0.1 };
-    // The QA repro: an expo-router tab-bar icon whose accessibility label is
-    // the icon font's Private Use Area glyph (U+E163). Text-wise the node has
-    // "nothing stable to match on" — it must fall through, here to null.
-    expect(deriveSelector(node({ label: "\uE163", frame }))).toBeNull();
-    // Zero-width-only label (ZWSP survives trim(), renders as nothing).
-    expect(deriveSelector(node({ label: "\u200B\u200B", frame }))).toBeNull();
-    // Invisible label falls through to a visible VALUE...
-    expect(deriveSelector(node({ label: "\uE88A", value: "Home", frame }))).toEqual({
-      text: "Home",
-    });
-    // ...or to a specific role when no visible text exists at all.
-    expect(deriveSelector(node({ label: "\uE88A", role: "AXButton", frame }))).toEqual({
-      role: "AXButton",
-    });
-    // Visible text that merely CONTAINS an icon glyph stays usable.
-    expect(deriveSelector(node({ label: "\uE163 Explore", frame }))).toEqual({
-      text: "\uE163 Explore",
-    });
-  });
-
-  it("deriveSelector derives text from the label alone — never the label+value join", () => {
-    // matchNode compares a text selector against label and value individually,
-    // so a selector derived from nodeText's join ("Volume 50%") would match no
-    // node at all — including the one it was derived from. The label wins over
-    // the value: "50%" is the volatile part of a control between runs.
-    const volume = node({
-      label: "Volume",
-      value: "50%",
-      frame: { x: 0.1, y: 0.1, width: 0.5, height: 0.1 },
-    });
-    const selector = deriveSelector(volume);
-    expect(selector).toEqual({ text: "Volume" });
-    // And the derived selector must self-match: the recorder's re-resolve
-    // check finds exactly the node it came from.
-    const tree = node({
-      role: "AXGroup",
-      frame: { x: 0, y: 0, width: 1, height: 1 },
-      children: [volume],
-    });
-    expect(findAll(tree, selector!)).toHaveLength(1);
-  });
-
-  it("deriveSelector falls back to the value when the node has no label", () => {
-    expect(
-      deriveSelector(node({ value: "50%", frame: { x: 0, y: 0, width: 0.1, height: 0.1 } }))
-    ).toEqual({ text: "50%" });
   });
 
   it("evaluateCondition handles exists/visible/hidden/text", () => {
@@ -2082,16 +1911,6 @@ describe("on-screen keyboard", () => {
     expect(selectorToNode(screen, { text: "shift" })).toBe(keyShift);
   });
 
-  it("nodeAtPoint takes the key over a smaller app element behind it, and nothing between keys", () => {
-    expect(nodeAtPoint(screen, { x: 0.075, y: 0.77 })).toBe(keyQ);
-    expect(nodeAtPoint(screen, { x: 0.4, y: 0.84 })).toBeUndefined();
-  });
-
-  it("nodeAtPoint passes a point above the keys to the app through the full-height container", () => {
-    expect(nodeAtPoint(screen, { x: 0.5, y: 0.34 })).toBe(field);
-    expect(nodeAtPoint(screen, { x: 0.7, y: 0.64 })).toBe(search);
-  });
-
   // The keyboard covers an app element where an action touches it, the centre of its frame.
   const underKeyboard = (tree: DescribeNode, n: DescribeNode): boolean => {
     const copy = structuredClone(tree);
@@ -2144,7 +1963,7 @@ describe("on-screen keyboard", () => {
     const list = node({ label: "Battery", frame: f(0.02, 0.7, 0.06, 0.04) });
     const gesture = node({ frame: f(0, 0, 1, 1), children: [...imeWindow, back, list] });
     expect(underKeyboard(gesture, back)).toBe(false);
-    expect(nodeAtPoint(gesture, { x: 0.05, y: 0.1 })).toBe(back);
+    expect(keyboardDrawsAt(gesture, { x: 0.05, y: 0.1 })).toBe(false);
     expect(underKeyboard(gesture, list)).toBe(true);
     // The navigation bar covers the app below the keys.
     expect(keyboardDrawsAt(gesture, { x: 0.5, y: 0.97 })).toBe(true);

@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
 // A step line (`e2e-add-step { step }`) runs one YAML step with the runner and
@@ -658,7 +658,6 @@ describe("a step line that fails", () => {
     expect(result).not.toHaveProperty("stepCount");
     expect(await fs.readFile(filePath("same"), "utf8")).toBe(before);
     expect(session.flow.steps).toHaveLength(1);
-    expect(session.stepWarnings?.size ?? 0).toBe(0);
   });
 
   it("returns no savedTo in client mode", async () => {
@@ -1127,6 +1126,37 @@ describe("the removed command form", () => {
     expect(
       await refusal("gesture-swipe", { udid: DEVICE, fromX: 0.5 }, { delayMs: 500 })
     ).toContain('Send a "wait: 500" step before it for the pause.');
+  });
+
+  it.each([
+    [
+      "a tap",
+      { command: "gesture-tap", args: JSON.stringify({ udid: "x", x: 0.5, y: 0.3 }) },
+      "Send the step as YAML in `step`. Read e2e-tree and send `tap: { id: ... }` or " +
+        "`tap: { text: ... }`. A point tap (`tap: { x: 0.5, y: 0.3 }`) is the last choice.",
+    ],
+    [
+      "a command that is not a string",
+      { command: 42, args: 7, delayMs: "soon" },
+      "Send the step as YAML in `step`. Get ids and texts from e2e-tree.",
+    ],
+  ])("refuses %s that comes through the registry's parse", async (_, form, advice) => {
+    // The registry hands `execute` what the zod schema parsed, and the schema
+    // no longer lists the removed fields: they must pass through it.
+    const reg = new Registry();
+    reg.registerTool(createFlowAddStepTool(reg));
+    const invoke = vi.spyOn(reg, "invokeTool");
+
+    const refused = await failure(
+      reg.invokeTool("e2e-add-step", { name: "old", project_root: tmpDir, ...form })
+    );
+
+    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
+    expect(refused.message).toBe(
+      `[Tool:e2e-add-step] The \`command\` form is removed. Nothing ran. ${advice}`
+    );
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(await savedSteps("old")).toEqual([]);
   });
 
   it("sends a recording tool to be called directly", async () => {

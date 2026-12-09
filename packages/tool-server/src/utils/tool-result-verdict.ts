@@ -66,8 +66,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * A recording tool that recorded nothing: an `e2e-add-script` whose script did
- * not pass, or an `e2e-add-step` that answered with guidance (only an appended
- * step carries `recorded`).
+ * not pass, or an `e2e-add-step` whose step was not saved (only a saved step
+ * carries `recorded`).
  */
 function unrecordedStepVerdict(
   tool: string,

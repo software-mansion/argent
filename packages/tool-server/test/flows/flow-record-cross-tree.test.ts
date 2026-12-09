@@ -4,8 +4,6 @@ import { ToolNotFoundError } from "@argent/registry";
 import { createAwaitUiElementTool } from "../../src/tools/await-ui-element";
 import { assertSupported } from "../../src/utils/capability";
 import { resolveDevice } from "../../src/utils/device-info";
-import { directiveCommandHint, UNHINTED_DIRECTIVE_KEYS } from "../../src/tools/flows/flow-add-step";
-import { STEP_DIRECTIVE_KEYS } from "../../src/tools/flows/flow-utils";
 
 const IOS = "00000000-0000-0000-0000-0000000000ab"; // iOS UDID shape
 
@@ -31,12 +29,5 @@ describe("a recorded wait on a remote simulator", () => {
     expect(() =>
       assertSupported("await-ui-element", tool.capability, resolveDevice(`remote:${IOS}`))
     ).not.toThrow();
-  });
-});
-
-describe("a flow-directive name points at the tool that records it", () => {
-  it("answers EVERY directive the parser accepts, or lists it as deliberately unanswered", () => {
-    const unanswered = STEP_DIRECTIVE_KEYS.filter((key) => directiveCommandHint(key) === undefined);
-    expect([...unanswered].sort()).toEqual([...UNHINTED_DIRECTIVE_KEYS].sort());
   });
 });

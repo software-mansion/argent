@@ -21,7 +21,6 @@ import {
   evaluateCondition,
   findAll,
   firstInReadingOrder,
-  nodeAtPoint,
   selectorToFrame,
   type Selector,
 } from "../src/utils/ui-tree-match";
@@ -256,7 +255,6 @@ describe("macOS flow tree projection", () => {
   });
 
   it("lists a container after its children, where describe lists it before them", async () => {
-    // The order the recorder's `text` tie clause relies on (flow-add-step).
     const { describe, flow } = await bothTrees();
     const rowIndex = flow.children.findIndex(
       (n) => n.role === "AXRow" && n.subtreeText === "row 1"
@@ -512,13 +510,12 @@ describe("macOS describe and flow trees of one read", () => {
       expect(selectorToFrame(t, { text: "Cancel" })).toEqual(frame("alert.cancel"));
       expect(firstInReadingOrder(findAll(t, { text: "Cancel" }))?.identifier).toBe("alert.cancel");
       expect(selectorToFrame(t, { text: "Apply" })).toEqual(frame("modal.apply"));
-      expect(nodeAtPoint(t, { x: 0.35, y: 0.21 })?.identifier).toBe("ctx.delete");
     }
   });
 
   it("adds the identified views on screen, and drops what lies outside the window", async () => {
     const views = probeTree();
-    // A canvas or a chart: a view with no text, which the recorder must not take for text.
+    // A canvas or a chart: a view with no text, which the tree must not take for text.
     (views.extraViews as Json[]).push({
       identifier: "lab.canvas",
       text: "",

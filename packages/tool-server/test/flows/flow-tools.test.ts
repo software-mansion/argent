@@ -753,9 +753,37 @@ describe("flow-add-step", () => {
       "2. tap: (0.5, 0.3) ×2",
     ]);
     // The finished summary and each step's `recorded` line are the same
-    // spelling. This whole-array compare works only because neither step is an
-    // `await-ui-element`, which adds a `warning:` line with no counterpart.
+    // spelling.
     expect(finished.summary).toEqual([delayed.recorded, doubled.recorded]);
+  });
+
+  it("finish-recording adds no warning to a recorded wait", async () => {
+    const registry = createMockRegistry({
+      "await-ui-element": { result: { success: true, elapsed: 5 } },
+    });
+    const tool = createFlowAddStepTool(registry);
+
+    await flowStartRecordingTool.execute(
+      {},
+      { udid: UDID, name: "wait-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
+    );
+    const waited = await tool.execute(
+      {},
+      stepLine(
+        "wait-summary",
+        "{ tool: await-ui-element, args: { condition: visible, selector: { text: Welcome } } }"
+      )
+    );
+    const finished = await flowFinishRecordingTool.execute(
+      {},
+      { name: "wait-summary", project_root: tmpDir }
+    );
+
+    expect(waited.recorded).toBeDefined();
+    expect(finished.summary).toEqual([waited.recorded]);
+    expect(finished.message).toBe(
+      `Finished recording "wait-summary" e2e test (1 steps). Released ${UDID}`
+    );
   });
 
   it("propagates the request's telemetry attribution to the recorded sub-tool", async () => {
@@ -2132,28 +2160,18 @@ describe("flow-read-prerequisite", () => {
   });
 });
 
-describe("the flow-add-step schema the CLI tests hand-copy", () => {
+describe("the e2e-add-step schema the CLI tests hand-copy", () => {
   // Three CLI test files encode this schema as a fixture — `run-help.test.ts`,
   // `flag-parser.test.ts` and `run-flow-add-step-payload.test.ts` — because
   // `@argent/cli` does not depend on the tool-server and so cannot derive it.
   // That makes drift silent in the direction that matters: relaxing the real
-  // schema here (making `project_root` optional, renaming `args`) leaves all
-  // three green while the CLI's `--args` handling and help output are decided
-  // by a schema nothing resembles any more.
+  // schema here (making `project_root` optional, adding an `args` field) leaves
+  // all three green while the CLI's `--args` handling and help output are
+  // decided by a schema nothing resembles any more.
   //
   // So the guard lives on this side, where the schema is. If this fails,
   // update those three fixtures in the same change.
-  const CLI_FIXTURE_PROPERTIES = [
-    "name",
-    "project_root",
-    "step",
-    "udid",
-    "tree",
-    "command",
-    "args",
-    "delayMs",
-    "shutdown",
-  ];
+  const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "step", "udid", "tree", "shutdown"];
   const CLI_FIXTURE_REQUIRED = ["name", "project_root"];
 
   it("still declares exactly the properties and required keys those fixtures encode", () => {
@@ -2163,10 +2181,6 @@ describe("the flow-add-step schema the CLI tests hand-copy", () => {
 
     expect(Object.keys(schema.properties).sort()).toEqual([...CLI_FIXTURE_PROPERTIES].sort());
     expect([...(schema.required ?? [])].sort()).toEqual([...CLI_FIXTURE_REQUIRED].sort());
-    // `parseFlags` branches on this one specifically: a tool that declares its
-    // own `args` must not also advertise the whole-payload `--args <json>`
-    // escape hatch.
-    expect(schema.properties["args"]).toMatchObject({ type: "string" });
   });
 });
 
@@ -2178,9 +2192,9 @@ describe("the flow-add-step schema the CLI tests hand-copy", () => {
 // summary that drops them misdescribes the file. flow-step-definitions.test.ts
 // pins one case per kind; these add the `delayMs` shapes that reach the
 // renderer only through a parse — `soon`, `.nan`, `"2000"` are not numbers and
-// `-5` is below `flow-add-step`'s `min(0)`. (`0` is not one of them: the
-// recorder can record it and `serializeFlow` writes it back out; it is here
-// because it is the falsy number the runner's own gate turns on.)
+// `-5` is negative. (`0` is not one of them: a step line can carry it and
+// `serializeFlow` writes it back out; it is here because it is the falsy number
+// the runner's own gate turns on.)
 describe("summarizeStep rendering", () => {
   it("renders a tap's times count", () => {
     // A recorded selector spells the id key `identifier`; selectorToYaml maps it
@@ -2194,8 +2208,8 @@ describe("summarizeStep rendering", () => {
   it("renders the count it was given, across the range the file can carry", () => {
     // Every other assertion that renders a count uses `times: 2`, so replacing
     // `×${step.times}` with a constant `×2` left the whole suite green. The rest
-    // of the range is reachable: gesture-tap takes clickCount up to 10,
-    // flow-add-step records it as `times`, and parseTapTimes admits 2..10. Under
+    // of the range is reachable: gesture-tap takes clickCount up to 10, a
+    // `tap:` step takes it as `times`, and parseTapTimes admits 2..10. Under
     // that mutation a recorded triple-tap renders `×2` on the `recorded` line —
     // the author's only per-step view of what was appended.
     expect(summarizeStep({ kind: "tap", selector: { identifier: "b" }, times: 3 }, 1)).toBe(
@@ -2217,12 +2231,10 @@ describe("summarizeStep rendering", () => {
   });
 
   it("renders a multi-field selector independently of its key order", () => {
-    // This render is also the step anchor. The anchor compares an in-memory
-    // selector, whose key order comes from the source object, with one from
-    // `parseSelector`, whose key order comes from the zod schema. If the two
-    // spellings render differently, the recording loses every verdict, and
-    // nothing in the payload shows it. Today `deriveSelector` returns one field
-    // on every branch, so nothing else pins this.
+    // A step's `recorded` line renders the in-memory selector, whose key order
+    // comes from the source object; the finish summary renders the one from
+    // `parseSelector`, whose key order comes from the zod schema. The two must
+    // read the same.
     const a = summarizeStep({ kind: "tap", selector: { identifier: "b", text: "Go" } }, 1);
     const b = summarizeStep({ kind: "tap", selector: { text: "Go", identifier: "b" } }, 1);
     expect(a).toBe(b);

@@ -55,7 +55,7 @@ import {
  */
 
 // XCUIElementType names of containers that scroll. `scroll-to` anchors its
-// settle on them, and a tap in their padding records as a scroll area.
+// settle on them.
 const SCROLLING_TYPES = new Set(["ScrollView", "Table", "CollectionView", "WebView"]);
 
 /**

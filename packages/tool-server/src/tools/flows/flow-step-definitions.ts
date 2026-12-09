@@ -31,13 +31,9 @@ interface UiCondition {
 // Spell selectors the way the flow FILE does (`id`, bare string for loose): the
 // summary is read before hand-editing the YAML, so the spellings must agree.
 //
-// Key ORDER is normalised on top of that. This render is also the step ANCHOR
-// ({@link stepAnchor}), which compares a selector built in memory — whose key
-// order is the source object's — against one that came back through
-// `parseSelector`, whose key order is the zod schema's. Two spellings of one
-// selector would then render differently and drop every verdict in the
-// recording. `deriveSelector` returns a single-field selector on every branch
-// today, so sorting removes a dependency rather than fixes a live bug.
+// Key ORDER is normalised on top of that, so a selector built in memory and the
+// same selector read back through `parseSelector` (whose key order is the zod
+// schema's) render the same.
 function yamlSelectorLabel(sel: FlowSelector): string {
   const yaml = selectorToYaml(sel);
   if (typeof yaml !== "object" || yaml === null) return escapeInline(JSON.stringify(yaml));
@@ -249,9 +245,7 @@ function delayLabel(step: Extract<FlowStep, { kind: "tool" }>): string {
  * 20 MiB. Same ceiling `parseFlow` puts on the entry it echoes
  * (`MAX_ENTRY_RENDER_CHARS`); it still shows a real field entry whole.
  *
- * The SUMMARY keeps the text entire: it is also {@link stepAnchor}, so eliding
- * there would collide two steps differing only past the cap and drop the
- * recording's verdicts on both.
+ * The recording summary keeps the text entire.
  */
 const MAX_TARGET_TEXT_CHARS = 200;
 
@@ -524,22 +518,4 @@ export function summarizeSteps(flow: FlowFile): string[] {
 /** {@link summarizeStep} for the `n`th step of a `shutdown:` list. */
 export function summarizeShutdownStep(step: FlowStep, n: number): string {
   return `shutdown ${summarizeStep(step, n)}`;
-}
-
-/**
- * WHICH step this is, told apart from where it sits.
- *
- * The same renderer as the summary, on a fixed number, so the identity does not
- * move with the position.
- *
- * The anchor rests on {@link summarizeStep} being STABLE across a
- * serialize-then-parse round trip. Of flow-finish-recording's two comparisons,
- * the per-verdict one always puts a raw in-memory step against a parsed one;
- * the whole-file one does so in client persist mode, host mode having re-parsed
- * both sides. Every field it reads has to survive that trip — including the
- * selector, whose key order {@link yamlSelectorLabel} sorts because the round
- * trip does not preserve it.
- */
-export function stepAnchor(step: FlowStep): string {
-  return summarizeStep(step, 0);
 }

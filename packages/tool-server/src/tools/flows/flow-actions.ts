@@ -106,7 +106,8 @@ export interface FlowTreeTarget {
   /**
    * Whether the runner still vouches that `bundleId` is what is on screen. A
    * pinned read fails when the tree names another foreground app (the app
-   * crashed, or a step opened another one). Unpinned, the id is only a hint.
+   * crashed, or a step opened another one). The runner pins every target it
+   * sets; an unpinned id is only a hint, which the read does not check.
    */
   pinned: boolean;
 }
@@ -209,9 +210,7 @@ export interface DirectiveOutcome {
    * read after the element had matched. The `when:` guard probe errors on it
    * rather than silently skipping a block a broken tree source can't vouch for;
    * a plain `assert` reports it as an ordinary failure; `idle`, which has no
-   * condition to fall back on, is scored `error`; the recorder's cross-tree
-   * re-probe keeps the step and warns that the conversion is UNKNOWN, not
-   * known-bad.
+   * condition to fall back on, is scored `error`.
    */
   indeterminate?: boolean;
   /**
@@ -427,12 +426,9 @@ const CONDITION_DARK_TAIL_TOLERANCE_MS = POLL_INTERVAL_MS * 2;
  * `assert`, deliberately not an await-sized wait. `indeterminate` distinguishes
  * an unreadable tree (unknown, not false) from a plainly unmet condition.
  *
- * Both callers want exactly that window: the `when:` block guard, where a
- * skipped block must not add a dead wait to every clean run (unknown → error,
- * unmet → skip), and the recorder's cross-tree re-probe, because that is the
- * window an `assert:` conversion would get. The guard, like `assert`, waits
- * longer for the app's library on an iOS simulator; the re-probe, which has a
- * budget of its own, does not (`waitForLibrary: false`).
+ * The `when:` block guard wants exactly that window: a skipped block must not
+ * add a dead wait to every clean run (unknown → error, unmet → skip). Like
+ * `assert`, it waits longer for the app's library on an iOS simulator.
  */
 export function probeWhenCondition(
   env: ActionEnv,
@@ -441,10 +437,9 @@ export function probeWhenCondition(
     selector: FlowSelector;
     expectedText?: string;
     textMatch?: TextMatchMode;
-  },
-  { waitForLibrary = true }: { waitForLibrary?: boolean } = {}
+  }
 ): Promise<DirectiveOutcome> {
-  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS, undefined, waitForLibrary);
+  return waitForCondition(env, cond, DEFAULT_ASSERT_TIMEOUT_MS);
 }
 
 /**
@@ -3541,9 +3536,7 @@ async function waitForCondition(
   timeoutMs: number,
   // Word a stale selector's miss (an extra read): `await` and `assert` only,
   // never a `when:` guard, whose unmet condition is a clean skip.
-  explain?: MissContext,
-  // Wait to the connect budget for an app's library that is not connected.
-  waitForLibrary = true
+  explain?: MissContext
 ): Promise<DirectiveOutcome> {
   const explainMiss = explain !== undefined;
   const started = Date.now();
@@ -3636,7 +3629,7 @@ async function waitForCondition(
     // assert grace waits for it, and is then judged on the first read it
     // answers. No wait updates a library; a service can still start.
     const waitUntil =
-      waitForLibrary && unjudged !== undefined && unjudged.cause !== "too-old"
+      unjudged !== undefined && unjudged.cause !== "too-old"
         ? Math.max(deadline, started + NATIVE_DEVTOOLS_CONNECT_BUDGET_MS)
         : deadline;
     if (Date.now() >= waitUntil) {
@@ -3644,7 +3637,7 @@ async function waitForCondition(
         finalPoll = true;
         continue;
       }
-      if (unjudged !== undefined && unjudged.cause !== "too-old" && waitForLibrary && !measured) {
+      if (unjudged !== undefined && unjudged.cause !== "too-old" && !measured) {
         measured = true;
         const m = await measureLibrary(env, unjudged);
         if (m === undefined) return ABORTED_OUTCOME;

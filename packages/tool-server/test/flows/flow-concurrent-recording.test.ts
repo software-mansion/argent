@@ -1637,9 +1637,6 @@ describe("a finish that lands while a step is still running", () => {
     const onDisk = await readMarkers(root, "alpha");
     expect(markers(parseFlow(report.flowFile).steps)).toEqual(onDisk);
     expect(report.steps).toBe(onDisk.length);
-    // A step with a cross-tree verdict adds a second, indented `warning:` line,
-    // so lines and steps are not always 1:1. These fixtures hold no
-    // `await-ui-element`, but count the step lines rather than rely on that.
     expect(report.summary.filter((line) => /^\d+\. /.test(line))).toHaveLength(onDisk.length);
     expect(report.path).toBe(flowPath(root, "alpha"));
     expect(report.savedTo).toBe(flowPath(root, "alpha"));

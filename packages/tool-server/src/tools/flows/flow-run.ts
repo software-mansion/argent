@@ -343,7 +343,7 @@ export interface FlowPrerequisiteNotice {
 
 /**
  * The tools a `tool:` step can start a nested `flow-execute` with: itself, and
- * `flow-add-step` with `command: flow-execute`, which runs the call live.
+ * `e2e-add-step`, whose step line can run one live.
  */
 const FLOW_STARTING_TOOLS: ReadonlySet<string> = new Set(["e2e-execute", "e2e-add-step"]);
 
