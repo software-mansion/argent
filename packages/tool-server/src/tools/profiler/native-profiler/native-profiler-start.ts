@@ -56,7 +56,7 @@ export const nativeProfilerStartTool: ToolDefinition<
   longRunning: true,
   description: `Start native profiling: Instruments (CPU, hangs, leaks) on iOS<flag:macos-apps> and Mac apps</flag:macos-apps>, or Perfetto (CPU, jank, memory) on Android.
 Use when profiling native performance. Launch the target app first, wait for this call to return before reproducing the scenario, then call \`native-profiler-stop\` while the app is still running.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
-Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
+Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns when the device cannot record part of the data, or on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
   zodSchema,
   interaction: {
     startedMsg: () => "Starting native profiler",
@@ -80,24 +80,21 @@ Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Andr
     // Dispatch on the session's platform, not the udid shape: tests pair a
     // synthetic platform with a fake udid that fails the iOS-UDID regex.
     let started: Awaited<ReturnType<typeof startNativeProfilerAndroid>>;
-    let warning: string | undefined;
+    let networkWarning: string | undefined;
     if (api.platform === "ios") {
       await ensureDeps(["xcrun"]);
       started = await startNativeProfilerIos(api, params);
-      warning = nativeNetworkCaptureWarning(params.device_id);
+      networkWarning = nativeNetworkCaptureWarning(params.device_id);
     } else if (api.platform === "macos") {
       await ensureDeps(["xcrun"]);
-      ({ warning, ...started } = await startNativeProfilerMacos(
-        api,
-        services.macosApp as MacosAppApi,
-        params
-      ));
+      started = await startNativeProfilerMacos(api, services.macosApp as MacosAppApi, params);
     } else {
       await ensureDeps(["adb"]);
       started = await startNativeProfilerAndroid(api, params);
-      warning = nativeNetworkCaptureWarning(params.device_id);
+      networkWarning = nativeNetworkCaptureWarning(params.device_id);
     }
     trackProfilingRun(device.id, api);
+    const warning = [started.warning, networkWarning].filter(Boolean).join(" ");
     return warning ? { ...started, warning } : started;
   },
 };

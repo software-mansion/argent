@@ -156,6 +156,7 @@ describe("native-profiler freshness flagging — real analyze/render path", () =
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs,
+      apiLevel: 34,
     });
 
     const api = await buildAndroidSession();
@@ -294,6 +295,7 @@ describe("Android profiler metadata sidecar — wallClockStartMs persistence rou
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs: wall,
+      apiLevel: 30,
     });
     // Inspect the on-disk sidecar shape too — this is the contract profiler-load
     // and the device-side stop path both depend on.
@@ -302,6 +304,7 @@ describe("Android profiler metadata sidecar — wallClockStartMs persistence rou
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs: wall,
+      apiLevel: 30,
     });
 
     const restored = await readAndroidNativeProfilerMetadata(pftrace);
@@ -309,6 +312,7 @@ describe("Android profiler metadata sidecar — wallClockStartMs persistence rou
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs: wall,
+      apiLevel: 30,
     });
   });
 
@@ -318,6 +322,7 @@ describe("Android profiler metadata sidecar — wallClockStartMs persistence rou
       platform: "android",
       appProcess: "com.example.app",
       wallClockStartMs: null,
+      apiLevel: null,
     });
     const restored = await readAndroidNativeProfilerMetadata(pftrace);
     expect(restored?.wallClockStartMs).toBeNull();

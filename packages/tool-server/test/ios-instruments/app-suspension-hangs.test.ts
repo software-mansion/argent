@@ -397,6 +397,7 @@ function makeApi(
     recordingExitedUnexpectedly: false,
     lastExitInfo: null,
     androidOnDeviceTracePath: null,
+    androidApiLevel: null,
   };
 }
 

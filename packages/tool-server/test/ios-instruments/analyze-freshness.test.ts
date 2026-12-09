@@ -68,6 +68,7 @@ function makeApi(wallClockStartMs: number | null): NativeProfilerSessionApi {
     recordingExitedUnexpectedly: false,
     lastExitInfo: null,
     androidOnDeviceTracePath: null,
+    androidApiLevel: null,
   };
 }
 

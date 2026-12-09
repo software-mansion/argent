@@ -87,9 +87,10 @@ interface RenderInput {
    */
   leaksRecorded?: boolean;
   /**
-   * Mac apps: true when a note in freshnessNote says that the trace can miss
-   * findings (the app ended during the recording, or no leak check finished), so
-   * a report with no finding must not read as all clear.
+   * True when a note in freshnessNote says that the trace can miss findings (the
+   * app ended during the recording, no leak check finished, or an Android
+   * version that records no CPU samples or hangs), so a report with no finding
+   * must not read as all clear.
    */
   mayMissFindings?: boolean;
 }

@@ -348,6 +348,7 @@ async function loadNativeSession(
     api.exportedFiles = { pftrace };
     api.appProcess = appProcess;
     api.wallClockStartMs = metadata?.wallClockStartMs ?? null;
+    api.androidApiLevel = metadata?.apiLevel ?? null;
     api.parsedData = null;
     return [
       `Loaded Android profiler session \`${sessionId}\`.`,

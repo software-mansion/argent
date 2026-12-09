@@ -94,6 +94,15 @@ describe("spawn failure without stdio", () => {
   });
 
   it("android profiler perfetto capture", async () => {
+    // The API level probe and config push go through execFile; let them pass so
+    // the start reaches the spawn that fails.
+    vi.doMock("../src/utils/adb", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../src/utils/adb")>()),
+      runAdb: vi.fn(async () => ""),
+      adbShell: vi.fn(async (_serial: string, command: string) =>
+        command === "getprop ro.build.version.sdk" ? "34\n" : ""
+      ),
+    }));
     const { startPerfetto } = await import("../src/utils/android-profiler/capture");
     await expect(
       startPerfetto({ serial: "emulator-5554", appPackage: "com.example.app", timestamp: "t" })
