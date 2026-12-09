@@ -13,7 +13,7 @@ sidebar_custom_props:
 argent cloud [OPTIONS] <COMMAND>
 ```
 
-Argent includes the CLI as `argent cloud`. Without Argent, you install the standalone CLI and run it as `argent-cloud`. Both forms take the same options and commands: replace `argent cloud` with `argent-cloud` in each command on this page. See [Installation](/docs/cloud/fundamentals/installation).
+Argent includes the Argent Cloud CLI. Run it as `argent cloud`. Without Argent, install the standalone CLI and run it as `argent-cloud`. Both forms accept the same commands and options. With the standalone CLI, replace `argent cloud` with `argent-cloud` in each command on this page. See [Installation](/docs/cloud/fundamentals/installation).
 
 ## Global options
 
@@ -26,18 +26,18 @@ Argent includes the CLI as `argent cloud`. Without Argent, you install the stand
 
 `<MACHINE_ID>` is the ID of an iOS session in the form `<HOST_ID>/simN` (for example, `A1B2C3D4E5/sim2`).
 
-| Command                            | Description                                                                                                                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `argent cloud login`               | Authenticate without reserving a session. See the options below. Prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                    |
-| `argent cloud logout`              | Release every session of this login and log out. Also ends and deletes a saved sign-in. Prints `Logged out.` and never fails                                                                           |
-| `argent cloud acquire`             | Reserve a session. Accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                   |
-| `argent cloud release`             | Release a session and stay logged in. Accepts `--lease <LEASE>` (needed when you hold more than one session), `--all`, and `--json`                                                                    |
-| `argent cloud attach <MACHINE_ID>` | Switch the daemon to an iOS session that you already hold and release its previous session. Prints `Attached to <MACHINE_ID>.`                                                                         |
-| `argent cloud list`                | Print every session that you hold. `*` marks the sessions of the current daemon. Prints `No leases.` when you hold none. Accepts `--json`                                                              |
-| `argent cloud status`              | Print the server URL, the account and the end of a saved sign-in, and the sessions of the current daemon. Accepts `--json` (which also lists the platforms that your login can use)                    |
-| `argent cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. Accepts `--lease <LEASE>` and `--json`                         |
-| `argent cloud keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping once and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
-| `argent cloud daemon stop`         | Stop the background daemon. This releases every session of the daemon and logs you out, but keeps a saved sign-in. Prints `Daemon stopped.`                                                            |
+| Command                            | Description                                                                                                                                                                                                                                   |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent cloud login`               | Log in without reserving a session. See the options below. The CLI prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                                                         |
+| `argent cloud logout`              | Release every session that the login holds and log out. The command also ends and deletes a saved sign-in. It prints `Logged out.` and never fails                                                                                            |
+| `argent cloud acquire`             | Reserve a session. The command accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                                              |
+| `argent cloud release`             | Release a session and stay logged in. The command accepts `--lease <LEASE>`, `--all`, and `--json`. When you hold more than one session, use `--lease <LEASE>` to select the session                                                          |
+| `argent cloud attach <MACHINE_ID>` | Switch the daemon to an iOS session that you already hold. The daemon releases its previous session. The CLI prints `Attached to <MACHINE_ID>.`                                                                                               |
+| `argent cloud list`                | Print every session that you hold. The CLI marks the sessions of the current daemon with `*`. If you hold no sessions, the CLI prints `No leases.` The command accepts `--json`                                                               |
+| `argent cloud status`              | Print the server URL, the account, the expiration time of a saved sign-in, and the sessions of the current daemon. With `--json`, the output also lists the platforms that your account can use                                               |
+| `argent cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. The command accepts `--lease <LEASE>` and `--json`                                                    |
+| `argent cloud keepalive [TIME]`    | Reset the idle timeout of the daemon. Without `TIME`, the CLI sends one ping and exits. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), the CLI sends a ping every 5 seconds for that duration. The CLI rejects `0` and other units |
+| `argent cloud daemon stop`         | Stop the background daemon. The command releases every session of the daemon and logs you out. It keeps a saved sign-in and prints `Daemon stopped.`                                                                                          |
 
 `login` accepts these options:
 
@@ -80,7 +80,7 @@ $ argent cloud fold <UDID> open
 Hinge at 180°. Live panel: inner (screen 3)
 ```
 
-`closed` and `open` always change the panel. A fold between two other angles can keep the current panel. If the panel is not the panel that the angle implies, the CLI prints a warning. The CLI refuses a simulator that is not foldable.
+`closed` and `open` always change the active panel. A fold to an intermediate angle can keep the current panel. If the active panel is not the panel that the CLI expects for the angle, the CLI prints a warning. The CLI rejects a fold command for a simulator that is not foldable.
 
 With `--json`, the command prints the result as JSON. `live_screen` is `null` if the simulator host cannot find the panel. `warning` is present only if there is a warning.
 
@@ -92,7 +92,7 @@ $ argent cloud fold <UDID> open --json
 After a fold, these use the panel that shows the screen:
 
 - `argent cloud input`
-- `argent cloud simctl io <UDID> screenshot` and `recordVideo` without `--display`
+- `argent cloud simctl io <UDID> screenshot` and `argent cloud simctl io <UDID> recordVideo` when you omit `--display`
 - The live stream, and the input that a viewer sends
 
 The points of `input` are fractions of the size of that panel. Unfolded, the iPhone Duo shows a landscape UI on a panel that is portrait, as an iPhone in landscape does. The frame size of the live stream changes with the panel.
@@ -144,22 +144,22 @@ The bundle contains the manifest `.sim-remote-logs.json`:
 
 ## Tunnel commands
 
-| Command                                            | Description                                                                                                                                                                                                         |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `argent cloud reverse start <UDID> <PORT>`         | Let the simulator reach `localhost:<PORT>` on your computer. Prints `Tunnel active, forwarding port <PORT> for <UDID>.`                                                                                             |
-| `argent cloud reverse stop <UDID> <PORT>`          | Close the reverse tunnel. Prints `Tunnel closed for <UDID> port <PORT>.`                                                                                                                                            |
-| `argent cloud reverse status`                      | Print a table with the columns `UDID` and `PORT`, or `No active tunnels.`                                                                                                                                           |
-| `argent cloud forward start <UDID> <LOCAL:REMOTE>` | Bind `127.0.0.1:<LOCAL>` on your computer and send the traffic to `127.0.0.1:<REMOTE>` on the simulator host. A single port (for example, `8000`) uses the same number on both sides. Ports must be from 1 to 65535 |
-| `argent cloud forward stop <LOCAL_PORT>`           | Close the forward tunnel that is bound to the local port. Prints `Forward tunnel on local port <LOCAL_PORT> closed.`                                                                                                |
-| `argent cloud forward status`                      | Print a table with the columns `UDID`, `LOCAL PORT`, and `REMOTE PORT`, or `No active forward tunnels.`                                                                                                             |
+| Command                                            | Description                                                                                                                                                                                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `argent cloud reverse start <UDID> <PORT>`         | Let the simulator reach `localhost:<PORT>` on your computer. The CLI prints `Tunnel active, forwarding port <PORT> for <UDID>.`                                                                                                                        |
+| `argent cloud reverse stop <UDID> <PORT>`          | Close the reverse tunnel. The CLI prints `Tunnel closed for <UDID> port <PORT>.`                                                                                                                                                                       |
+| `argent cloud reverse status`                      | Print a table with the columns `UDID` and `PORT`, or `No active tunnels.`                                                                                                                                                                              |
+| `argent cloud forward start <UDID> <LOCAL:REMOTE>` | Bind `127.0.0.1:<LOCAL>` on your computer and send the traffic to `127.0.0.1:<REMOTE>` on the simulator host. If you give one port (for example, `8000`), the CLI uses that port on your computer and on the simulator host. Use ports from 1 to 65535 |
+| `argent cloud forward stop <LOCAL_PORT>`           | Close the forward tunnel that is bound to the local port. The CLI prints `Forward tunnel on local port <LOCAL_PORT> closed.`                                                                                                                           |
+| `argent cloud forward status`                      | Print a table with the columns `UDID`, `LOCAL PORT`, and `REMOTE PORT`, or `No active forward tunnels.`                                                                                                                                                |
 
 A forward tunnel reaches only the servers that your own session started on the simulator host. Both tunnel types close when the daemon releases its session or switches to another session (for example, through `attach`, `release`, or `logout`).
 
 ## Test driver commands
 
-| Command                                                          | Description                                                                                                                                                                                                                                   |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `argent cloud install-shims [--shell posix\|fish] [--dir <DIR>]` | Write the Maestro and Appium stand-ins and print the shell code that puts them on `PATH`. `--shell` selects the dialect; the default comes from `$SHELL`. `--dir` selects the directory. See [Test driver shims](/docs/cloud/reference/shims) |
+| Command                                                          | Description                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `argent cloud install-shims [--shell posix\|fish] [--dir <DIR>]` | Write the Maestro and Appium stand-ins and print the shell code that adds them to `PATH`. `--shell` selects the shell syntax. Without `--shell`, the CLI reads `$SHELL`. `--dir` selects the directory. See [Test driver shims](/docs/cloud/reference/shims) |
 
 ## Legacy `sim-remote` commands and variables
 
@@ -181,6 +181,6 @@ Every `ARGENT_CLOUD_*` environment variable also accepts its older name when the
 | `2`               | Invalid arguments, or `login` has no server URL. Pass `--server <URL>` or set `ARGENT_CLOUD_URL`    |
 | The `simctl` code | Under `argent cloud simctl`, the exit code of `simctl` on the simulator host                        |
 
-When the receiving program closes the pipe (for example, in `| head`), the CLI also stops the remote command.
+When the receiving program closes the pipe (for example, `head`), the CLI also stops the remote command.
 
 Run `argent cloud --help` for the full set of options. The CLI has no `help` subcommand.

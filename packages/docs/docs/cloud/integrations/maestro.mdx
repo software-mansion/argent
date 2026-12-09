@@ -2,14 +2,14 @@
 sidebar_position: 2
 sidebar_label: Maestro
 title: Run Maestro flows on Argent Cloud iOS simulators
-description: Run the stock maestro CLI on a hosted iOS simulator. The Argent Cloud CLI’s stand-ins replace the Apple tools that Maestro calls, also on Linux without Xcode.
+description: Run Maestro flows on a hosted iOS simulator. The Argent Cloud CLI stand-ins replace the Apple tools that Maestro calls, including on Linux.
 sidebar_custom_props:
   icon: brand-maestro
 ---
 
 # Maestro
 
-[Maestro](https://maestro.dev) runs its iOS flows through the Apple tools `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, and `open`. The CLI provides stand-ins for these tools. With the stand-ins on your `PATH`, the stock `maestro` CLI runs its flows on a hosted simulator. This also works on Linux without Xcode.
+[Maestro](https://maestro.dev) calls the Apple tools `xcrun`, `xcodebuild`, `plutil`, `applesimutils`, `xcode-select`, and `open` for iOS flows. The CLI provides stand-ins for these tools. With the stand-ins on your `PATH`, the unmodified `maestro` CLI runs its flows on a hosted simulator. The stand-ins also work on Linux without Xcode.
 
 ## Prerequisites
 
@@ -34,7 +34,7 @@ In fish, pipe the output of `install-shims` to `source`:
 argent cloud install-shims --shell fish | source
 ```
 
-Install the app under test with `argent cloud simctl install`, or with `xcrun simctl install` through the stand-in. Both upload the local `.app` bundle.
+Install the app under test with `argent cloud simctl install`, or with `xcrun simctl install` through the stand-in. With either command, the CLI uploads the local `.app` bundle.
 
 ## How it works
 
@@ -54,7 +54,7 @@ One fetch of the view hierarchy takes about 5 seconds on a large app. A flow ste
 
 - Permission changes go through `simctl privacy`. Notification, health, and Face ID permissions are not available.
 - `clearState` is best-effort. `get_app_container` downloads a copy of the container.
-- The hosted simulator does not support `maestro start-device`, the `setProxy` flow command, or crash report artifacts. To get the crash reports, run `argent cloud logs <UDID>` after the test. See [Get crash reports and logs](/docs/cloud/guides/logs).
+- On a hosted simulator, Maestro does not support `maestro start-device`, the `setProxy` flow command, or crash report artifacts. To get the crash reports, run `argent cloud logs <UDID>` after the test. See [Get crash reports and logs](/docs/cloud/guides/logs).
 - Maestro starts a new test runner on the simulator for each `maestro test` invocation. A workflow with one invocation per flow file waits for the launch of the test runner every time.
 - Each `xcrun` call opens a new connection, which costs a few seconds. The test steps share one tunnel and are not affected.
 

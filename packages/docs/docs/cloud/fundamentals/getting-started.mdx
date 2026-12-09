@@ -2,7 +2,7 @@
 sidebar_position: 1
 sidebar_label: Getting started
 title: Getting started with Argent Cloud
-description: Set up Argent Cloud with the CLI that comes with Argent and your dashboard account, then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
+description: Set up the Argent Cloud CLI and log in with your dashboard account. Then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
 sidebar_custom_props:
   icon: rocket
 ---
@@ -13,9 +13,9 @@ You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud da
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that comes with Argent. Without Argent, it installs the standalone CLI. Then the agent asks you to sign in:
+Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that Argent includes. If Argent is not installed, the agent installs the standalone CLI. Then the agent asks you to log in:
 
-1. Run `argent cloud login` in your own terminal (`argent-cloud login` without Argent).
+1. Run `argent cloud login` in your own terminal. With the standalone CLI, run `argent-cloud login`.
 2. Sign in to the dashboard in the browser that opens.
 3. Click **Allow**.
 
@@ -24,64 +24,66 @@ Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
 Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
-1. Run \`argent cloud --version\`. If it succeeds, use \`argent cloud\` for every command below and install nothing.
-   If \`argent\` is installed but has no \`cloud\` command, it is older than 0.38.0: ask me to update Argent
-   and wait until I confirm, then check again. If Argent 0.38.0 or later prints an error, tell me the error and stop.
-   If Argent is not installed, do not install it: its setup wizard changes my editor settings.
-   Install the standalone CLI instead: with Node.js 18 or newer (on a Mac, the Apple silicon build),
-   run \`npm install -g argent-cloud\`; otherwise run
-   \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`
-   and add \`~/.local/bin\` to PATH if the shell does not find \`argent-cloud\`.
-   Check it with \`argent-cloud --version\`, then use \`argent-cloud\` in place of \`argent cloud\` in every command below.
-2. If ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY is set, run \`argent cloud login\`.
-   Otherwise, stop and ask me to run \`argent cloud login\` in my own terminal, which signs me in
-   through the browser, and wait until I confirm. Never ask for, print, or store an API key.
+1. Run \`argent cloud --version\`.
+   - If the command succeeds, use \`argent cloud\` for every command below. Install nothing.
+   - If \`argent\` is installed but has no \`cloud\` command, Argent is older than 0.38.0.
+     Ask me to update Argent. Wait until I confirm. Then run \`argent cloud --version\` again.
+   - If Argent 0.38.0 or later prints an error, tell me the error and stop.
+   - If Argent is not installed, do not install it. Its setup wizard changes my editor settings.
+     Install the standalone CLI instead:
+     - With Node.js 18 or later, run \`npm install -g argent-cloud\`. On macOS, use the Apple silicon build of Node.js.
+     - Otherwise, run \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`.
+       If the shell does not find \`argent-cloud\`, add \`~/.local/bin\` to PATH.
+   - After you install the standalone CLI, run \`argent-cloud --version\`. Then use \`argent-cloud\` in place of \`argent cloud\` in every command below.
+2. If the environment has ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY, run \`argent cloud login\`.
+   Otherwise, ask me to run \`argent cloud login\` in my own terminal and sign in through the browser.
+   Wait until I confirm. Never ask for, print, or store an API key.
    Then run \`argent cloud acquire --platform ios\`.
-3. Run \`argent cloud simctl list devices available\`, pick an iPhone,
-   boot it, and wait with \`argent cloud simctl bootstatus <UDID> -b\`.
+3. Run \`argent cloud simctl list devices available\` and select an iPhone.
+   Run \`argent cloud simctl bootstatus <UDID> -b\` to boot it and wait for the boot to complete.
 4. If you have Argent tools, confirm the simulator shows up in list-devices as a remote device.
    Reply in at most 5 lines: session ID, UDID, state, and one sentence
    suggesting a next step (for example, opening the app and profiling a screen). Do not include build steps or command lists.
 
-Do not run logout or release. I want to keep the session.
+Do not run \`argent cloud logout\` or \`argent cloud release\`. I want to keep the session.
 `}
 
 </Prompt>
 
 When the agent finishes, it replies with the session ID and the UDID of a booted simulator. Ask it to run your app there.
 
-Where nobody can sign in through a browser, for example for an agent that runs without you, use an API key instead. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
+Use an API key when nobody can sign in through a browser (for example, in CI or for an agent that runs unattended). See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
 
 ## Set up by hand
 
 ### Step 1: Install Argent
 
-Argent includes the Argent Cloud CLI. Install Argent with its wizard. It needs Node.js 22.18 or newer, except 23.0 to 23.7:
+Argent includes the Argent Cloud CLI. Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. Run the Argent setup wizard:
 
 ```bash
 npx @swmansion/argent@latest init
 ```
 
-Check the CLI:
+Check the CLI version:
 
 ```bash
 argent cloud --version
 ```
 
-If you already have Argent, run `argent update` first. Argent before 0.38.0 has no `argent cloud`.
+If you already use Argent, run `argent update`. Argent releases before 0.38.0 do not have the `argent cloud` command.
 
-Without Argent, install the standalone CLI and replace `argent cloud` with `argent-cloud` in the commands on this page. See [Install without Argent](/docs/cloud/fundamentals/installation#install-argent-cloud).
+If you do not use Argent, install the standalone CLI. Replace `argent cloud` with `argent-cloud` in each command on this page. See [Install without Argent](/docs/cloud/fundamentals/installation#install-argent-cloud).
 
-### Step 2: Sign in and reserve a session
+### Step 2: Log in and reserve a session
 
-Sign in and reserve a session:
+Log in and reserve an iOS session:
 
 ```bash
 argent cloud login
 argent cloud acquire --platform ios
 ```
 
-`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in as usual and click **Allow**. In CI or without a browser, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
+`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. Click **Allow**. In CI or without a browser, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
 
 `acquire` reserves a session for you and prints its ID:
 
@@ -130,7 +132,7 @@ Log out when you are done, so other users on your team can use the session:
 argent cloud logout
 ```
 
-If you forget, the CLI releases the session after 15 minutes without a command.
+The daemon releases the session after 15 minutes without a CLI command.
 
 ## Next steps
 

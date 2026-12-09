@@ -2,7 +2,7 @@
 sidebar_position: 1
 sidebar_label: Run your app
 title: Run your app on an Argent Cloud iOS simulator
-description: Boot a hosted iOS simulator, then install and launch the .app bundle of your app with argent cloud simctl.
+description: Boot a hosted iOS simulator with argent cloud simctl. Then install your app’s .app bundle and launch the app on the simulator.
 sidebar_custom_props:
   icon: smartphone
 ---
@@ -22,7 +22,7 @@ argent cloud simctl bootstatus <UDID> -b
 
 ## Install and launch the app
 
-Pass the local path to your `.app` bundle. The CLI uploads it for you. The `--console` option streams the output of the app to your terminal.
+Pass the path to your `.app` bundle to `simctl install`. The CLI uploads the bundle. The `--console` option streams the output of the app to your terminal.
 
 ```bash
 argent cloud simctl install <UDID> ./build/MyApp.app
@@ -33,7 +33,7 @@ argent cloud simctl launch --console <UDID> com.example.MyApp
 
 To watch the simulator live and control it with your mouse and keyboard, open it in Argent Cloud Viewer. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
-The CLI downloads screenshots and recordings to your computer. A recording runs until you press Ctrl-C.
+The CLI downloads screenshots and recordings to your computer. The CLI records video until you press Ctrl-C.
 
 ```bash
 argent cloud simctl io <UDID> screenshot shot.png
@@ -62,4 +62,4 @@ argent cloud simctl openurl <UDID> myapp://profile
 - Argent Cloud hosts iOS simulators only. See [Supported platforms](/docs/cloud/fundamentals/supported-platforms).
 - Each upload is limited to 1 GiB.
 
-The [simctl reference](/docs/cloud/reference/simctl) lists every subcommand that the CLI handles on its own. The [CLI reference](/docs/cloud/reference/cli) lists all commands.
+The [simctl reference](/docs/cloud/reference/simctl) lists every subcommand that the CLI handles directly. The [CLI reference](/docs/cloud/reference/cli) lists all commands.

@@ -2,22 +2,25 @@
 sidebar_position: 1
 sidebar_label: Argent
 title: Use Argent with Argent Cloud iOS simulators
-description: Argent drives Argent Cloud iOS simulators through the Argent Cloud client that comes with it. The AI agent sees the hosted simulators next to your local devices.
+description: Argent controls Argent Cloud iOS simulators through the Argent Cloud CLI that it includes. The AI agent sees the hosted simulators and your local devices in one list.
 sidebar_custom_props:
   icon: brand-argent
 ---
 
 # Argent
 
-Argent, the toolkit for AI agents, drives the hosted simulators through the Argent Cloud client that comes with it. The agent sees the hosted simulators next to your local devices.
+Argent, the toolkit for AI agents, controls the hosted simulators through the Argent Cloud CLI that it includes. The agent sees the hosted simulators and your local devices in the same device list.
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later with `npx @swmansion/argent@latest init`, or run `argent update` to update an earlier Argent. On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud client, so you install nothing else. Argent before 0.38.0 does not include the client and does not know `argent cloud`: Argent 0.36.0 and 0.37 run an `argent-cloud` on your `PATH`, and earlier releases look only for `sim-remote`.
-2. Run `argent cloud login`, sign in to the dashboard in the browser that opens, and click **Allow**. Then run `argent cloud acquire --platform ios`. See [Authentication](/docs/cloud/fundamentals/installation#authentication).
-3. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
+1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later with `npx @swmansion/argent@latest init`. If you already use an earlier Argent release, run `argent update`.
+2. Run `argent cloud login`. Sign in to the dashboard in the browser that opens, and click **Allow**. See [Authentication](/docs/cloud/fundamentals/installation#authentication).
+3. Run `argent cloud acquire --platform ios`.
+4. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
 
-Argent uses the login and the session of its client. If you are not logged in or hold no session, Argent shows no hosted simulators.
+On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud CLI. You install nothing else. Argent releases before 0.38.0 do not include the CLI and do not have the `argent cloud` command. Argent 0.36.0 and 0.37 run the standalone CLI from your `PATH`. Earlier releases use only `sim-remote`.
+
+Argent uses the login and the session of the CLI that it includes. If you are not logged in or hold no session, Argent shows no hosted simulators.
 
 ## The QUIC module
 
@@ -57,22 +60,29 @@ On a hosted simulator, the agent can:
 - inspect the native view hierarchy and the native network log,
 - record and replay e2e tests.
 
-## The Argent Cloud client
+## The Argent Cloud CLI
 
-Argent installs the client as its `argent-cloud` dependency and runs that copy. It never runs an `argent-cloud` or `sim-remote` on your `PATH` or in `~/.local/bin`. To run a client command yourself, use [`argent cloud`](/docs/reference/cli#argent-cloud): `argent cloud <command>` runs `argent-cloud <command>`.
+Argent installs the CLI as its `argent-cloud` dependency and runs that copy. Argent never runs an `argent-cloud` or `sim-remote` binary from your `PATH` or from `~/.local/bin`. To run a CLI command yourself, use [`argent cloud`](/docs/reference/cli#argent-cloud). `argent cloud <command>` runs `argent-cloud <command>`.
 
-The client has builds for macOS with Apple silicon and for Linux on x64 or arm64 with glibc 2.35 or later. On a Mac, Node.js must be the Apple silicon build: under Rosetta, Argent cannot run the client. On other computers, Argent has no client and shows no hosted simulators. On Windows, install Argent in WSL.
+The CLI has builds for these platforms:
 
-For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`, which `install-shims` sets for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
+- macOS with Apple silicon
+- Linux on x86_64 or arm64 with glibc 2.35 or later
 
-The client that comes with Argent and an `argent-cloud` that you install yourself use the same client daemon when they use the same `ARGENT_CLOUD_SESSION`. A client from 1.6.0 takes over the daemon of an older client from 1.6.0 or later. The daemon keeps its login and continues to hold its sessions. A daemon from a client before 1.6.0 cannot give its session to a newer client, and the newer client refuses to use it. Stop that daemon once with `argent cloud daemon stop`. This releases the session that the daemon holds. Then run `argent cloud login` and `argent cloud acquire --platform ios` again.
+On macOS, use the Apple silicon build of Node.js. Under Rosetta, Argent cannot run the CLI. On other computers, Argent has no CLI and shows no hosted simulators. On Windows, install Argent in WSL.
+
+For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another CLI binary. The file name must start with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`. `argent cloud install-shims` sets that variable for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
+
+The CLI that Argent includes and the standalone CLI use the same daemon when they use the same `ARGENT_CLOUD_SESSION`. A CLI version 1.6.0 or later can take over a daemon that an older CLI version 1.6.0 or later started. The daemon keeps its login and continues to hold its sessions.
+
+A daemon that a CLI version before 1.6.0 started cannot give its session to a newer CLI. The newer CLI refuses to use that daemon. Stop that daemon once with `argent cloud daemon stop`. This command releases the session that the daemon holds. Then run `argent cloud login` and `argent cloud acquire --platform ios` again.
 
 `list-devices` gives the agent a note in these cases:
 
-- On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. When the client reports that you are not logged in, the note tells the agent to ask you to run `argent cloud login` and `argent cloud acquire --platform ios`. The agent can then tell you about it when your task needs iOS.
-- On a Mac that can run iOS simulators, the note tells the agent that you are not logged in only if you were logged in during the last 30 days.
-- When the client cannot run on the computer, the note gives the reason. On a Mac without a client build, such as an Intel Mac, there is no note.
-- When the client fails, the note gives its error. When a daemon from a client before 1.6.0 refuses the client, the note tells the agent to ask you to run `argent cloud daemon stop`.
+- On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. When the CLI reports that you are not logged in, the note tells the agent to ask you to run `argent cloud login` and `argent cloud acquire --platform ios`. When your task needs iOS, the agent can then tell you about Argent Cloud.
+- On macOS with local iOS simulators, the note tells the agent that you are not logged in. The note does this only if you were logged in during the last 30 days.
+- When Argent cannot run the CLI on the computer, the note gives the reason. On macOS without a CLI build, such as macOS on Intel, `list-devices` gives no note.
+- When the CLI fails, the note gives the CLI error. When a daemon that a CLI version before 1.6.0 started refuses the CLI, the note tells the agent to ask you to run `argent cloud daemon stop`.
 
 ## Metro and the debugger
 

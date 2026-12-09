@@ -2,7 +2,7 @@
 sidebar_position: 3
 sidebar_label: Get crash reports and logs
 title: Get crash reports and logs from Argent Cloud
-description: Download the crash reports, the system logs, and the unified log of a hosted iOS simulator to your computer in one bundle with argent cloud logs.
+description: Download the crash reports, the system logs, and the unified log of a hosted iOS simulator. argent cloud logs saves them on your computer in one bundle.
 sidebar_custom_props:
   icon: bug
 ---
@@ -29,7 +29,7 @@ Run the command with the UDID of the simulator. Without the `--archive` option, 
 argent cloud logs <UDID>
 ```
 
-The first line shows the directory path. Each subsequent line lists a file or identifies a log type that the CLI skipped. A crash report shows the name of its process.
+The CLI prints the directory path first. Then the CLI prints one line for each file and one line for each kind that it skipped. A crash report shows the name of its process.
 
 ```
 /var/folders/.../sim-remote-logs-Ab12Cd
@@ -70,7 +70,7 @@ argent cloud logs <UDID> --archive ./simulator-logs.tar.gz
 
 ## When a kind has no logs
 
-If one log type is unavailable, the command can still succeed. The CLI downloads the other kinds and prints one line for the kind that it skipped.
+If the logs of one kind are unavailable, the command can still succeed. The CLI downloads the other kinds and prints one line for each kind that it skipped.
 
 ```
 /var/folders/.../sim-remote-logs-Xy34Zw
@@ -83,7 +83,7 @@ The CLI skips the unified log when the simulator is not booted. Boot the simulat
 ## Limits
 
 - Download the logs before you release the session. Argent Cloud erases the session when you release it. See [Security and data](/docs/cloud/reference/security-and-data#what-survives-a-session).
-- The bundle does not contain the files that your app writes into its own container. Download those with `argent cloud simctl get_app_container <UDID> <BUNDLE_ID> data`. See the [simctl reference](/docs/cloud/reference/simctl).
+- The bundle does not contain the files that your app writes into its own container. Download a copy of the data container with `argent cloud simctl get_app_container <UDID> <BUNDLE_ID> data`. See the [simctl reference](/docs/cloud/reference/simctl).
 - The CLI does not remove the temporary directory. Delete it when you finish.
 
 The [CLI reference](/docs/cloud/reference/cli#the-logs-command) lists every option and describes the manifest of the bundle.
