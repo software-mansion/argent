@@ -45,7 +45,9 @@ const GUIDANCE: Record<DebuggerNotConnectedReason, string> = {
     "Metro is running, but no app on the target device is attached to it. Do not retry " +
     "immediately — launch or restart the RN app on the target device (launch-app / " +
     "restart-app), wait a few seconds for the bundle to load, then retry once. On Android, if " +
-    "the app cannot reach Metro, first run `adb reverse tcp:<port> tcp:<port>`.",
+    "the app cannot reach Metro, first run `adb reverse tcp:<port> tcp:<port>`. On a " +
+    "physical iPhone, the app needs Local Network access (Settings > Privacy & Security > " +
+    "Local Network).",
   device_mismatch:
     "The device_id does not match any debugger target on this Metro. Re-target with the " +
     "logicalDeviceId listed in the detail message, or give the device its own Metro port.",

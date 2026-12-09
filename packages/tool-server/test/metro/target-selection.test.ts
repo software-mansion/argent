@@ -124,6 +124,26 @@ describe("selectTarget", () => {
     expect(result.legacyInspector).toBe(false);
   });
 
+  describe("a physical iPhone's UDID with one device on Metro", () => {
+    const PHONE_UDID = "00008120-00160D5C14C3A01E";
+
+    it("selects a runtime that reports the generic iPhone name", () => {
+      const phone = iosTarget("com.example.app", {
+        deviceName: "iPhone",
+        title: "com.example.app (iPhone)",
+      });
+      expect(selectTarget([phone], 8081, { deviceId: PHONE_UDID }).target).toBe(phone);
+    });
+
+    it("refuses a simulator's runtime rather than profile the wrong device", () => {
+      const err = thrownBy(() =>
+        selectTarget([iosTarget("com.example.app")], 8081, { deviceId: PHONE_UDID })
+      );
+      expect(getFailureSignal(err)).toMatchObject(MISMATCH_SIGNAL);
+      expect(err.message).toMatch(/Local Network/);
+    });
+  });
+
   it("falls back to C++ connection", () => {
     const cpp = makeTarget({
       id: "cpp",

@@ -88,6 +88,24 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   // writes in profile mode; the native-profiler capture tools stay simulator-only.
   "profiler-load",
   "profiler-stack-query",
+  // Metro and CDP on the host; the app reaches Metro over the LAN.
+  "debugger-connect",
+  "debugger-status",
+  "debugger-evaluate",
+  "debugger-log-registry",
+  "debugger-component-tree",
+  "debugger-inspect-element",
+  "debugger-reload-metro",
+  "react-profiler-start",
+  "react-profiler-stop",
+  "react-profiler-status",
+  "react-profiler-analyze",
+  "react-profiler-fiber-tree",
+  "react-profiler-renders",
+  "react-profiler-cpu-summary",
+  "react-profiler-component-source",
+  "profiler-cpu-query",
+  "profiler-commit-query",
 ];
 
 describe("apple.device capability ratchet", () => {
