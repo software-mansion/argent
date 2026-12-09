@@ -258,6 +258,11 @@ function argentCloudOffer(): string {
 const DAEMON_IN_THE_WAY = /running daemon|owns the daemon socket/i;
 /** The client could not start a daemon: nothing runs that `daemon stop` would stop. */
 const DAEMON_DID_NOT_START = /waiting for the Argent Cloud daemon to start/i;
+/**
+ * The client refuses `ARGENT_CLOUD_SESSION` (or `SIM_REMOTE_SESSION`): a
+ * configuration error that fails every call, so it is reported to everyone.
+ */
+const INVALID_SESSION = /is not a valid session name|makes the daemon socket path .* too long/i;
 
 /** The client daemon's socket for this environment, as the client names it. */
 function daemonSocketPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -291,11 +296,12 @@ function daemonAdvice(reason: string): string {
  * host that cannot run local simulators every state but logged-in gets a note.
  * On a Mac with Xcode, which has the bundled client too, notes about Argent
  * Cloud would be noise on every call for someone who does not use it: a lost
- * login and a failing client are reported only to someone who used Argent
- * Cloud here recently, except a daemon in the way, which only a Cloud user has
- * started. A client that cannot run is reported unless no client exists for
- * the platform (an Intel Mac), and a login without an iOS machine is not
- * reported: the user may lease Android only.
+ * login and a failing client are reported only to someone who listed Argent
+ * Cloud iOS simulators here recently. Two failures are reported to everyone:
+ * an invalid session name, which fails every call, and a daemon in the way,
+ * which only a Cloud user has started. A client that cannot run is reported
+ * unless no client exists for the platform (an Intel Mac), and a login without
+ * an iOS machine is not reported: the user may lease Android only.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
@@ -310,14 +316,16 @@ function iosReachNote(
         return null;
       case "logged-out":
         return usedCloudRecently
-          ? `iOS: the Argent Cloud client is not logged in any more, so no Argent Cloud simulators are listed. To list them again, the user runs \`${cmd} login\` and then \`${cmd} acquire --platform ios\` in their own terminal.`
+          ? `iOS: the Argent Cloud client is not logged in, so no Argent Cloud simulators are listed. To list them again, the user runs \`${cmd} login\` and then \`${cmd} acquire --platform ios\` in their own terminal.`
           : null;
       case "unavailable":
         return cloud.unsupportedHere
           ? null
           : `iOS: Argent Cloud simulators are not listed because Argent cannot run its Argent Cloud client: ${cloud.reason}`;
       case "unknown":
-        return usedCloudRecently || DAEMON_IN_THE_WAY.test(cloud.reason)
+        return usedCloudRecently ||
+          DAEMON_IN_THE_WAY.test(cloud.reason) ||
+          INVALID_SESSION.test(cloud.reason)
           ? `iOS: Argent Cloud simulators could not be listed: ${cloud.reason}${daemonAdvice(cloud.reason)}`
           : null;
     }
@@ -533,7 +541,9 @@ async function listRemoteIosSimulators(): Promise<{
         ? { foldable: true as const }
         : {}),
     }));
-    await rememberArgentCloudLogin();
+    // Only a listing with iOS simulators: a login that leases Android alone
+    // must not bring the iOS note when it lapses.
+    if (out.length > 0) await rememberArgentCloudLogin();
     return { devices: out, cloud: { state: "logged-in" } };
   } catch (err) {
     if (err instanceof ArgentCloudUnavailableError) {
@@ -559,8 +569,11 @@ async function listRemoteIosSimulators(): Promise<{
       };
     }
     const message = err instanceof Error ? err.message : String(err);
+    // First: the refusal quotes the name, which may read like another error.
+    if (INVALID_SESSION.test(message)) {
+      return { devices: [], cloud: { state: "unknown", reason: clientFailure(err) } };
+    }
     if (/you no longer hold a machine/i.test(message)) {
-      await rememberArgentCloudLogin();
       return { devices: [], cloud: { state: "no-machine" } };
     }
     const loggedOut = /not logged in|your session is no longer valid/i.test(message);

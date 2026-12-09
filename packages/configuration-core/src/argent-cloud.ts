@@ -7,7 +7,7 @@
 // JS and its binary are proprietary and must not end up in Argent's tarball.
 
 import { execFileSync } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, readFileSync, statSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -212,13 +212,60 @@ function requiredEntry(): string | undefined {
   }
 }
 
+/**
+ * What changes on disk when `argent-cloud` or a platform package of it is
+ * installed again: the size and modification time of each manifest, or
+ * "missing". Null where this process cannot look (an ES module, which cannot
+ * load `argent-cloud` again either).
+ */
+export function argentCloudInstallStamp(): string | null {
+  if (typeof require !== "function") return null;
+  const stampOf = (file: string): string => {
+    try {
+      const info = statSync(file);
+      return `${info.size}:${info.mtimeMs}`;
+    } catch {
+      return "missing";
+    }
+  };
+  let manifest: string;
+  try {
+    manifest = require.resolve("argent-cloud/package.json");
+  } catch {
+    return "missing";
+  }
+  const stamps = [stampOf(manifest)];
+  let platforms: string[] = [];
+  try {
+    const { optionalDependencies } = JSON.parse(readFileSync(manifest, "utf8")) as {
+      optionalDependencies?: Record<string, string>;
+    };
+    platforms = Object.keys(optionalDependencies ?? {}).sort();
+  } catch {
+    // A reinstall in progress: the manifest's stamp already tells.
+  }
+  for (const pkg of platforms) {
+    try {
+      stamps.push(
+        stampOf(require.resolve(`${pkg}/package.json`, { paths: [path.dirname(manifest)] }))
+      );
+    } catch {
+      stamps.push("missing");
+    }
+  }
+  return stamps.join("|");
+}
+
 async function loadArgentCloud(fresh: boolean): Promise<ArgentCloudModule> {
-  // Only a copy that `require` loaded can be dropped and loaded again.
-  const entry = fresh && typeof require === "function" ? requiredEntry() : undefined;
+  // Only a copy that `require` loaded can be dropped and loaded again, and
+  // after that, only `require` returns the new copy.
+  const entry = typeof require === "function" ? requiredEntry() : undefined;
   if (entry) {
-    const dir = path.dirname(entry) + path.sep;
-    for (const key of Object.keys(require.cache)) {
-      if (key.startsWith(dir)) delete require.cache[key];
+    if (fresh) {
+      const dir = path.dirname(entry) + path.sep;
+      for (const key of Object.keys(require.cache)) {
+        if (key.startsWith(dir)) delete require.cache[key];
+      }
     }
     return require("argent-cloud") as ArgentCloudModule;
   }

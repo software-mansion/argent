@@ -3,7 +3,9 @@ import { access, stat } from "node:fs/promises";
 import {
   ARGENT_CLOUD_COMMAND,
   argentCloudClientEnv,
+  argentCloudInstallStamp,
   forArgentCloudUser,
+  isArgentCloudUnsupportedHere,
   resolveArgentCloudClient,
 } from "@argent/configuration-core";
 
@@ -26,8 +28,16 @@ export class ArgentCloudUnavailableError extends Error {
 let cachedBin: string | undefined;
 /** The last bundled path that resolved in this process, kept when the cache is cleared. */
 let lastBundled: string | undefined;
-/** Whether this process resolved the client before, so a resolve loads `argent-cloud` again. */
-let resolvedBefore = false;
+/**
+ * The install stamp when `argent-cloud` was last loaded: a resolve loads it
+ * again only when the install on disk changed since (see `argentCloudInstallStamp`).
+ */
+let loadedStamp: string | null | undefined;
+/** The install stamp at this process's first resolve. */
+let firstStamp: string | null | undefined;
+/** A failure no reinstall fixes (no build for this platform), kept for the process. */
+let permanentFailure: ArgentCloudUnavailableError | undefined;
+let installStamp: () => string | null = argentCloudInstallStamp;
 
 async function isExecutableFile(file: string): Promise<boolean> {
   try {
@@ -46,17 +56,24 @@ async function isExecutableFile(file: string): Promise<boolean> {
  *
  * Node keeps the `argent-cloud` module it loaded first, so after an in-place
  * upgrade its `binaryPath()` expects the old platform package and throws. A
- * later resolve therefore loads the module again. Where that cannot be done,
- * the last bundled path is used again while it runs (the upgrade puts the new
- * binary there); otherwise the message asks for a restart.
+ * later resolve therefore loads the module again, but only when the install
+ * on disk changed. Where that cannot be done, the last bundled path is used
+ * again while it runs (the upgrade puts the new binary there); otherwise the
+ * message asks for a restart. No build for this platform or Node is final.
  *
  * @throws ArgentCloudUnavailableError when there is none.
  */
 export async function argentCloudBin(): Promise<string> {
   if (cachedBin) return cachedBin;
-  const client = await resolveArgentCloudClient(process.env, { fresh: resolvedBefore });
-  const firstResolve = !resolvedBefore;
-  resolvedBefore = true;
+  if (permanentFailure) throw permanentFailure;
+  const stamp = installStamp();
+  const client = await resolveArgentCloudClient(process.env, {
+    fresh: loadedStamp !== undefined && stamp !== loadedStamp,
+  });
+  loadedStamp = stamp;
+  if (firstStamp === undefined) firstStamp = stamp;
+  // Reinstalled while this process ran.
+  const changed = stamp !== firstStamp;
   if (!client.ok) {
     // Only the stale module's complaint about the platform package: any other
     // failure (an unusable override, a removed package) is reported.
@@ -65,15 +82,19 @@ export async function argentCloudBin(): Promise<string> {
       cachedBin = lastBundled;
       return lastBundled;
     }
-    throw new ArgentCloudUnavailableError(
-      // After the first resolve, the platform package may have changed under a
-      // module this process cannot load again.
-      stale && !firstResolve
+    const failure = new ArgentCloudUnavailableError(
+      // The install changed, and it still fails: perhaps a module this process
+      // could not load again.
+      stale && changed
         ? `${client.message} If you reinstalled Argent while the tool-server ran and this message stays, restart the tool-server: run \`argent server stop\`, and the next tool call starts it again.`
         : client.message,
       // Not under Rosetta, where an arm64 Node fixes it.
       client.code === "UNSUPPORTED_PLATFORM"
     );
+    // No build for this system or this Node: no reinstall changes that while
+    // this process runs.
+    if (isArgentCloudUnsupportedHere(client.code)) permanentFailure = failure;
+    throw failure;
   }
   cachedBin = client.path;
   if (client.source === "bundled") lastBundled = client.path;
@@ -119,5 +140,13 @@ export function forgetArgentCloudBin(): void {
 export function __resetArgentCloudBinForTests(): void {
   cachedBin = undefined;
   lastBundled = undefined;
-  resolvedBefore = false;
+  loadedStamp = undefined;
+  firstStamp = undefined;
+  permanentFailure = undefined;
+  installStamp = argentCloudInstallStamp;
+}
+
+/** Stands in for the install stamp, which tests change to model a reinstall. */
+export function __setArgentCloudInstallStampForTests(stamp: () => string | null): void {
+  installStamp = stamp;
 }

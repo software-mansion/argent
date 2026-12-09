@@ -1549,7 +1549,8 @@ describe("list-devices — platform reach notes", () => {
       | "logged-in"
       | "refused"
       | "no-machine"
-      | "no-daemon";
+      | "no-daemon"
+      | "invalid-session";
   }) {
     vi.mocked(argentCloudBin).mockReset().mockResolvedValue("sim-remote");
     if (opts.cloud === "unsupported") {
@@ -1578,6 +1579,13 @@ describe("list-devices — platform reach notes", () => {
           return Object.assign(new Error("Command failed"), {
             code: 1,
             stderr: "error: you no longer hold a machine\n  hint: Run: argent-cloud acquire\n",
+          });
+        }
+        if (opts.cloud === "invalid-session") {
+          return Object.assign(new Error("Command failed"), {
+            code: 1,
+            stderr:
+              "error: ARGENT_CLOUD_SESSION=\"My Session\" is not a valid session name: use 1 to 32 characters from [a-z0-9._-], not starting with '.'\n",
           });
         }
         if (opts.cloud === "no-daemon") {
@@ -1658,7 +1666,7 @@ describe("list-devices — platform reach notes", () => {
 
     mockHost({ simctl: "ok", cloud: "logged-out" });
     expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
-      "iOS: the Argent Cloud client is not logged in any more, so no Argent Cloud simulators are listed. To list them again, the user runs `argent cloud login` and then `argent cloud acquire --platform ios` in their own terminal.",
+      "iOS: the Argent Cloud client is not logged in, so no Argent Cloud simulators are listed. To list them again, the user runs `argent cloud login` and then `argent cloud acquire --platform ios` in their own terminal.",
     ]);
   });
 
@@ -1666,12 +1674,55 @@ describe("list-devices — platform reach notes", () => {
     setPlatform("darwin");
     mockHost({ simctl: "ok", cloud: "no-machine" });
     expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+    // Not a record of an iOS user: when that login lapses, no note either.
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
 
     setPlatform("linux");
     mockHost({ simctl: "missing", cloud: "no-machine" });
     expect((await listDevicesTool.execute!({}, {})).notes![0]).toBe(
       "iOS: this machine cannot run iOS simulators (they need macOS with Xcode). The Argent Cloud client is logged in but holds no iOS machine. To list Argent Cloud simulators, the user runs `argent cloud acquire --platform ios` in their own terminal."
     );
+  });
+
+  it("does not record a login whose listing has no iOS simulators", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-in" });
+    const listing = execFileMock.getMockImplementation()!;
+    execFileMock.mockImplementation((cmd: string, args: string[]) =>
+      cmd === "sim-remote"
+        ? { stderr: "", stdout: JSON.stringify({ devices: {} }) }
+        : listing(cmd, args)
+    );
+    await listDevicesTool.execute!({}, {});
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    expect(await listDevicesTool.execute!({}, {})).not.toHaveProperty("notes");
+  });
+
+  it("always reports a session name the client refuses, on a Mac with Xcode too", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "invalid-session" });
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      "iOS: Argent Cloud simulators could not be listed: ARGENT_CLOUD_SESSION=\"My Session\" is not a valid session name: use 1 to 32 characters from [a-z0-9._-], not starting with '.'.",
+    ]);
+  });
+
+  it("reports a refused session name that reads like another client error", async () => {
+    setPlatform("darwin");
+    mockHost({ simctl: "ok", cloud: "logged-out" });
+    const listing = execFileMock.getMockImplementation()!;
+    execFileMock.mockImplementation((cmd: string, args: string[]) =>
+      cmd === "sim-remote"
+        ? Object.assign(new Error("Command failed"), {
+            code: 1,
+            stderr:
+              "error: ARGENT_CLOUD_SESSION=\"not logged in\" is not a valid session name: use 1 to 32 characters from [a-z0-9._-], not starting with '.'\n",
+          })
+        : listing(cmd, args)
+    );
+    expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+      expect.stringContaining('ARGENT_CLOUD_SESSION="not logged in" is not a valid session name'),
+    ]);
   });
 
   it("does not bother someone who does not use Argent Cloud with a client failure on a Mac with Xcode", async () => {

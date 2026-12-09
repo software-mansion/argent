@@ -139,6 +139,7 @@ export {
 
 // The Argent Cloud client Argent runs, shared by the tool-server and the CLI.
 export {
+  argentCloudInstallStamp,
   resolveArgentCloudClient,
   argentCloudClientEnv,
   forArgentCloudUser,

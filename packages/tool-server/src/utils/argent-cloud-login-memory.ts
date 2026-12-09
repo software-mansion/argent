@@ -1,14 +1,15 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { argentHomeDir } from "@argent/configuration-core";
 
 /**
- * When `list-devices` last listed Argent Cloud simulators, in one file for
+ * When `list-devices` last listed Argent Cloud iOS simulators, in one file for
  * each client session (`ARGENT_CLOUD_SESSION`), so tool-servers of different
- * sessions never overwrite each other's record. Every
- * Apple silicon Mac has the bundled client, so "not logged in" alone says
- * nothing about the user: on a Mac with Xcode, `list-devices` reports a lost
- * login only to someone who used that session here within this window.
+ * sessions never overwrite each other's record. Every Apple silicon Mac has
+ * the bundled client, so "not logged in" alone says nothing about the user:
+ * on a Mac with Xcode, `list-devices` reports a missing login only to someone
+ * who listed them here within this window, in any session. A session that is
+ * new to this machine starts logged out, and its user is no less a Cloud user.
  *
  * The file is read on every call, not once per process: another tool-server
  * (another project or editor) may record a login.
@@ -27,14 +28,16 @@ function memoryFile(env: NodeJS.ProcessEnv): string {
   return path.join(argentHomeDir(), name);
 }
 
+const MEMORY_FILE = /^argent-cloud-login(-.+)?\.json$/;
+
 /**
- * When the session was last seen logged in, or 0. A time after `now` (a clock
- * that was wrong once, a home folder synced from another machine) counts as
- * never, so the next listing replaces it.
+ * When the session in a memory file was last seen logged in, or 0. A time
+ * after `now` (a clock that was wrong once, a home folder synced from another
+ * machine) counts as never, so the next listing replaces it.
  */
-async function lastSeen(env: NodeJS.ProcessEnv, now: number): Promise<number> {
+async function lastSeenIn(file: string, now: number): Promise<number> {
   try {
-    const parsed = JSON.parse(await readFile(memoryFile(env), "utf8")) as {
+    const parsed = JSON.parse(await readFile(file, "utf8")) as {
       lastLoggedInAt?: unknown;
     };
     const at = typeof parsed.lastLoggedInAt === "number" ? parsed.lastLoggedInAt : 0;
@@ -49,7 +52,7 @@ export async function rememberArgentCloudLogin(
   now: number = Date.now(),
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  if (now - (await lastSeen(env, now)) < WRITE_EVERY_MS) return;
+  if (now - (await lastSeenIn(memoryFile(env), now)) < WRITE_EVERY_MS) return;
   try {
     await mkdir(path.dirname(memoryFile(env)), { recursive: true });
     await writeFile(memoryFile(env), JSON.stringify({ lastLoggedInAt: now }) + "\n");
@@ -58,11 +61,16 @@ export async function rememberArgentCloudLogin(
   }
 }
 
-/** Whether the client's session listed simulators on this machine within the last 30 days. */
-export async function usedArgentCloudRecently(
-  now: number = Date.now(),
-  env: NodeJS.ProcessEnv = process.env
-): Promise<boolean> {
-  const at = await lastSeen(env, now);
-  return at > 0 && now - at < REMEMBER_MS;
+/** Whether the client listed iOS simulators on this machine within the last 30 days, in any session. */
+export async function usedArgentCloudRecently(now: number = Date.now()): Promise<boolean> {
+  let files: string[];
+  try {
+    files = (await readdir(argentHomeDir())).filter((name) => MEMORY_FILE.test(name));
+  } catch {
+    return false;
+  }
+  const seen = await Promise.all(
+    files.map((name) => lastSeenIn(path.join(argentHomeDir(), name), now))
+  );
+  return seen.some((at) => at > 0 && now - at < REMEMBER_MS);
 }

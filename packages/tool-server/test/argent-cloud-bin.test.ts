@@ -14,6 +14,7 @@ import { __resetArgentCloudPlatformForTests } from "@argent/configuration-core";
 import {
   ArgentCloudUnavailableError,
   __resetArgentCloudBinForTests,
+  __setArgentCloudInstallStampForTests,
   argentCloudBin,
   argentCloudUnavailableReason,
   forgetArgentCloudBin,
@@ -147,7 +148,12 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
     );
     expect(bundled.binaryPath).not.toHaveBeenCalled();
 
+    // No build for this system is final in this process.
+    report.mockReturnValue({ header: { glibcVersionRuntime: "2.39" } } as never);
     __resetArgentCloudPlatformForTests();
+    expect(await argentCloudUnavailableReason()).toMatch(/glibc 2\.35 or later/);
+
+    __resetArgentCloudBinForTests();
     report.mockReturnValue({ header: { glibcVersionRuntime: "2.39" } } as never);
     expect(await argentCloudBin()).toBe(bundledBin);
   });
@@ -169,6 +175,8 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
   });
 
   it("keeps running the same path after argent-cloud is upgraded in place", async () => {
+    let stamp = "1.6.0";
+    __setArgentCloudInstallStampForTests(() => stamp);
     await client(listJson("old"));
     await simctlListDevices();
     // The module Node loaded first expects the old platform package now.
@@ -178,6 +186,7 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
         "argent-cloud 1.6.0 needs @swmansion/argent-cloud-darwin-arm64@1.6.0, but found 1.6.1 at /x. Reinstall argent-cloud with optional dependencies enabled."
       );
     });
+    stamp = "1.6.1";
     forgetArgentCloudBin();
     await client(listJson("new"));
     await expect(simctlListDevices()).resolves.toEqual({ devices: { new: [] } });
@@ -190,6 +199,8 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
   });
 
   it("asks for a restart when a reinstall changed the platform package after a first failed resolve", async () => {
+    let stamp = "missing";
+    __setArgentCloudInstallStampForTests(() => stamp);
     bundled.binaryPath.mockImplementation(() => {
       throw binaryError(
         "BINARY_NOT_INSTALLED",
@@ -197,6 +208,9 @@ describe.skipIf(process.platform === "win32")("Argent Cloud client resolution", 
       );
     });
     expect(await argentCloudUnavailableReason()).not.toMatch(/argent server stop/);
+    // Nothing changed on disk (an install with --omit=optional): no restart hint.
+    expect(await argentCloudUnavailableReason()).not.toMatch(/argent server stop/);
+    stamp = "1.6.2";
     bundled.binaryPath.mockImplementation(() => {
       throw binaryError(
         "BINARY_NOT_INSTALLED",

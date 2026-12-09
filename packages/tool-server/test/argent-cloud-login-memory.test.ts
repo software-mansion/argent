@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -64,17 +64,31 @@ describe("Argent Cloud login memory", () => {
     expect(await memory.usedArgentCloudRecently(11 * DAY)).toBe(true);
   });
 
-  it("keeps each client session apart", async () => {
+  it("records each client session apart, and counts a listing in any of them", async () => {
     const memory = await load();
-    await memory.rememberArgentCloudLogin(10 * DAY, { ARGENT_CLOUD_SESSION: "ci" });
-    expect(await memory.usedArgentCloudRecently(11 * DAY, {})).toBe(false);
-    expect(await memory.usedArgentCloudRecently(11 * DAY, { ARGENT_CLOUD_SESSION: "ci" })).toBe(
-      true
+    await memory.rememberArgentCloudLogin(10 * DAY);
+    await memory.rememberArgentCloudLogin(40 * DAY, { ARGENT_CLOUD_SESSION: "ci" });
+    expect(JSON.parse(await readFile(join(home, "argent-cloud-login.json"), "utf8"))).toEqual({
+      lastLoggedInAt: 10 * DAY,
+    });
+    expect(JSON.parse(await readFile(join(home, "argent-cloud-login-ci.json"), "utf8"))).toEqual({
+      lastLoggedInAt: 40 * DAY,
+    });
+    // A session that is new here, or the default one whose own record lapsed.
+    expect(await memory.usedArgentCloudRecently(45 * DAY)).toBe(true);
+    expect(await memory.usedArgentCloudRecently(80 * DAY)).toBe(false);
+
+    await memory.rememberArgentCloudLogin(90 * DAY, { SIM_REMOTE_SESSION: "__proto__" });
+    expect(await readdir(home)).toContain("argent-cloud-login-__proto__.json");
+    expect(await memory.usedArgentCloudRecently(91 * DAY)).toBe(true);
+  });
+
+  it("ignores other files in the Argent home", async () => {
+    await writeFile(
+      join(home, "argent-cloud-login.json.tmp"),
+      JSON.stringify({ lastLoggedInAt: DAY })
     );
-    expect(await memory.usedArgentCloudRecently(11 * DAY, { SIM_REMOTE_SESSION: "ci" })).toBe(true);
-    await memory.rememberArgentCloudLogin(10 * DAY, { ARGENT_CLOUD_SESSION: "__proto__" });
-    expect(
-      await memory.usedArgentCloudRecently(11 * DAY, { ARGENT_CLOUD_SESSION: "__proto__" })
-    ).toBe(true);
+    await writeFile(join(home, "other.json"), JSON.stringify({ lastLoggedInAt: DAY }));
+    expect(await (await load()).usedArgentCloudRecently(2 * DAY)).toBe(false);
   });
 });
