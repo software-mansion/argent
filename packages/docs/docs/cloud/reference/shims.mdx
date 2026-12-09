@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Test driver shims
 title: Argent Cloud test driver shims
-description: argent-cloud install-shims writes the stand-ins for the Apple tools that Maestro and Appium call, so the test drivers run on a hosted iOS simulator.
+description: argent cloud install-shims writes the stand-ins for the Apple tools that Maestro and Appium call, so the test drivers run on a hosted iOS simulator.
 sidebar_custom_props:
   icon: flask-conical
 ---
@@ -10,26 +10,26 @@ sidebar_custom_props:
 # Test driver shims
 
 ```
-argent-cloud install-shims [--shell posix|fish] [--dir <DIR>]
+argent cloud install-shims [--shell posix|fish] [--dir <DIR>]
 ```
 
 `install-shims` writes the stand-in tools, called shims, that [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) call. The command prints the shell code that puts them on `PATH`. The command runs without a session. The scripts are embedded in the `argent-cloud` binary, and the command rewrites them on every run.
 
 ## Options
 
-| Option                | Description                                                                                                                                                          |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--shell posix\|fish` | The dialect of the printed code. Without it, `argent-cloud` reads `$SHELL` and selects `fish` only for fish                                                          |
-| `--dir <DIR>`         | The directory for the shims. Without it, `argent-cloud` uses `$ARGENT_CLOUD_SHIM_DIR`, then `$XDG_CACHE_HOME/argent-cloud/shims`, then `~/.cache/argent-cloud/shims` |
+| Option                | Description                                                                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--shell posix\|fish` | The dialect of the printed code. Without it, the CLI reads `$SHELL` and selects `fish` only for fish                                                          |
+| `--dir <DIR>`         | The directory for the shims. Without it, the CLI uses `$ARGENT_CLOUD_SHIM_DIR`, then `$XDG_CACHE_HOME/argent-cloud/shims`, then `~/.cache/argent-cloud/shims` |
 
 Apply the printed code in your shell:
 
 ```bash
-eval "$(argent-cloud install-shims)"              # sh, bash, zsh
+eval "$(argent cloud install-shims)"              # sh, bash, zsh
 ```
 
 ```fish
-argent-cloud install-shims --shell fish | source  # fish
+argent cloud install-shims --shell fish | source  # fish
 ```
 
 In fish, `eval` applies nothing and prints no error. Use `source`.
@@ -46,23 +46,23 @@ The printed code:
 
 ## What each shim does
 
-| Shim            | Behavior                                                                                                                                                                                     |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `xcrun`         | Sends `simctl ...` to `argent-cloud simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the dedicated simulator host   |
-| `xcodebuild`    | Installs the XCTest runner on the simulator, launches it, finds its port, and opens a forward tunnel to the local port that the driver polls. Build and inspect calls succeed and do nothing |
-| `plutil`        | Uses `plistutil` from libplist. Falls back to `/usr/bin/plutil` on macOS                                                                                                                     |
-| `applesimutils` | Maps `--setPermissions` to `simctl privacy`                                                                                                                                                  |
-| `xcode-select`  | Points at the stand-in `Xcode.app`                                                                                                                                                           |
-| `open`          | Does nothing. `simctl boot` boots the simulator                                                                                                                                              |
+| Shim            | Behavior                                                                                                                                                                                        |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xcrun`         | Sends `simctl ...` to `$ARGENT_CLOUD_BIN simctl`. Answers `devicectl list devices` with an empty list. Answers `--show-sdk-version` with the newest iOS runtime on the dedicated simulator host |
+| `xcodebuild`    | Installs the XCTest runner on the simulator, launches it, finds its port, and opens a forward tunnel to the local port that the driver polls. Build and inspect calls succeed and do nothing    |
+| `plutil`        | Uses `plistutil` from libplist. Falls back to `/usr/bin/plutil` on macOS                                                                                                                        |
+| `applesimutils` | Maps `--setPermissions` to `simctl privacy`                                                                                                                                                     |
+| `xcode-select`  | Points at the stand-in `Xcode.app`                                                                                                                                                              |
+| `open`          | Does nothing. `simctl boot` boots the simulator                                                                                                                                                 |
 
 ## Environment variables
 
-| Variable                          | Default                 | Purpose                                                                                                       |
-| --------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it                                                          |
-| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the `argent-cloud` binary that the shims call. Argent ignores it and runs its own client |
-| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium                                             |
-| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                                                            |
+| Variable                          | Default                 | Purpose                                                                                                                                                                          |
+| --------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it                                                                                                                             |
+| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the CLI binary that printed the code, which the shims call. With Argent, it is the client that comes with Argent. Argent ignores it and runs its own client |
+| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium                                                                                                                |
+| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                                                                                                                               |
 
 ## Known limits
 

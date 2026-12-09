@@ -13,8 +13,8 @@ Argent, the toolkit for AI agents, drives the hosted simulators through the Arge
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later. On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud client. You do not need to install `argent-cloud` separately. To update an earlier Argent, run `argent update`. Argent before 0.38.0 does not include the client: it runs an `argent-cloud` on your `PATH`, and it does not know `argent cloud`.
-2. Run `argent cloud login` and `argent cloud acquire --platform ios`.
+1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later with `npx @swmansion/argent@latest init`, or run `argent update` to update an earlier Argent. On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud client, so you install nothing else. Argent before 0.38.0 does not include the client and does not know `argent cloud`: Argent 0.36.0 and 0.37 run an `argent-cloud` on your `PATH`, and earlier releases look only for `sim-remote`.
+2. Run `argent cloud login`, sign in to the dashboard in the browser that opens, and click **Allow**. Then run `argent cloud acquire --platform ios`. See [Authentication](/docs/cloud/fundamentals/installation#authentication).
 3. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
 
 Argent uses the login and the session of its client. If you are not logged in or hold no session, Argent shows no hosted simulators.
@@ -63,7 +63,7 @@ Argent installs the client as its `argent-cloud` dependency and runs that copy. 
 
 The client has builds for macOS with Apple silicon and for Linux on x64 or arm64 with glibc 2.35 or later. On a Mac, Node.js must be the Apple silicon build: under Rosetta, Argent cannot run the client. On other computers, Argent has no client and shows no hosted simulators. On Windows, install Argent in WSL.
 
-For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`, which `argent-cloud install-shims` sets for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
+For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`, which `install-shims` sets for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
 
 The client that comes with Argent and an `argent-cloud` that you install yourself use the same client daemon when they use the same `ARGENT_CLOUD_SESSION`. A client from 1.6.0 takes over the daemon of an older client from 1.6.0 or later. The daemon keeps its login and continues to hold its sessions. A daemon from a client before 1.6.0 cannot give its session to a newer client, and the newer client refuses to use it. Stop that daemon once with `argent cloud daemon stop`. This releases the session that the daemon holds. Then run `argent cloud login` and `argent cloud acquire --platform ios` again.
 
@@ -84,4 +84,4 @@ When the agent connects the debugger or starts Metro, Argent automatically opens
 - The idle release of the session also applies to the agent. See [Manage sessions](/docs/cloud/guides/sessions).
 - Argent mocks the microphone of hosted simulators with `audio-input`. A helper process in the simulator feeds the input. After the tool server stops, an app hears silence for a few seconds, until that helper gives the input back. The helper decodes audio files in the simulator, so a tool server on Linux can also play files. The dedicated simulator host has no microphone, so `source: "microphone"` gives silence.
 
-The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `argent-cloud` commands, which you run as `argent cloud <command>`.
+The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the commands that you run as `argent cloud <command>`.
