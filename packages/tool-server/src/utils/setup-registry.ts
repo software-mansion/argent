@@ -23,7 +23,7 @@ import { nativeUserInteractableViewAtPointTool } from "../tools/native-devtools/
 import { jsRuntimeDebuggerBlueprint } from "../blueprints/js-runtime-debugger";
 import { networkInspectorBlueprint } from "../blueprints/network-inspector";
 import { reactProfilerSessionBlueprint } from "../blueprints/react-profiler-session";
-import { listDevicesTool } from "../tools/devices/list-devices";
+import { createListDevicesTool } from "../tools/devices/list-devices";
 import { releaseDeviceTool } from "../tools/devices/release-device";
 import { createBootDeviceTool } from "../tools/devices/boot-device";
 import { createLaunchAppTool } from "../tools/launch-app";
@@ -161,7 +161,7 @@ export function createRegistry(): Registry {
   registry.registerBlueprint(androidNetworkInspectorBlueprint);
   registry.registerBlueprint(androidNetworkShaperBlueprint);
 
-  registry.registerTool(listDevicesTool);
+  registry.registerTool(createListDevicesTool(registry));
   registry.registerTool(releaseDeviceTool);
   registry.registerTool(createBootDeviceTool(registry));
   registry.registerTool(createLaunchAppTool(registry));
