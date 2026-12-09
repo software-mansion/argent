@@ -2144,7 +2144,7 @@ describe("the e2e-add-step schema the CLI tests hand-copy", () => {
   // update those three fixtures in the same change.
   const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "step", "udid", "tree", "shutdown"];
   const CLI_FIXTURE_RETIRED = ["command", "args", "delayMs"];
-  const CLI_FIXTURE_REQUIRED = ["name", "project_root"];
+  const CLI_FIXTURE_REQUIRED = ["name", "project_root", "step", "udid"];
 
   it("still declares exactly the properties and required keys those fixtures encode", () => {
     const schema = zodObjectToJsonSchema(

@@ -249,31 +249,6 @@ describe("a step line", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([
-    [{ step: undefined }, "Send `step`"],
-    [{ udid: undefined }, "A step needs `udid`"],
-  ])("checks the input rules first: %j", async (extra, text) => {
-    serve([LOCK]);
-    await start("input");
-
-    const refused = await failure(
-      createFlowAddStepTool(registry()).execute(
-        {},
-        {
-          name: "input",
-          project_root: tmpDir,
-          udid: DEVICE,
-          step: "tap: { text: Lock screen }",
-          ...extra,
-        }
-      )
-    );
-
-    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
-    expect(refused.message).toContain(text);
-    expect(calls).toEqual([]);
-  });
-
   it("binds the recording to the device it started on", async () => {
     serve([LOCK]);
     await start("bound");
@@ -994,8 +969,8 @@ describe("the removed command form", () => {
     });
 
     expect(message).toBe(
-      '[Tool:e2e-add-step] Invalid params for tool "e2e-add-step": `command`: The `command` ' +
-        "form is removed. " +
+      '[Tool:e2e-add-step] Invalid params for tool "e2e-add-step": `step` is required ' +
+        "(string) and was not provided; `command`: The `command` form is removed. " +
         "Send one step as YAML in `step`, for example `tap: { id: save }`. Get ids " +
         "and texts from e2e-tree. A point tap `tap: { x, y }` is the last choice; `args`: " +
         "Removed with `command`. Put the arguments in the `step` YAML; `delayMs`: Removed. For " +

@@ -1,11 +1,5 @@
 import { z } from "zod";
-import {
-  FAILURE_CODES,
-  FailureError,
-  type FileInputSpec,
-  type Registry,
-  type ToolDefinition,
-} from "@argent/registry";
+import { type FileInputSpec, type Registry, type ToolDefinition } from "@argent/registry";
 import {
   requireRecordingSession,
   deferredShutdownFirst,
@@ -54,14 +48,13 @@ const zodSchema = z.object({
   project_root: z.string().describe("Project root from `e2e-start-recording`."),
   step: z
     .string()
-    .optional()
     .describe(
       "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
         "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
         "selector matches several elements fails, and the answer lists the matches. A saved " +
         "`snapshot:` step writes its baseline."
     ),
-  udid: z.string().optional().describe("The device that the step runs on."),
+  udid: z.string().min(1).describe("The device that the step runs on."),
   tree: z
     .boolean()
     .optional()
@@ -88,25 +81,11 @@ type Params = z.infer<typeof zodSchema>;
 /** The answer of a step line, with the fragment shutdown that a shutdown call ran first. */
 type AddStepResult = StepLineResult & { fragmentShutdown?: FragmentShutdownReport };
 
-/** The input rules and the parse of a step line, checked before anything runs. */
-function checkAddStepInput(params: Params): void {
-  const refuse = (message: string) =>
-    new FailureError(message, {
-      error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
-      failure_stage: "flow_add_step_line_params",
-      failure_area: "tool_server",
-      error_kind: "validation",
-    });
-  if (params.step === undefined) throw refuse("Send `step`: one e2e test step as YAML.");
-  if (!params.udid) throw refuse("A step needs `udid`: the device that the step runs on.");
-  parseStepLine(params.step);
-}
-
-/** The step line of a call that sends `step`. */
+/** The step line of a call. */
 function lineOf(params: Params): StepLineParams {
   return {
-    udid: params.udid!,
-    step: parseStepLine(params.step!),
+    udid: params.udid,
+    step: parseStepLine(params.step),
     ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
     ...(params.tree !== undefined ? { tree: params.tree } : {}),
   };
@@ -150,12 +129,12 @@ Call recording tools, including \`e2e-add-script\`, directly.`,
       await checkStepLine(registry, ctx, session, lineOf(params));
     }
   );
-  // The input rules come first, so a refused call runs nothing, not even the
-  // deferred fragment shutdown of a `shutdown: true` call.
+  // The step parses first, so a step that does not parse runs nothing, not
+  // even the deferred fragment shutdown of a `shutdown: true` call.
   return {
     ...tool,
     async execute(services, params, ctx) {
-      checkAddStepInput(params);
+      parseStepLine(params.step);
       return tool.execute(services, params, ctx);
     },
   };

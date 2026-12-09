@@ -37,7 +37,7 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
               // zodObjectToJsonSchema over the zod schema in
               // packages/tool-server/src/tools/flows/flow-add-step.ts. `name`
               // and `project_root` identify which open recording the step
-              // belongs to and are required.
+              // belongs to; `step` runs on `udid`. All four are required.
               //
               // Hand-copied because `@argent/cli` does not depend on the
               // tool-server. The guard that catches drift lives where the schema
@@ -57,7 +57,7 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
                   args: { not: {}, description: "Retired: Removed with `command`." },
                   delayMs: { not: {}, description: "Retired: Removed." },
                 },
-                required: ["name", "project_root"],
+                required: ["name", "project_root", "step", "udid"],
               },
             },
             {
