@@ -26,6 +26,8 @@ Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
 1. If \`argent cloud --version\` succeeds, Argent includes the CLI. Then use \`argent cloud\` in place of
    \`argent-cloud\` in every command below, install nothing, and go to step 2.
+   If Argent 0.38.0 or later is installed and \`argent cloud --version\` prints an error, tell me the
+   error and stop: Argent uses only its own client.
    Otherwise, if Node.js 18 or newer is available (on a Mac, the Apple silicon build), install the CLI with
    \`npm install -g argent-cloud\`. If not, run
    \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`.
@@ -53,7 +55,7 @@ To use an API key instead of your account, generate one in the [dashboard](https
 
 ### Step 1: Install `argent-cloud`
 
-If you use Argent, skip this step. Argent includes the client: use `argent cloud` in place of `argent-cloud` in the commands on this page. See [Argent](/docs/cloud/integrations/argent).
+If you use Argent 0.38.0 or later, skip this step. Argent includes the client: use `argent cloud` in place of `argent-cloud` in the commands on this page. See [Argent](/docs/cloud/integrations/argent).
 
 <InstallCommand />
 

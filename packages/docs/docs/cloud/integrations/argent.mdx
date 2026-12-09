@@ -13,7 +13,7 @@ Argent, the toolkit for AI agents, drives the hosted simulators through the Arge
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation). On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud client. You do not need to install `argent-cloud` separately.
+1. Install [Argent](/docs/fundamentals/installation) 0.38.0 or later. On macOS with Apple silicon and on Linux, Argent includes the Argent Cloud client. You do not need to install `argent-cloud` separately. To update an earlier Argent, run `argent update`. Argent before 0.38.0 does not include the client: it runs an `argent-cloud` on your `PATH`, and it does not know `argent cloud`.
 2. Run `argent cloud login` and `argent cloud acquire --platform ios`.
 3. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
 
@@ -59,16 +59,20 @@ On a hosted simulator, the agent can:
 
 ## The Argent Cloud client
 
-Argent installs the client as its `argent-cloud` dependency and runs that copy. Unless you set `ARGENT_CLOUD_BIN`, it never runs an `argent-cloud` or `sim-remote` on your `PATH` or in `~/.local/bin`. To run a client command yourself, use [`argent cloud`](/docs/reference/cli#argent-cloud): `argent cloud <command>` runs `argent-cloud <command>`.
+Argent installs the client as its `argent-cloud` dependency and runs that copy. It never runs an `argent-cloud` or `sim-remote` on your `PATH` or in `~/.local/bin`. To run a client command yourself, use [`argent cloud`](/docs/reference/cli#argent-cloud): `argent cloud <command>` runs `argent-cloud <command>`.
 
-The client has builds for macOS with Apple silicon and for Linux on x64 or arm64 with glibc 2.35 or later. On other computers, Argent has no client and shows no hosted simulators. On Windows, install Argent in WSL.
+The client has builds for macOS with Apple silicon and for Linux on x64 or arm64 with glibc 2.35 or later. On a Mac, Node.js must be the Apple silicon build: under Rosetta, Argent cannot run the client. On other computers, Argent has no client and shows no hosted simulators. On Windows, install Argent in WSL.
 
-For development, set `ARGENT_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. See [Configuration](/docs/reference/configuration#devices).
+For development, set `ARGENT_DEV_CLOUD_BIN` to the path of another client binary whose file name starts with `argent-cloud`. Argent then runs that binary instead. Argent ignores `ARGENT_CLOUD_BIN`, which `argent-cloud install-shims` sets for the [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium) shims. See [Configuration](/docs/reference/configuration#devices).
+
+The client that comes with Argent and an `argent-cloud` that you install yourself use the same client daemon when they use the same `ARGENT_CLOUD_SESSION`. A client from 1.6.0 takes over the daemon of an older client from 1.6.0 or later. The daemon keeps its login and continues to hold its sessions. A daemon from a client before 1.6.0 cannot give its session to a newer client, and the newer client refuses to use it. Stop that daemon once with `argent cloud daemon stop`. This releases the session that the daemon holds. Wait a few seconds, then run `argent cloud login` and `argent cloud acquire --platform ios` again.
 
 `list-devices` gives the agent a note in these cases:
 
 - On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. When the client reports that you are not logged in, the note tells the agent to ask you to run `argent cloud login` and `argent cloud acquire --platform ios`. The agent can then tell you about it when your task needs iOS.
-- When the client cannot run on the computer, the note gives the reason.
+- On a Mac that can run iOS simulators, the note tells the agent that you are not logged in only if you were logged in during the last 30 days.
+- When the client cannot run on the computer, the note gives the reason. On a Mac without a client build, such as an Intel Mac, there is no note.
+- When the client fails, the note gives its error. When a daemon from a client before 1.6.0 refuses the client, the note tells the agent to ask you to run `argent cloud daemon stop`.
 
 ## Metro and the debugger
 

@@ -57,12 +57,12 @@ The printed code:
 
 ## Environment variables
 
-| Variable                          | Default                 | Purpose                                                            |
-| --------------------------------- | ----------------------- | ------------------------------------------------------------------ |
-| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it               |
-| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the `argent-cloud` binary that the shims call |
-| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium  |
-| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                 |
+| Variable                          | Default                 | Purpose                                                                                                       |
+| --------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `ARGENT_CLOUD_SHIM_DIR`           | See `--dir`             | The shim directory. The printed code also exports it                                                          |
+| `ARGENT_CLOUD_BIN`                | Set by the printed code | The absolute path of the `argent-cloud` binary that the shims call. Argent ignores it and runs its own client |
+| `ARGENT_CLOUD_SHIM_XCODE_VERSION` | `26.0`                  | The Xcode version that the stand-in `Xcode.app` reports to Appium                                             |
+| `SIM_REMOTE_FORCE_RUNNER_INSTALL` | Unset                   | Set to `1` to install the test runner on every run                                                            |
 
 ## Known limits
 
