@@ -1,9 +1,8 @@
 /**
  * Leaves out an auto-screenshot whose pixels match the last screenshot the
  * agent already received for the same device. No-op taps, end-of-list swipes,
- * immediate waits, or a `describe` right after an action otherwise attach a
- * duplicate PNG (hundreds to over a thousand vision tokens) that stays in
- * context for the rest of the session.
+ * or immediate waits otherwise attach a duplicate PNG (hundreds to over a
+ * thousand vision tokens) that stays in context for the rest of the session.
  *
  * Mirrors `unchanged-tree.ts`: every full screenshot gets a `Screenshot id`,
  * notes reference it by id and tool, and a cap on consecutive notes + max age
@@ -14,7 +13,7 @@
 
 import { createHash, randomInt } from "node:crypto";
 import { inflateSync } from "node:zlib";
-import { normalizeToolName } from "./auto-capture.js";
+import { normalizeToolName } from "@argent/tools-client";
 
 /** Notes sent in a row for one screenshot before the image is sent again. */
 export const MAX_UNCHANGED_SCREENSHOTS_IN_A_ROW = 3;

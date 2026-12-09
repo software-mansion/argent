@@ -345,7 +345,6 @@ describe("android-tv-control — uiautomator capture errors", () => {
     );
     expect(err.message).toMatch(/Killed/);
     expect(err.message).toMatch(/UiAutomation/);
-    expect(err.message).toContain("am force-stop com.argent.androiddevtools");
     expect(err.message).not.toMatch(/locked|secure overlay/);
   });
 

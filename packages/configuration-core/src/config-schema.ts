@@ -2,7 +2,7 @@
 // two scopes merge. `argent config`, the merged reader (config-access.ts) and
 // validation all read this registry.
 
-import { isAbsolute } from "node:path";
+import { isAbsolute, win32 } from "node:path";
 import type { FlagScope } from "./flags.js";
 import type { MergePolicy } from "./merge.js";
 
@@ -27,6 +27,12 @@ export interface ConfigDefinition<T = unknown> {
    * through `argent config`.
    */
   readonly manageCommand?: string;
+  /**
+   * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
+   * the user's own ~/.argent still holds. For booleans about something every
+   * Argent home shares.
+   */
+  readonly userHomeOptOut?: boolean;
   /** Example value, shown by `argent config list` and when a value is rejected. */
   readonly example?: string;
   /**
@@ -118,6 +124,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     // Opt-in/out goes through the dedicated command so the live client is
     // drained/reset, not just the file rewritten.
     manageCommand: "argent telemetry",
+    // consent.ts keeps a ~/.argent opt-out under a moved home; show the same.
+    userHomeOptOut: true,
   },
   {
     key: "autoUpdate.enabled",
@@ -127,6 +135,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     parse: asBoolean,
     merge: "prioritize-local",
     default: true,
+    // The global install is shared by every Argent home.
+    userHomeOptOut: true,
     example: "false",
   },
   {
@@ -198,6 +208,22 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     // remote `argent link` tool-server it is the *client's* config that decides.
     merge: "prioritize-local",
     example: "~/Movies/argent",
+  },
+  {
+    key: "e2e.baselinesDirectory",
+    description:
+      "Directory, relative to the project root, that holds the snapshot baselines of the e2e " +
+      "tests in `.argent/e2e`: `<dir>/<test path in .argent/e2e without .yaml>/`. Must stay " +
+      "inside the Git repository of the project. Unset ⇒ `__baselines__/<test>/` beside each test.",
+    scopes: ["project"],
+    parse: (raw) => {
+      const value = asString(raw);
+      if (value === undefined || value.startsWith("~")) return undefined;
+      return isAbsolute(value) || win32.isAbsolute(value) ? undefined : value;
+    },
+    expected: "a path relative to the project root",
+    merge: "prioritize-local",
+    example: "e2e-baselines",
   },
   // Global-scope only: a checked-in `.argent/config.json` must not raise the
   // ceiling on how much of the machine a script step may occupy. `merge` is

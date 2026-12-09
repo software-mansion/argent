@@ -1,3 +1,4 @@
+import { OPAQUE_VISUAL_ROLES } from "@argent/registry";
 import type { DescribeFrame, DescribeNode, DescribeSource } from "./contract";
 
 // Token-efficient text rendering of a DescribeNode tree. Most pruning happens
@@ -26,8 +27,9 @@ const CONTENT_ROLES = new Set([
 // Vega UIToolkit roles: the toolkit emits these as undecorated leaves, which
 // the nested renderer's content gate would otherwise drop. Kept separate from
 // CONTENT_ROLES because the same lowercase roles occur on Chromium (an SVG
-// `<text>`/`<image>`, `role="image"`), where counting them as content would
-// print lines that are pruned today.
+// `<text>`/`<image>`, `role="image"`), where counting small unlabeled nodes as
+// content would print noise that is pruned today (large Chromium images are
+// kept separately by `isLargeImage`).
 const VEGA_CONTENT_ROLES = new Set([...CONTENT_ROLES, "button", "text", "image"]);
 
 function clampFinite(n: number): number {
@@ -45,6 +47,115 @@ function fmtCoord(n: number): string {
 // A tree prints this on every row, so the numbers are not separated by spaces.
 function fmtFrame(f: DescribeFrame): string {
   return `(${fmtCoord(f.x)},${fmtCoord(f.y)},${fmtCoord(f.width)},${fmtCoord(f.height)})`;
+}
+
+function fmtTapPoint(n: DescribeNode): string {
+  return n.tapPoint ? ` tap=(${fmtCoord(n.tapPoint.x)},${fmtCoord(n.tapPoint.y)})` : "";
+}
+
+const SWITCH_ROLE_RE = /switch|toggle/i;
+const ADJUSTABLE_ROLE_RE = /slider|seekbar|ratingbar|incrementor|splitter/i;
+
+// Modal/dialog/window containers separate foreground controls from the page or
+// window behind them even without a label; collapsing them would merge modal
+// buttons with background siblings.
+const STRUCTURAL_CONTAINER_ROLES = new Set([
+  "dialog",
+  "alertdialog",
+  "AlertDialog",
+  "Dialog",
+  "AXSheet",
+  "AXWindow",
+  "AXPopover",
+]);
+
+// Roles whose geometry matters beyond a single tap point (sliders, structural
+// containers, and opaque graphical/web surfaces).
+const BOUNDS_ROLES = new Set([
+  ...STRUCTURAL_CONTAINER_ROLES,
+  ...OPAQUE_VISUAL_ROLES,
+  "AXAdjustable",
+  "AXSlider",
+  "AXIncrementor",
+  "AXSplitter",
+  "Slider",
+  "SeekBar",
+  "slider",
+  "progressbar",
+  "WebView",
+  "AXWebArea",
+]);
+
+// Android reports no dialog role: an alert dialog's panel (platform, AppCompat,
+// and Material) is the view with the framework's `parentPanel` id, under
+// whatever widget class it has (AppCompat's reports as `LinearLayoutCompat`).
+const ANDROID_DIALOG_PANEL_ID_RE = /:id\/parentPanel$/;
+
+function crossesScreenEdge(f: DescribeFrame): boolean {
+  return f.x < 0 || f.y < 0 || f.x + f.width > 1 || f.y + f.height > 1;
+}
+
+function isZeroArea(f: DescribeFrame): boolean {
+  return f.width <= 0 || f.height <= 0;
+}
+
+function isLargeImage(n: DescribeNode): boolean {
+  return (
+    (n.role === "AXImage" || n.role === "Image" || n.role === "img" || n.role === "image") &&
+    n.frame.width * n.frame.height >= 0.15
+  );
+}
+
+function needsBounds(n: DescribeNode): boolean {
+  if (
+    n.scrollable ||
+    n.clipped ||
+    n.adjustable ||
+    BOUNDS_ROLES.has(n.role) ||
+    ANDROID_DIALOG_PANEL_ID_RE.test(n.identifier ?? "") ||
+    ADJUSTABLE_ROLE_RE.test(n.role) ||
+    crossesScreenEdge(n.frame) ||
+    isZeroArea(n.frame)
+  ) {
+    return true;
+  }
+  // Wide toggle/switch rows without a computed tapPoint keep bounds so the
+  // agent sees the full row span and can target the switch near the trailing edge.
+  if (
+    !n.tapPoint &&
+    n.frame.width >= 0.35 &&
+    (Boolean(n.checkable || n.checked) ||
+      SWITCH_ROLE_RE.test(n.role) ||
+      (n.role === "AXButton" && (n.value === "0" || n.value === "1")))
+  ) {
+    return true;
+  }
+  // Large images keep bounds so agents and adaptive screenshot checks can
+  // distinguish full-bleed photos/canvases from small icons.
+  if (isLargeImage(n)) {
+    return true;
+  }
+  return false;
+}
+
+function clamp01(n: number): number {
+  return Math.min(1, Math.max(0, clampFinite(n)));
+}
+
+function fmtLocation(n: DescribeNode, fullFrame: boolean): string {
+  if (fullFrame || needsBounds(n)) {
+    return `${fmtFrame(n.frame)}${fmtTapPoint(n)}`;
+  }
+  if (n.tapPoint) {
+    return `@(${fmtCoord(clamp01(n.tapPoint.x))},${fmtCoord(clamp01(n.tapPoint.y))})`;
+  }
+  const x1 = clamp01(n.frame.x);
+  const y1 = clamp01(n.frame.y);
+  const x2 = clamp01(n.frame.x + n.frame.width);
+  const y2 = clamp01(n.frame.y + n.frame.height);
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+  return `@(${fmtCoord(cx)},${fmtCoord(cy)})`;
 }
 
 function escapeForLine(s: string): string {
@@ -99,11 +210,40 @@ function hasContent(n: DescribeNode): boolean {
   );
 }
 
-// The role check is what keeps unlabeled `AXImage`s and icon-only `AXButton`s
-// in the output — without it, anything missing `accessibilityLabel` on iOS
-// would silently vanish from describe.
-function shouldEmit(n: DescribeNode, contentRoles: ReadonlySet<string>): boolean {
-  return hasContent(n) || contentRoles.has(n.role);
+// The role check is what keeps unlabeled `AXImage`s, icon-only `AXButton`s, and
+// visibly sized opaque graphical surfaces (`<canvas>`, `SurfaceView`, maps) in
+// the output — without it, anything missing a label would silently vanish.
+// On Android Chrome / WebView screens, the browser's full-screen compositor
+// `SurfaceView` backs the already-captured web DOM and is suppressed unless it
+// carries content of its own.
+function isVisibleOpaqueSurface(n: DescribeNode, suppressBrowserSurface = false): boolean {
+  if (suppressBrowserSurface && n.role === "SurfaceView") return false;
+  return OPAQUE_VISUAL_ROLES.has(n.role) && n.frame.width >= 0.05 && n.frame.height >= 0.05;
+}
+
+function shouldEmit(
+  n: DescribeNode,
+  contentRoles: ReadonlySet<string>,
+  suppressBrowserSurface = false
+): boolean {
+  return (
+    hasContent(n) ||
+    contentRoles.has(n.role) ||
+    isVisibleOpaqueSurface(n, suppressBrowserSurface) ||
+    isLargeImage(n)
+  );
+}
+
+function hasPopulatedWebView(root: DescribeNode): boolean {
+  const stack: DescribeNode[] = [...root.children];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if ((node.role === "WebView" || node.role === "AXWebArea") && node.children.length > 0) {
+      return true;
+    }
+    for (const child of node.children) stack.push(child);
+  }
+  return false;
 }
 
 // What an iOS simulator element can report with no label, value or id, which
@@ -114,7 +254,12 @@ function hasIosState(n: DescribeNode): boolean {
   return Boolean(n.hint || n.disabled || n.selected);
 }
 
-function formatLine(n: DescribeNode, indent: number, source: DescribeSource): string {
+function formatLine(
+  n: DescribeNode,
+  indent: number,
+  source: DescribeSource,
+  fullFrame: boolean
+): string {
   const pad = "  ".repeat(indent);
   // With `AutomationEnabled` set (cloud iOS sims), a text input reports its
   // placeholder as both label and value; printing it twice costs bytes for no signal.
@@ -128,7 +273,7 @@ function formatLine(n: DescribeNode, indent: number, source: DescribeSource): st
   const flagPart = formatFlags(n, source);
   const annotations = `${labelPart}${valuePart}${idPart}${hintPart}${flagPart}`.trim();
   const annotated = annotations ? ` ${annotations}` : "";
-  return `${pad}${n.role}${annotated} ${fmtFrame(n.frame)}`;
+  return `${pad}${n.role}${annotated} ${fmtLocation(n, fullFrame)}`;
 }
 
 // Small normalized tolerance (~2pt on a phone) for iOS cells whose inner
@@ -288,6 +433,227 @@ function isIosScrollBar(n: DescribeNode): boolean {
   );
 }
 
+const ASCII_LETTER_RE = /^[A-Za-z]$/;
+const KEYBOARD_UTILITY_MARKERS = new Set([
+  "shift",
+  "more",
+  "numbers",
+  "letters",
+  "space",
+  "emoji",
+  "globe",
+  "next keyboard",
+  "dictate",
+  "dictation",
+]);
+const KEYBOARD_ACTION_MARKERS = new Set([
+  "return",
+  "search",
+  "go",
+  "done",
+  "next",
+  "send",
+  "join",
+  "continue",
+  "route",
+  "delete",
+  "dismiss keyboard",
+  "hide keyboard",
+]);
+
+function isKeyboardLetterKey(n: DescribeNode): boolean {
+  return (
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    typeof n.label === "string" &&
+    ASCII_LETTER_RE.test(n.label) &&
+    !n.value &&
+    n.frame.y >= 0.42 &&
+    n.frame.width <= 0.16 &&
+    n.frame.height <= 0.16
+  );
+}
+
+function matchingKeyboardMarker(n: DescribeNode, markers: ReadonlySet<string>): string | undefined {
+  // Match by UIKit accessibility identifier only (not label): real iOS software
+  // keyboards attach canonical identifiers (`shift`, `space`, `delete`, `more`,
+  // `emoji`, `Search`, `Return`, ...) even in non-English locales, while
+  // web/app-drawn keyboards only set button labels and cannot be driven via HID
+  // `keyboard`.
+  const idNorm = n.identifier?.trim().toLowerCase();
+  return idNorm && markers.has(idNorm) ? idNorm : undefined;
+}
+
+/**
+ * Collapses the 26+ individual letter/modifier keys of an iOS system software
+ * keyboard into a single summary line while keeping submit/action keys (Return,
+ * Search, Done, Go, Next, Send, delete, Dismiss). Requires UIKit system-keyboard
+ * utility and action identifiers in the same band so app-drawn and web keyboards
+ * (word games, custom PIN pads, A-Z filter chips) are never collapsed.
+ * Every other node is printed with `formatNode`.
+ */
+function collapseSoftwareKeyboard(
+  nodes: DescribeNode[],
+  formatNode: (n: DescribeNode) => string
+): string[] {
+  const isCandidateBandKey = (n: DescribeNode): boolean =>
+    n.frame.y >= 0.42 &&
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    n.frame.height <= 0.16 &&
+    n.frame.width <= 0.6;
+
+  // Require >= 2 distinct system utility keys (e.g. shift + space/more/emoji)
+  // AND >= 1 action/delete key in the lower screen to avoid collapsing
+  // app-drawn QWERTY keyboards where HID `keyboard` input does not work.
+  const utilityMarkers = new Set<string>();
+  let utilityMaxY = -Infinity;
+  let hasActionKey = false;
+  for (const n of nodes) {
+    if (!isCandidateBandKey(n)) continue;
+    const util = matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS);
+    if (util) {
+      utilityMarkers.add(util);
+      if (n.frame.y > utilityMaxY) utilityMaxY = n.frame.y;
+    }
+    if (matchingKeyboardMarker(n, KEYBOARD_ACTION_MARKERS)) {
+      hasActionKey = true;
+      if (n.frame.y > utilityMaxY) utilityMaxY = n.frame.y;
+    }
+  }
+  if (utilityMarkers.size < 2 || !hasActionKey) {
+    return nodes.map(formatNode);
+  }
+
+  // Group single-letter keys into horizontal rows (matching y and height within
+  // 0.015 so thin app buttons sitting right above the top key row never merge
+  // into it) and keep only contiguous QWERTY rows (>= 5 distinct letters per
+  // row) stacked above the verified UIKit utility/action keys.
+  const letterKeys = nodes.filter(isKeyboardLetterKey);
+  const rows: { y: number; height: number; keys: DescribeNode[]; letters: Set<string> }[] = [];
+  for (const k of letterKeys.slice().sort((a, b) => a.frame.y - b.frame.y)) {
+    const row = rows.find(
+      (r) => Math.abs(r.y - k.frame.y) <= 0.015 && Math.abs(r.height - k.frame.height) <= 0.015
+    );
+    if (row) {
+      row.keys.push(k);
+      row.letters.add(k.label!.toLowerCase());
+    } else {
+      rows.push({
+        y: k.frame.y,
+        height: k.frame.height,
+        keys: [k],
+        letters: new Set([k.label!.toLowerCase()]),
+      });
+    }
+  }
+
+  const keyboardLetterNodes = new Set<DescribeNode>();
+  const distinctLetters = new Set<string>();
+  const matchedRowYs: number[] = [];
+  let anchorY = utilityMaxY;
+  for (const row of rows.filter((r) => r.letters.size >= 5).sort((a, b) => b.y - a.y)) {
+    // Standard iOS alphabet keyboards have 3 letter rows; stop once 3 rows are
+    // matched so a row of app letter chips or quiz buttons directly above the
+    // keyboard is never folded into it.
+    if (matchedRowYs.length >= 3) break;
+    if (row.y > utilityMaxY + 0.05) continue;
+    const gap = anchorY - row.y;
+    let maxGap: number;
+    if (matchedRowYs.length === 0) {
+      maxGap = 0.2;
+    } else if (matchedRowYs.length === 1) {
+      // Allow headroom for landscape iPhone (~0.11–0.125) and iPad (~0.10–0.11) row pitches.
+      maxGap = 0.15;
+    } else {
+      const rowPitch = matchedRowYs[0]! - matchedRowYs[1]!;
+      maxGap = Math.min(0.15, Math.max(0.03, rowPitch * 1.45));
+    }
+    if (gap > maxGap) break;
+    anchorY = row.y;
+    matchedRowYs.push(row.y);
+    for (const k of row.keys) {
+      keyboardLetterNodes.add(k);
+      distinctLetters.add(k.label!.toLowerCase());
+    }
+  }
+  if (distinctLetters.size < 18) {
+    return nodes.map(formatNode);
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  for (const k of keyboardLetterNodes) {
+    if (k.frame.x < minX) minX = k.frame.x;
+    const right = k.frame.x + k.frame.width;
+    if (right > maxX) maxX = right;
+    if (k.frame.y < minY) minY = k.frame.y;
+  }
+  // A software keyboard spans most of the screen width; a narrow vertical A-Z
+  // index strip does not.
+  if (maxX - minX < 0.6) {
+    return nodes.map(formatNode);
+  }
+
+  const bandTop = minY - 0.015;
+  const isBandKey = (n: DescribeNode): boolean =>
+    n.frame.y >= bandTop &&
+    (n.role === "AXGroup" || n.role === "AXButton") &&
+    n.frame.height <= 0.16 &&
+    n.frame.width <= 0.6;
+
+  const isCollapsedKey = (n: DescribeNode): boolean => {
+    if (keyboardLetterNodes.has(n)) return true;
+    return isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined;
+  };
+
+  const lines: string[] = [];
+  let insertedSummary = false;
+  for (const n of nodes) {
+    if (isCollapsedKey(n)) {
+      if (!insertedSummary) {
+        lines.push(`  [software keyboard visible (y>=${fmtCoord(minY)}) — use \`keyboard\` tool]`);
+        insertedSummary = true;
+      }
+      continue;
+    }
+    lines.push(formatNode(n));
+  }
+  return lines;
+}
+
+const FLAT_CONTROL_ROLES = new Set(["AXButton", "AXLink", "AXTextField"]);
+
+const FULL_SCREEN: DescribeFrame = { x: 0, y: 0, width: 1, height: 1 };
+
+function isSameSize(a: DescribeFrame, b: DescribeFrame): boolean {
+  return Math.abs(a.width - b.width) <= CONTAIN_EPS && Math.abs(a.height - b.height) <= CONTAIN_EPS;
+}
+
+/**
+ * The iOS reads are flat and report no container roles: an alert, a popover, or
+ * a web `<dialog>` arrives as an `AXGroup` whose frame encloses its controls
+ * (Safari's "Close All Tabs" confirmation and the system location prompt are
+ * two). That frame is the only trace of the container's extent, so such a group
+ * keeps its bounds. Excluded:
+ * - A group that spans the whole screen (the Settings toolbar, a popover's
+ *   dismiss region): its frame tells nothing its point does not.
+ * - A group with a same-sized `AXGroup` elsewhere on screen: that is a list row
+ *   or a card, which is routine, while a container is one of a kind.
+ * The read has no z-order, so the test is geometric: a control drawn over a
+ * group (a floating toolbar over a web page) counts as enclosed.
+ */
+function isFlatContainerGroup(n: DescribeNode, nodes: readonly DescribeNode[]): boolean {
+  if (n.role !== "AXGroup") return false;
+  const f = n.frame;
+  if (frameContains(f, FULL_SCREEN)) return false;
+  if (!nodes.some((o) => o !== n && FLAT_CONTROL_ROLES.has(o.role) && frameContains(f, o.frame))) {
+    return false;
+  }
+  return !nodes.some(
+    (o) => o !== n && o.role === "AXGroup" && isSameSize(o.frame, f) && !frameContains(f, o.frame)
+  );
+}
+
 function renderFlat(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
@@ -298,8 +664,12 @@ function renderFlat(
     .filter((n) => (raw || !isIosScrollBar(n)) && (shouldEmit(n, contentRoles) || hasIosState(n)))
     .slice()
     .sort((a, b) => a.frame.y - b.frame.y || a.frame.x - b.frame.x);
-  const kept = raw ? sorted : pruneFlatDuplicates(sorted);
-  return kept.map((n) => formatLine(n, 1, source));
+  if (raw) {
+    return sorted.map((n) => formatLine(n, 1, source, true));
+  }
+  const kept = pruneFlatDuplicates(sorted);
+  const containers = new Set(kept.filter((n) => isFlatContainerGroup(n, kept)));
+  return collapseSoftwareKeyboard(kept, (n) => formatLine(n, 1, source, containers.has(n)));
 }
 
 function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boolean {
@@ -310,19 +680,6 @@ function isRedundantChildImage(parent: DescribeNode, child: DescribeNode): boole
   return normalizeLabel(child.label) === normalizeLabel(parent.label);
 }
 
-// Modal/dialog/window containers separate foreground controls from the page or
-// window behind them even without a label; collapsing them would merge modal
-// buttons with background siblings.
-const STRUCTURAL_CONTAINER_ROLES = new Set([
-  "dialog",
-  "alertdialog",
-  "AlertDialog",
-  "Dialog",
-  "AXSheet",
-  "AXWindow",
-  "AXPopover",
-]);
-
 function renderNested(
   root: DescribeNode,
   contentRoles: ReadonlySet<string>,
@@ -330,6 +687,11 @@ function renderNested(
   raw: boolean
 ): string[] {
   const lines: string[] = [];
+  const suppressBrowserSurface =
+    !raw &&
+    (source === "uiautomator+cdp" ||
+      source === "android-devtools+cdp" ||
+      hasPopulatedWebView(root));
   // Iterative DFS so very deep Compose / RN trees can't overflow the stack.
   // Start at depth 1 so body lines keep their leading two-space indent.
   type Frame = { node: DescribeNode; depth: number; parent?: DescribeNode };
@@ -343,14 +705,14 @@ function renderNested(
       continue;
     }
     const meaningful =
-      shouldEmit(node, contentRoles) ||
+      shouldEmit(node, contentRoles, suppressBrowserSurface) ||
       Boolean(node.focused || node.password) ||
       (node.children.length > 0 &&
         (STRUCTURAL_CONTAINER_ROLES.has(node.role) ||
           Boolean(node.selected || node.disabled || node.hint)));
     const emit = raw ? shouldEmit(node, contentRoles) || node.children.length > 0 : meaningful;
     if (emit) {
-      lines.push(formatLine(node, depth, source));
+      lines.push(formatLine(node, depth, source, raw));
     }
     const childDepth = emit ? depth + 1 : depth;
     const nextParent = emit ? node : parent;
@@ -403,16 +765,30 @@ export function formatDescribeTree(root: DescribeNode, opts: FormatDescribeOptio
   const isVega = opts.source === "vega-automation";
   const header: string[] = [];
   if (isVega) {
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) center, (x,y,w,h) bounds [0,1]`
+    );
     header.push(
       "Vega is remote-driven (no tap): plan `tv-remote` D-pad moves from `[focused]`/`[selected]`."
     );
   } else if (isMacos) {
     // A Mac app has no touch gestures at all.
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`);
-    header.push("Mouse only (gesture-tap / gesture-drag / gesture-scroll); menu bar via menu-bar.");
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1] app window`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) click, (x,y,w,h) bounds [0,1] app window`
+    );
+    header.push(
+      "Mouse only (gesture-tap / gesture-drag / gesture-scroll / gesture-hover); menu bar via menu-bar."
+    );
   } else {
-    header.push(`Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`);
+    header.push(
+      raw
+        ? `Source: ${opts.source} | Mode: ${mode} | Frame: (x,y,w,h) [0,1]`
+        : `Source: ${opts.source} | Mode: ${mode} | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]`
+    );
   }
   if (raw || !isDefaultRoot(root)) {
     header.push(`ROOT ${root.role} ${fmtFrame(root.frame)}`);

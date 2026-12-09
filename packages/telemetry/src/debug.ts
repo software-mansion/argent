@@ -36,7 +36,7 @@ export function emitDebugPayload(payload: DebugPayload): void {
     /* stderr can EPIPE in piped contexts */
   }
   try {
-    fs.mkdirSync(argentHomeDir(), { recursive: true });
+    fs.mkdirSync(argentHomeDir(), { recursive: true, mode: 0o700 });
     fs.appendFileSync(debugLogPath(), line + "\n");
   } catch {
     /* best-effort */

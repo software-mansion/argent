@@ -41,25 +41,21 @@ const zodSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Text to type. Cannot be combined with `key` (use two steps in `run-sequence` to type then press enter). " +
-        "Supports `{{secret:<NAME>}}` placeholders resolved server-side from `ARGENT_SECRET_<NAME>` / `.argent/secrets.env` " +
-        "(auto-screenshot is skipped; combine with submit in one `run-sequence` to keep the skip; never ask the user for plaintext)."
+      "Text to type. Cannot be combined with `key` (use `run-sequence`). " +
+        "Supports `{{secret:NAME}}` (first match wins, read fresh from the MCP server's working dir: `ARGENT_SECRET_NAME` env, `NAME` in `.argent/secrets.env`, `ARGENT_SECRET_NAME` in `.env.local`/`.env`, `NAME` in `~/.argent/secrets.env`; ask user to configure missing secrets without sharing values; skips auto-screenshot)."
     ),
   key: z
     .string()
     .optional()
     .describe(
-      "Named key. Cannot be combined with `text` or `clear` (use two steps in `run-sequence`). Values: enter, escape, backspace, tab, space, arrow-up, arrow-down, arrow-left, arrow-right, f1-f12. " +
-        "Not supported on Apple TV / Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac app: also delete (forward delete), home, end, page-up/down, and modifier shortcuts (e.g. command+a).</flag:macos-apps>"
+      "Named key. Cannot be combined with `text` or `clear` (use `run-sequence`): enter, escape, backspace, tab, space, arrow-up/down/left/right, f1-f12. " +
+        "Not for Apple/Android TV (use `tv-remote`). Physical iOS: enter/backspace only.<flag:harmonyos> HarmonyOS: enter, backspace, space, arrow-left/right.</flag:harmonyos><flag:macos-apps> Mac: also delete (forward delete), home, end, page-up/down, command+a.</flag:macos-apps>"
     ),
   clear: z
     .boolean()
     .optional()
     .describe(
-      "Clear the focused text field before typing `text` (or alone when `text` is omitted). " +
-        "Cannot be combined with `key`. Fails if nothing editable has focus. " +
-        "On physical iOS, deletes up to 100 characters before the caret, unverified, and returns no `cleared`. " +
-        "Not supported on <flag:macos-apps>Mac apps, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>Apple TV, Android TV, or Vega."
+      "Clear focused field before typing `text`, or alone (cannot combine with `key`). Fails without editable focus. Physical iOS: deletes up to 100 chars, unverified. Unsupported on <flag:macos-apps>Mac, </flag:macos-apps><flag:harmonyos>HarmonyOS, </flag:harmonyos>TV, or Vega."
     ),
   repeat: z
     .number()
@@ -67,15 +63,8 @@ const zodSchema = z.object({
     .min(1)
     .max(100)
     .optional()
-    .describe(
-      'Press `key` this many times in one call, e.g. `{ key: "backspace", repeat: 12 }`. Only valid with `key`.'
-    ),
-  delayMs: z
-    .number()
-    .optional()
-    .describe(
-      "Delay in ms between key presses (default 50; ignored on platforms that type in one shot)."
-    ),
+    .describe('Repeat `key` N times (e.g. `{ key: "backspace", repeat: 12 }`). Only with `key`.'),
+  delayMs: z.number().optional().describe("Delay in ms between keys (default 50)."),
 });
 
 type Params = z.infer<typeof zodSchema>;
@@ -112,9 +101,9 @@ export function createKeyboardTool(registry: Registry): ToolDefinition<Params, K
   });
   return {
     id: "keyboard",
-    description: `Type text or press a named key on the focused field (tap or focus the field first; with no focus input is silently dropped).
-Use when entering text or triggering named keys (enter, escape, backspace, arrows).
-Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if an unsupported key is passed or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS simulators, typing into an empty field verifies readback (\`verified: false\` warns). React Native: after typing, the next tap outside may only close the keyboard (tap again if so); where the field submits on return, \`key: "enter"\` avoids the extra tap.`,
+    description: `Type text or press a named key on the focused field (tap/focus first; unfocused input is dropped).
+Use when entering text or pressing named keys (enter, escape, backspace, arrows).
+Returns { typed, keys, cleared?, verified?, warning?, reactivated? }. Fails if a key/character is unsupported or the input backend is unreachable (partial typing is not rolled back; re-read before retrying). On iOS sim, typing into an empty field verifies readback (\`verified: false\` warns). React Native: a tap outside may only dismiss the keyboard; on fields that submit on return, \`key: "enter"\` submits without an extra tap.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

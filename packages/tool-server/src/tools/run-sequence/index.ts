@@ -31,6 +31,7 @@ export const ALLOWED_TOOLS = new Set([
   "gesture-swipe",
   "gesture-scroll",
   "gesture-drag",
+  "gesture-hover",
   "gesture-custom",
   "gesture-pinch",
   "gesture-rotate",
@@ -166,7 +167,7 @@ export function createRunSequenceTool(
 ): ToolDefinition<Params, RunSequenceResult> {
   return {
     id: "run-sequence",
-    description: `Run multiple interaction steps in one call, with one screenshot + tree captured after the last step.
+    description: `Run multiple interaction steps in one call, with one post-action capture after the last step.
 Use when every consecutive step is known in advance (scroll sweeps, type + enter, form fill). Stops at the first error or unmet wait (\`success=false\`) and returns \`{ completed, total, steps }\` normally; compare \`completed\` with \`total\` to check for partial failure. Any \`{{secret:...}}\` skips the final capture, so type + submit secrets in one sequence.
 
 Allowed tools (coords are [0,1] screen fractions; ? = optional):
@@ -174,7 +175,8 @@ Allowed tools (coords are [0,1] screen fractions; ? = optional):
   gesture-swipe: fromX, fromY, toX, toY, durationMs?, momentum?
   gesture-scroll: x, y, deltaX?, deltaY?, durationMs?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
   gesture-drag: fromX, fromY, toX, toY, durationMs?, momentum?  [chromium<flag:macos-apps>/macos</flag:macos-apps>]
-  gesture-custom: events: [{ type: "Down"|"Move"|"Up", x, y, x2?, y2?, delayMs? }], interpolate?, edge?
+<flag:macos-apps>  gesture-hover: x, y, durationMs? (or leave: true alone)  [macos]
+</flag:macos-apps>  gesture-custom: events: [{ type: "Down"|"Move"|"Up", x, y, x2?, y2?, delayMs? }], interpolate?, edge?
   gesture-pinch: centerX, centerY, startDistance, endDistance, endCenterX?, endCenterY?, angle?, durationMs?
   gesture-rotate: centerX, centerY, startAngle, endAngle, radius (or radiusX+radiusY), durationMs?
   button: button ("home"|"back"|"power"|"volumeUp"|"volumeDown"|"appSwitch"|"actionButton")<flag:harmonyos>  [harmony: home/back/power]</flag:harmonyos>

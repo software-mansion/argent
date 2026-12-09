@@ -1,6 +1,7 @@
 import { secretSources } from "@argent/configuration-core";
 import type { ToolContext } from "@argent/registry";
 import { secretRedactor, type SecretRedactor } from "../../utils/secrets";
+import { receivedSecrets } from "../../utils/received-secrets";
 import { typedSecrets } from "../../utils/typed-secrets";
 
 /**
@@ -14,12 +15,14 @@ import { typedSecrets } from "../../utils/typed-secrets";
 type NetworkSecret = { name: string; value: string };
 
 /**
- * The values of every secret exposed to argent: the secrets the client
- * forwarded with this call (an e2e run passes them to each step), every value
- * of every secret source (also one an earlier source shadows), and the values
- * typed on each device (see `typedSecrets`), so an edit of a secrets file does
- * not bring back a value already in a field. Read fresh on each call, so an
- * edited secrets file applies to the next one.
+ * The values of every secret exposed to argent: the secrets the client sent
+ * with this call (an e2e run passes them to each step), every value of every
+ * secret source of this process (also one an earlier source shadows), the
+ * values clients sent with earlier calls (see `receivedSecrets`: a client on
+ * this machine looks secrets up itself, so this process's sources may not hold
+ * them), and the values typed on each device (see `typedSecrets`), so an edit
+ * of a secrets file does not bring back a value already in a field. Read fresh
+ * on each call, so an edited secrets file applies to the next one.
  */
 export function networkSecrets(ctx?: ToolContext): NetworkSecret[] {
   const secrets: NetworkSecret[] = [];
@@ -27,7 +30,7 @@ export function networkSecrets(ctx?: ToolContext): NetworkSecret[] {
   for (const source of secretSources()) {
     for (const [name, value] of source.values) secrets.push({ name, value });
   }
-  return [...secrets, ...typedSecrets()];
+  return [...secrets, ...receivedSecrets(), ...typedSecrets()];
 }
 
 /**

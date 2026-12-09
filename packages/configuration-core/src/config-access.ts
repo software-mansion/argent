@@ -7,7 +7,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveProjectRoot, type FlagScope } from "./flags.js";
-import { isHomeDir, resolveHomeDir, type ConfigPathOptions } from "./paths.js";
+import {
+  argentHomeDir,
+  canonicalPath,
+  isHomeDir,
+  resolveHomeDir,
+  type ConfigPathOptions,
+} from "./paths.js";
 import { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 import { applyMergePolicy } from "./merge.js";
 import {
@@ -30,7 +36,8 @@ function readScopeValue<T>(
 
 /**
  * The effective value: the project and global scopes read, validated, merged
- * under the entry's policy, then defaulted.
+ * under the entry's policy, then defaulted. A `userHomeOptOut` entry also keeps
+ * an opt-out in ~/.argent when ARGENT_HOME_DIR moves the global scope.
  */
 export function getConfigValue<T>(
   def: ConfigDefinition<T>,
@@ -38,8 +45,13 @@ export function getConfigValue<T>(
 ): T | undefined {
   const local = readScopeValue(def, "project", options);
   const global = readScopeValue(def, "global", options);
-  const merged = applyMergePolicy(def.merge, local, global);
-  return merged ?? def.default;
+  const merged = applyMergePolicy(def.merge, local, global) ?? def.default;
+  if (!def.userHomeOptOut) return merged;
+  // `homeDir` pins the global scope to the user's own ~/.argent. Without a
+  // moved home that is the global scope merged above.
+  const userHome = { homeDir: resolveHomeDir(options) };
+  if (argentHomeDir(options) === argentHomeDir(userHome)) return merged;
+  return readScopeValue(def, "global", userHome) === false ? (false as T) : merged;
 }
 
 /** The raw parsed value stored at a single scope (no merge/default). Throws on
@@ -268,16 +280,53 @@ export function getAndroidAdbServerPort(options: ConfigPathOptions = {}): number
   return typeof value === "number" ? value : null;
 }
 
+const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
+
+/**
+ * The `e2e.baselinesDirectory` of the project at `projectRoot` as an absolute
+ * path, or null when unset. Throws when its real path leads out of the Git
+ * work tree that holds the project (or out of the project, outside one).
+ */
+export function getE2eBaselinesDirectory(projectRoot: string): string | null {
+  const value = getConfigValueByKey(E2E_BASELINES_DIRECTORY_KEY, { cwd: projectRoot });
+  if (typeof value !== "string") return null;
+  const dir = path.resolve(projectRoot, value);
+  const boundary = canonicalPath(gitWorkTree(projectRoot) ?? projectRoot);
+  const inside = path.relative(boundary, realPathOfNearest(dir));
+  if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
+    throw new Error(
+      `The ${E2E_BASELINES_DIRECTORY_KEY} "${value}" of ${projectRoot} leads to a directory ` +
+        `outside ${boundary}. Use a directory inside the Git repository of the project.`
+    );
+  }
+  return dir;
+}
+
+/** The nearest ancestor of `dir` (inclusive) that has a `.git` entry, or null. */
+function gitWorkTree(dir: string): string | null {
+  if (fs.existsSync(path.join(dir, ".git"))) return dir;
+  const parent = path.dirname(dir);
+  return parent === dir ? null : gitWorkTree(parent);
+}
+
+/** The real path of `p`, or, when it does not exist, of its nearest existing ancestor plus the rest. */
+function realPathOfNearest(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(realPathOfNearest(parent), path.basename(p));
+  }
+}
+
 const AUTO_UPDATE_ENABLED_KEY = "autoUpdate.enabled";
 
 /**
- * Whether automatic updates are on. The global install is shared by every Argent
- * home, so an opt-out in ~/.argent also holds when ARGENT_HOME_DIR moves the home.
+ * Whether automatic updates are on: the value `argent config get` prints, which
+ * keeps an opt-out in ~/.argent when ARGENT_HOME_DIR moves the home.
  */
 export function isAutoUpdateEnabled(): boolean {
-  if (getConfigValueByKey(AUTO_UPDATE_ENABLED_KEY) !== true) return false;
-  const userHome = { homeDir: resolveHomeDir() };
-  return getConfigValueAtScope(AUTO_UPDATE_ENABLED_KEY, "global", userHome) !== false;
+  return getConfigValueByKey(AUTO_UPDATE_ENABLED_KEY) === true;
 }
 
 const IOS_ADDITIONAL_DEVICE_SETS_KEY = "ios.additionalDeviceSets";

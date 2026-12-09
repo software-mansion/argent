@@ -282,6 +282,7 @@ async function runTar(archive: Archive, args: string[], signal?: AbortSignal): P
   const child = spawn("tar", [...args, "-f", "-"], {
     signal,
     env: tarEnv(process.env),
+    windowsHide: true,
   });
   // An abort emits "error" as soon as SIGTERM is sent. Tar can still be writing
   // until "close", so remember the error and wait before releasing the destination.

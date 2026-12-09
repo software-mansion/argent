@@ -1,6 +1,7 @@
 /** Convert raw tool results into MCP content blocks (text / image). */
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute } from "node:path";
 import {
   materializeArtifacts,
   isArtifactHandle,
@@ -66,14 +67,21 @@ export async function toMcpContent(
 
     if (outputHint === "image") {
       if (images.length > 0) {
-        const saved: ContentBlock = { type: "text", text: `Saved: ${images[0]!.localPath}` };
+        const saved: ContentBlock = {
+          type: "text",
+          text: await savedText(images[0]!.localPath, images[0]!.data, args),
+        };
         if (suppressImage) return [saved];
         const blocks: ContentBlock[] = images.map((img) => imageBlock(img.data, img.mimeType));
         blocks.push(saved);
         return blocks;
       }
       // No image artifact — fall back to older tool-servers' `{ url, path }`.
-      return legacyImageContent(rewritten, suppressImage, ctx.signal);
+      const legacy = await legacyImageContent(rewritten, suppressImage, ctx.signal);
+      const out = requestedOut(args);
+      if (!out) return legacy;
+      const notSaved = `Could not save to ${out}: no image file came back, so any file already there is not this capture.`;
+      return [...legacy, { type: "text", text: notSaved }];
     }
 
     const blocks: ContentBlock[] = [{ type: "text", text: stringifyForText(rewritten) }];
@@ -87,6 +95,32 @@ export async function toMcpContent(
   }
 
   return [{ type: "text" as const, text: stringifyForText(result) }];
+}
+
+function requestedOut(args: unknown): string {
+  return isRecord(args) && typeof args.out === "string" ? args.out.trim() : "";
+}
+
+async function savedText(scratchPath: string, data: Buffer, args: unknown): Promise<string> {
+  const out = requestedOut(args);
+  if (!out) return `Saved: ${scratchPath}`;
+  // The tool-server accepts Windows-absolute paths, which are cwd-relative on POSIX.
+  if (!isAbsolute(out)) {
+    return `Saved: ${scratchPath}\nCould not save to ${out}: not an absolute path on this computer`;
+  }
+  try {
+    // Not normalized: path.resolve treats `..` and a trailing separator unlike the kernel.
+    await mkdir(dirname(out), { recursive: true });
+    // A FIFO would block the write and a device would take the bytes.
+    if ((await stat(out).catch(() => null))?.isFile() === false) {
+      throw new Error("not a regular file");
+    }
+    await writeFile(out, data);
+    return `Saved: ${out}`;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return `Saved: ${scratchPath}\nCould not save to ${out}: ${reason}`;
+  }
 }
 
 type TextBlock = Extract<ContentBlock, { type: "text" }>;
@@ -277,6 +311,24 @@ function formatJsonNode(rootValue: unknown, rootTopLevel: boolean): FormattedNod
   return { text: "null", multiline: false };
 }
 
+// C0 control characters other than tab and newline, plus DEL and the C1 range.
+// C1 holds the 8-bit CSI (U+009B). A reader cannot see these characters. A
+// terminal that prints the result may also act on an escape sequence they form.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/**
+ * Write control characters as `\uXXXX`, as `JSON.stringify` does for C0. This is
+ * for text sent without JSON escaping, such as a page label in an element tree.
+ */
+export function escapeControlChars(text: string): string {
+  return text.replace(CONTROL_CHARS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function stringifyForText(value: unknown): string {
+  return escapeControlChars(formatForText(value));
+}
+
 /**
  * Format a tool result for an MCP text block without wasting tokens on JSON
  * escaping or indentation while keeping structured data easy for models to read:
@@ -285,8 +337,9 @@ function formatJsonNode(rootValue: unknown, rootTopLevel: boolean): FormattedNod
  *   `description`, profiler `report`) emit compact JSON metadata first — so
  *   warnings/paths stay at the top — followed by each multi-line field raw.
  * - Everything else uses compact line-broken JSON (`formatJsonNode`).
+ * `stringifyForText` then escapes control characters in all three.
  */
-function stringifyForText(value: unknown): string {
+function formatForText(value: unknown): string {
   if (typeof value === "string") {
     // Avoid emitting an empty MCP text block, which some model APIs reject.
     return value.length > 0 ? value : '""';
@@ -549,7 +602,10 @@ export async function flowRunToMcpContent(
     const glyph = step.status ? `${STATUS_GLYPH[step.status] ?? "•"} ` : "";
     // `error` is the legacy spelling of `reason`.
     const reason = step.reason ?? step.error;
-    const suffix = reason ? ` — ${reason}` : "";
+    // A reason can quote a multi-line error: its later lines stay indented
+    // under the step, as its artifact lines are.
+    const continued = `\n  ${stepIndent(step.depth)}`;
+    const suffix = reason ? ` — ${String(reason).replaceAll("\n", continued)}` : "";
     const warning = step.warning ? ` ⚠ ${step.warning}` : "";
     const timing = step.kind === "echo" ? "" : durationSuffix(step.durationMs);
     blocks.push({
@@ -567,7 +623,11 @@ export async function flowRunToMcpContent(
     }
 
     if (step.result !== undefined) {
-      blocks.push(...(await toMcpContent(step.result, step.outputHint, ctx, step.args)));
+      // Step args come from the flow file, whose `out` must not write on this machine.
+      const renderArgs = isRecord(step.args)
+        ? { includeImageInContext: step.args.includeImageInContext }
+        : undefined;
+      blocks.push(...(await toMcpContent(step.result, step.outputHint, ctx, renderArgs)));
     }
 
     // Snapshot steps carry artifacts instead of a result.

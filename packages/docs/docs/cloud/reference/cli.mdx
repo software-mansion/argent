@@ -1,61 +1,72 @@
 ---
 sidebar_position: 1
 sidebar_label: CLI
-title: CLI reference
+title: Argent Cloud CLI reference
+description: "Every iOS command and option of argent-cloud: the global options, the session, simulator, tunnel, and test driver commands, and the exit codes."
 sidebar_custom_props:
   icon: terminal
 ---
 
+# CLI reference
+
 ```
-sim-remote [OPTIONS] <COMMAND>
+argent-cloud [OPTIONS] <COMMAND>
 ```
 
 ## Global options
 
-| Option           | Environment variable | Description                                                                                                                                                                                    |
-| ---------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--server <URL>` | `SIM_ROUTER_URL`     | The URL of the Argent Cloud server. The release binary contains the default. Pass it only if we give you another URL                                                                           |
-| -                | `SIM_REMOTE_SESSION` | The name of the session. Each name has its own daemon, so several sessions can run on one computer. See [Sessions and limits](/docs/cloud/reference/sessions#several-sessions-on-one-computer) |
+| Option           | Environment variable   | Description                                                                                                                                                                                                   |
+| ---------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--server <URL>` | `ARGENT_CLOUD_URL`     | The URL of the Argent Cloud server. The release binary contains the default. Pass it only if we give you another URL                                                                                          |
+| -                | `ARGENT_CLOUD_SESSION` | The name of the daemon. Each name has its own daemon and login, so you can use several sessions from one computer. See [Sessions and limits](/docs/cloud/reference/sessions#several-sessions-on-one-computer) |
 
 ## Session commands
 
-| Command                          | Description                                                                                                                                                                                                |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sim-remote login`               | Authenticate and reserve a machine. See the options below                                                                                                                                                  |
-| `sim-remote logout`              | Release the machine and end the session. Prints `Logged out.` and never fails                                                                                                                              |
-| `sim-remote acquire`             | Reserve a machine for the current session. Does nothing if the session already holds one. Accepts `--timeout <SECS>` and `--no-wait`                                                                       |
-| `sim-remote release`             | Release the machine and keep the session. Prints `Released.`                                                                                                                                               |
-| `sim-remote attach <MACHINE_ID>` | Point the session at a machine that you already hold. Prints `Attached to <MACHINE_ID>.`                                                                                                                   |
-| `sim-remote list-machines`       | Print one line per machine that you hold. `*` marks the current machine. Prints `No machines.` when you hold none                                                                                          |
-| `sim-remote keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping one time and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
-| `sim-remote daemon stop`         | Stop the background daemon. This releases the machine and ends the session. Prints `Daemon stopped.`                                                                                                       |
+`<MACHINE_ID>` is the ID of an iOS session in the form `<HOST_ID>/simN` (for example, `A1B2C3D4E5/sim2`).
+
+| Command                            | Description                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `argent-cloud login`               | Authenticate without reserving a session. See the options below. Prints `Logged in.` or `Logged in as <PRINCIPAL>.`                                                                                    |
+| `argent-cloud logout`              | Release every session of this login and log out. Also ends and deletes a saved sign-in. Prints `Logged out.` and never fails                                                                           |
+| `argent-cloud acquire`             | Reserve a session. Accepts `--platform ios` (default), `--timeout <SECS>`, `--no-wait`, and `--json`                                                                                                   |
+| `argent-cloud release`             | Release a session and stay logged in. Accepts `--lease <LEASE>` (needed when you hold more than one session), `--all`, and `--json`                                                                    |
+| `argent-cloud attach <MACHINE_ID>` | Switch the daemon to an iOS session that you already hold and release its previous session. Prints `Attached to <MACHINE_ID>.`                                                                         |
+| `argent-cloud list`                | Print every session that you hold. `*` marks the sessions of the current daemon. Prints `No leases.` when you hold none. Accepts `--json`                                                              |
+| `argent-cloud status`              | Print the server URL, the account and the end of a saved sign-in, and the sessions of the current daemon. Accepts `--json` (which also lists the platforms that your login can use)                    |
+| `argent-cloud stream-info [UDID]`  | Print the screen-stream endpoint, certificate fingerprint, token, and WebSocket URL when available. Pass `<UDID>` for an iOS simulator. Accepts `--lease <LEASE>` and `--json`                         |
+| `argent-cloud keepalive [TIME]`    | Reset the idle clock of the daemon. Without `TIME`, ping once and exit. With `TIME` (`90s`, `30m`, `2h`, or a number of seconds), ping every 5 seconds for that long. `0` and other units are rejected |
+| `argent-cloud daemon stop`         | Stop the background daemon. This releases every session of the daemon and logs you out, but keeps a saved sign-in. Prints `Daemon stopped.`                                                            |
 
 `login` accepts these options:
 
-| Option             | Description                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------- |
-| `--api-key <KEY>`  | The API key. Without the option, `login` reads `SIM_REMOTE_API_KEY`                           |
-| `--timeout <SECS>` | The maximum wait for a free machine. The default is `1800`. The server caps the value at 3600 |
-| `--no-wait`        | Fail at once when no machine is free                                                          |
-| `--no-acquire`     | Log in without a machine                                                                      |
+| Option            | Description                                                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <KEY>` | The API key. Without the option, `login` reads `ARGENT_CLOUD_API_KEY`. The shell history keeps the key, so prefer the variable. A bare `--api-key` asks for the key and hides the input |
 
-`--timeout`, `--no-wait` and `--no-acquire` exclude each other.
+Without `--api-key` and without `ARGENT_CLOUD_API_KEY`, `login` in a terminal signs you in with your dashboard account through the browser, or uses the saved sign-in from an earlier `login`. See [Sign in with your account](/docs/cloud/fundamentals/installation#sign-in-with-your-account). In CI (`CI` set) or without a terminal—for example, in a script or an agent—`login` never opens the browser. With no other credential, it exits with a usage error.
 
-`login` and `acquire` print `Waiting for an available machine...` while they wait. `login` prints `Logged in. Acquired machine <MACHINE_ID>.` on success, or `Logged in.` with `--no-acquire`.
+`acquire` accepts these options:
+
+| Option             | Description                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| `--platform ios`   | The platform to reserve. The default is `ios`                                         |
+| `--timeout <SECS>` | The maximum wait for a free session. The default is `1800`. The server caps the value |
+| `--no-wait`        | Fail at once when no session is free. Mutually exclusive with `--timeout`             |
+| `--json`           | Print the reserved session as JSON                                                    |
 
 ## Simulator commands
 
-| Command                               | Description                                                                                                                                                                                                                                                                                |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sim-remote simctl [ARGS...]`         | Run `xcrun simctl` on the machine with the same arguments. `sim-remote` reproduces the stdout, the stderr and the exit code of `simctl`. Without arguments, `simctl` prints its own usage. See [simctl passthrough](/docs/cloud/reference/simctl) for the subcommands that use local files |
-| `sim-remote input tap <UDID> <X> <Y>` | Tap the screen at a point. `X` and `Y` are fractions of the screen size from `0.0` to `1.0`. `0.5 0.5` is the centre of the screen                                                                                                                                                         |
-| `sim-remote fold <UDID> <TARGET>`     | Fold or unfold a foldable simulator. See [The fold command](#the-fold-command)                                                                                                                                                                                                             |
-| `sim-remote logs <UDID>`              | Download the crash reports and the logs of a simulator. See [The logs command](#the-logs-command)                                                                                                                                                                                          |
+| Command                                 | Description                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent-cloud simctl [ARGS...]`         | Run `xcrun simctl` on the dedicated simulator host with the same arguments. `argent-cloud` reproduces the stdout, the stderr, and the exit code of `simctl`. Without arguments, `simctl` prints its own usage. See [simctl passthrough](/docs/cloud/reference/simctl) for the subcommands that use local files |
+| `argent-cloud input tap <UDID> <X> <Y>` | Tap the screen at a point. `X` and `Y` are fractions of the screen size from `0.0` to `1.0`. `0.5 0.5` is the center of the screen                                                                                                                                                                             |
+| `argent-cloud fold <UDID> <TARGET>`     | Fold or unfold a foldable simulator. See [The fold command](#the-fold-command)                                                                                                                                                                                                                                 |
+| `argent-cloud logs <UDID>`              | Download the crash reports and the logs of a simulator. See [The logs command](#the-logs-command)                                                                                                                                                                                                              |
 
 ### The fold command
 
 ```
-sim-remote fold <UDID> <closed|half-open|open|DEGREES> [--json]
+argent-cloud fold <UDID> <closed|half-open|open|DEGREES> [--json]
 ```
 
 `fold` moves the hinge of a foldable simulator, such as the iPhone Duo. The target is a posture or an angle in degrees from `0` (closed) to `180` (open). `half-open` is `120` degrees.
@@ -63,23 +74,23 @@ sim-remote fold <UDID> <closed|half-open|open|DEGREES> [--json]
 The command returns after the simulator changes panels. It prints the panel that shows the screen: the cover panel (screen `1`) or the inner panel.
 
 ```
-$ sim-remote fold <UDID> open
+$ argent-cloud fold <UDID> open
 Hinge at 180°. Live panel: inner (screen 3)
 ```
 
-`closed` and `open` always change the panel. A fold between two other angles can keep the current panel. If the panel is not the panel that the angle implies, `sim-remote` prints a warning. `sim-remote` refuses a simulator that is not foldable.
+`closed` and `open` always change the panel. A fold between two other angles can keep the current panel. If the panel is not the panel that the angle implies, `argent-cloud` prints a warning. `argent-cloud` refuses a simulator that is not foldable.
 
-With `--json`, the command prints the result as JSON. `live_screen` is `null` if the machine cannot find the panel. `warning` is present only if there is a warning.
+With `--json`, the command prints the result as JSON. `live_screen` is `null` if the simulator host cannot find the panel. `warning` is present only if there is a warning.
 
 ```
-$ sim-remote fold <UDID> open --json
+$ argent-cloud fold <UDID> open --json
 {"hinge_angle":180.0,"live_screen":3}
 ```
 
 After a fold, these use the panel that shows the screen:
 
-- `sim-remote input`
-- `sim-remote simctl io <UDID> screenshot` and `recordVideo` without `--display`
+- `argent-cloud input`
+- `argent-cloud simctl io <UDID> screenshot` and `recordVideo` without `--display`
 - The live stream, and the input that a viewer sends
 
 The points of `input` are fractions of the size of that panel. Unfolded, the iPhone Duo shows a landscape UI on a panel that is portrait, as an iPhone in landscape does. The frame size of the live stream changes with the panel.
@@ -87,16 +98,16 @@ The points of `input` are fractions of the size of that panel. Unfolded, the iPh
 ### The logs command
 
 ```
-sim-remote logs <UDID> [--kind <KIND>]... [--process <NAME>]... [--last <DURATION>] [--archive <FILE>]
+argent-cloud logs <UDID> [--kind <KIND>]... [--process <NAME>]... [--last <DURATION>] [--archive <FILE>]
 ```
 
-`logs` collects the logs of one simulator on the machine and downloads them as one bundle. See [Get crash reports and logs](/docs/cloud/guides/logs).
+`logs` collects the logs of one simulator on the simulator host and downloads them as one bundle. See [Get crash reports and logs](/docs/cloud/guides/logs).
 
 | Option              | Description                                                                                                                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--kind <KIND>`     | A kind of logs to collect: `crash`, `system` or `unified`. Repeat the option for more kinds. Without the option, `logs` collects all kinds                                                                               |
-| `--process <NAME>`  | Keep only the crash reports and the unified log records of one app. `NAME` is a bundle identifier or the name of an executable. Repeat the option for more apps. A name with `"`, `\` or a control character is rejected |
-| `--last <DURATION>` | The time range of the unified log: `90s`, `30m`, `2h`, or a number of seconds. The default is `10m`. The machine rounds the value up to full minutes. `0` and other units are rejected                                   |
+| `--kind <KIND>`     | A kind of logs to collect: `crash`, `system`, or `unified`. Repeat the option for more kinds. Without the option, `logs` collects all kinds                                                                              |
+| `--process <NAME>`  | Keep only the crash reports and the unified log records of one app. `NAME` is a bundle identifier or the name of an executable. Repeat the option for more apps. A name with `"`, `\`, or a control character is invalid |
+| `--last <DURATION>` | The time range of the unified log: `90s`, `30m`, `2h`, or a number of seconds. The default is `10m`. The simulator host rounds the value up to full minutes. `logs` rejects `0` and other units                          |
 | `--archive <FILE>`  | Save the bundle as a `.tar.gz` file at `FILE` and do not unpack it. Prints `Wrote logs to: <FILE>`                                                                                                                       |
 
 The kinds have these sources and these directories in the bundle:
@@ -104,10 +115,10 @@ The kinds have these sources and these directories in the bundle:
 | Kind      | Directory  | Content                                                                                                                                    |
 | --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `crash`   | `crash/`   | The crash reports (`.ips` files) of the processes of the simulator. A report that macOS retired has the prefix `Retired-` in its file name |
-| `system`  | `system/`  | The log directory of the simulator, with `system.log`, the install logs and the asset logs. `--process` does not filter this kind          |
+| `system`  | `system/`  | The log directory of the simulator, with `system.log`, the install logs, and the asset logs. `--process` does not filter this kind         |
 | `unified` | `unified/` | `log.txt`, the output of `log show --style compact` for the time range. The simulator must be booted                                       |
 
-`logs` resolves a bundle identifier to the executable of the app on the machine. The crash reports and the log records carry the name of the executable.
+`logs` resolves a bundle identifier to the executable of the app on the simulator host. The crash reports and the log records carry the name of the executable.
 
 Without `--archive`, `logs` unpacks the bundle into a new directory with the prefix `sim-remote-logs-` in the temporary directory of your computer. The first line of the output is the path of the directory. Each of the next lines starts with two spaces and names one file, or one kind that `logs` skipped:
 
@@ -119,44 +130,55 @@ Without `--archive`, `logs` unpacks the bundle into a new directory with the pre
   <KIND>: skipped — <REASON>
 ```
 
-A kind without logs does not fail the command. `logs` skips the unified log of a simulator that is not booted. When the text of the unified log is larger than 64 MiB, the machine keeps the most recent 64 MiB, and the line of `unified/log.txt` says so.
+Missing logs of one kind do not cause the command to fail. `logs` skips the unified log of a simulator that is not booted. When the text of the unified log is larger than 64 MiB, the simulator host keeps the most recent 64 MiB, and the line of `unified/log.txt` says so.
 
 The bundle contains the manifest `.sim-remote-logs.json`:
 
-| Field     | Description                                                                                                                                                                      |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `udid`    | The UDID of the simulator                                                                                                                                                        |
-| `entries` | One object per file: `kind`, `entry` (the path in the bundle), `process` (the process of a crash report) and `note` (a remark about the file). `process` and `note` are optional |
-| `skipped` | One object per kind that `logs` skipped: `kind` and `reason`. The field is absent when `logs` skipped no kind                                                                    |
+| Field     | Description                                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `udid`    | The UDID of the simulator                                                                                                                                                         |
+| `entries` | One object per file: `kind`, `entry` (the path in the bundle), `process` (the process of a crash report), and `note` (a remark about the file). `process` and `note` are optional |
+| `skipped` | One object per kind that `logs` skipped: `kind` and `reason`. The field is absent when `logs` skipped no kind                                                                     |
 
 ## Tunnel commands
 
-| Command                                          | Description                                                                                                                                                                                                 |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sim-remote reverse start <UDID> <PORT>`         | Let the simulator reach `localhost:<PORT>` on your computer. Prints `Tunnel active, forwarding port <PORT> for <UDID>.`                                                                                     |
-| `sim-remote reverse stop <UDID> <PORT>`          | Close the reverse tunnel. Prints `Tunnel closed for <UDID> port <PORT>.`                                                                                                                                    |
-| `sim-remote reverse status`                      | Print a table with the columns `UDID` and `PORT`, or `No active tunnels.`                                                                                                                                   |
-| `sim-remote forward start <UDID> <LOCAL:REMOTE>` | Bind `127.0.0.1:<LOCAL>` on your computer and send the traffic to `127.0.0.1:<REMOTE>` on the machine. A single port, for example `8000`, uses the same number on both sides. Ports must be from 1 to 65535 |
-| `sim-remote forward stop <LOCAL_PORT>`           | Close the forward tunnel that is bound to the local port. Prints `Forward tunnel on local port <LOCAL_PORT> closed.`                                                                                        |
-| `sim-remote forward status`                      | Print a table with the columns `UDID`, `LOCAL PORT` and `REMOTE PORT`, or `No active forward tunnels.`                                                                                                      |
+| Command                                            | Description                                                                                                                                                                                                         |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent-cloud reverse start <UDID> <PORT>`         | Let the simulator reach `localhost:<PORT>` on your computer. Prints `Tunnel active, forwarding port <PORT> for <UDID>.`                                                                                             |
+| `argent-cloud reverse stop <UDID> <PORT>`          | Close the reverse tunnel. Prints `Tunnel closed for <UDID> port <PORT>.`                                                                                                                                            |
+| `argent-cloud reverse status`                      | Print a table with the columns `UDID` and `PORT`, or `No active tunnels.`                                                                                                                                           |
+| `argent-cloud forward start <UDID> <LOCAL:REMOTE>` | Bind `127.0.0.1:<LOCAL>` on your computer and send the traffic to `127.0.0.1:<REMOTE>` on the simulator host. A single port (for example, `8000`) uses the same number on both sides. Ports must be from 1 to 65535 |
+| `argent-cloud forward stop <LOCAL_PORT>`           | Close the forward tunnel that is bound to the local port. Prints `Forward tunnel on local port <LOCAL_PORT> closed.`                                                                                                |
+| `argent-cloud forward status`                      | Print a table with the columns `UDID`, `LOCAL PORT`, and `REMOTE PORT`, or `No active forward tunnels.`                                                                                                             |
 
-A forward tunnel reaches only the servers that your own session started on the machine. Both tunnel types close when the session moves to another machine through `attach`, `acquire`, `release` or a new `login`.
+A forward tunnel reaches only the servers that your own session started on the simulator host. Both tunnel types close when the daemon releases its session or switches to another session (for example, through `attach`, `release`, or `logout`).
 
 ## Test driver commands
 
-| Command                                                        | Description                                                                                                                                                                                                                                   |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sim-remote install-shims [--shell posix\|fish] [--dir <DIR>]` | Write the Maestro and Appium stand-ins and print the shell code that puts them on `PATH`. `--shell` selects the dialect; the default comes from `$SHELL`. `--dir` selects the directory. See [Test driver shims](/docs/cloud/reference/shims) |
+| Command                                                          | Description                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent-cloud install-shims [--shell posix\|fish] [--dir <DIR>]` | Write the Maestro and Appium stand-ins and print the shell code that puts them on `PATH`. `--shell` selects the dialect; the default comes from `$SHELL`. `--dir` selects the directory. See [Test driver shims](/docs/cloud/reference/shims) |
+
+## Legacy `sim-remote` commands and variables
+
+When you invoke the same binary as `sim-remote`, it exposes the older iOS-only commands for backward compatibility:
+
+- `sim-remote login` reserves a session by default and accepts `--timeout`, `--no-wait`, and `--no-acquire`.
+- `sim-remote acquire` does not accept `--platform`.
+- `sim-remote list-machines` lists the sessions that you hold.
+- `sim-remote moq-info <UDID>` prints the stream details for a simulator.
+
+Every `ARGENT_CLOUD_*` environment variable also accepts its older name when the newer name is unset: `SIM_REMOTE_API_KEY` (and `SIM_ROUTER_API_KEY`), `SIM_ROUTER_URL`, `SIM_REMOTE_SESSION`, `SIM_REMOTE_IDLE_TIMEOUT_SECS`, `SIM_REMOTE_SHIM_DIR`, `SIM_REMOTE_BIN`, and `SIM_REMOTE_SHIM_XCODE_VERSION`.
 
 ## Exit codes
 
-| Code              | Meaning                                                                                                  |
-| ----------------- | -------------------------------------------------------------------------------------------------------- |
-| `0`               | Success                                                                                                  |
-| `1`               | A client error. `sim-remote` prints `error: <message>` and, when available, `  hint: <advice>` on stderr |
-| `2`               | `login` has no server URL. Pass `--server <URL>` or set `SIM_ROUTER_URL`                                 |
-| The `simctl` code | Under `sim-remote simctl`, the exit code of `simctl` on the machine                                      |
+| Code              | Meaning                                                                                                    |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- |
+| `0`               | Success                                                                                                    |
+| `1`               | A client error. `argent-cloud` prints `error: <message>` and, when available, `  hint: <advice>` on stderr |
+| `2`               | Invalid arguments, or `login` has no server URL. Pass `--server <URL>` or set `ARGENT_CLOUD_URL`           |
+| The `simctl` code | Under `argent-cloud simctl`, the exit code of `simctl` on the simulator host                               |
 
-When the consumer of the output closes the pipe, for example `| head`, `sim-remote` stops the remote command too.
+When the receiving program closes the pipe (for example, in `| head`), `argent-cloud` also stops the remote command.
 
-Run `sim-remote --help` for the full set of options. The `sim-remote` binary has no `help` subcommand.
+Run `argent-cloud --help` for the full set of options. The `argent-cloud` binary has no `help` subcommand.

@@ -2,8 +2,11 @@ import { z } from "zod";
 import { ServiceState, isLiveServiceState } from "@argent/registry";
 import type { Registry, ToolDefinition } from "@argent/registry";
 import { resolveDevice } from "../../utils/device-info";
-import { isExternalId } from "../../utils/external-devices";
-import { deviceIdOwningUrn, transportNamespacesForPlatform } from "./device-services";
+import {
+  deviceIdOwningUrn,
+  providerOwnedUrns,
+  transportNamespacesForPlatform,
+} from "./device-services";
 
 const zodSchema = z.object({
   udid: z
@@ -20,8 +23,9 @@ export function createStopSimulatorServerTool(
     id: "stop-simulator-server",
     description: `Stop the transport session for one device (simulator-server, physical iOS runner, Chromium CDP, or TV daemons).
 Use when restarting a wedged transport or freeing one device without affecting others (not routinely after every task; use \`stop-all-simulator-servers\` with \`devices\` to also stop devtools/profilers/debuggers). On Chromium, also ends the JS debugger session.<flag:macos-apps> On Mac apps, also stops native capture (discarding records) and screen recording.</flag:macos-apps>
-Returns \`{ stopped, udid }\` (\`stopped: false\` if none was running). Fails only on invalid input.`,
+Returns \`{ stopped, udid }\` (\`stopped: true\` if any of these services was running, \`false\` if none was). A simulator-server that Argent did not start keeps running and does not count, so on a TV target \`stopped\` can be true from the TV daemons alone. Fails only on invalid input.`,
     zodSchema,
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) => `Stopping simulator server for ${params.udid}`,
       completedMsg: ({ params }) => `Stopped simulator server for ${params.udid}`,
@@ -39,14 +43,6 @@ Returns \`{ stopped, udid }\` (\`stopped: false\` if none was running). Fails on
       const platform = resolveDevice(udid).platform;
       const namespaces = transportNamespacesForPlatform(platform);
 
-      /**
-       * An external device has no server of ours to stop. Its `dispose()` is
-       * a no-op by design. Still drop the cached handles so the next call
-       * re-resolves against the provider's state, but report `stopped: false`.
-       * A clean no-op beats an error for an agent that calls this on every device.
-       */
-      const external = isExternalId(udid);
-
       const snapshot = registry.getSnapshot();
       let stopped = false;
       // Scanned rather than fetched by exact URN, so ids resolve through the
@@ -55,11 +51,19 @@ Returns \`{ stopped, udid }\` (\`stopped: false\` if none was running). Fails on
       const urns = [...snapshot.services.keys()].filter(
         (urn) => deviceIdOwningUrn(urn, namespaces, [udid]) !== undefined
       );
+
+      const providerUrns = await providerOwnedUrns(registry, urns);
+
       for (const urn of urns) {
         const entry = snapshot.services.get(urn);
         if (!entry || entry.state === ServiceState.IDLE) continue;
 
-        if (external) {
+        // A provider's simulator-server is borrowed and its `dispose()` is a
+        // no-op by design: drop the cached handle so the next call re-resolves
+        // against the provider's state, but do not report it stopped. Only that
+        // one URN is borrowed; TvControl and IosDeviceRunner of the same device
+        // are Argent's own and fall through like any other.
+        if (providerUrns.has(urn)) {
           await registry.disposeService(urn);
           continue;
         }

@@ -158,7 +158,7 @@ describe("discoverChromiumDevices", () => {
     expect(devices).toEqual([]);
   });
 
-  it("filters out ports with no page targets", async () => {
+  it("lists a running browser with every tab closed", async () => {
     const server = await startFakeCdpServer({
       responses: {
         list: [
@@ -168,14 +168,19 @@ describe("discoverChromiumDevices", () => {
     });
     serversToCleanup.push(server);
     const devices = await discoverChromiumDevices({ timeoutMs: 1500, ports: [server.port] });
-    expect(devices).toEqual([]);
+    expect(devices).toEqual([expect.objectContaining({ port: server.port, title: "", url: "" })]);
   });
 
-  it("keeps a running app tracked while it has no page target", async () => {
-    // An Electron app whose last window closed keeps answering /json/version
-    // while /json/list reports no page. Pruning it there loses the app for
-    // good, since nothing but a fresh boot re-adds a port.
-    let pages: object[] = [];
+  it("keeps a running app tracked while it shows only devtools pages", async () => {
+    let pages: object[] = [
+      {
+        id: "d",
+        type: "page",
+        title: "DevTools",
+        url: "devtools://devtools/bundled/inspector.html",
+        webSocketDebuggerUrl: "ws://127.0.0.1:0/devtools/page/d",
+      },
+    ];
     const server = await startFakeCdpServer({ responses: { list: () => pages } });
     serversToCleanup.push(server);
     trackChromiumPort(server.port);
@@ -185,7 +190,6 @@ describe("discoverChromiumDevices", () => {
     expect(getCandidateChromiumPorts()).toContain(server.port);
     expect(JSON.parse(fs.readFileSync(TEST_PORTS_FILE, "utf8"))).toContain(server.port);
 
-    // The window comes back: the app must be discoverable again.
     pages = [
       {
         id: "abc",

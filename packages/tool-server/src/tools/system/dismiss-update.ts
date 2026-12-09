@@ -19,7 +19,7 @@ interface DismissUpdateResult {
   message: string;
   /** ISO 8601 end of the silence; null after `hours: 0`. */
   remindersResumeAt: string | null;
-  /** False when ~/.argent could not be written: it holds only in this tool-server. */
+  /** False when the Argent home could not be written: it holds only in this tool-server. */
   persisted: boolean;
   /** The version the reminder would offer, or null when nothing is pending. */
   pendingVersion: string | null;
@@ -61,8 +61,8 @@ export const dismissUpdateTool: ToolDefinition<{ hours: number }, DismissUpdateR
       ? `v${pendingVersion} stays available and nothing was installed.`
       : `No update is pending right now; one that appears before then stays silent too.`;
     const scope = persisted
-      ? `on every Argent tool-server on this machine`
-      : `in this tool-server only, and only until it restarts: ~/.argent could not be written, so other tool-servers still show reminders`;
+      ? `on every Argent tool-server of this Argent home`
+      : `in this tool-server only, and only until it restarts: the Argent home could not be written, so other tool-servers still show reminders`;
     return {
       message:
         `Update reminders are off until ${local} (${end.toISOString()}) ${scope}. ${pending} ` +

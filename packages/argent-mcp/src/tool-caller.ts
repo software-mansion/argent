@@ -1,4 +1,10 @@
-import { createToolsClient, type ToolMeta, type ToolsServerHandle } from "@argent/tools-client";
+import {
+  CALLER_DEADLINE_HEADER,
+  createToolsClient,
+  signalDeadline,
+  type ToolMeta,
+  type ToolsServerHandle,
+} from "@argent/tools-client";
 
 const MAX_RETRIES = 4;
 const EXP_BACKOFF_BASE = 250;
@@ -35,7 +41,20 @@ export async function fetchWithReconnect(
       const signal = callerSignal
         ? AbortSignal.any([controller.signal, callerSignal])
         : controller.signal;
-      return await fetch(getUrl(), { ...attemptInit, signal });
+      const headers = new Headers(attemptInit?.headers);
+      // The tools client declares its wait as of the call; a nearer limit of
+      // this attempt replaces it.
+      const declared = Number(headers.get(CALLER_DEADLINE_HEADER));
+      const callerDeadline = callerSignal ? signalDeadline(callerSignal) : undefined;
+      const waitMs = Math.min(
+        Number.isSafeInteger(declared) && declared > 0 ? declared : Infinity,
+        fetchTimeoutMs ?? Infinity,
+        callerDeadline === undefined ? Infinity : callerDeadline - performance.now()
+      );
+      if (waitMs !== Infinity) {
+        headers.set(CALLER_DEADLINE_HEADER, String(Math.max(1, Math.ceil(waitMs))));
+      }
+      return await fetch(getUrl(), { ...attemptInit, headers, signal });
     } catch (err) {
       lastError = err;
       // The caller stopped waiting, so a retry would only queue work behind
@@ -110,8 +129,15 @@ interface ToolCaller {
   callTool(
     name: string,
     args: unknown,
-    opts?: { signal?: AbortSignal }
-  ): Promise<{ result: unknown; outputHint?: string; note?: string; profiling?: boolean }>;
+    opts?: { signal?: AbortSignal; headers?: Record<string, string> }
+  ): Promise<{
+    result: unknown;
+    outputHint?: string;
+    note?: string;
+    profiling?: boolean;
+    /** A failure the tool returned rather than threw: a failed e2e test, an unmet wait. */
+    failure?: string;
+  }>;
 }
 
 // A tool-server URL without `http://` either fails `new URL`, whose error names
@@ -159,6 +185,7 @@ export function createToolCaller(deps: ToolCallerDeps): ToolCaller {
   const client = createToolsClient({
     baseUrl: async () => ({ ...deps.getHandle(), remote: deps.remote }),
     headers: deps.extraHeaders,
+    ignoreEnvSession: true,
     refuseRelativeProjectPaths: true,
     fetchImpl: async (url, init, meta) => {
       // A retry cannot fix a URL that does not parse, so fail at once.
@@ -177,8 +204,18 @@ export function createToolCaller(deps: ToolCallerDeps): ToolCaller {
   return {
     fetchTools: client.fetchTools,
     async callTool(name, args, opts) {
-      const { data, note, outputHint, profiling } = await client.callTool(name, args, opts);
-      return { result: data, outputHint, note, ...(profiling ? { profiling } : {}) };
+      const { data, note, outputHint, profiling, failure } = await client.callTool(
+        name,
+        args,
+        opts
+      );
+      return {
+        result: data,
+        outputHint,
+        note,
+        ...(profiling ? { profiling } : {}),
+        ...(failure !== undefined ? { failure } : {}),
+      };
     },
   };
 }

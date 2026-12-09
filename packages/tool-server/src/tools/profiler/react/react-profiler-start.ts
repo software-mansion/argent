@@ -72,7 +72,7 @@ export const NO_RENDERERS_ATTACHED_ERROR =
  */
 const UNKNOWN_DEVICE_NOTE =
   "Two or more devices share this Metro, and Argent could not tell which of them runs this app. " +
-  "So taps and swipes on that device still return a screenshot and an element tree, and the " +
+  "So taps and swipes on that device still run post-action screen captures, and the " +
   "capture loads the app while the profiler records. To avoid this, run the app on its own Metro port.";
 
 type ReadStateResult =
@@ -230,6 +230,7 @@ export function createReactProfilerStartTool(
 Returns \`{ started_at, startedAtEpochMs, hermes_version, detected_architecture }\` or \`{ already_running: true, mine, owner, … }\` (ask approval before \`force: true\`). On iOS and Android, a warning names the apps with native network capture on.
 Fails if Hermes or Metro CDP is unreachable.`,
     zodSchema,
+    destructive: true,
     interaction: {
       startedMsg: () => "Starting React profiler",
       completedMsg: ({ result }) =>
@@ -569,7 +570,7 @@ Fails if Hermes or Metro CDP is unreachable.`,
           withTakeover(
             `The React profiler session for ${api.deviceId} was torn down while the profiler was ` +
               `starting, so nothing is recorded. One tool-server serves every agent using this ` +
-              `argent install, so another agent may have run stop-all-simulator-servers. Call ` +
+              `Argent install and home, so another agent may have run stop-all-simulator-servers. Call ` +
               `react-profiler-start again.`
           ),
           {

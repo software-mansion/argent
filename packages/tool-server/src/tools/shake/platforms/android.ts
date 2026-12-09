@@ -16,8 +16,27 @@ import type { ShakeParams, ShakeResult, ShakeServices } from "../types";
  * is left permanently tilted and auto-rotation misbehaves for every later test.
  */
 
-/** Peak |acceleration| per axis swing, in m/s². Well above any shake threshold in the wild. */
+/** Peak |acceleration| per Z-axis swing in portrait/default poses, in m/s². */
 const SHAKE_AMPLITUDE = 30;
+
+/**
+ * Dominant-axis hold and perpendicular swing amplitudes (in m/s²) used when the
+ * device rests inside one of the emulator host's non-default orientation cones
+ * (+X landscape, -X reverse landscape, -Y reverse portrait).
+ *
+ * `35 / hypot(35, 15) ≈ 0.919 > 0.9` keeps every sample inside the resting host
+ * cone (preventing both dimension changes and 180° flips), `15 > 13.04` clears
+ * React Native's and Expo's 1.33g shake threshold on every swing, and
+ * `hypot(35, 15) ≈ 38.1 < 4g` stays within a 4g accelerometer range.
+ */
+const CONE_HOLD_AMPLITUDE = 35;
+const CONE_SWING_AMPLITUDE = 15;
+
+/**
+ * Dot-product threshold from the emulator host's `ScreenshotUtils::deriveRotation`
+ * (`fabs(dot(normalize(accel), axis) - 1) < 0.1`, i.e., `dot > 0.9`, ~25.8°).
+ */
+const HOST_ORIENTATION_DOT_THRESHOLD = 0.9;
 
 /**
  * Direction changes per gesture. Detectors want several reversals inside a short
@@ -74,6 +93,39 @@ function restingVectorFrom(stdout: string): Vec3 {
   const magnitude = Math.hypot(read.x, read.y, read.z);
   if (magnitude < MIN_REST_MAGNITUDE || magnitude > MAX_REST_MAGNITUDE) return DEFAULT_REST;
   return read;
+}
+
+/**
+ * Classifies a resting acceleration vector into the same coarse orientation cone
+ * the emulator host uses for display capture (`ScreenshotUtils::deriveRotation`):
+ * vectors with `dot(normalize(v), axis) > 0.9` (~25.8°) around `+X`, `-X`, or
+ * `-Y` render landscape, reverse landscape, or reverse portrait respectively;
+ * everything else renders upright portrait.
+ */
+type HostOrientation = "portrait" | "landscape" | "reverse-landscape" | "reverse-portrait";
+
+function hostOrientationFor(v: Vec3): HostOrientation {
+  const threshold = Math.hypot(v.x, v.y, v.z) * HOST_ORIENTATION_DOT_THRESHOLD;
+  if (v.x > threshold) return "landscape";
+  if (-v.x > threshold) return "reverse-landscape";
+  if (-v.y > threshold) return "reverse-portrait";
+  return "portrait";
+}
+
+function swingSampleFor(rest: Vec3, orientation: HostOrientation, direction: 1 | -1): Vec3 {
+  switch (orientation) {
+    case "landscape":
+      return { x: CONE_HOLD_AMPLITUDE, y: direction * CONE_SWING_AMPLITUDE, z: 0 };
+    case "reverse-landscape":
+      return { x: -CONE_HOLD_AMPLITUDE, y: direction * CONE_SWING_AMPLITUDE, z: 0 };
+    case "reverse-portrait":
+      return { x: direction * CONE_SWING_AMPLITUDE, y: -CONE_HOLD_AMPLITUDE, z: 0 };
+    case "portrait":
+      // Assign `direction * SHAKE_AMPLITUDE` directly (rather than offsetting
+      // `rest.z`) so both halves clear React Native's `13.04 m/s²` threshold
+      // (including `az = z - g` when resting face-down) while staying within 4g.
+      return { x: rest.x, y: rest.y, z: direction * SHAKE_AMPLITUDE };
+  }
 }
 
 /** `emu sensor set` wants plain decimals; toFixed keeps exponent notation out of the wire format. */
@@ -163,17 +215,16 @@ export const androidImpl: PlatformImpl<ShakeServices, ShakeParams, ShakeResult> 
         );
       }
 
+      // Keep every swung sample inside the resting pose's emulator-host capture
+      // orientation so host-side captures and screen recordings neither resize
+      // (portrait <-> landscape) nor flash upside down mid-shake.
+      const hostOrientation = hostOrientationFor(rest);
+
       try {
         for (let gesture = 0; gesture < count; gesture++) {
           for (let swing = 0; swing < SWINGS_PER_SHAKE; swing++) {
-            // Alternate on X around the resting vector, leaving gravity on the
-            // other axes, so the pose reads as "jerked sideways", not "tumbling".
             const direction = swing % 2 === 0 ? 1 : -1;
-            await setAcceleration({
-              x: rest.x + direction * SHAKE_AMPLITUDE,
-              y: rest.y,
-              z: rest.z,
-            });
+            await setAcceleration(swingSampleFor(rest, hostOrientation, direction));
             await sleep(SWING_INTERVAL_MS);
           }
         }

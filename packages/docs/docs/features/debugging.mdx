@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2
 sidebar_label: Debugging
-title: Debug mobile, web and desktop apps with an AI agent
+title: Debug mobile, web, and desktop apps with an AI agent
 description: Argent connects the AI coding agent to the running app. The agent reads console logs, runs JavaScript, and reads the React component tree and the native view tree.
 sidebar_custom_props:
   icon: bug
@@ -49,17 +49,17 @@ The agent reproduces a failed state. The agent restarts the app, reloads the Met
 
 ## Example instructions
 
-- "The profile screen shows an empty list. Find the cause."
-- "Read the console errors after I tap the submit button."
-- "Which component renders the red banner at the top of the screen?"
-- "Print the content of the user store after the login."
-- "This button does not react to a tap. Find the view that gets the touch."
+- “The profile screen shows an empty list. Find the cause.”
+- “Read the console errors after I tap the submit button.”
+- “Which component renders the red banner at the top of the screen?”
+- “Print the content of the user store after the login.”
+- “This button does not react to a tap. Find the view that gets the touch.”
 
 ## Limits
 
-- In React Native apps that use React Native DevTools, Hermes sends its most recent logs to Argent when the debugger connects. The agent sees the logs from the start of the app, for example the warnings at launch.
+- In React Native apps that use React Native DevTools, Hermes sends its most recent logs to Argent when the debugger connects. The agent sees the logs from the start of the app (for example, the warnings at launch).
 - Hermes keeps 1000 logs at most. If the app writes more logs before the debugger connects, the agent does not see the oldest logs.
-- In other apps, for example Chromium, Electron and Vega apps, Argent collects the logs from the moment the debugger connects. The agent does not see the earlier logs. Do the operation again after the agent connects.
+- In other apps (including Chromium, Electron, and Vega apps), Argent collects the logs from the moment the debugger connects. The agent does not see the earlier logs. Do the operation again after the agent connects.
 - The agent connects to one app at a time.
 
-Argent does this with the `debugger-*`, `native-*` and `chromium-*` tools. The [tools reference](/docs/reference/tools) contains all tools.
+Argent does this with the `debugger-*`, `native-*`, and `chromium-*` tools. The [tools reference](/docs/reference/tools) contains all tools.

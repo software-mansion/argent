@@ -1,47 +1,54 @@
 ---
 sidebar_position: 6
 sidebar_label: Troubleshooting
-title: Troubleshooting
+title: Troubleshoot Argent Cloud
+description: The error messages of argent-cloud, their causes, and the actions that fix them, plus the symptoms of common Argent Cloud problems.
 sidebar_custom_props:
   icon: life-buoy
 ---
 
-`sim-remote` prints `error: <message>` on stderr. When there is an action to take, a second line `  hint: <advice>` follows, with two leading spaces. The exit code is `1`.
+# Troubleshooting
+
+`argent-cloud` prints `error: <message>` on stderr. If you can take action, a second line starts with two spaces: `  hint: <advice>`. The exit code is `1`.
 
 ## Error messages
 
-| Message                                                        | Cause                                                             | Action                                                                                                                    |
-| -------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `not logged in`                                                | The daemon holds no session                                       | Run `sim-remote login`                                                                                                    |
-| `your session is no longer valid`                              | The token expired, or the API key was replaced                    | Run `sim-remote login`                                                                                                    |
-| `authentication failed: <detail>`                              | The server rejected the API key                                   | Check `SIM_REMOTE_API_KEY` or `--api-key`                                                                                 |
-| `client/server protocol mismatch: <detail>`                    | The binary is too old for the server                              | Download the latest release of `sim-remote`                                                                               |
-| `no simulator is available right now`                          | All machines of your team are busy                                | Run the command again with `--timeout <SECS>` to wait for a free machine                                                  |
-| `you no longer hold a machine`                                 | The machine was released, for example after the idle timeout      | Run `sim-remote acquire`, or `sim-remote attach <MACHINE_ID>` for a machine that you still hold                           |
-| `your machine is offline`                                      | The machine lost its connection to the server                     | Wait a few seconds and run the command again. If it stays offline, run `sim-remote release` and then `sim-remote acquire` |
-| `you do not hold that machine`                                 | The id given to `attach` is not yours                             | Run `sim-remote list-machines` to see the machines that you hold                                                          |
-| `the server is busy right now`                                 | The server rate limits your requests                              | Wait a moment and run the command again                                                                                   |
-| `could not reach sim-router at <URL>`                          | No connection to the server                                       | Check your network and the `--server` URL                                                                                 |
-| `the request to sim-router timed out`                          | The server did not answer in time                                 | Run the command again                                                                                                     |
-| `the sim-remote daemon is not responding: <detail>`            | The daemon on your computer is stuck                              | Run `sim-remote daemon stop`, then run the command again                                                                  |
-| `upload exceeds the 1 GiB limit`                               | The file is too large                                             | Reduce the size of the bundle or the file                                                                                 |
-| `simulator operation failed: <detail>`                         | `simctl` on the machine failed                                    | Read the detail. It is the message of `simctl`                                                                            |
-| `the running daemon is incompatible with this client`          | You updated `sim-remote` while the old daemon ran                 | Run `sim-remote daemon stop` and log in again. This releases the machine                                                  |
-| `SIM_REMOTE_SESSION="<value>" is not a valid session name`     | The session name has characters that `sim-remote` does not accept | Use 1 to 32 lowercase letters, digits, `.`, `_` or `-`, with no leading `.`                                               |
-| `no sim-router URL: pass --server <URL> or set SIM_ROUTER_URL` | The binary has no server URL                                      | Use the release binary, or pass `--server <URL>`                                                                          |
+| Message                                                          | Cause                                                                               | Action                                                                                                                         |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `not logged in`                                                  | The daemon holds no login token                                                     | Run `argent-cloud login`, then `argent-cloud acquire --platform ios` if you need an iOS session                                |
+| `your session is no longer valid`                                | The login token expired, the API key changed, or your saved sign-in ended           | Run `argent-cloud login`, then `argent-cloud acquire --platform ios` if you need an iOS session                                |
+| `authentication failed: <detail>`                                | The server rejected the API key or the sign-in                                      | Check the key in `ARGENT_CLOUD_API_KEY`, or run `argent-cloud login` to sign in again                                          |
+| `client/server protocol mismatch: <detail>`                      | The binary is too old for the server                                                | Download the latest release of `argent-cloud`                                                                                  |
+| `no simulator is available right now`                            | All of your team’s sessions are busy                                                | Run `argent-cloud acquire` with `--timeout <SECS>` to wait for a free session                                                  |
+| `you no longer hold a machine`                                   | The daemon or the server released the session (for example, after the idle timeout) | Run `argent-cloud acquire`, or `argent-cloud attach <MACHINE_ID>` for a session that you still hold                            |
+| `your machine is offline`                                        | Your session lost its connection to the server                                      | Wait a few seconds and run the command again. If it stays offline, run `argent-cloud release` and then `argent-cloud acquire`  |
+| `you do not hold that machine`                                   | The session ID given to `attach` is not yours                                       | Run `argent-cloud list` to see the sessions that you hold                                                                      |
+| `the server is busy right now`                                   | The server rate limits your requests                                                | Wait a moment and run the command again                                                                                        |
+| `could not reach sim-router at <URL>`                            | No connection to the server                                                         | Check your network and the `--server` URL                                                                                      |
+| `the request to sim-router timed out`                            | The server did not answer in time                                                   | Run the command again                                                                                                          |
+| `the sim-remote daemon is not responding: <detail>`              | The daemon on your computer is stuck                                                | Run `argent-cloud daemon stop`, then run the command again                                                                     |
+| `upload exceeds the 1 GiB limit`                                 | The file is too large                                                               | Reduce the size of the bundle or the file                                                                                      |
+| `simulator operation failed: <detail>`                           | `simctl` on the dedicated simulator host failed                                     | Read the error details from `simctl`                                                                                           |
+| `the running daemon is incompatible with this client`            | You updated `argent-cloud` while the old daemon ran                                 | Run `argent-cloud daemon stop`, then `argent-cloud login` and `argent-cloud acquire --platform ios`. This releases the session |
+| `ARGENT_CLOUD_SESSION="<value>" is not a valid session name`     | The name has characters that `argent-cloud` does not accept                         | Use 1 to 32 lowercase letters, digits, `.`, `_`, or `-`, with no leading `.`                                                   |
+| `no sim-router URL: pass --server <URL> or set ARGENT_CLOUD_URL` | The binary has no server URL                                                        | Use the release binary, or pass `--server <URL>`                                                                               |
 
 ## Symptoms
 
-**`login` stays on `Waiting for an available machine...`.** All machines of your team are in use. Wait, or shorten the wait with `--timeout <SECS>`, or fail at once with `--no-wait`. Run `sim-remote list-machines` to check whether you hold a machine yourself.
+**`acquire` waits in the queue.** All of your team’s sessions are in use. Wait for a session, shorten the wait with `--timeout <SECS>`, or fail immediately with `--no-wait`. Run `argent-cloud list` to check whether you hold a session yourself.
 
-**A simulator that you booted earlier is gone.** Your session is attached to another machine, or the machine was released and rebuilt. Run `sim-remote list-machines` to see the current machine and `sim-remote attach <MACHINE_ID>` to switch back. After a release, boot the simulator again.
+**An Argent tool fails with `MoQ connect to <URL> failed: WebTransportError: Opening handshake failed` or with `MoQ connect to <URL> failed: no transport available; WebTransport not supported and WebSocket is disabled`.** The usual cause is a missing native QUIC module: your package manager did not run the install script that downloads it. See [The QUIC module](/docs/cloud/integrations/argent#the-quic-module). If the module is installed and the message is `Opening handshake failed`, check that your network lets UDP out.
 
-**The app in the simulator cannot reach your local server.** The simulator has no route to your `localhost`. Run `sim-remote reverse start <UDID> <PORT>` and confirm the tunnel with `sim-remote reverse status`. See [Connect to local servers](/docs/cloud/guides/local-servers).
+**A simulator that you booted earlier is gone.** The daemon is attached to another session, or the session returned to your team and Argent Cloud rebuilt it. Run `argent-cloud list` to see your sessions and `argent-cloud attach <MACHINE_ID>` to switch back. After a release, boot the simulator again.
 
-**The app crashes on the hosted simulator.** The crash report is a file on the machine. Run `sim-remote logs <UDID> --process <BUNDLE_ID>` to download the crash reports and the recent logs of the app. See [Get crash reports and logs](/docs/cloud/guides/logs).
+**Commands fail with `Resource temporarily unavailable (os error 35)`.** The message often follows `failed to spawn xcrun:` or `tar extract:`. The session cannot start new processes. Check whether this started after you booted a third simulator and whether `simctl shutdown` also fails. In that case, release the affected session from every daemon that holds it. Then run `argent-cloud acquire` to get a clean session. A reset erases the simulators and the files of the session. Argent Cloud resets the session in about a minute after the last daemon releases it. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
 
-**Argent shows no hosted simulators.** Argent needs `sim-remote` on `PATH` and a session with a machine. Run `sim-remote login` and list the devices again.
+**The app in the simulator cannot reach your local server.** The simulator has no route to your `localhost`. Run `argent-cloud reverse start <UDID> <PORT>` and confirm the tunnel with `argent-cloud reverse status`. See [Connect to local servers](/docs/cloud/guides/local-servers).
 
-**The machine was released while a test ran.** The idle timeout expired because no `sim-remote` command ran for 15 minutes. Run `sim-remote keepalive <TIME>` next to the test, or increase `SIM_REMOTE_IDLE_TIMEOUT_SECS`. See [Sessions and limits](/docs/cloud/reference/sessions).
+**The app crashes on the hosted simulator.** The crash report is a file on the simulator host. Run `argent-cloud logs <UDID> --process <BUNDLE_ID>` to download the app’s crash reports and recent logs. See [Get crash reports and logs](/docs/cloud/guides/logs).
+
+**Argent shows no hosted simulators.** Argent needs `argent-cloud` (or legacy `sim-remote`) on `PATH` or in `~/.local/bin`, and a session that you hold. Run `argent-cloud login`, run `argent-cloud acquire --platform ios`, and list the devices again. For a binary in a different location, set `ARGENT_CLOUD_BIN` to its path. See [Argent](/docs/cloud/integrations/argent).
+
+**The daemon released the session while a test ran.** The idle timeout expired because no `argent-cloud` command ran for 15 minutes. Run `argent-cloud keepalive <TIME>` next to the test, or increase `ARGENT_CLOUD_IDLE_TIMEOUT_SECS`. See [Sessions and limits](/docs/cloud/reference/sessions).
 
 **Maestro or Appium cannot start the test runner.** Read the log of the `xcodebuild` process: `xctest_runner_*.log` for Maestro, or the Appium server log with `appium:showXcodeLog: true`. The shim writes its steps there. See [Maestro](/docs/cloud/integrations/maestro) and [Appium](/docs/cloud/integrations/appium).

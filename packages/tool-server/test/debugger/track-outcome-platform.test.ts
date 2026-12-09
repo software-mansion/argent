@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
+import type { ToolContext } from "@argent/registry";
 
 vi.mock("@argent/telemetry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@argent/telemetry")>();
@@ -64,5 +65,13 @@ describe("trackDebuggerOutcome platform classification", () => {
     trackDebuggerOutcome("debugger-status", "metro_not_running", {}, undefined);
     const props = mockTrack.mock.calls.at(-1)![1] as Record<string, unknown>;
     expect("platform" in props).toBe(false);
+  });
+});
+
+describe("trackDebuggerOutcome for an opted-out caller", () => {
+  it("records nothing when the caller opted out of telemetry", () => {
+    const ctx = { telemetryOff: true } as ToolContext;
+    trackDebuggerOutcome("debugger-status", "connected", { device_id: IOS_UDID }, ctx);
+    expect(mockTrack).not.toHaveBeenCalled();
   });
 });

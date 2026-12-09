@@ -40,6 +40,7 @@ import {
   macosListenSocket,
   macosVersionRefusal,
   noListenSocketNote,
+  prepareSocketDir,
   processRunsExecutable,
   recordTrackedMacosApp,
   runningTrackedApp,
@@ -253,6 +254,26 @@ export interface MacosAppApi {
   takeCaptureGap(): boolean;
   /** The app's request records, kept across reconnects and relaunches until the service stops. */
   networkRecords(): IosNetworkRecords;
+  /**
+   * Tells `observer` when argent quits its own copy of the app to start it
+   * again (restart-app, boot-device with force, an e2e launch step), and when
+   * a launch leaves the app running, so what runs over one connection can end
+   * before the quit and go on over the next. The launch waits for the
+   * observer, so the observer must bind its calls to a connection: an unbound
+   * call or `connect()` waits for the launch. Returns the function that stops
+   * the observation.
+   */
+  observeRelaunch(observer: MacosRelaunchObserver): () => void;
+}
+
+export interface MacosRelaunchObserver {
+  /** argent is about to quit its own copy of the app. The quit waits for this. */
+  beforeQuit(): Promise<void>;
+  /**
+   * A launch ended with the app running and connected: a new process, or the
+   * one whose quit was refused. The launch waits for this.
+   */
+  afterLaunch(connection: MacosAppConnection): Promise<void>;
 }
 
 /** The protocol this tool-server speaks. The library raises it only for changes an older tool-server cannot read. */
@@ -1577,10 +1598,24 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       );
     }
     const bootstrapPath = await stageLibraryFor(info, artifacts);
+    const listen = macosListenSocket(bundleId, info.sandboxed);
+    const logPath = macosAppLogPath(bundleId);
+    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+    if (listen && !info.sandboxed) prepareSocketDir(listen.path);
 
     // After every check that can refuse the start: argent's own copy and a copy
     // the user runs are quit only when argent can start the app again.
-    const forceQuit = own ? await terminate(own) : undefined;
+    let forceQuit: string | undefined;
+    if (own) {
+      await notifyBeforeQuit();
+      try {
+        forceQuit = await terminate(own);
+      } catch (err) {
+        // A refused quit (a save prompt) leaves the app running.
+        await notifyAfterLaunch();
+        throw err;
+      }
+    }
     let tookOver: string | undefined;
     if (copies.same.length > 0) {
       const { signalled, survivors } = await stopProcesses(copies.same, info.executable, false);
@@ -1602,10 +1637,6 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       }
     }
 
-    const listen = macosListenSocket(bundleId, info.sandboxed);
-    const logPath = macosAppLogPath(bundleId);
-    // The listening socket gives full control of the app: keep its directory private.
-    fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
     if (listen && !info.sandboxed) fs.rmSync(listen.path, { force: true });
     fs.writeFileSync(logPath, "");
     const args = opts.args ?? (opts.noLastArgs ? undefined : tracked?.args) ?? [];
@@ -1750,7 +1781,35 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
     const note = [forceQuit, tookOver, noWindow, listen ? undefined : noListenSocketNote(bundleId)]
       .filter(Boolean)
       .join(" ");
+    await notifyAfterLaunch(connectionOf(ch));
     return note ? { ...result, note } : result;
+  };
+
+  const relaunchObservers = new Set<MacosRelaunchObserver>();
+
+  const notifyBeforeQuit = async (): Promise<void> => {
+    for (const observer of [...relaunchObservers]) {
+      try {
+        await observer.beforeQuit();
+      } catch {
+        // An observer's failure is its own; the launch goes on.
+      }
+    }
+  };
+
+  /** With no connection, tells of the one calls go over now, when the app still runs. */
+  const notifyAfterLaunch = async (connection?: MacosAppConnection): Promise<void> => {
+    // A dispose closes the connection a launch in flight made.
+    if (disposed) return;
+    const live = connection ?? (channel?.isOpen && channel.handshake && connectionOf(channel));
+    if (!live) return;
+    for (const observer of [...relaunchObservers]) {
+      try {
+        await observer.afterLaunch(live);
+      } catch {
+        // An observer's failure is its own; the launch goes on.
+      }
+    }
   };
 
   const api: MacosAppApi = {
@@ -1940,12 +1999,17 @@ function createMacosAppApi(bundleId: string): { api: MacosAppApi; dispose: () =>
       return gap;
     },
     networkRecords: () => records,
+    observeRelaunch: (observer) => {
+      relaunchObservers.add(observer);
+      return () => relaunchObservers.delete(observer);
+    },
   };
 
   return {
     api,
     dispose: () => {
       disposed = true;
+      relaunchObservers.clear();
       macosCaptures.delete(capture);
       // The records go with the service: a call that still holds it lists none.
       records.clear();

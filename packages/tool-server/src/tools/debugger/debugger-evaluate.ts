@@ -35,6 +35,8 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
   zodSchema,
   searchHint:
     "javascript js eval expression runtime app state localstorage sessionstorage web storage",
+  destructive: true,
+  openWorld: true,
   interaction: {
     startedMsg: () => "Running JavaScript in the app",
     completedMsg: () => "Ran JavaScript in the app",

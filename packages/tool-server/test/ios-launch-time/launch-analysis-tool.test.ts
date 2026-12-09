@@ -6,6 +6,7 @@ import {
 } from "../../src/tools/profiler/native-profiler/native-profiler-launch-analysis";
 import { measureLaunch } from "../../src/tools/profiler/native-profiler/launch-analysis/measure";
 import { profileLaunch } from "../../src/tools/profiler/native-profiler/launch-analysis/profile";
+import { deviceClaims } from "../../src/utils/device-claims";
 
 vi.mock("../../src/tools/profiler/native-profiler/launch-analysis/measure", () => ({
   measureLaunch: vi.fn(async () => ({ metric: "XCTApplicationLaunchMetric" })),
@@ -35,8 +36,33 @@ beforeEach(() => {
 });
 
 const BUNDLE_ID = "com.example.app";
+const SIM = "11111111-2222-3333-4444-555555555555";
 
 describe("native-profiler-launch-analysis", () => {
+  it("claims the device it picks, and refuses one another session holds", async () => {
+    const { registry } = rig();
+    const params = { mode: "measure", bundle_id: BUNDLE_ID, allow_simulator: true };
+    let ownerDuringRun: string | undefined;
+    const measureOnSim = () =>
+      vi.mocked(measureLaunch).mockImplementationOnce(async (_params, _ctx, claimDevice) => {
+        await claimDevice?.(SIM);
+        ownerDuringRun = await deviceClaims.ownerOf(SIM, "a");
+        return {} as Awaited<ReturnType<typeof measureLaunch>>;
+      });
+    const holder = await deviceClaims.claim("a", [SIM]);
+    if (holder.ok) holder.done();
+    measureOnSim();
+    await expect(registry.invokeTool(ID, params, { session: "b" })).rejects.toThrow(
+      `Device ${SIM} is in use by another Argent session`
+    );
+
+    deviceClaims.release("a");
+    measureOnSim();
+    await registry.invokeTool(ID, params, { session: "b" });
+    expect(ownerDuringRun).toBe("another session");
+    deviceClaims.release("b");
+  });
+
   it("runs the XCTest measurement in measure mode", async () => {
     const { registry } = rig();
     const result = await registry.invokeTool(ID, { mode: "measure", bundle_id: BUNDLE_ID });
@@ -90,19 +116,12 @@ describe("native-profiler-launch-analysis", () => {
     expect(profileLaunch).not.toHaveBeenCalled();
   });
 
-  it("ignores an unknown key and runs with the defined parameters", async () => {
+  it("refuses an unknown key and runs nothing", async () => {
     const { registry } = rig();
-    const result = await registry.invokeTool(ID, {
-      mode: "measure",
-      bundle_id: BUNDLE_ID,
-      workspace_path: "/app",
-    });
-    expect(result).toEqual({ metric: "XCTApplicationLaunchMetric" });
-    expect(vi.mocked(measureLaunch).mock.calls[0][0]).toEqual({
-      mode: "measure",
-      bundle_id: BUNDLE_ID,
-      allow_simulator: false,
-    });
+    await expect(
+      registry.invokeTool(ID, { mode: "measure", bundle_id: BUNDLE_ID, workspace_path: "/app" })
+    ).rejects.toThrow("unknown parameter `workspace_path`");
+    expect(measureLaunch).not.toHaveBeenCalled();
   });
 
   it("rejects duration_seconds in measure mode", async () => {

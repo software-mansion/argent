@@ -5,7 +5,7 @@ import { z } from "zod";
 const execFileAsync = promisify(execFile);
 
 /**
- * Thin wrapper around the `sim-remote` CLI.
+ * Thin wrapper around the Argent Cloud CLI (`argent-cloud`, formerly `sim-remote`).
  *
  * Failures throw with the CLI's stderr appended, so auth and orchestrator-side
  * errors reach the agent verbatim. Commands taking a device id strip a
@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
  */
 
 import { stripRemotePrefix } from "./device-info";
+import { argentCloudBin, forgetArgentCloudBin, isArgentCloudBinaryName } from "./argent-cloud-bin";
 import { simulatorRuntimeKind } from "./ios-devices";
 
 export const SIM_REMOTE_TIMEOUT_MS = 30_000;
@@ -30,21 +31,29 @@ interface SimRemoteOptions {
 }
 
 async function run(args: string[], options?: SimRemoteOptions): Promise<{ stdout: string }> {
+  const bin = await argentCloudBin();
   try {
-    const { stdout } = await execFileAsync("sim-remote", args, {
+    const pending = execFileAsync(bin, args, {
       timeout: options?.timeoutMs ?? SIM_REMOTE_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       encoding: "utf8",
-      input: options?.stdin,
       signal: options?.signal,
-    } as Parameters<typeof execFileAsync>[2]);
-    return { stdout: typeof stdout === "string" ? stdout : stdout.toString("utf8") };
+    });
+    if (options?.stdin !== undefined) {
+      // The async execFile takes no `input`. A CLI that exited early breaks
+      // the pipe; its exit status already reports that.
+      pending.child.stdin?.on("error", () => {});
+      pending.child.stdin?.end(options.stdin);
+    }
+    const { stdout } = await pending;
+    return { stdout };
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+    if (e.code === "ENOENT") forgetArgentCloudBin();
     const stderr = (e.stderr ?? "").trim();
     const stdout = (e.stdout ?? "").trim();
     const suffix = stderr || stdout || e.message;
-    throw new Error(`sim-remote ${args.join(" ")} failed: ${suffix}`, { cause: err });
+    throw new Error(`${bin} ${args.join(" ")} failed: ${suffix}`, { cause: err });
   }
 }
 
@@ -277,7 +286,7 @@ export async function setSimulatorEnv(udid: string, key: string, value: string):
  */
 export async function proxyStart(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "start", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "start", stripRemotePrefix(udid), String(port)]);
   } catch (err) {
     const message = (err as Error).message ?? "";
     if (/already/i.test(message)) return;
@@ -287,7 +296,7 @@ export async function proxyStart(udid: string, port: number): Promise<void> {
 
 export async function proxyStop(udid: string, port: number): Promise<void> {
   try {
-    await run(["proxy", "stop", stripRemotePrefix(udid), String(port)]);
+    await run(["reverse", "stop", stripRemotePrefix(udid), String(port)]);
   } catch {
     // best-effort cleanup
   }
@@ -407,18 +416,54 @@ export async function fold(
   }
 }
 
-export interface MoqInfo {
-  url: string;
-  fingerprint: string;
-  token: string;
+const moqInfoSchema = z.object({
+  url: z.string(),
+  fingerprint: z.string(),
+  token: z.string(),
+  websocket_url: z.string().optional(),
+});
+export type MoqInfo = z.infer<typeof moqInfoSchema>;
+
+/**
+ * Whether the CLI refused `args` because this binary or router lacks that
+ * subcommand (unknown subcommand on older CLIs, or no lease API on older
+ * routers for `stream-info`).
+ */
+function isUnsupportedStreamCommand(err: unknown): boolean {
+  const { code, stderr } = simRemoteExecError(err) as { code?: unknown; stderr?: string };
+  const text = stderr ?? "";
+  return /unrecognized subcommand/i.test(text) || (code === 1 && /has no lease API/i.test(text));
 }
 
+/**
+ * Where a simulator's MoQ stream answers. The CLI names the command by the name
+ * it runs as: `stream-info` as `argent-cloud` (1.3.0 and later), `moq-info` as
+ * `sim-remote` and in older releases under either name. The likelier one runs
+ * first, and the other when the CLI or router does not support it.
+ */
 export async function moqInfo(udid: string): Promise<MoqInfo> {
-  const { stdout } = await run(["moq-info", stripRemotePrefix(udid)]);
+  const id = stripRemotePrefix(udid);
+  const commands = [
+    ["stream-info", id, "--json"],
+    ["moq-info", id],
+  ];
+  if (!isArgentCloudBinaryName(await argentCloudBin())) commands.reverse();
+  let stdout: string;
   try {
-    return JSON.parse(stdout) as MoqInfo;
+    ({ stdout } = await run(commands[0]));
   } catch (err) {
-    throw new Error(`sim-remote moq-info returned non-JSON output: ${(err as Error).message}`, {
+    if (!isUnsupportedStreamCommand(err)) throw err;
+    try {
+      ({ stdout } = await run(commands[1]));
+    } catch (fallbackErr) {
+      if (isUnsupportedStreamCommand(fallbackErr)) throw err;
+      throw fallbackErr;
+    }
+  }
+  try {
+    return moqInfoSchema.parse(JSON.parse(stdout));
+  } catch (err) {
+    throw new Error(`the Argent Cloud CLI printed invalid stream JSON: ${(err as Error).message}`, {
       cause: err,
     });
   }

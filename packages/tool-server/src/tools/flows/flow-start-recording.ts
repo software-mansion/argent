@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { LAUNCH_PLATFORMS, type FileInputSpec, type ToolDefinition } from "@argent/registry";
+import * as fs from "node:fs/promises";
+import {
+  FAILURE_CODES,
+  LAUNCH_PLATFORMS,
+  type FileInputSpec,
+  type ToolDefinition,
+} from "@argent/registry";
 import {
   countStepsOnDisk,
   getFlowPath,
@@ -9,8 +15,8 @@ import {
   withFlowFileLock,
   writeNewFlowFile,
   clientFileDirective,
-  envRecordSchema,
-  flowEnvProblem,
+  flowVarsProblem,
+  nameRecordSchema,
   parseRequires,
   RUNTIME_KINDS,
   serializeFlow,
@@ -39,6 +45,29 @@ const fileInputs: FileInputSpec[] = [
   { target: "project_root", path: "${project_root}", kind: "probe" },
 ];
 
+/**
+ * Steps of the saved test at `filePath`: 0 when there is no regular file or it
+ * holds none, undefined when it does not parse or cannot be checked.
+ * The type is checked first: reading a named pipe would block under the lock.
+ */
+async function savedTestSteps(filePath: string): Promise<number | undefined> {
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch (err) {
+    // Only a confirmed missing file is absent: ENOENT, or ENOTDIR when a parent
+    // is a file. Any other error (ELOOP on a long symlink chain the writer
+    // still resolves) may hide a saved test.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return 0;
+    return undefined;
+  }
+  // Not a saved test. The write replaces it by rename without reading it, or
+  // fails with the real error (a directory).
+  if (!stat.isFile()) return 0;
+  return countStepsOnDisk(filePath, "both");
+}
+
 const zodSchema = z.object({
   name: z.string().describe("E2E test name (letters, digits, `_`, `-`)."),
   project_root: z.string().describe("Absolute path to the project root containing `.argent/e2e/`."),
@@ -60,9 +89,17 @@ const zodSchema = z.object({
     })
     .optional()
     .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
-  env: envRecordSchema(z.string())
+  overwrite: z
+    .boolean()
     .optional()
-    .describe("Top-level script env defaults. Supports `{{secret:NAME}}`."),
+    .describe(
+      "Replace a saved test at this name that holds steps. Without it, the call refuses such a file and changes nothing. Not needed to restart a live recording. Checked only when the tool-server writes the file itself; a recording your client keeps (over a link) is not checked."
+    ),
+  vars: nameRecordSchema(z.string(), "vars")
+    .optional()
+    .describe(
+      "Test inputs to save under `vars:` and read with `{{var:NAME}}`. Use `{{secret:NAME}}` for credentials."
+    ),
 });
 
 export const flowStartRecordingTool: ToolDefinition<
@@ -80,12 +117,15 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start recording a new e2e test, resetting \`.argent/e2e/<name>.yaml\`. Starting over an existing test replaces the whole file, including its \`requires:\` and \`env:\` blocks (pass \`requires\` and \`env\` to keep them), and runs pending fragment cleanup on restart.
+  description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. A saved test with steps on the tool-server's host is replaced only with \`overwrite: true\`. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
 Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
 Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-app\`; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
-Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if the target file or directory cannot be written.`,
+Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if a saved test with steps exists and \`overwrite\` is not true, or if the target file or directory cannot be written.`,
   zodSchema,
   aliases: ["flow-start-recording"],
+  // A restart runs the discarded take's fragment shutdown steps, which can call any tool or script.
+  destructive: true,
+  openWorld: true,
   interaction: {
     // Name the flow: concurrent recordings interleave in one log, and "flow
     // recording" would not say which.
@@ -112,14 +152,14 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
     // The type emerges from the steps: a first `restart-app` becomes a leading
     // `launch` (flow-add-step) and makes it e2e; an executionPrerequisite
     // documents a fragment.
-    if (params.env) {
-      const problem = flowEnvProblem(params.env);
-      if (problem) throw new InvalidToolInputError(`env ${problem}`);
+    if (params.vars) {
+      const problem = flowVarsProblem(params.vars);
+      if (problem) throw new InvalidToolInputError(`vars ${problem}`);
     }
     const flow: FlowFile = {
       executionPrerequisite: params.executionPrerequisite ?? "",
       ...(params.requires ? { requires: parseRequires(params.requires) } : {}),
-      ...(params.env && Object.keys(params.env).length > 0 ? { env: params.env } : {}),
+      ...(params.vars && Object.keys(params.vars).length > 0 ? { vars: params.vars } : {}),
       steps: [],
     };
     validateFlow(flow);
@@ -141,7 +181,7 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
         : getFlowPath(params.project_root, params.name);
     // After the path checks, which refuse a project_root the secret lookup
     // must not search from; before the existing file is replaced.
-    if (params.env) resolveScriptEnv(params.env, params.project_root, ctx?.clientSecrets);
+    if (params.vars) resolveScriptEnv(params.vars, params.project_root, ctx?.clientSecrets);
 
     // Truncate-and-register is one critical section: under the flow-file lock a
     // step from the take being discarded can neither slip in between the reset
@@ -170,6 +210,26 @@ Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragment
             : replaced.persist === "host"
               ? await countStepsOnDisk(replaced.filePath, "both")
               : replaced.flow.steps.length + (replaced.flow.shutdown?.length ?? 0);
+
+        // A saved test is not a live take: replacing it would silently destroy
+        // a finished, possibly committed test. Only a live take that owns this
+        // host file is exempt; a client-backed one never wrote it. Only the
+        // host can read the file; in client mode it lives on the client.
+        const ownsHostFile = replaced?.persist === "host";
+        if (!ownsHostFile && persist === "host" && params.overwrite !== true) {
+          const savedSteps = await savedTestSteps(filePath);
+          if (savedSteps !== 0) {
+            const holds =
+              savedSteps === undefined
+                ? "content this host cannot parse"
+                : `${savedSteps} step${savedSteps === 1 ? "" : "s"}`;
+            throw new InvalidToolInputError(
+              `${filePath} already holds a saved e2e test (${holds}); nothing was changed. ` +
+                `Record under a new name, or pass \`overwrite: true\` to replace it.`,
+              { error_code: FAILURE_CODES.FLOW_FILE_EXISTS }
+            );
+          }
+        }
 
         let savedTo: FlowSavedTo;
         if (persist === "host") {
