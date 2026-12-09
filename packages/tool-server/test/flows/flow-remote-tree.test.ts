@@ -12,6 +12,8 @@ import type { DeviceInfo, Registry } from "@argent/registry";
 // a coordinate gesture takes before it dispatches would be skipped.
 
 import { axServiceRef, type AXTreeResponse } from "../../src/blueprints/ax-service";
+import { createAwaitUiElementTool } from "../../src/tools/await-ui-element";
+import { assertSupported } from "../../src/utils/capability";
 import { fetchFlowTree } from "../../src/tools/flows/flow-tree";
 import { resolveDevice } from "../../src/utils/device-info";
 import { withConnectedLibrary } from "../helpers/connected-library";
@@ -83,5 +85,17 @@ describe("a flow reads the accessibility tree on a remote simulator", () => {
     const remote = await readTree(resolveDevice(REMOTE), []);
 
     expect(remote).toEqual(local);
+  });
+});
+
+describe("a wait step on a remote simulator", () => {
+  // The wait tool polls the same AX tree through describeIos, which the
+  // ax-service blueprint routes over the sim-remote tunnel.
+  it("runs: await-ui-element accepts the device", () => {
+    const tool = createAwaitUiElementTool({} as Registry);
+    expect(tool.capability?.appleRemote).toEqual({ simulator: true });
+    expect(() =>
+      assertSupported("await-ui-element", tool.capability, resolveDevice(REMOTE))
+    ).not.toThrow();
   });
 });

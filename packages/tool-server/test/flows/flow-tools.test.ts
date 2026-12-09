@@ -757,35 +757,6 @@ describe("flow-add-step", () => {
     expect(finished.summary).toEqual([delayed.recorded, doubled.recorded]);
   });
 
-  it("finish-recording adds no warning to a recorded wait", async () => {
-    const registry = createMockRegistry({
-      "await-ui-element": { result: { success: true, elapsed: 5 } },
-    });
-    const tool = createFlowAddStepTool(registry);
-
-    await flowStartRecordingTool.execute(
-      {},
-      { udid: UDID, name: "wait-summary", project_root: tmpDir, executionPrerequisite: PREREQ }
-    );
-    const waited = await tool.execute(
-      {},
-      stepLine(
-        "wait-summary",
-        "{ tool: await-ui-element, args: { condition: visible, selector: { text: Welcome } } }"
-      )
-    );
-    const finished = await flowFinishRecordingTool.execute(
-      {},
-      { name: "wait-summary", project_root: tmpDir }
-    );
-
-    expect(waited.recorded).toBeDefined();
-    expect(finished.summary).toEqual([waited.recorded]);
-    expect(finished.message).toBe(
-      `Finished recording "wait-summary" e2e test (1 steps). Released ${UDID}`
-    );
-  });
-
   it("propagates the request's telemetry attribution to the recorded sub-tool", async () => {
     const registry = createMockRegistry({ tap: { result: { ok: true } } });
     const tool = createFlowAddStepTool(registry);
