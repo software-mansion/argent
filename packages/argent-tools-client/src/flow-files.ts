@@ -758,7 +758,8 @@ function recordedStep(
  * The step of a call that sends `step` (one YAML step, as it is under
  * `steps:`), as the text of an e2e test file of that one step. JSON is YAML
  * and keeps each string as it is. Undefined for any other call, and for a
- * text that is not one step: the tool-server refuses it before anything runs.
+ * text that is not one step or holds itself: the tool-server refuses it
+ * before anything runs.
  */
 function stepLineFlowText(args: Record<string, unknown>): string | undefined {
   if (typeof args.step !== "string") return undefined;
@@ -773,7 +774,12 @@ function stepLineFlowText(args: Record<string, unknown>): string | undefined {
     value = value[0];
   }
   if (typeof value !== "object" || value === null) return undefined;
-  return JSON.stringify({ version: 2, steps: [value] });
+  try {
+    return JSON.stringify({ version: 2, steps: [value] });
+  } catch {
+    // A cyclic alias: the step holds itself.
+    return undefined;
+  }
 }
 
 /**

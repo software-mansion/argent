@@ -126,14 +126,17 @@ describe("a step line over a link", () => {
     expect(members.map((m) => m.role)).toEqual(["flow"]);
   });
 
-  it.each(["run: [", "- echo: a\n- echo: b", "just text"])(
-    "sends nothing for %j, which the tool-server refuses",
-    async (step) => {
-      await write(e2e(real, "rec.yaml"), "version: 2\nsteps: []\n");
-      const baselineDirs: string[] = [];
+  it.each([
+    "run: [",
+    "- echo: a\n- echo: b",
+    "just text",
+    // A cyclic alias: the step holds itself.
+    "&a { when: { platform: ios }, steps: [ *a ] }",
+  ])("sends nothing for %j, which the tool-server refuses", async (step) => {
+    await write(e2e(real, "rec.yaml"), "version: 2\nsteps: []\n");
+    const baselineDirs: string[] = [];
 
-      expect(await collect(step, baselineDirs)).toEqual([]);
-      expect(baselineDirs).toEqual([]);
-    }
-  );
+    expect(await collect(step, baselineDirs)).toEqual([]);
+    expect(baselineDirs).toEqual([]);
+  });
 });

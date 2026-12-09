@@ -210,7 +210,13 @@ function clientFiles(
     registry,
     { executionPrerequisite: "", steps: [step] },
     self && { project, rootCanonical: canonical },
-    { subject: "This step", arrival: "it arrived over a link" }
+    {
+      subject: "This step",
+      arrival: "it arrived over a link",
+      remedy:
+        "Record the e2e test on the computer that runs the tool-server, with no link and no " +
+        "ARGENT_TOOLS_URL, so that the tool-server reads the files in place.",
+    }
   );
   const key = baselineKeyFor(canonical, session.name);
   return { project, canonical, baselineDir: clientBaselineDir(canonical, key, self?.baselineDir) };
@@ -538,6 +544,14 @@ async function runFragmentShutdown(
   const ok = !steps.some((s) =>
     ["fail", "error"].includes((s as { status?: string }).status ?? "")
   );
+  // Nothing keeps the rest for later: the call ran the block as its last chance.
+  if (ctx?.signal?.aborted) {
+    return (
+      `The call was cancelled while the shutdown: of the fragment ran, so a part of it may not ` +
+      `have run. Undo what the fragment changed with direct tool calls, not e2e-add-step.` +
+      (saved ? " A replay runs it at the end of the e2e test." : "")
+    );
+  }
   const outcome = ok ? "it passed" : "a step failed";
   return saved
     ? `The shutdown: of the fragment ran at the end of this call (${outcome}), because over a ` +

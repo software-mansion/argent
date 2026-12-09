@@ -1505,12 +1505,13 @@ function toolSchemas(registry: Registry): ToolSchemaLookup {
  * link does not carry, and each is lifted on its own once it does. A nested
  * run checks its own flow again when it starts (a `flow-add-step` call runs
  * one without this check first); `origin` words the refusal for that flow.
+ * A step line sets `origin.remedy`, which replaces the advice for a replay.
  */
 export function assertUploadSelfContained(
   registry: Registry,
   flow: FlowFile,
   closure: { project: ClientProjectAccess; rootCanonical: string } | undefined,
-  origin: { subject: string; arrival: string } = {
+  origin: { subject: string; arrival: string; remedy?: string } = {
     subject: "This e2e test",
     arrival: "it arrived as an upload",
   }
@@ -1620,12 +1621,15 @@ export function assertUploadSelfContained(
     `${origin.subject} is not self-contained, and ${origin.arrival}. The steps below read ` +
       `or write project files, which stay on the client:\n` +
       offending.map((o) => `  - ${o.line}`).join("\n") +
-      `\nRun the e2e test on the computer that runs the tool-server, with no link and no ` +
-      `ARGENT_TOOLS_URL, so that the tool-server reads the files in place.` +
+      `\n${
+        origin.remedy ??
+        "Run the e2e test on the computer that runs the tool-server, with no link and no " +
+          "ARGENT_TOOLS_URL, so that the tool-server reads the files in place."
+      }` +
       `${uploadUpdateHint(servable)}` +
       // An older client lists e2e_test_path from this schema but collects the
-      // files only for flow_path.
-      (servable.length > 0
+      // files only for flow_path. A step line has no such param.
+      (servable.length > 0 && origin.remedy === undefined
         ? " A client older than the e2e_test_path param sends those files for a test passed as flow_path."
         : "") +
       toolFilePathHints(toolFileFixes),

@@ -53,6 +53,8 @@ let shotDir: string;
 let color: number;
 let shots: number;
 let calls: string[];
+/** Runs at the next tap, once. */
+let onTap: (() => unknown) | undefined;
 
 const LOCK: DescribeNode = {
   role: "StaticText",
@@ -86,7 +88,12 @@ function registry(): Registry {
         await paint(file);
         return { image: { hostPath: file } };
       }
-      if (id === "gesture-tap") return { tapped: true };
+      if (id === "gesture-tap") {
+        const hook = onTap;
+        onTap = undefined;
+        await hook?.();
+        return { tapped: true };
+      }
       if (id === "list-devices") {
         return { devices: [{ platform: "android", serial: DEVICE, state: "device" }] };
       }
@@ -131,7 +138,8 @@ async function clientModules(): Promise<ClientModules> {
 async function linked<T>(
   tool: ToolDefinition<any, T>,
   args: Record<string, unknown>,
-  send = true
+  send = true,
+  signal?: AbortSignal
 ): Promise<{ result: T; written: string[] }> {
   const client = await clientModules();
   const baselineDirs: string[] = [];
@@ -146,6 +154,7 @@ async function linked<T>(
     const result = await tool.execute({}, boundary.args, {
       artifacts: new ArtifactStore(),
       linked: true,
+      ...(signal ? { signal } : {}),
       ...(boundary.fileInputs ? { fileInputs: boundary.fileInputs } : {}),
     } as never);
     const applied = await client.applyClientFileDirectives(result, { allowedDirs: baselineDirs });
@@ -167,7 +176,7 @@ async function start(name: string): Promise<void> {
   await linked(flowStartRecordingTool, { udid: DEVICE, name, project_root: projectRoot });
 }
 
-function addStep(name: string, step: string, send = true) {
+function addStep(name: string, step: string, send = true, signal?: AbortSignal) {
   return linked(
     createFlowAddStepTool(registry()),
     {
@@ -176,9 +185,16 @@ function addStep(name: string, step: string, send = true) {
       udid: DEVICE,
       step,
     },
-    send
+    send,
+    signal
   );
 }
+
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => undefined,
+    (e: unknown) => e as Error
+  );
 
 async function savedSteps(name: string) {
   return parseFlow(await fs.readFile(path.join(e2eDir(), `${name}.yaml`), "utf8")).steps;
@@ -191,6 +207,7 @@ beforeEach(async () => {
   color = 10;
   shots = 0;
   calls = [];
+  onTap = undefined;
   currentTree = () => ({ role: "Screen", frame: FULL, children: [structuredClone(LOCK)] });
   __resetRecordingsForTesting();
 });
@@ -311,6 +328,44 @@ describe("a step line over a link", () => {
     expect((await getRecordingSession(projectRoot, "rec"))?.deferredShutdown).toBeUndefined();
   });
 
+  it("runs a fragment's shutdown: once in the call when the step passed but its save failed", async () => {
+    await start("rec");
+    await write(
+      "frag.yaml",
+      "version: 2\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n"
+    );
+    // The recording ends while the step runs, so the save fails.
+    onTap = () => linked(flowFinishRecordingTool, { name: "rec", project_root: projectRoot });
+
+    const err = await failure(addStep("rec", "run: frag.yaml"));
+
+    expect(err?.message).toMatch(/^The step ran and passed, but it was not recorded\. /);
+    expect(err?.message).toContain(
+      "No step was recorded, so the shutdown: of the fragment ran now (it passed)"
+    );
+    expect(calls).toEqual(["gesture-tap", "gesture-tap"]);
+  });
+
+  it("says when a cancel stopped the fragment's shutdown: at the end of the call", async () => {
+    await start("rec");
+    await write(
+      "frag.yaml",
+      "version: 2\nsteps:\n  - echo: hi\n" +
+        "shutdown:\n  - tap: { text: Lock screen }\n  - tap: { text: Lock screen }\n"
+    );
+    const cancel = new AbortController();
+    onTap = () => cancel.abort();
+
+    const { result } = await addStep("rec", "run: frag.yaml", true, cancel.signal);
+
+    expect(result.message).toBe(
+      "Recorded step 1. The call was cancelled while the shutdown: of the fragment ran, so a " +
+        "part of it may not have run. Undo what the fragment changed with direct tool calls, " +
+        "not e2e-add-step. A replay runs it at the end of the e2e test."
+    );
+    expect(calls).toEqual(["gesture-tap"]);
+  });
+
   it("refuses a script: step before anything runs", async () => {
     await start("rec");
 
@@ -321,6 +376,9 @@ describe("a step line over a link", () => {
 
     expect(err?.message).toMatch(
       /^This step is not self-contained, and it arrived over a link\. .*\n {2}- step 1: script: \{ path: \.\.\/scripts\/x\.mjs \}/
+    );
+    expect(err?.message).toMatch(
+      /\nRecord the e2e test on the computer that runs the tool-server, /
     );
     expect(calls).toEqual([]);
     expect(await savedSteps("rec")).toEqual([]);
@@ -340,7 +398,12 @@ describe("a step line over a link", () => {
         (e: unknown) => e as Error
       );
 
-      expect(err?.message).toContain(`This tool-server runs ${reason}`);
+      expect(err?.message).toContain(
+        "\nRecord the e2e test on the computer that runs the tool-server, with no link and no " +
+          `ARGENT_TOOLS_URL, so that the tool-server reads the files in place. This tool-server ` +
+          `runs ${reason} Update the argent CLI or MCP adapter on the client.`
+      );
+      expect(err?.message).not.toContain("e2e_test_path");
       expect(calls).toEqual([]);
       expect(await savedSteps("rec")).toEqual([]);
     }

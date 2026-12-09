@@ -146,7 +146,7 @@ A shutdown script receives output from the main steps and earlier shutdown steps
 
 A fragment recorded as a `run:` in the main list normally defers its cleanup. Later main steps can use the state the fragment created. Deferred cleanup runs in reverse order before the first `e2e-add-step` or `e2e-add-script` call with `shutdown: true`. If neither call occurs, `e2e-finish-recording` runs the cleanup. Restarting the recording also runs deferred cleanup from the recording it replaces.
 
-A fragment cleans up within its own call when you record it in the shutdown list, or when its step fails and Argent saves no step. Check the tool message for whether cleanup already ran.
+A fragment cleans up within its own call when you record it in the shutdown list, or when its step fails and Argent saves no step. Over a link, a fragment in the main list also cleans up at the end of its own call, so later main steps cannot use the state that its cleanup undid. Check the tool message for whether cleanup already ran.
 
 If cancellation interrupts deferred cleanup, the affected fragments stay queued for another shutdown call or for finish. If finish is canceled while cleanup remains queued, the recording stays open. Check the tool result before retrying. Cleanup can run even if the tool then refuses the new step.
 
@@ -903,10 +903,10 @@ Baselines live in `__baselines__/<test>/` beside the e2e test file (for example,
 When the agent records a `snapshot:` step with `e2e-add-step`, the step writes its baseline from the current screen, in the directory that a replay uses. Argent writes the file only when it saves the step, so a recorded step that fails or is not saved writes no baseline. When the baseline file already exists, Argent replaces it, and the answer says `Baseline updated` in place of `Baseline written`. Review each baseline before you commit it.
 
 - A `snapshot:` step in a `when:` block or a `run:` fragment of the recorded step also writes its baseline when Argent saves the step.
-- A `snapshot:` step in the `shutdown:` block of a fragment recorded in `steps:` runs when the recording finishes, and compares.
+- A `snapshot:` step in the `shutdown:` block of a fragment recorded in `steps:` runs when the recording finishes, and compares. Over a link, it runs at the end of the call that records the fragment.
 - An e2e test that a `tool: e2e-execute` step runs compares, as in any replay.
 - A later snapshot of the same recording with the same name and `cropOn` compares with the image that the earlier step took.
-- Over a link, `e2e-add-step` refuses a `snapshot:` step.
+- Over a link, Argent sends the baselines with the call and writes the new baseline on the computer of the agent.
 
 To keep the baselines in another directory, set `e2e.baselinesDirectory` in the project configuration. The value is relative to the project root. The directory must be in the Git repository of the project. For example, the directory can be a Git submodule beside the app:
 
