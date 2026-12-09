@@ -624,6 +624,7 @@ function computeNodeOutput(
       if (!c.label && label) c.label = label;
       c.focused ||= attrIsTrue(attrs, "focused");
       c.selected ||= attrIsTrue(attrs, "selected");
+      if (!inWebView && isCutOff(attrs, bounds, opts)) c.clipped = true;
       const rid = attrs["resource-id"];
       if (!c.identifier && rid) c.identifier = rid;
       return [c];

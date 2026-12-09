@@ -581,4 +581,13 @@ ${rows.join("\n")}
     const button = flatten(tree).find((n) => n.label === "Buy");
     expect(button?.clipped).toBeUndefined();
   });
+
+  it("keeps clipped bounds when a cut clickable wrapper collapses onto an identical clickable child", () => {
+    const out = render(`<hierarchy rotation="0">
+<node class="android.widget.LinearLayout" clickable="true" bounds="[0,2292][1080,2338]" unclipped-size="[1080,230]">
+  <node class="android.widget.Button" text="Accessibility" clickable="true" bounds="[0,2292][1080,2338]" />
+</node>
+</hierarchy>`);
+    expect(out).toContain('Button "Accessibility" [clickable] (0,0.955,1,0.019)');
+  });
 });
