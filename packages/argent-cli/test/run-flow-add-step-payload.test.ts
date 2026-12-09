@@ -53,9 +53,11 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
                   udid: { type: "string" },
                   tree: { type: "boolean" },
                   shutdown: { type: "boolean" },
+                  command: { not: {}, description: "Retired: The `command` form is removed." },
+                  args: { not: {}, description: "Retired: Removed with `command`." },
+                  delayMs: { not: {}, description: "Retired: Removed." },
                 },
                 required: ["name", "project_root"],
-                additionalProperties: {},
               },
             },
             {
@@ -169,6 +171,17 @@ describe("CLI run — the payload reaches the server verbatim", () => {
       tree: false,
       shutdown: true,
     });
+  });
+
+  it("e2e-add-step: the removed command form is refused before anything is sent", async () => {
+    const tap = '{"udid":"SIM-1","x":0.5,"y":0.35}';
+
+    await expect(
+      run(["flow-add-step", "--name", FLOW, "--command", "gesture-tap", "--args", tap], opts)
+    ).rejects.toThrow("process.exit(2)");
+
+    expect(errs.join("\n")).toContain("--command is retired: The `command` form is removed.");
+    expect(cap.body).toBeNull();
   });
 
   it("per-flag form: a tool's own --args field reaches the server verbatim (issue #452)", async () => {

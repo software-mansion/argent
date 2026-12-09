@@ -1,8 +1,5 @@
 import { z } from "zod";
-import { stringify as yamlStringify } from "yaml";
-import * as path from "node:path";
 import {
-  canonicalToolId,
   FAILURE_CODES,
   FailureError,
   type FileInputSpec,
@@ -11,15 +8,9 @@ import {
 } from "@argent/registry";
 import {
   requireRecordingSession,
-  authoringPlatform,
-  systemSettingsStepFromArgs,
-  STEP_DIRECTIVE_KEYS,
   deferredShutdownFirst,
   type FragmentShutdownReport,
 } from "./flow-utils";
-import { resolveDevice } from "../../utils/device-info";
-import { MACOS_MODIFIERS } from "../../utils/macos-modifiers";
-import { stripDeviceKeys } from "./flow-device";
 import {
   addStepLine,
   checkStepLine,
@@ -28,16 +19,9 @@ import {
   type StepLineResult,
 } from "./flow-step-line";
 
-// `resolveDevice` classifies the id by shape and never throws, so no guard.
-// The AUTHORING platform: a remote simulator is an iOS simulator reached over a
-// tunnel, and its `launch:` entry is the iOS one.
-function platformOf(udid: unknown): string | undefined {
-  return typeof udid === "string" ? authoringPlatform(resolveDevice(udid).platform) : undefined;
-}
-
 /**
  * The tools that record a step themselves or write a flow file. A step line
- * and a replayed flow refuse them as a `tool:` step.
+ * refuses them as a `tool:` step, and so does a flow sent for upload.
  */
 export const RECORDING_TOOL_IDS: ReadonlySet<string> = new Set([
   "e2e-add-echo",
@@ -47,135 +31,6 @@ export const RECORDING_TOOL_IDS: ReadonlySet<string> = new Set([
   "e2e-start-recording",
   "e2e-finish-recording",
 ]);
-
-/** The tool a `run:` step replaces. */
-const RUN_TARGET_COMMAND = "e2e-execute";
-
-const SYSTEM_SETTINGS_TOOL_ID = "system-settings";
-
-/** `value` as one line of YAML flow style. */
-function flowYaml(value: unknown): string {
-  return yamlStringify(value, { collectionStyle: "flow", lineWidth: 0 }).trim();
-}
-
-/**
- * The refusal of the removed `command` form, with the step line that does what
- * the call asked for. Nothing has run. The schema no longer lists `command`,
- * `args` and `delayMs`, so they arrive unchecked.
- */
-function commandRefusal(registry: Registry, params: Params): string {
-  const head = "The `command` form is removed. Nothing ran.";
-  const send = `${head} Send the step as YAML in \`step\``;
-  if (typeof params.command !== "string") return `${send}. Get ids and texts from e2e-tree.`;
-  const command = canonicalToolId(params.command);
-  if (RECORDING_TOOL_IDS.has(command) && command !== "e2e-add-step") {
-    return `${head} \`${command}\` is a recording tool: call it directly.`;
-  }
-  const given = params.args;
-  let parsed: unknown;
-  if (given === undefined || given === "") parsed = {};
-  else if (typeof given === "string") {
-    try {
-      parsed = JSON.parse(given);
-    } catch {
-      // Not JSON: the step line has no args.
-    }
-  }
-  const raw =
-    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  const args = raw ? stripDeviceKeys(raw) : undefined;
-  const { delayMs } = params;
-  const pause =
-    typeof delayMs === "number" && Number.isInteger(delayMs) && delayMs >= 0
-      ? ` Send a "wait: ${delayMs}" step before it for the pause.`
-      : "";
-  // The device may come as the top-level `udid` instead of in `args`.
-  const withDevice = raw && params.udid !== undefined ? { udid: params.udid, ...raw } : raw;
-  if (command === "gesture-tap") return `${send}. ${tapAdvice(withDevice ?? {})}${pause}`;
-  if (command === SYSTEM_SETTINGS_TOOL_ID && args !== undefined && args.settings === undefined) {
-    return `${head} A read of system settings is not recorded: call system-settings directly.`;
-  }
-  if (command === "e2e-add-step") return `${send}. Get ids and texts from e2e-tree.`;
-  const line = commandLine(registry, params, command, withDevice, args);
-  return `${send}, for example: step: ${JSON.stringify(line)}.${pause} Get ids and texts from e2e-tree.`;
-}
-
-/** The step line of a `command` call other than a tap. */
-function commandLine(
-  registry: Registry,
-  params: Params,
-  command: string,
-  raw: Record<string, unknown> | undefined,
-  args: Record<string, unknown> | undefined
-): string {
-  // Other args (an Android activity, vars) keep the call a `tool:` step.
-  const only = (...keys: string[]) => Object.keys(args ?? {}).every((k) => keys.includes(k));
-  if (
-    command === "restart-app" &&
-    typeof args?.bundleId === "string" &&
-    only("bundleId", "launchArgs")
-  ) {
-    const app = args.bundleId;
-    const given = args.launchArgs;
-    if (given === undefined || (Array.isArray(given) && given.length === 0)) {
-      // A replay picks a Mac app from the `macos` key.
-      return platformOf(raw?.udid) === "macos"
-        ? `launch: ${flowYaml({ macos: app })}`
-        : `launch: ${flowYaml(app)}`;
-    }
-    const platform = platformOf(raw?.udid);
-    const strings = Array.isArray(given) && given.every((a) => typeof a === "string");
-    if (strings && (platform === "ios" || platform === "macos")) {
-      return `launch: ${flowYaml({ [platform]: { app, args: given } })}`;
-    }
-  }
-  if (
-    command === RUN_TARGET_COMMAND &&
-    typeof args?.name === "string" &&
-    only("name", "project_root") &&
-    (typeof args.project_root !== "string" ||
-      path.resolve(args.project_root) === path.resolve(params.project_root))
-  ) {
-    return `run: ${flowYaml(`${args.name}.yaml`)}`;
-  }
-  if (command === "snapshot") {
-    return `snapshot: ${typeof args?.name === "string" ? flowYaml(args.name) : "<name>"}`;
-  }
-  const settings = command === SYSTEM_SETTINGS_TOOL_ID && args && systemSettingsStepFromArgs(args);
-  if (settings && settings.kind === "system-settings") {
-    return `system-settings: ${flowYaml(settings.settings)}`;
-  }
-  // A directive that is not a tool has a step of its own.
-  if (registry.getTool(command) === undefined && STEP_DIRECTIVE_KEYS.includes(command)) {
-    return `${command}: ...`;
-  }
-  return flowYaml(
-    args && Object.keys(args).length > 0 ? { tool: command, args } : { tool: command }
-  );
-}
-
-/** A `command: gesture-tap` call: a selector first, the point as the last choice. */
-function tapAdvice(args: Record<string, unknown>): string {
-  const cc = args.clickCount;
-  const modifiers = Array.isArray(args.modifiers)
-    ? MACOS_MODIFIERS.filter((m) => (args.modifiers as unknown[]).includes(m))
-    : [];
-  const options = {
-    ...(args.button === "right" ? { button: "right" } : {}),
-    ...(typeof cc === "number" && Number.isInteger(cc) && cc >= 2 && cc <= 10 ? { times: cc } : {}),
-    ...(modifiers.length > 0 ? { modifiers } : {}),
-  };
-  // `{ button: right }` without its braces.
-  const more = Object.keys(options).length > 0 ? `, ${flowYaml(options).slice(2, -2)}` : "";
-  const tap = (on: string): string =>
-    more === "" ? `tap: { ${on} }` : `tap: { on: { ${on} }${more} }`;
-  const advice = `Read e2e-tree and send \`${tap("id: ...")}\` or \`${tap("text: ...")}\`.`;
-  const { x, y } = args;
-  if (typeof x !== "number" || typeof y !== "number") return advice;
-  return `${advice} A point tap (\`${tap(`x: ${x}, y: ${y}`)}\`) is the last choice.`;
-}
 
 /**
  * Over a link, the argent client sends with the call the files the one
@@ -189,36 +44,44 @@ const fileInputs: FileInputSpec[] = [
   { target: "project_root", path: "${project_root}", kind: "probe", collect: "step" },
 ];
 
-const zodSchema = z
-  .object({
-    name: z.string().describe("E2E test name from `e2e-start-recording`."),
-    project_root: z.string().describe("Project root from `e2e-start-recording`."),
-    step: z
-      .string()
-      .optional()
-      .describe(
-        "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
-          "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
-          "selector matches several elements fails, and the answer lists the matches. A saved " +
-          "`snapshot:` step writes its baseline."
-      ),
-    udid: z.string().optional().describe("The device that the step runs on."),
-    tree: z
-      .boolean()
-      .optional()
-      .describe(
-        "The e2e tree of the screen after the step. Default: after a step that passed, or that changed the screen before it failed. false: none. true: also after any failed step."
-      ),
-    shutdown: z
-      .boolean()
-      .optional()
-      .describe(
-        "Save the call in the shutdown list. Pending fragment cleanup runs before the call. stepCount counts shutdown entries."
-      ),
-  })
-  // An older client still sends the removed `command`, `args` and `delayMs`.
-  // Kept, not stripped, so the call gets their refusal.
-  .passthrough();
+/** A removed field: the parse refuses it with `guidance`. */
+function retired(guidance: string) {
+  return z.never({ error: guidance }).optional().describe(`Retired: ${guidance}`);
+}
+
+const zodSchema = z.object({
+  name: z.string().describe("E2E test name from `e2e-start-recording`."),
+  project_root: z.string().describe("Project root from `e2e-start-recording`."),
+  step: z
+    .string()
+    .optional()
+    .describe(
+      "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
+        "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
+        "selector matches several elements fails, and the answer lists the matches. A saved " +
+        "`snapshot:` step writes its baseline."
+    ),
+  udid: z.string().optional().describe("The device that the step runs on."),
+  tree: z
+    .boolean()
+    .optional()
+    .describe(
+      "The e2e tree of the screen after the step. Default: after a step that passed, or that changed the screen before it failed. false: none. true: also after any failed step."
+    ),
+  shutdown: z
+    .boolean()
+    .optional()
+    .describe(
+      "Save the call in the shutdown list. Pending fragment cleanup runs before the call. stepCount counts shutdown entries."
+    ),
+  // The removed `command` form. Declared so the parse refuses them with this
+  // guidance instead of stripping them and running nothing in their place.
+  command: retired(
+    "The `command` form is removed. Send one step as YAML in `step`, for example `tap: { id: save }`. Get ids and texts from e2e-tree. A point tap `tap: { x, y }` is the last choice."
+  ),
+  args: retired("Removed with `command`. Put the arguments in the `step` YAML."),
+  delayMs: retired("Removed. For a pause, send a `wait: <ms>` step before this one."),
+});
 
 type Params = z.infer<typeof zodSchema>;
 
@@ -226,7 +89,7 @@ type Params = z.infer<typeof zodSchema>;
 type AddStepResult = StepLineResult & { fragmentShutdown?: FragmentShutdownReport };
 
 /** The input rules and the parse of a step line, checked before anything runs. */
-function checkAddStepInput(registry: Registry, params: Params): void {
+function checkAddStepInput(params: Params): void {
   const refuse = (message: string) =>
     new FailureError(message, {
       error_code: FAILURE_CODES.TOOL_INPUT_INVALID,
@@ -234,14 +97,7 @@ function checkAddStepInput(registry: Registry, params: Params): void {
       failure_area: "tool_server",
       error_kind: "validation",
     });
-  // The `command` form is removed, also for the first call of a recording.
-  if (params.command !== undefined) throw refuse(commandRefusal(registry, params));
   if (params.step === undefined) throw refuse("Send `step`: one e2e test step as YAML.");
-  if (params.args !== undefined || params.delayMs !== undefined) {
-    throw refuse(
-      "`args` and `delayMs` are removed. For a pause, send a `wait: <ms>` step before this one."
-    );
-  }
   if (!params.udid) throw refuse("A step needs `udid`: the device that the step runs on.");
   parseStepLine(params.step);
 }
@@ -299,7 +155,7 @@ Call recording tools, including \`e2e-add-script\`, directly.`,
   return {
     ...tool,
     async execute(services, params, ctx) {
-      checkAddStepInput(registry, params);
+      checkAddStepInput(params);
       return tool.execute(services, params, ctx);
     },
   };

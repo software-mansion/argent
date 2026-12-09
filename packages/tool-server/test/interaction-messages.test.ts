@@ -233,7 +233,7 @@ describe("tool interaction messages", () => {
     // lines, which are the diagnostic when several recordings are live.
     const definitions = definitionsById(createRegistry());
     const name = "checkout";
-    const params = { name, project_root: "/tmp/proj", command: "gesture-tap", message: "note" };
+    const params = { name, project_root: "/tmp/proj", step: "tap: { id: save }", message: "note" };
     // Each tool's OWN result shape. One shared `{ message, flowFile, savedTo }`
     // used to stand in for all of them, which stopped describing any once
     // the recorder dropped the per-step YAML: `flowFile` survives on start and

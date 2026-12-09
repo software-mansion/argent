@@ -2165,22 +2165,28 @@ describe("the e2e-add-step schema the CLI tests hand-copy", () => {
   // `flag-parser.test.ts` and `run-flow-add-step-payload.test.ts` — because
   // `@argent/cli` does not depend on the tool-server and so cannot derive it.
   // That makes drift silent in the direction that matters: relaxing the real
-  // schema here (making `project_root` optional, adding an `args` field) leaves
-  // all three green while the CLI's `--args` handling and help output are
-  // decided by a schema nothing resembles any more.
+  // schema here (making `project_root` optional, reviving `args`) leaves all
+  // three green while the CLI's `--args` handling and help output are decided
+  // by a schema nothing resembles any more.
   //
   // So the guard lives on this side, where the schema is. If this fails,
   // update those three fixtures in the same change.
   const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "step", "udid", "tree", "shutdown"];
+  const CLI_FIXTURE_RETIRED = ["command", "args", "delayMs"];
   const CLI_FIXTURE_REQUIRED = ["name", "project_root"];
 
   it("still declares exactly the properties and required keys those fixtures encode", () => {
     const schema = zodObjectToJsonSchema(
       createFlowAddStepTool({} as unknown as Registry).zodSchema!
-    ) as { properties: Record<string, unknown>; required?: string[] };
+    ) as { properties: Record<string, { not?: object }>; required?: string[] };
 
-    expect(Object.keys(schema.properties).sort()).toEqual([...CLI_FIXTURE_PROPERTIES].sort());
+    expect(Object.keys(schema.properties).sort()).toEqual(
+      [...CLI_FIXTURE_PROPERTIES, ...CLI_FIXTURE_RETIRED].sort()
+    );
     expect([...(schema.required ?? [])].sort()).toEqual([...CLI_FIXTURE_REQUIRED].sort());
+    // The retired shape the CLI and the MCP adapter match: an empty `not`.
+    for (const key of CLI_FIXTURE_RETIRED) expect(schema.properties[key]?.not).toEqual({});
+    expect(schema).not.toHaveProperty("additionalProperties");
   });
 });
 

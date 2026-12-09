@@ -2810,7 +2810,7 @@ function parseLaunch(raw: unknown): Launch {
 
 // The directive key that names each step kind, used to reject a step carrying
 // zero, several, or misspelled ones.
-export const STEP_DIRECTIVE_KEYS: readonly string[] = [
+const STEP_DIRECTIVE_KEYS: readonly string[] = [
   "echo",
   "launch",
   "run",
@@ -3266,20 +3266,6 @@ function parseSystemSettings(body: unknown, entry: unknown): FlowStep {
     kind: "system-settings",
     settings: Object.fromEntries(Object.keys(obj).map((key) => [key, data[key]])),
   };
-}
-
-/**
- * The `system-settings:` step a recorded `system-settings` tool call becomes,
- * or undefined when the call changed nothing (a read) or its `settings` are
- * not a valid body.
- */
-export function systemSettingsStepFromArgs(args: Record<string, unknown>): FlowStep | undefined {
-  if (args.settings === undefined) return undefined;
-  try {
-    return parseSystemSettings(args.settings, { "system-settings": args.settings });
-  } catch {
-    return undefined;
-  }
 }
 
 /**

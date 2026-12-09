@@ -147,6 +147,10 @@ describe("flag-parser array + -json interleave never throws a raw error", () => 
 // so it cannot derive the schema. The guard that catches drift lives where the
 // schema does — `flow-tools.test.ts`'s "the e2e-add-step schema the CLI tests
 // hand-copy". If that fails, this fixture is what it is telling you to update.
+const RETIRED_COMMAND =
+  "The `command` form is removed. Send one step as YAML in `step`, for example " +
+  "`tap: { id: save }`. Get ids and texts from e2e-tree. A point tap `tap: { x, y }` is the last " +
+  "choice.";
 const e2eAddStepSchema: JsonSchema = {
   type: "object",
   properties: {
@@ -156,6 +160,15 @@ const e2eAddStepSchema: JsonSchema = {
     udid: { type: "string" },
     tree: { type: "boolean" },
     shutdown: { type: "boolean" },
+    command: { not: {}, description: `Retired: ${RETIRED_COMMAND}` },
+    args: {
+      not: {},
+      description: "Retired: Removed with `command`. Put the arguments in the `step` YAML.",
+    },
+    delayMs: {
+      not: {},
+      description: "Retired: Removed. For a pause, send a `wait: <ms>` step before this one.",
+    },
   },
   required: ["name", "project_root"],
 };
@@ -218,6 +231,19 @@ describe("parseFlags — e2e-add-step", () => {
     expect(result.args.project_root).toBe("/Users/dev/demo-app");
     expect(result.args.step).toBe("wait: 500");
     expect(result.rawArgs).toBeNull();
+  });
+
+  it("refuses the removed command form with its guidance", () => {
+    expect(() =>
+      parseFlags(
+        ["--name", "t", "--command", "gesture-tap", "--args", '{"x":0.5,"y":0.3}'],
+        e2eAddStepSchema
+      )
+    ).toThrow(`--command is retired: ${RETIRED_COMMAND}`);
+    // `args` is not the whole-payload hatch here, so it cannot smuggle a command in.
+    expect(() => parseFlags(["--args", '{"command":"gesture-tap"}'], e2eAddStepSchema)).toThrow(
+      "--args is retired: Removed with `command`."
+    );
   });
 });
 

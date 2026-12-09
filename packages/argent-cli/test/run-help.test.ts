@@ -53,9 +53,11 @@ const flowAddStepMeta = {
       udid: { type: "string" },
       tree: { type: "boolean" },
       shutdown: { type: "boolean" },
+      command: { not: {}, description: "Retired: The `command` form is removed." },
+      args: { not: {}, description: "Retired: Removed with `command`." },
+      delayMs: { not: {}, description: "Retired: Removed." },
     },
     required: ["name", "project_root"],
-    additionalProperties: {},
   },
 };
 
