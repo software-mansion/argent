@@ -86,7 +86,7 @@ Reach each screen through the app's UI. Do not replace tested navigation with `o
 
 For every action:
 
-1. **Discover without mutation.** Read `e2e-tree`: it is the tree that the runner uses. Copy ids and texts from it. Use `screenshot` to see the screen. Use `describe` only for a control that is not in `e2e-tree`. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
+1. **Discover without mutation.** Read `e2e-tree`: it is the tree that the runner uses. Copy ids and texts from it. Use `screenshot` to see the screen. Use `describe` only to find the frame of a control that is not in `e2e-tree`, for a point tap. Do not record discovery or `debugger-*` calls: `port` is not a device-bind key, so a recorded one replays against whatever Metro owns that port.
 2. **Choose a durable target.** Prefer a stable id, then stable text or an accessibility label. On Android React Native, use `debugger-component-tree` for ids that trimmed accessibility output omits.
 3. **Add an echo.** Name the current state, action, and expected outcome before the action can fail.
 4. **Send the step through `e2e-add-step`** as YAML in `step`. Read `recorded`, `resolved`, and `warning` immediately.
@@ -159,7 +159,7 @@ If a saved step did the wrong thing, stop immediately. Restore the last valid sc
 
 ## Finish
 
-Call `e2e-finish-recording`, then read the saved YAML. It holds the steps as you sent them. Before the first replay, change it only to remove wrong or superseded steps, or to reword an echo. If a step or check is missing, restore its preceding state and record it. Do not add remembered behavior directly to YAML.
+Call `e2e-finish-recording`, then read the saved YAML. It holds the steps as you sent them. Before the first replay, change it only to remove wrong or superseded steps, or to reword an echo. If a step or check is missing, record the affected span again as [Correct the smallest justified unit](reliability-and-recovery.md#correct-the-smallest-justified-unit) says. Do not add remembered behavior directly to YAML.
 
 Send a raw `tool:` step only when no directive expresses the action. Examples include a point-anchored or panning pinch, an edge swipe or one with exotic velocity control, or a rotation with a tested start angle, radius, pivot, duration, or speed. Keep screenshots for human evidence. Use `snapshot:` for automated visual comparison. Read [E2E YAML](e2e-yaml.md) for syntax.
 

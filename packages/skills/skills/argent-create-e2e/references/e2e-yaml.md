@@ -91,7 +91,7 @@ Use single quotes for anchored, case-sensitive regexes:
 
 ### The runner tree and `e2e-tree`
 
-YAML selectors resolve against the runner tree. `e2e-tree` prints it on every platform: one line for each element in reading order, with role, label, value, id, marks, and frame. Copy ids, texts, and roles from `e2e-tree`, not from `describe`: `describe` can omit or merge elements that the runner has. Never use `native-full-hierarchy` or `native-find-views` to find or verify a YAML selector.
+YAML selectors resolve against the runner tree. `e2e-tree` prints it on every platform except HarmonyOS: one line for each element in reading order, with role, label, value, id, marks, and frame. Copy ids, texts, and roles from `e2e-tree`, not from `describe`: `describe` can omit or merge elements that the runner has. Never use `native-full-hierarchy` or `native-find-views` to find or verify a YAML selector.
 
 - An element with the mark `covered` is behind a cover that the lines at the top name. It counts as hidden for `assert`, `await`, and `when:`, `exists` finds it, and a tap on it fails. Close the cover or wait for it to go first.
 - On an iOS simulator, a selector does not match a text field by the text in the field, except the `into` of a `type` step. Check that text with a `text` condition on the field.
