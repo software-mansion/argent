@@ -462,7 +462,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -517,7 +516,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.example.b",
-      pinned: true,
     });
   });
 
@@ -536,7 +534,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls.at(-1)?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 });
@@ -555,7 +552,6 @@ describe("e2e-tree during a recording", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -573,7 +569,6 @@ describe("e2e-tree during a recording", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -1529,7 +1524,6 @@ describe("what a step line says about a step that ran nothing or more", () => {
     expect(raw.message).toMatch(/^Not recorded: /);
     expect((await getRecordingSession(tmpDir, "blocked"))!.runner!.state.treeTarget).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 

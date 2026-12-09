@@ -1028,7 +1028,6 @@ describe("queryIosSimulatorFlowTree", () => {
         device,
         {
           bundleId: "com.example.app",
-          pinned: true,
         }
       )
     ).rejects.toThrow(
@@ -1038,20 +1037,8 @@ describe("queryIosSimulatorFlowTree", () => {
     await expect(
       queryIosSimulatorFlowTree(registryWith(screen({ foregroundApp: undefined })), device, {
         bundleId: "com.example.app",
-        pinned: true,
       })
     ).rejects.toThrow(/com\.example\.app is not the foreground app .*\(no app is\)/);
-    // Unpinned, the id is only a hint.
-    await expect(
-      queryIosSimulatorFlowTree(
-        registryWith(screen({ foregroundApp: "com.apple.springboard" })),
-        device,
-        {
-          bundleId: "com.example.app",
-          pinned: false,
-        }
-      )
-    ).resolves.toBeDefined();
   });
 
   it("names the update remedy when the daemon predates tree, the foreground app or the orientation", async () => {
@@ -1140,7 +1127,7 @@ describe("queryIosSimulatorFlowTree", () => {
     );
   });
 
-  const pinned = { bundleId: "com.example.app", pinned: true };
+  const pinned = { bundleId: "com.example.app" };
   const DIALOG_HINT =
     "Argent could not verify this simulator's pre-boot accessibility settings, so a system " +
     "dialog on the screen can hide the app from the tree. If a dialog is on the screen, boot " +
@@ -1383,7 +1370,7 @@ describe("the remedy on a device a provider supplies", () => {
       queryIosSimulatorFlowTree(
         registryWith(reply([], { foregroundApp: undefined }), true),
         target,
-        { bundleId: "com.example.app", pinned: true }
+        { bundleId: "com.example.app" }
       )
     );
     expect(hidden.message).toMatch(/\(no app is\)/);

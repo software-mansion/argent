@@ -94,8 +94,9 @@ import {
 } from "./flow-utils";
 
 /**
- * The app an iOS simulator tree read expects in the foreground, and whether the
- * runner vouches for it (see `queryIosSimulatorFlowTree`).
+ * The app an iOS simulator tree read expects in the foreground. The read fails
+ * when the tree names another foreground app: the app crashed, or a step
+ * opened another one (see `queryIosSimulatorFlowTree`).
  */
 export interface FlowTreeTarget {
   /**
@@ -103,13 +104,6 @@ export interface FlowTreeTarget {
    * `tool:` `launch-app`/`restart-app` step, of the app that step started.
    */
   bundleId: string;
-  /**
-   * Whether the runner still vouches that `bundleId` is what is on screen. A
-   * pinned read fails when the tree names another foreground app (the app
-   * crashed, or a step opened another one). The runner pins every target it
-   * sets; an unpinned id is only a hint, which the read does not check.
-   */
-  pinned: boolean;
 }
 
 /** Everything a directive needs to act on the run's device. */

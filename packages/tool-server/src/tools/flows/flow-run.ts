@@ -669,7 +669,7 @@ async function runLaunch(state: ExecState, app: Launch): Promise<DirectiveOutcom
   // it, or a cancelled gate would read as a launch that verified readiness.
   if (signal?.aborted) return ABORTED_OUTCOME;
   if (gate) return { ok: false, reason: gate, acted: `restarted ${bundleId}` };
-  state.treeTarget = { bundleId, pinned: true };
+  state.treeTarget = { bundleId };
   // A Mac app's note: argent force-quit its own copy, or the new process
   // showed no window in time. An Android app's note: Android stopped waiting
   // before the app drew its first frame. The launch worked either way.
@@ -1156,7 +1156,7 @@ export function newRecordingRunState(device: DeviceInfo, flow: FlowFile): Record
         : undefined;
   return {
     device,
-    ...(bundleId ? { treeTarget: { bundleId, pinned: true } } : {}),
+    ...(bundleId ? { treeTarget: { bundleId } } : {}),
     treeOutage: {},
     lastRead: {},
     snapshotApps: new Map(),
@@ -3561,7 +3561,7 @@ async function execLeafStep(
         if (step.name === "launch-app" || step.name === "restart-app") {
           const launched = (args as { bundleId?: unknown }).bundleId;
           if (typeof launched === "string") {
-            state.treeTarget = { bundleId: launched, pinned: true };
+            state.treeTarget = { bundleId: launched };
           }
           warning = networkCaptureWarning(state, launched, result);
           refreshMacosDeviceKind(state);

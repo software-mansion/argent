@@ -51,7 +51,7 @@ async function readTree(device: DeviceInfo, resolved: Resolved[]) {
   const registry = withConnectedLibrary({
     resolveService: axService(resolved),
   } as unknown as Registry);
-  return fetchFlowTree(registry, device, { bundleId: APP, pinned: true });
+  return fetchFlowTree(registry, device, { bundleId: APP });
 }
 
 let resolved: Resolved[];
