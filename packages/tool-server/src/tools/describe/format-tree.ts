@@ -109,11 +109,11 @@ function isLargeImage(n: DescribeNode): boolean {
 function needsBounds(n: DescribeNode): boolean {
   if (
     n.scrollable ||
+    n.clipped ||
     n.adjustable ||
     BOUNDS_ROLES.has(n.role) ||
     ANDROID_DIALOG_PANEL_ID_RE.test(n.identifier ?? "") ||
     ADJUSTABLE_ROLE_RE.test(n.role) ||
-    n.screenClipped ||
     crossesScreenEdge(n.frame) ||
     isZeroArea(n.frame)
   ) {

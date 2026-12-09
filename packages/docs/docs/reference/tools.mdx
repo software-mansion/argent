@@ -335,6 +335,8 @@ On Android, `describe`, `fill`, e2e tests, and other tools use the Argent Androi
 
 On Android, the panel of an alert dialog shows `(x,y,w,h)` in `describe`. Argent finds the panel by its `parentPanel` resource ID, because Android reports no dialog role.
 
+On Android, `describe` shows `(x,y,w,h)` for an element that its container or the screen cuts, such as a partly scrolled list row. These bounds cover only the visible part of the element. Scroll to show the rest of the element before you tap it. `describe` still shows `@(x,y)` for such elements in `uiautomator dump` (`source: "uiautomator"`), Jetpack Compose, and WebView pages.
+
 On an iOS simulator, `source: "native-devtools"` means that `describe` read the app’s own tree. This tree omits system dialogs, including permission prompts. The result’s `hint` explains the limitation. See [Accessibility on a pre-booted iOS simulator](#accessibility-on-a-pre-booted-ios-simulator). On this tree, `await-ui-element` can confirm a match. If the element is absent, a `hidden` wait continues until the accessibility service can confirm its absence. If the wait times out with only app-tree misses, the result has `success: false` and `cause: "unreadable"`.
 
 On an iOS simulator, a line of `describe` can show:

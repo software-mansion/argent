@@ -259,6 +259,7 @@ interface UiNode {
   focused: boolean;
   selected: boolean;
   scrollHidden: number;
+  clipped?: boolean;
   children: UiNode[];
   // Set on the node emitted for a `WEBVIEW_CLASSES` host, so the doubled
   // in-app pair can recognise its inner half. The role cannot: any class whose
@@ -310,6 +311,26 @@ function isSystemChrome(attrs: Record<string, string>): boolean {
   if (SYSTEM_PACKAGES.has(attrs.package ?? "")) return true;
   const rid = attrs["resource-id"] ?? "";
   return SYSTEM_RID_PREFIXES.some((p) => rid.startsWith(p));
+}
+
+/**
+ * Whether an ancestor, the window or the screen cuts the element. Android clips
+ * `bounds` to every ancestor, so a cut row looks like a short one; argent's
+ * helper adds `unclipped-size="[w,h]"`, the node's own size, where it differs
+ * from `bounds`. Cut means that size exceeds the part on screen by more than a
+ * pixel: under magnification Android rounds each edge of the two rects, so an
+ * uncut node can differ by one. Without the attribute (uiautomator, an older
+ * helper) nothing is known.
+ */
+function isCutOff(
+  attrs: Record<string, string>,
+  bounds: PixelRect | null,
+  opts: PruneOptions
+): boolean {
+  const size = attrs["unclipped-size"]?.match(/^\[(\d+),(\d+)\]$/);
+  if (!size || !bounds) return false;
+  const shown = clipBoundsToScreen(bounds, opts.screenW, opts.screenH);
+  return parseInt(size[1]!, 10) - shown.w > 1 || parseInt(size[2]!, 10) - shown.h > 1;
 }
 
 function rectsEqual(a: PixelRect, b: PixelRect): boolean {
@@ -603,6 +624,7 @@ function computeNodeOutput(
       if (!c.label && label) c.label = label;
       c.focused ||= attrIsTrue(attrs, "focused");
       c.selected ||= attrIsTrue(attrs, "selected");
+      if (!inWebView && isCutOff(attrs, bounds, opts)) c.clipped = true;
       const rid = attrs["resource-id"];
       if (!c.identifier && rid) c.identifier = rid;
       return [c];
@@ -634,6 +656,8 @@ function computeNodeOutput(
     : deriveUiAutomatorRole(cls);
   const node = makeUiNode(attrs, role, bounds, label, keptChildren);
   if (hiddenInScroll > 0) node.scrollHidden = hiddenInScroll;
+  // Chromium sets a web node's bounds in parent in CSS pixels, not screen ones.
+  if (!inWebView && isCutOff(attrs, bounds, opts)) node.clipped = true;
   return [node];
 }
 
@@ -714,6 +738,7 @@ function finalizeUiNode(
   if (n.disabled) out.disabled = true;
   if (n.password) out.password = true;
   if (n.scrollHidden > 0) out.scrollHidden = n.scrollHidden;
+  if (n.clipped) out.clipped = true;
   return out;
 }
 

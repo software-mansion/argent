@@ -56,7 +56,7 @@ export function adaptNativeDescribeElementToDescribeNode(
   return {
     role: mapNativeTraitsToDescribeRole(element.traits),
     frame,
-    ...(x < 0 || y < 0 || x + width > 1 || y + height > 1 ? { screenClipped: true } : {}),
+    ...(x < 0 || y < 0 || x + width > 1 || y + height > 1 ? { clipped: true } : {}),
     children: [],
     label: element.label,
     hint: element.hint,
