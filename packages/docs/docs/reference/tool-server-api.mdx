@@ -70,6 +70,10 @@ An entry with `"readOnly": true` is a tool that only reads state. The MCP adapte
 
 Each entry also has `destructive` and `openWorld`, with the value `true` or `false`. The MCP adapter sends them as the `destructiveHint` and `openWorldHint` annotations. If a tool-server does not send these two fields, the MCP adapter sends only `readOnlyHint`.
 
+The tool-server answers `400` to a call with a top-level param that the input schema does not list, and runs nothing. The message names the unknown param. The input schema says so with `"additionalProperties": false`, except for `e2e-execute` and `e2e-read-prerequisite`, which also take their old param names (see below).
+
+`e2e-execute` applies the same rule to the args of each `tool:` step, including the steps of a `run-sequence` step, but not to the device keys it binds. It checks the e2e test before the first step runs and refuses it with `FLOW_FILE_INVALID`. It checks a fragment when its `run:` step loads it, and that step fails. `e2e-check` reports each unknown key.
+
 `GET /tools` also lists each old `flow-*` name as an entry with `"hideFromMcp": true` and `aliasOf`, the new name. A call to the old name runs the new tool.
 
 `e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one and answers `400` to a call that sets both names of one param. The body of that `400` holds `message` and `issues`. The Argent client refuses such a call before it sends it, with the same `message` and `issues`. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.
@@ -238,6 +242,8 @@ The tool-server adds a `failure` field beside `data` when the result of a call r
 Other results have no `failure` field, also when they give a negative answer. Examples are `debugger-status` when the debugger is not connected and `await-screen-idle` with `settled: false`.
 
 The client also gives a failure when it does not write a baseline that the result returns. `argent run` prints the result, then it prints the reason on stderr and exits with code 1.
+
+The MCP server starts the result content with `Failed: ` and the reason, followed by the rest of the result. It marks the result as an error (`isError: true`) only when the content has no image, because some MCP clients give the model only the text of an error result.
 
 ## What the tool-server does with the members
 

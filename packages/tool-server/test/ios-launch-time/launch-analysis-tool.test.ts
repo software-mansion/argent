@@ -116,19 +116,12 @@ describe("native-profiler-launch-analysis", () => {
     expect(profileLaunch).not.toHaveBeenCalled();
   });
 
-  it("ignores an unknown key and runs with the defined parameters", async () => {
+  it("refuses an unknown key and runs nothing", async () => {
     const { registry } = rig();
-    const result = await registry.invokeTool(ID, {
-      mode: "measure",
-      bundle_id: BUNDLE_ID,
-      workspace_path: "/app",
-    });
-    expect(result).toEqual({ metric: "XCTApplicationLaunchMetric" });
-    expect(vi.mocked(measureLaunch).mock.calls[0][0]).toEqual({
-      mode: "measure",
-      bundle_id: BUNDLE_ID,
-      allow_simulator: false,
-    });
+    await expect(
+      registry.invokeTool(ID, { mode: "measure", bundle_id: BUNDLE_ID, workspace_path: "/app" })
+    ).rejects.toThrow("unknown parameter `workspace_path`");
+    expect(measureLaunch).not.toHaveBeenCalled();
   });
 
   it("rejects duration_seconds in measure mode", async () => {

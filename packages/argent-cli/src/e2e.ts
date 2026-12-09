@@ -81,6 +81,8 @@ export interface StepReport {
   scriptLog?: string;
   scriptLogTruncated?: boolean;
   durationMs?: number;
+  /** When the step started, in epoch ms; absent from a tool-server that predates it. */
+  startedAt?: number;
   /** The step is from a `shutdown:` block, which runs after the test's steps. */
   shutdown?: boolean;
 }

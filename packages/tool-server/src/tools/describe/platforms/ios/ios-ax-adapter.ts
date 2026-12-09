@@ -101,6 +101,7 @@ export function adaptAXElement(
       height: roundNormalized(height),
     },
     ...(tapPoint ? { tapPoint } : {}),
+    ...(onScreen(el.frame) ? {} : { screenClipped: true }),
     children: [],
     label: el.label,
     hint: el.hint,

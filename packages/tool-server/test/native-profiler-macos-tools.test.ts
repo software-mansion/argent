@@ -194,13 +194,13 @@ describe("the native profiler tools on a Mac app id", () => {
 
   it("with the flag off, are refused by the gate with the flag message", async () => {
     flag.off();
-    for (const tool of [
-      "native-profiler-start",
-      "native-profiler-stop",
-      "native-profiler-analyze",
-      "profiler-stack-query",
-    ]) {
-      const res = await call(tool, { device_id: MAC, mode: "thread_breakdown" });
+    for (const [tool, extra] of [
+      ["native-profiler-start", {}],
+      ["native-profiler-stop", {}],
+      ["native-profiler-analyze", {}],
+      ["profiler-stack-query", { mode: "thread_breakdown" }],
+    ] as const) {
+      const res = await call(tool, { device_id: MAC, ...extra });
       expect({ tool, status: res.status }).toEqual({ tool, status: 400 });
       expect(res.body.error).toContain(FLAG_MESSAGE);
     }

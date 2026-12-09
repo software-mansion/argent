@@ -228,6 +228,94 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(flatten(tree).some((n) => n.label === "status bar")).toBe(true);
   });
 
+  it("drops views not visible to the user", () => {
+    // A sheet faded to alpha 0: the helper marks it and every descendant.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.FrameLayout" bounds="[0,0][1000,1000]">
+    <node class="android.widget.TextView" bounds="[0,0][1000,100]" text="Home"/>
+    <node class="android.view.ViewGroup" bounds="[0,500][1000,1000]" content-desc="Sheet" visible-to-user="false">
+      <node class="android.widget.Button" bounds="[10,510][200,600]" clickable="true" content-desc="Close" visible-to-user="false"/>
+    </node>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 1000, 1000)).map((n) => n.label);
+    expect(labels).toContain("Home");
+    expect(labels).not.toContain("Sheet");
+    expect(labels).not.toContain("Close");
+  });
+
+  it("keeps a visible child of a zero-size wrapper not visible to the user", () => {
+    // Android reports a 0x0 view as not visible even when its children overflow it.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[500,500][500,500]" content-desc="anchor" visible-to-user="false">
+    <node class="android.widget.Button" bounds="[450,450][550,550]" clickable="true" content-desc="Add"/>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 1000, 1000)).map((n) => n.label);
+    expect(labels).toContain("Add");
+    expect(labels).not.toContain("anchor");
+  });
+
+  it("keeps a visible child of a zero-size wrapper on a ScrollView edge", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ScrollView" bounds="[0,0][200,200]" scrollable="true">
+    <node class="android.view.ViewGroup" bounds="[0,0][200,1000]">
+      <node class="android.view.ViewGroup" bounds="[0,50][0,50]" content-desc="anchor" visible-to-user="false">
+        <node class="android.widget.Button" bounds="[0,30][100,80]" clickable="true" content-desc="Add"/>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 200, 1000)).map((n) => n.label);
+    expect(labels).toContain("Add");
+    expect(labels).not.toContain("anchor");
+  });
+
+  it("does not borrow a label from a descendant not visible to the user", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[0,0][200,100]" clickable="true">
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Play"/>
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Pause" visible-to-user="false"/>
+  </node>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Play");
+  });
+
+  it("does not borrow a password label from a field not visible to the user", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[0,0][200,100]" clickable="true">
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Sign in"/>
+    <node class="android.widget.EditText" bounds="[0,0][200,100]" password="true" visible-to-user="false"/>
+  </node>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Sign in");
+  });
+
+  it("counts rows scrolled out of view that are not visible to the user", () => {
+    // The helper marks a row scrolled out of its ScrollView as not visible.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ScrollView" bounds="[0,0][200,200]" scrollable="true">
+    <node class="android.view.ViewGroup" bounds="[0,0][200,1000]" content-desc="Results">
+      <node class="android.widget.TextView" bounds="[0,50][200,100]" text="Row 1"/>
+      <node class="android.widget.TextView" bounds="[0,400][200,450]" text="Row 9" visible-to-user="false"/>
+      <node class="android.widget.TextView" bounds="[0,600][200,650]" text="Row 12" visible-to-user="false"/>
+    </node>
+  </node>
+</hierarchy>`;
+    const all = flatten(parseUiAutomatorDump(xml, 200, 1000));
+    expect(all.map((n) => n.label)).toEqual(expect.arrayContaining(["Results", "Row 1"]));
+    expect(all.some((n) => n.label === "Row 9" || n.label === "Row 12")).toBe(false);
+    expect(all.find((n) => n.label === "Results")?.scrollHidden).toBe(2);
+  });
+
   it("counts scroll-hidden children but keeps visible ones", () => {
     // The screen is 200x600 so both texts are within the screen rect, but
     // the parent ScrollView only covers the top 200 px. The row's scroll-

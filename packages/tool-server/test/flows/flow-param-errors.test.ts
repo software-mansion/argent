@@ -111,7 +111,7 @@ describe("flow-execute parameter handling", () => {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "typo.yaml"),
-      `steps:\n  - tool: gesture-tap\n    args:\n      xx: 0.5\n      y: 0.5\n`,
+      `steps:\n  - tool: gesture-tap\n    args:\n      y: 0.5\n`,
       "utf8"
     );
 
@@ -135,7 +135,7 @@ describe("flow-execute parameter handling", () => {
     const step = result.steps.find((s) => s.tool === "gesture-tap")!;
     expect(step.status).toBe("error");
     expect(step.reason).toContain("`x` is required");
-    expect(step.reason).toContain("You sent: `xx`, `y`.");
+    expect(step.reason).toContain("You sent: `y`.");
     expect(step.reason).not.toContain("`udid`");
   });
 
