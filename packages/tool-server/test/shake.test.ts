@@ -197,28 +197,39 @@ describe("shake tool — remote iOS (sim-remote)", () => {
 describe("shake tool — Android", () => {
   const GRAVITY = 9.80665;
   const RN_REQUIRED_FORCE = GRAVITY * 1.33;
-  const HOST_CONE_COS = Math.cos(Math.PI / 8);
 
   const parseVec = (s: string): [number, number, number] => {
     const [x, y, z] = s.split(":").map(Number);
     return [x!, y!, z!];
   };
 
-  /**
-   * Mirrors the emulator host's coarse display-capture orientation derived from
-   * the accelerometer: ±22.5° around ±X renders landscape; everything else
-   * renders portrait (with -Y upside down).
-   */
-  const hostIsLandscape = ([x, y, z]: [number, number, number]) =>
-    Math.abs(x) > Math.hypot(x, y, z) * HOST_CONE_COS;
+  type HostOrientation = "portrait" | "landscape" | "reverse-portrait" | "reverse-landscape";
 
-  const hostIsUpsideDownPortrait = ([x, y, z]: [number, number, number]) =>
-    -y > Math.hypot(x, y, z) * HOST_CONE_COS;
+  /**
+   * Transcribes the emulator host's `ScreenshotUtils::deriveRotation` rule:
+   * classifies `normalize(accel)` against each cardinal axis with
+   * `fabs(dot(n, axis) - 1) < 0.1` (`dot > 0.9`, ~25.8°), falling back to
+   * upright portrait when outside all four cones.
+   */
+  const deriveHostOrientation = ([x, y, z]: [number, number, number]): HostOrientation => {
+    const mag = Math.hypot(x, y, z);
+    if (mag === 0) return "portrait";
+    const nx = x / mag;
+    const ny = y / mag;
+    if (Math.abs(ny - 1) < 0.1) return "portrait";
+    if (Math.abs(-ny - 1) < 0.1) return "reverse-portrait";
+    if (Math.abs(nx - 1) < 0.1) return "landscape";
+    if (Math.abs(-nx - 1) < 0.1) return "reverse-landscape";
+    return "portrait";
+  };
 
   /**
    * Replays samples through React Native's `ShakeDetector.onSensorChanged`
    * rules (`ax`, `ay`, `az = z - g`, `|·| > 1.33g` with alternating sign) and
-   * returns the number of recorded reversals (RN fires at 8).
+   * returns the number of recorded reversals. `ShakeDetector` dispatches at
+   * `8 * minNumShakes` (8 on old architecture with `minNumShakes = 1`; 16 on
+   * New Architecture where `DevSupportManagerFactory.create` defaults to 2),
+   * and `expo-dev-menu` dispatches at 3.
    */
   const countReactNativeReversals = (samples: ReadonlyArray<[number, number, number]>) => {
     let prevX = 0;
@@ -255,13 +266,12 @@ describe("shake tool — Android", () => {
 
     const sets = calls.filter((a) => a[4] === "set");
     const swings = sets.slice(0, -1).map((a) => parseVec(a[6]!));
-    // Must trip React Native's ShakeDetector (8 sign-reversing swings past 1.33g).
+    // One gesture emits 8 sign-reversing swings past 1.33g.
     expect(countReactNativeReversals(swings)).toBeGreaterThanOrEqual(8);
-    // Swings must not cross into the emulator host's landscape or upside-down
-    // cones — either rotates the host display capture mid-shake.
+    // Every swing must stay in upright portrait so host capture neither resizes
+    // nor flips upside down mid-shake.
     for (const sample of swings) {
-      expect(hostIsLandscape(sample)).toBe(false);
-      expect(hostIsUpsideDownPortrait(sample)).toBe(false);
+      expect(deriveHostOrientation(sample)).toBe("portrait");
     }
 
     // The override outlives the tool call, so the last write must be the
@@ -333,21 +343,82 @@ describe("shake tool — Android", () => {
   });
 
   it.each([
-    { label: "portrait", rest: "0:9.81:0", expectedRestore: "0.0000:9.8100:0.0000" },
-    { label: "landscape", rest: "9.81:0:0", expectedRestore: "9.8100:0.0000:0.0000" },
-    { label: "reverse landscape", rest: "-9.81:0:0", expectedRestore: "-9.8100:0.0000:0.0000" },
-    { label: "flat face-up", rest: "0:0:9.81", expectedRestore: "0.0000:0.0000:9.8100" },
-    { label: "flat face-down", rest: "0:0:-9.81", expectedRestore: "0.0000:0.0000:-9.8100" },
+    {
+      label: "portrait",
+      rest: "0:9.81:0",
+      expectedOrientation: "portrait" as const,
+      expectedRestore: "0.0000:9.8100:0.0000",
+    },
+    {
+      label: "reverse portrait",
+      rest: "0:-9.81:0",
+      expectedOrientation: "reverse-portrait" as const,
+      expectedRestore: "0.0000:-9.8100:0.0000",
+    },
+    {
+      label: "landscape",
+      rest: "9.81:0:0",
+      expectedOrientation: "landscape" as const,
+      expectedRestore: "9.8100:0.0000:0.0000",
+    },
+    {
+      label: "reverse landscape",
+      rest: "-9.81:0:0",
+      expectedOrientation: "reverse-landscape" as const,
+      expectedRestore: "-9.8100:0.0000:0.0000",
+    },
+    {
+      label: "flat face-up",
+      rest: "0:0:9.81",
+      expectedOrientation: "portrait" as const,
+      expectedRestore: "0.0000:0.0000:9.8100",
+    },
+    {
+      label: "flat face-down",
+      rest: "0:0:-9.81",
+      expectedOrientation: "portrait" as const,
+      expectedRestore: "0.0000:0.0000:-9.8100",
+    },
+    {
+      // |x| / |v| ≈ 0.91 (~24.5° off +X): inside the host's 0.9 cone but
+      // outside cos(π/8) (~22.5°). Catches over-tight cone thresholds.
+      label: "tilted landscape inside 0.9 cone",
+      rest: "8.927:4.067:0",
+      expectedOrientation: "landscape" as const,
+      expectedRestore: "8.9270:4.0670:0.0000",
+    },
+    {
+      // |x| / |v| ≈ 0.89 (~27.1° off +X): just outside the host's 0.9 cone.
+      // Catches over-loose cone thresholds (e.g. cos(π/4) or 0.5).
+      label: "tilted portrait just outside 0.9 cone",
+      rest: "8.73:4.47:0",
+      expectedOrientation: "portrait" as const,
+      expectedRestore: "8.7300:4.4700:0.0000",
+    },
+    {
+      // -y / |v| ≈ 0.91 (~24.5° off -Y): tilted reverse portrait.
+      label: "tilted reverse portrait inside 0.9 cone",
+      rest: "4.067:-8.927:0",
+      expectedOrientation: "reverse-portrait" as const,
+      expectedRestore: "4.0670:-8.9270:0.0000",
+    },
+    {
+      // -x / |v| ≈ 0.91 with a non-zero Z tilt: tilted reverse landscape.
+      label: "tilted reverse landscape with z component",
+      rest: "-8.927:0:4.067",
+      expectedOrientation: "reverse-landscape" as const,
+      expectedRestore: "-8.9270:0.0000:4.0670",
+    },
   ])(
-    "fires React Native's shake detector without changing host capture orientation ($label)",
-    async ({ rest, expectedRestore }) => {
+    "preserves 4-way host capture orientation and registers reversals ($label)",
+    async ({ rest, expectedOrientation, expectedRestore }) => {
       vi.mocked(runAdb).mockImplementation(async (args: string[]) =>
         args.includes("get")
           ? { stdout: `acceleration = ${rest}\r\nOK\r\n`, stderr: "" }
           : { stdout: "OK\r\n", stderr: "" }
       );
 
-      await shakeTool.execute(services, { udid: androidEmulator });
+      await shakeTool.execute(services, { udid: androidEmulator, count: 2 });
 
       const sets = vi
         .mocked(runAdb)
@@ -356,20 +427,18 @@ describe("shake tool — Android", () => {
       const restVec = parseVec(rest);
       const swings = sets.slice(0, -1).map((a) => parseVec(a[6]!));
 
-      // Every swing must stay on the same side of the emulator host's
-      // portrait/landscape boundary as the resting pose, and must not flip
-      // upright portrait frames upside down.
-      const restLandscape = hostIsLandscape(restVec);
+      expect(deriveHostOrientation(restVec)).toBe(expectedOrientation);
+      // Every swing must stay in the exact same 4-way host capture orientation
+      // as the resting pose (neither portrait/landscape resize nor 180° flip).
       for (const sample of swings) {
-        expect(hostIsLandscape(sample)).toBe(restLandscape);
-        if (!restLandscape && !hostIsUpsideDownPortrait(restVec)) {
-          expect(hostIsUpsideDownPortrait(sample)).toBe(false);
-        }
+        expect(deriveHostOrientation(sample)).toBe(expectedOrientation);
       }
 
-      // The burst must register at least 8 reversals under React Native's
-      // ShakeDetector rules (including `az = z - g` when resting flat).
-      expect(countReactNativeReversals(swings)).toBeGreaterThanOrEqual(8);
+      // 8 reversals per gesture (16 across count: 2, matching React Native New
+      // Architecture's default minNumShakes = 2 without dropping a reversal
+      // across the gesture boundary).
+      expect(countReactNativeReversals(swings.slice(0, 8))).toBeGreaterThanOrEqual(8);
+      expect(countReactNativeReversals(swings)).toBeGreaterThanOrEqual(16);
       expect(sets.at(-1)![6]).toBe(expectedRestore);
     }
   );
