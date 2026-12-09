@@ -902,7 +902,12 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
     // A call that sends a flow's closure runs that flow over a link, and its
     // progress lines keep the connection busy through a proxy's idle timeout.
-    const stream = opts?.onProgress !== undefined || carriesMembers(finalArgs);
+    // Every e2e run streams too: a buffered reply sends nothing until the test
+    // ends, and fetch gives up on a reply that sends nothing for 300 s.
+    const stream =
+      opts?.onProgress !== undefined ||
+      carriesMembers(finalArgs) ||
+      canonicalToolId(meta?.name ?? name) === "e2e-execute";
     const sentOnce = carriesUpload(finalArgs);
     const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
     // Sent even when empty: an unknown-secret error can then say the client
