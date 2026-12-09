@@ -15,7 +15,7 @@ import { requireArtifacts, type ArtifactHandle } from "../../../artifacts";
 import { metroDeviceIdParam } from "../../../utils/debugger/device-id-param";
 
 const capability = {
-  apple: { simulator: true },
+  apple: { simulator: true, device: true },
   android: { emulator: true, device: true, unknown: true },
   macos: { app: true, catalyst: true },
 } as const;

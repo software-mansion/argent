@@ -2,22 +2,22 @@
 sidebar_position: 1
 sidebar_label: Argent
 title: Use Argent with Argent Cloud iOS simulators
-description: Argent drives Argent Cloud iOS simulators through sim-remote. The AI agent sees the hosted simulators next to your local devices.
+description: Argent drives Argent Cloud iOS simulators through argent-cloud. The AI agent sees the hosted simulators next to your local devices.
 sidebar_custom_props:
   icon: brand-argent
 ---
 
 # Argent
 
-Argent, the toolkit for AI agents, drives the hosted simulators through `sim-remote`. The agent sees the hosted simulators next to your local devices.
+Argent, the toolkit for AI agents, drives the hosted simulators through `argent-cloud`. The agent sees the hosted simulators next to your local devices.
 
 ## Setup
 
-1. Install [Argent](/docs/fundamentals/installation) and [sim-remote](/docs/cloud/fundamentals/installation).
-2. Run `sim-remote login`.
+1. Install [Argent](/docs/fundamentals/installation) (0.36.0 or newer) and [`argent-cloud`](/docs/cloud/fundamentals/installation) (1.3.2 or newer).
+2. Run `argent-cloud login` and `argent-cloud acquire --platform ios`.
 3. Ask the agent to list the devices. Each hosted simulator has a UDID that starts with `remote:`.
 
-Argent reuses your `sim-remote` login and your session. If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
+Argent reuses your `argent-cloud` login and your session. If the binary is not installed or you are not logged in, Argent shows no hosted simulators.
 
 ## The QUIC module
 
@@ -57,21 +57,21 @@ On a hosted simulator, the agent can:
 - inspect the native view hierarchy and the native network log,
 - record and replay e2e tests.
 
-## How Argent finds `sim-remote`
+## How Argent finds `argent-cloud`
 
 Argent finds the binary in this order:
 
 1. The path in the `ARGENT_CLOUD_BIN` environment variable. If this file is missing or not executable, Argent finds no binary and does not look further.
 2. `argent-cloud` on your `PATH`, then in `~/.local/bin`.
-3. `sim-remote` on your `PATH`, then in `~/.local/bin`.
+3. `sim-remote` on your `PATH`, then in `~/.local/bin` (for backward compatibility).
 
 Argent checks `~/.local/bin` because an editor can start Argent with a shorter `PATH` than your terminal. Argent looks again when the binary disappears, so a new installation works without a restart.
 
 `list-devices` gives the agent a note in these cases:
 
 - On a computer that cannot run iOS simulators, the note tells the agent about Argent Cloud. The agent can then tell you about it when your task needs iOS.
-- When `sim-remote` is installed but you are not logged in, the note tells the agent to ask you to run `sim-remote login`.
-- When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. `sim-remote` 1.0 does not report a version and gets no note.
+- When `argent-cloud` is installed but you are not logged in, the note tells the agent to ask you to run `argent-cloud login` and `argent-cloud acquire --platform ios`.
+- When the binary reports a version older than the version that Argent expects, the note tells the agent that you can update it. Argent continues to use the older binary and reads the version again after a minute, so the note goes away after the update. CLI 1.0 does not report a version and gets no note.
 
 ## Metro and the debugger
 
@@ -83,4 +83,4 @@ When the agent connects the debugger or starts Metro, Argent automatically opens
 - The idle release of the session also applies to the agent. See [Manage sessions](/docs/cloud/guides/sessions).
 - Argent mocks the microphone of hosted simulators with `audio-input`. A helper process in the simulator feeds the input. After the tool server stops, an app hears silence for a few seconds, until that helper gives the input back. The helper decodes audio files in the simulator, so a tool server on Linux can also play files. The dedicated simulator host has no microphone, so `source: "microphone"` gives silence.
 
-The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `sim-remote` commands.
+The [tools reference](/docs/reference/tools) lists the Argent tools. The [CLI reference](/docs/cloud/reference/cli) lists the `argent-cloud` commands.

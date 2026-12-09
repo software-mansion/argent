@@ -21,6 +21,7 @@ import { resolveDevice, harmonyConnectKey } from "../../utils/device-info";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isAndroidTv } from "../../utils/adb";
 import { formatDescribeTree } from "./format-tree";
+import { consumeSettledTree } from "../../utils/settled-tree-cache";
 
 // Renders the adapter-internal `tree` to text and drops it, so the caller (LLM)
 // never pays for the JSON tree. Most pruning stays in the per-platform adapters.
@@ -29,8 +30,11 @@ function withDescription(data: DescribeTreeData, raw?: boolean): DescribeResult 
     description: formatDescribeTree(data.tree, { source: data.source, raw }),
     source: data.source,
   };
+  if (data.bundleId) out.bundleId = data.bundleId;
   if (data.should_restart) out.should_restart = data.should_restart;
   if (data.hint) out.hint = data.hint;
+  if (data.partial) out.partial = data.partial;
+  if (data.stale) out.stale = data.stale;
   return out;
 }
 
@@ -65,6 +69,15 @@ function makeDescribeExecute(
   params: Params,
   options?: InvokeToolOptions
 ) => Promise<DescribeResult> {
+  const tryCached = (
+    deviceId: string,
+    params: Params,
+    options?: InvokeToolOptions
+  ): DescribeTreeData | undefined =>
+    options?.reuseSettledTree === true && !params.raw && !params.bundleId
+      ? consumeSettledTree(deviceId)
+      : undefined;
+
   return dispatchByPlatform<
     Record<string, unknown>,
     Record<string, unknown>,
@@ -77,62 +90,78 @@ function makeDescribeExecute(
     capability,
     ios: {
       requires: iosRequires,
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         // Probe tvOS once here, then pass the verdict into describeIos.
         (await isTvOsSimulator(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
               withBootCaveatOncePerDevice(
                 device.id,
-                await describeIos(registry, device, params, { isTvOs: false })
+                tryCached(device.id, params, options) ??
+                  (await describeIos(registry, device, params, { isTvOs: false }))
               ),
               params.raw
             ),
     },
     iosDevice: {
       requires: iosRequires,
-      handler: async (_services, params, device) =>
-        withDescription(await describeIosDevice(registry, device), params.raw),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeIosDevice(registry, device)),
+          params.raw
+        ),
     },
     iosRemote: {
       // Both the ax-service and native-devtools blueprints route through
       // sim-remote for an ios-remote device, so only the preflight dep differs
       // from the ios branch.
       requires: ["sim-remote"],
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         withDescription(
           withBootCaveatOncePerDevice(
             device.id,
-            await describeIos(registry, device, params, { isTvOs: false })
+            tryCached(device.id, params, options) ??
+              (await describeIos(registry, device, params, { isTvOs: false }))
           ),
           params.raw
         ),
     },
     android: {
       requires: androidRequires,
-      handler: async (_services, params, device) =>
+      handler: async (_services, params, device, options) =>
         // Resolve the form factor once and thread the known `isTv: false`
         // through so describeAndroid doesn't re-probe.
         (await isAndroidTv(device.id))
           ? describeTv(registry, device, params.raw)
           : withDescription(
-              await describeAndroid(registry, params.udid, params.bundleId, false),
+              tryCached(device.id, params, options) ??
+                (await describeAndroid(registry, params.udid, params.bundleId, false)),
               params.raw
             ),
     },
     chromium: {
-      handler: async (services, params) =>
-        withDescription(await describeChromium(services.chromium), params.raw),
+      handler: async (services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeChromium(services.chromium)),
+          params.raw
+        ),
     },
     vega: {
       requires: vegaRequires,
-      handler: async (_services, params) =>
-        withDescription(await describeVega(params.udid), params.raw),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ?? (await describeVega(params.udid)),
+          params.raw
+        ),
     },
     harmony: {
       requires: harmonyRequires,
-      handler: async (_services, params, device) =>
-        withDescription(await describeHarmony(harmonyConnectKey(device.id)), params.raw),
+      handler: async (_services, params, device, options) =>
+        withDescription(
+          tryCached(device.id, params, options) ??
+            (await describeHarmony(harmonyConnectKey(device.id))),
+          params.raw
+        ),
     },
     // The in-app library's connection resolves through the closed-over
     // registry, after the macos-apps flag check, as the iOS services do.
@@ -155,7 +184,7 @@ const zodSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Return the unpruned tree, keeping bare structural wrapper containers and duplicate child labels omitted by default."
+      "Return the unpruned tree with full `(x,y,w,h)` frames on every node, keeping wrapper containers, duplicate child labels, and software keyboard keys."
     ),
 });
 
@@ -166,10 +195,9 @@ export function createDescribeTool(registry: Registry): ToolDefinition<Params, D
     id: "describe",
     // Android's device probes plus the tree dump can outlast the 30s MCP fetch timeout.
     longRunning: true,
-    description: `Read the accessibility / DOM element tree for the current screen (or focused/focusable elements on TV targets). On a physical iPhone it covers only the app started with \`launch-app\`; call \`launch-app\` \`com.apple.springboard\` first to read system dialogs.<flag:harmonyos> On HarmonyOS (\`source: "harmony-uitest"\`), each top-level child is a window whose \`identifier\` is the owning bundle; a suspended display dumps its last frame with a \`hint\`.</flag:harmonyos><flag:macos-apps> On a Mac app, frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
-Use when you need tap coordinates or labels and have no fresh tree: interaction tools already attach one after each action (or reference an earlier \`Tree id\`).
-Returns \`{ description, source, hint? }\`: one line per element with role, label/value/id/hint, flags, and normalized \`[0,1]\` frame \`(x,y,w,h)\`, and \`tap=(x,y)\` where the center misses the control. Tap at \`tap\` when present, else at \`(x+w/2, y+h/2)\`. No z-order/occlusion info; check a screenshot if a tap hits an overlay or a text field shows its placeholder as value. Fails if the tree backend is unreachable.
-For UIKit view properties (iOS sim) use \`native-find-views\`; for React Native components/testIDs use \`debugger-component-tree\`.`,
+    description: `Read the accessibility / DOM element tree (or focused/focusable elements on TV; no screenshot—call \`screenshot\` for pixels). Physical iPhone: covers only the \`launch-app\` target (launch \`com.apple.springboard\` for system dialogs).<flag:harmonyos> HarmonyOS (\`source: "harmony-uitest"\`): top-level children are windows keyed by bundle id; suspended display dumps last frame with \`hint\`.</flag:harmonyos><flag:macos-apps> Mac app: frames are fractions of the app window (expanded for sheets/menus).</flag:macos-apps>
+Use when no fresh tree covers the screen (interaction tools attach one after each action).
+Returns \`{ description, source, hint? }\`: normalized \`[0,1]\` tap points \`@(x,y)\` for routine controls and full \`(x,y,w,h)\` bounds for scrollables, sliders, dialogs, opaque surfaces, large images, wide switches without a resolved tap point, and clipped or off-viewport/zero-area nodes (use \`raw: true\` for all frames). Tap \`@(x,y)\` directly, or \`tap=(x,y)\` when shown, else frame center (for off-viewport or zero-area bounds, scroll into view if scrollable and re-check bounds before tapping). No occlusion info; call \`screenshot\` if a tap hits an overlay or a field shows its placeholder as value. Fails if the tree backend is unreachable. For UIKit views use \`native-find-views\`; for React Native components use \`debugger-component-tree\`.`,
     zodSchema,
     alwaysLoad: true,
     searchHint:

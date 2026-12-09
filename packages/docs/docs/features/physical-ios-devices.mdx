@@ -80,6 +80,7 @@ Each tool that does not exist on hardware fails with a `not supported on ios dev
 - The agent types text, Enter, and Backspace only. Other named keys are not available.
 - The agent changes an app permission in the Settings app of the phone, not with the permissions tool.
 - Use the phone’s Settings app to change device-wide settings such as dark mode or text size.
-- JavaScript debugging, React and native profiling, native view inspection, screen recording, and paste work on a simulator only. The exception is [iOS launch performance](/docs/features/ios-launch-performance), which works on a physical iPhone and prefers it.
+- JavaScript debugging, React profiling, native view inspection, screen recording, and paste work on a simulator only.
+- Argent uses Xcode Instruments to [profile development builds](/docs/features/profiling) on a physical iPhone. Argent prefers a physical iPhone for [iOS launch measurements](/docs/features/ios-launch-performance).
 
 The device appears in the device list as an iOS entry with kind `device`, with state `connected` while the cable is attached. Argent drives the device with the same interaction tools it uses on simulators. The [tools reference](/docs/reference/tools#devices-and-apps) contains all tools and describes how a physical device appears in `list-devices`.

@@ -9,7 +9,7 @@ import { resolveDevice } from "../../utils/device-info";
 import { assertSupported } from "../../utils/capability";
 import { isTvOsSimulator } from "../../utils/ios-devices";
 import { isRemoteTvOsSimulator } from "../../utils/sim-remote";
-import { isFeatureEnabled } from "@argent/configuration-core";
+import { isCallerFeatureEnabled } from "@argent/configuration-core";
 import { setPointerTrail, setPointerVisible } from "../../utils/simulator-client";
 import { resolveLivePanel, streamUrlForScreen, unresolvedPanelNote } from "../../utils/foldable";
 import { startCapture, type PanelFollow, type PointerControl } from "./capture";
@@ -87,7 +87,7 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
     services: (params) => ({
       session: screenRecordingSessionRef(resolveDevice(params.udid)),
     }),
-    async execute(services, params) {
+    async execute(services, params, ctx) {
       const api = services.session as ScreenRecordingSessionApi;
       const device = resolveDevice(params.udid);
       assertSupported("screen-recording-start", capability, device);
@@ -115,8 +115,8 @@ Returns \`{ outputFile }\` on the tool-server host. Fails if target is unavailab
       const timeLimitSeconds = params.timeLimitSeconds ?? DEFAULT_TIME_LIMIT_SECONDS;
       // Read the watermark flag live per call so `argent enable/disable
       // video-watermark` takes effect without restarting the long-lived
-      // tool-server.
-      const watermark = isFeatureEnabled("video-watermark");
+      // tool-server. The caller's own value, sent with the call, wins.
+      const watermark = isCallerFeatureEnabled("video-watermark", ctx?.clientFlags);
       const showTouches = params.showTouches ?? true;
 
       if (device.platform === "ios-remote") {

@@ -62,7 +62,11 @@ async function listSessions(debugDir: string): Promise<string> {
   const nativeSessions = new Map<string, string[]>();
 
   for (const entry of entries) {
-    const reactMatch = entry.match(/^react-profiler-(\d{8}-\d{6})_/);
+    // A `-N` suffix marks a later session stopped in the same second. Anchored
+    // to the dump names, so temp files left by an interrupted write stay out.
+    const reactMatch = entry.match(
+      /^react-profiler-(\d{8}-\d{6}(?:-\d+)?)_(?:cpu|commits|cpu-index)\.json$/
+    );
     if (reactMatch) {
       const sid = reactMatch[1];
       if (!reactSessions.has(sid)) reactSessions.set(sid, []);
@@ -110,7 +114,7 @@ async function listSessions(debugDir: string): Promise<string> {
       let appName: string | null = null;
       let deviceName: string | null = null;
       let projectRoot: string | null = null;
-      const commitsFile = files.find((f) => f.includes("_commits.json"));
+      const commitsFile = files.find((f) => f.endsWith("_commits.json"));
       if (commitsFile) {
         try {
           const onDisk = await readCommitTree(path.join(debugDir, commitsFile));
@@ -512,7 +516,8 @@ Returns a session list or loaded summary. Fails if \`session_id\` or its files a
   },
   // The Hermes, xctrace and perfetto formats this loads have no Chromium
   // equivalent; the gate fails at the call site, not inside the trace parser.
-  // Physical iPhones load the xctrace sessions native-profiler-launch-analysis writes.
+  // Physical iPhones load the xctrace sessions native-profiler-stop and
+  // native-profiler-launch-analysis write.
   capability: { ...RN_ONLY_TOOL_CAPABILITY, apple: { simulator: true, device: true } },
   // load_native re-parses the whole export, which can outlast the 30s MCP fetch
   // timeout; an aborted call is replayed, not cancelled.

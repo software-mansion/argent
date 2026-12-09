@@ -7,7 +7,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveProjectRoot, type FlagScope } from "./flags.js";
-import { argentHomeDir, isHomeDir, resolveHomeDir, type ConfigPathOptions } from "./paths.js";
+import {
+  argentHomeDir,
+  canonicalPath,
+  isHomeDir,
+  resolveHomeDir,
+  type ConfigPathOptions,
+} from "./paths.js";
 import { readConfigObject, updateConfig, getAtPath, setAtPath, deleteAtPath } from "./config.js";
 import { applyMergePolicy } from "./merge.js";
 import {
@@ -272,6 +278,45 @@ const ANDROID_ADB_SERVER_PORT_KEY = "android.adbServerPort";
 export function getAndroidAdbServerPort(options: ConfigPathOptions = {}): number | null {
   const value = getConfigValueByKey(ANDROID_ADB_SERVER_PORT_KEY, options);
   return typeof value === "number" ? value : null;
+}
+
+const E2E_BASELINES_DIRECTORY_KEY = "e2e.baselinesDirectory";
+
+/**
+ * The `e2e.baselinesDirectory` of the project at `projectRoot` as an absolute
+ * path, or null when unset. Throws when its real path leads out of the Git
+ * work tree that holds the project (or out of the project, outside one).
+ */
+export function getE2eBaselinesDirectory(projectRoot: string): string | null {
+  const value = getConfigValueByKey(E2E_BASELINES_DIRECTORY_KEY, { cwd: projectRoot });
+  if (typeof value !== "string") return null;
+  const dir = path.resolve(projectRoot, value);
+  const boundary = canonicalPath(gitWorkTree(projectRoot) ?? projectRoot);
+  const inside = path.relative(boundary, realPathOfNearest(dir));
+  if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
+    throw new Error(
+      `The ${E2E_BASELINES_DIRECTORY_KEY} "${value}" of ${projectRoot} leads to a directory ` +
+        `outside ${boundary}. Use a directory inside the Git repository of the project.`
+    );
+  }
+  return dir;
+}
+
+/** The nearest ancestor of `dir` (inclusive) that has a `.git` entry, or null. */
+function gitWorkTree(dir: string): string | null {
+  if (fs.existsSync(path.join(dir, ".git"))) return dir;
+  const parent = path.dirname(dir);
+  return parent === dir ? null : gitWorkTree(parent);
+}
+
+/** The real path of `p`, or, when it does not exist, of its nearest existing ancestor plus the rest. */
+function realPathOfNearest(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(realPathOfNearest(parent), path.basename(p));
+  }
 }
 
 const AUTO_UPDATE_ENABLED_KEY = "autoUpdate.enabled";

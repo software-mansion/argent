@@ -22,11 +22,9 @@ export function cloudCallTargets(tool: string, args: unknown): string[] {
 }
 
 /**
- * Holds the leases a call names until it finishes; returns its end. A call
- * that names no device holds nothing: what it does on a leased emulator goes
- * through adb, and that traffic keeps the lease in use (`adb-use.ts`). So an
- * `e2e-execute` on another platform's device, or a debugger call that names
- * only a Metro port, no longer holds an Android lease it does not touch.
+ * Marks the leases a call names as in use until it finishes, so `force` does
+ * not replace an emulator under it; returns its end. The Argent Cloud
+ * client's daemon keeps the lease alive from its own adb and screen traffic.
  */
 export function startCloudCall(tool: string, targets: string[], _args?: unknown): () => void {
   const finish = targets.map((id) => noteCloudAndroidCall(id));

@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Supported platforms
 title: Argent Cloud supported platforms
-description: sim-remote runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators. Android emulators and physical devices are not available.
+description: argent-cloud runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators. Android emulators and physical devices are not available.
 sidebar_custom_props:
   icon: layers
 ---
@@ -11,7 +11,7 @@ sidebar_custom_props:
 
 ## Client computers
 
-`sim-remote` runs on these platforms:
+`argent-cloud` runs on these platforms:
 
 | Platform | Architecture  | Notes                                                                           |
 | -------- | ------------- | ------------------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ Argent Cloud hosts these devices:
 The device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
 
 ```bash
-sim-remote simctl list devices available
+argent-cloud simctl list devices available
 ```
 
-A new session can start with one pre-booted iPhone simulator, so you do not wait for its first boot. Create more simulators with `sim-remote simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+A new session can start with one pre-booted iPhone simulator, so you do not wait for its first boot. Create more simulators with `argent-cloud simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).

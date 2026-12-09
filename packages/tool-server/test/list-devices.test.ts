@@ -157,11 +157,13 @@ import { forgetCloudAndroidAccess } from "../src/utils/cloud-android/access";
 import {
   CLOUD_ANDROID_DEVICE_ID,
   __setCloudAndroidAdbForTesting,
+  __setCloudAndroidCliForTesting,
   __reopenCloudAndroidForTesting,
   leaseCloudAndroidEmulator,
   releaseCloudAndroidLeases,
 } from "../src/utils/cloud-android/leases";
 import { startFakeCloudRouter, type FakeCloudRouter } from "./helpers/fake-cloud-router";
+import { fakeCloudCli } from "./helpers/fake-cloud-cli";
 import { scopeCloudMarkers } from "./helpers/cloud-markers";
 import { argentCloudCommand, argentCloudVersion } from "../src/utils/argent-cloud-bin";
 
@@ -1600,6 +1602,11 @@ describe("list-devices — platform reach notes", () => {
     vi.mocked(argentCloudCommand).mockReturnValue("argent-cloud");
     try {
       expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
+        "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` and `argent-cloud acquire --platform ios` in their own terminal.",
+      ]);
+
+      vi.mocked(argentCloudVersion).mockResolvedValueOnce("1.2.0");
+      expect((await listDevicesTool.execute!({}, {})).notes).toEqual([
         "iOS: argent-cloud is installed but not logged in, so Argent Cloud simulators are not listed. The user runs `argent-cloud login` in their own terminal.",
       ]);
     } finally {
@@ -1684,10 +1691,11 @@ describe("list-devices — platform reach notes", () => {
   });
 });
 
-// Android on Argent Cloud is invitation-only. Only `/android/access` answering
-// `enabled: true`, or a login answering `android_only: true`, confirms the grant.
-// An uninvited runner key, a refused key, an outage and a router without the
-// route must leave the answer exactly as without the integration.
+// Android on Argent Cloud is invitation-only. Only `GET /leases` listing
+// `android` in its `platforms`, or a login answering `android_only: true`,
+// confirms the grant. An uninvited runner key, a refused key, an outage and a
+// router without the field must leave the answer exactly as without the
+// integration.
 describe("list-devices and Argent Cloud Android", () => {
   // Leases write markers beside the shared adb server: never the real one's.
   scopeCloudMarkers();
@@ -1716,6 +1724,7 @@ describe("list-devices and Argent Cloud Android", () => {
       bootCompleted: async () => true,
       disconnectOrphan: async () => {},
     });
+    __setCloudAndroidCliForTesting(fakeCloudCli().cli);
     execFileMock.mockImplementation((cmd: string, args: string[]) =>
       cmd === "adb" && args[0] === "devices"
         ? { stdout: `List of devices attached\n${adbRows.join("\n")}\n`, stderr: "" }
@@ -1726,6 +1735,7 @@ describe("list-devices and Argent Cloud Android", () => {
   afterEach(async () => {
     await releaseCloudAndroidLeases();
     __setCloudAndroidAdbForTesting(null);
+    __setCloudAndroidCliForTesting(null);
     delete process.env.ARGENT_CLOUD_URL;
     delete process.env.ARGENT_CLOUD_API_KEY;
     forgetCloudAndroidAccess();
@@ -1742,9 +1752,9 @@ describe("list-devices and Argent Cloud Android", () => {
     useKey("paid-invited");
     router.behavior.access = { status: 503, body: { error: "unavailable", code: "unavailable" } };
     expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
-    // A router that predates /android/access.
+    // A router that predates the platforms field.
     useKey("paid-invited");
-    router.behavior.access = { status: 404, body: { error: "not found", code: "not_found" } };
+    router.behavior.access = { status: 200, body: { leases: [] } };
     expect(await listDevicesTool.execute!({}, {})).toEqual(baseline);
     useKey("invited-android-only");
     router.behavior.loginStatus = 503;

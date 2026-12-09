@@ -15,6 +15,7 @@ import {
 import {
   GENERIC_DEVICECTL_HINT,
   installedAppUrl,
+  isAppExecutable,
   listIosPhysicalDevices,
   ensureDeviceReady,
   launchApp,
@@ -517,26 +518,6 @@ export async function prepareLaunch(
     JSON.stringify({ ...context, preparedAt: new Date().toISOString() }, null, 2)
   );
   return context;
-}
-
-/**
- * True when a devicectl process `executable` is the main executable of the app
- * installed at `appUrl`, not one of its extensions. devicectl reports both as
- * file URLs, which percent-encode spaces and non-ASCII names.
- */
-export function isAppExecutable(executable: string, appUrl: string): boolean {
-  const decode = (url: string) => {
-    try {
-      return decodeURI(url);
-    } catch {
-      // Not a valid URI escape sequence: compare the raw text.
-      return url;
-    }
-  };
-  // `<container UUID>/<Name>.app`, so a /var and a /private/var spelling still match.
-  const bundle = decode(appUrl).replace(/\/+$/, "").split("/").slice(-2).join("/");
-  const rest = decode(executable).split(`/${bundle}/`)[1];
-  return Boolean(rest) && !rest!.includes("/");
 }
 
 /** Terminate a prelaunched app so the next activation starts a new, recently used process. */

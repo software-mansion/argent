@@ -39,6 +39,7 @@ describe("createTreeMemory", () => {
       text: "Tree id: t-1\nbutton Done (0.1,0.2,0.3,0.1)",
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
     });
   });
@@ -53,6 +54,7 @@ describe("createTreeMemory", () => {
       text: unchangedTreeNote("t-1", "gesture-tap"),
       mode: "unchanged",
       identical: true,
+      unchangedFromPrevious: true,
       note: true,
     });
     expect(second.text).not.toContain(TREE_A);
@@ -67,6 +69,7 @@ describe("createTreeMemory", () => {
     expect(first).toEqual({
       mode: "diff",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
       text: [
         treeDiffHeader("t-1", "gesture-tap"),
@@ -83,6 +86,7 @@ describe("createTreeMemory", () => {
     expect(second).toEqual({
       mode: "diff",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
       text: [
         treeDiffHeader("t-1", "gesture-tap"),
@@ -95,6 +99,23 @@ describe("createTreeMemory", () => {
         '+   AXStaticText "Saved" (0.100,0.900,0.200,0.050)',
       ].join("\n"),
     });
+  });
+
+  it("reports unchangedFromPrevious when an action right after a diff produces the same tree", () => {
+    const { trees } = memoryWithClock();
+    trees.afterAction("u", LONG_TREE, "describe");
+
+    const edited = LONG_TREE.replace('"Row 2"', '"Row 2" value="on"');
+    const step1 = trees.afterAction("u", edited, "gesture-tap");
+    expect(step1.mode).toBe("diff");
+    expect(step1.unchangedFromPrevious).toBe(false);
+
+    // Repeating the same post-diff tree: not identical to base LONG_TREE, but
+    // unchanged from the immediately preceding turn.
+    const step2 = trees.afterAction("u", edited, "gesture-tap");
+    expect(step2.mode).toBe("diff");
+    expect(step2.identical).toBe(false);
+    expect(step2.unchangedFromPrevious).toBe(true);
   });
 
   it("falls back to a full tree when a prior diff reverts back to the base tree", () => {
@@ -111,6 +132,7 @@ describe("createTreeMemory", () => {
     expect(second).toEqual({
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
       text: full("t-2", step2),
     });
@@ -129,6 +151,7 @@ describe("createTreeMemory", () => {
     expect(toggledOff).toEqual({
       mode: "full",
       identical: true,
+      unchangedFromPrevious: false,
       note: false,
       text: full("t-2", LONG_TREE),
     });
@@ -158,6 +181,7 @@ describe("createTreeMemory", () => {
     expect(result).toEqual({
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
       text: full("t-2", navigated),
     });
@@ -255,12 +279,14 @@ describe("createTreeMemory", () => {
       text: full("t-2", TREE_A),
       mode: "full",
       identical: true,
+      unchangedFromPrevious: true,
       note: false,
     });
     expect(trees.afterAction("u", TREE_B, "gesture-swipe")).toEqual({
       text: full("t-3", TREE_B),
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
     });
   });
@@ -277,6 +303,7 @@ describe("createTreeMemory", () => {
       text: full("t-2", TREE_A),
       mode: "full",
       identical: true,
+      unchangedFromPrevious: true,
       note: false,
     });
   });
@@ -304,6 +331,7 @@ describe("createTreeMemory", () => {
       text: full("t-3", TREE_A),
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
     });
     expect(trees.afterAction("other", TREE_A, "gesture-tap").note).toBe(true);
@@ -318,6 +346,7 @@ describe("createTreeMemory", () => {
     expect(trees.afterAction("u", hinted, "gesture-tap")).toEqual({
       mode: "full",
       identical: false,
+      unchangedFromPrevious: true,
       note: false,
       text: `Tree id: t-2\nHint: The display is suspended.\n${LONG_TREE}`,
     });
@@ -346,6 +375,7 @@ describe("formatTreeDiff", () => {
     expect(trees.afterAction("tv", shortAfter, "tv-remote")).toEqual({
       mode: "full",
       identical: false,
+      unchangedFromPrevious: false,
       note: false,
       text: full("t-2", shortAfter),
     });
