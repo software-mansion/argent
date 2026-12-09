@@ -4,6 +4,13 @@
  * entry for a release in its version bump PR.
  */
 export const RELEASE_HIGHLIGHTS: Readonly<Record<string, readonly string[]>> = {
+  "0.38.0": [
+    "Argent now includes the Argent Cloud client: run `argent cloud login` and other `argent cloud` commands without a separate install. `argent update` keeps the client current, and `argent doctor` checks it.",
+    "Debug JavaScript, React-profile, and native-profile development builds on a physical iPhone.",
+    "`argent run` returns the action result without waiting for a screenshot and element tree. Pass `--capture` to get them.",
+    "Tools reject an unknown or misspelled parameter instead of ignoring it.",
+    "`argent e2e run --json` and directory runs no longer stop after 5 minutes.",
+  ],
   "0.37.2": [
     "Hosted iOS simulators now use `argent-cloud stream-info` (with fallback to `moq-info` on older CLIs or routers), and login hints tell `argent-cloud` users to run `acquire --platform ios`.",
     "`argent init` and `argent update` set Zed's MCP request timeout to 600 seconds (Zed's maximum) while keeping any timeout you configured.",
