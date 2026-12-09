@@ -235,8 +235,7 @@ export class DeviceClaims {
     const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
     // A step line that did not pass answers too, with nothing recorded: its
     // capture did not start.
-    const stepLine = recorded && typeof (args as { step?: unknown } | undefined)?.step === "string";
-    const ran = !stepLine || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
+    const ran = !recorded || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
     if (succeeded && ran && CAPTURE_STARTS.has(tool)) {
       const holdMs = captureHoldMs(answer);
       if (holdMs !== undefined) claim.captures.set(tool, this.now() + holdMs);

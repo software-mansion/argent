@@ -202,6 +202,32 @@ describe("DeviceClaims", () => {
     expect((await claims.claim("b", [SIM])).ok).toBe(true);
   });
 
+  it("holds a capture started or stopped through e2e-add-step like a direct one", async () => {
+    const time = clock();
+    const claims = new DeviceClaims(1_000, time.now, noBoot);
+    const line = (tool: string) => ({ step: `tool: ${tool}`, udid: SIM });
+    const passed = (tool: string) => ({
+      message: "Recorded step 1.",
+      recorded: `1. tool: ${tool}`,
+      toolResult: { status: "ok" },
+      resolved: [],
+    });
+    const recorded = await claims.claim("a", [SIM], "e2e-add-step", line("network-capture-start"));
+    if (recorded.ok) recorded.done(true, passed("network-capture-start"));
+    const direct = await claims.claim("a", [EMU], "network-capture-start");
+    if (direct.ok) direct.done(true, { status: "ok" });
+    time.advance(1_001);
+    expect((await claims.claim("b", [SIM])).ok).toBe(false);
+
+    const stop = await claims.claim("a", [EMU], "e2e-add-step", {
+      ...line("network-capture-stop"),
+      udid: EMU,
+    });
+    if (stop.ok) stop.done(true, passed("network-capture-stop"));
+    time.advance(1_001);
+    expect((await claims.claim("b", [EMU])).ok).toBe(true);
+  });
+
   it("holds a capture that a passed step line started, and none for a step line that failed", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
