@@ -1,0 +1,118 @@
+import { z } from "zod";
+import type { ToolDefinition } from "@argent/registry";
+import {
+  FLAG_REGISTRY,
+  getFlagDefinition,
+  getFlagsPath,
+  isFeatureEnabled,
+  readFlags,
+  setFlag,
+  unsetFlag,
+  type FlagScope,
+} from "@argent/configuration-core";
+import { InvalidToolInputError } from "../../utils/capability";
+import { resolveSettingsScope, scopeParams, unreadProjectNote } from "./settings-scope";
+
+const zodSchema = z.object({
+  // Not an enum: the names include platforms the tool list keeps out of sight
+  // while their flags are off (harmonyos, macos-apps). A wrong name gets the list.
+  name: z
+    .string()
+    .describe(
+      "Flag name, as a skill, a tool response or the user gives it. A name that does not exist returns the names that do."
+    ),
+  enabled: z.boolean().describe("true turns the flag on, false turns it off."),
+  ...scopeParams,
+});
+
+/** Throws unless an agent may set the flag `name`. */
+function assertSettable(name: string): void {
+  const def = getFlagDefinition(name);
+  if (def?.cliOnly) {
+    throw new InvalidToolInputError(
+      `Only the user changes "${name}", with \`argent enable ${name}\` or \`argent disable ${name}\`. Do not work around it.`
+    );
+  }
+  if (!def) {
+    const names = FLAG_REGISTRY.filter((flag) => !flag.cliOnly).map((flag) => flag.name);
+    throw new InvalidToolInputError(`No flag is named "${name}". Flags: ${names.join(", ")}.`);
+  }
+}
+
+type Params = z.infer<typeof zodSchema>;
+
+interface SetFlagResult {
+  name: string;
+  enabled: boolean;
+  scope: FlagScope;
+  /** The flags file of the scope. */
+  file: string;
+  /** What this tool-server reads after the write: its own project file, then the global one, then the default. */
+  effective: boolean;
+  message: string;
+}
+
+const onOff = (value: boolean) => (value ? "on" : "off");
+
+/** What decides the value this tool-server reads for `name`. */
+function effectiveSource(name: string): string {
+  for (const scope of ["project", "global"] as const) {
+    const stored = readFlags(scope);
+    if (Object.hasOwn(stored, name)) {
+      const owner = scope === "project" ? "its project flags file" : "the global flags file";
+      return `${owner} ${getFlagsPath(scope)} sets it to ${stored[name]}`;
+    }
+  }
+  return `it is ${onOff(getFlagDefinition(name)?.defaultEnabled ?? false)} by default`;
+}
+
+export const setFlagTool: ToolDefinition<Params, SetFlagResult> = {
+  id: "set-flag",
+  description: `Turn an Argent feature flag on or off, as \`argent enable\` and \`argent disable\` do. Use when a skill or a tool response names a flag, or the user asks for what one controls.
+Returns { name, enabled, scope, file, effective, message }. effective is what this tool-server reads now. When it differs from enabled, message says what decides it: tell the user.`,
+  zodSchema,
+  searchHint: "enable disable turn on off feature flag setting watermark",
+  interaction: {
+    startedMsg: ({ params }) => `Turning ${onOff(params.enabled)} flag ${params.name}`,
+    completedMsg: ({ params }) => `Turned ${onOff(params.enabled)} flag ${params.name}`,
+    failedMsg: ({ params, failureSignal }) =>
+      `Failed to turn ${onOff(params.enabled)} flag ${params.name}: ${failureSignal.error_code}`,
+  },
+  services: () => ({}),
+  async execute(_services, params, ctx) {
+    const { name, enabled } = params;
+    assertSettable(name);
+    const command = `argent ${enabled ? "enable" : "disable"} ${name}`;
+    const target = resolveSettingsScope(params, ctx, command);
+    const { scope, options } = target;
+    const file = getFlagsPath(scope, options);
+
+    // As the CLI does: an opt-out flag keeps an explicit `false`, since removing
+    // the entry would return it to its on default; an opt-in flag loses its entry.
+    let stored = true;
+    if (enabled || getFlagDefinition(name)?.defaultEnabled) {
+      setFlag(name, enabled, scope, options);
+    } else {
+      stored = unsetFlag(name, scope, options);
+    }
+
+    const where = target.projectRoot ? `the project ${target.projectRoot}` : "global";
+    const sentences = [
+      stored
+        ? `Turned ${onOff(enabled)} "${name}" (${where}) in ${file}.`
+        : `"${name}" was not set (${where}), so nothing changed in ${file}.`,
+    ];
+    const effective = isFeatureEnabled(name);
+    if (effective !== enabled) {
+      const unread = unreadProjectNote(target);
+      sentences.push(
+        unread
+          ? `${unread} It still reads "${name}" as ${onOff(effective)}.`
+          : `This tool-server still reads "${name}" as ${onOff(effective)}: ${effectiveSource(name)}.`
+      );
+    }
+    if (ctx?.linked) sentences.push("The file is on the machine of the linked tool-server.");
+
+    return { name, enabled, scope, file, effective, message: sentences.join(" ") };
+  },
+};

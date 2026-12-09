@@ -1305,6 +1305,7 @@ The old `flow-*` names (such as `flow-execute`) still call these tools. See [Rec
 | `e2e-set-vars`         | Update the default vars of the e2e test in an active recording             |
 | `e2e-finish-recording` | Finish the recording and write the e2e test to disk                        |
 | `e2e-execute`          | Run a saved e2e test                                                       |
+| `e2e-check`            | Check an e2e test without a device and without running a step              |
 
 When recording with `shutdown: true`, `stepCount` counts entries in the shutdown list. In `e2e-add-step` and `e2e-add-script`, `recorded` starts with `shutdown`. `e2e-finish-recording` reports the count as `shutdownSteps` when the list has entries. See [Record shutdown steps](/docs/reference/e2e-yaml#record-shutdown-steps).
 
@@ -1325,8 +1326,33 @@ Staged through [Argent Lens](/docs/features/lens) so you can compare proposals a
 | ---------------- | --------------------------------------------------------------------------- |
 | `update-argent`  | Apply a pending Argent update                                               |
 | `dismiss-update` | Postpone the update reminder and the automatic update for a number of hours |
+| `set-flag`       | Turn a feature flag on or off                                               |
+| `set-config`     | Write or remove a configuration key                                         |
 
-Argent hides these tools and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
+Argent hides `update-argent`, `dismiss-update`, and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
+
+### Change settings
+
+`set-flag` and `set-config` write the same files as `argent enable`, `argent disable`, and `argent config`. Thus the agent does not need the `argent` command to change a setting. See [Configuration](/docs/reference/configuration) for the flags, the keys, and the files.
+
+| Parameter      | Tool         | Description                                                                              |
+| -------------- | ------------ | ---------------------------------------------------------------------------------------- |
+| `name`         | `set-flag`   | The name of the flag                                                                     |
+| `enabled`      | `set-flag`   | `true` turns the flag on. `false` turns the flag off                                     |
+| `key`          | `set-config` | The configuration key                                                                    |
+| `value`        | `set-config` | The new value as text. Argent reads the text as `argent config set` does                 |
+| `unset`        | `set-config` | `true` removes the value at the scope. The agent passes `value` or `unset`, but not both |
+| `scope`        | Both         | `global` or `project`. The default is `global`                                           |
+| `project_root` | Both         | The absolute path of the project root. Required with the `project` scope                 |
+
+With the `project` scope, the tool writes to the project that `project_root` names. The tools refuse the `project` scope over a link, because the project is not on the machine of the tool-server.
+
+Each result contains `effective`, the value that the tool-server reads after the change. The tool-server reads the project files of the directory where it started. Thus `effective` can differ from the value that the agent wrote, and `message` then names the cause.
+
+The tools refuse the settings that only you change:
+
+- The `forward-secrets` flag
+- The `telemetry.enabled`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb` keys
 
 ## SDK-only tools
 
@@ -1338,7 +1364,6 @@ Argent hides these tools from MCP, so the agent does not see them. Call them wit
 | `ui-tree`                                | Get the raw accessibility tree as nested JSON, iOS simulator and Android | `describe`                                       |
 | `foreground-app`                         | Get the app in front, iOS simulator and Android                          | None                                             |
 | `fill`                                   | Set the text of the focused text field                                   | `keyboard`                                       |
-| `e2e-check`                              | Check an e2e test without a device. Use `argent e2e check` instead       | `e2e-execute`                                    |
 | `native-devtools-status`                 | Check whether native devtools are connected and injection is prepared    | Any other `native-*` tool                        |
 | `native-describe-screen`                 | Read the app’s native accessibility screen description                   | `describe`                                       |
 | `native-user-interactable-view-at-point` | Inspect the deepest view at a point that would receive touch input       | `native-view-at-point` with `hitTest: true`      |

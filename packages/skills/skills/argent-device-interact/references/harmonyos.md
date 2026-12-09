@@ -1,6 +1,6 @@
 # HarmonyOS Targets
 
-HarmonyOS targets exist only after `argent enable harmonyos`; with the flag off `list-devices` lists none and every `harmony-*` id is refused.
+HarmonyOS targets exist only with the `harmonyos` flag on: call `set-flag` with `name: "harmonyos"` and `enabled: true`. With the flag off `list-devices` lists none and every `harmony-*` id is refused.
 
 Everything in the related SKILL.md still applies. The HarmonyOS specifics of each tool (key and button sets, `durationMs` clamping, `rotation` refused, the suspended-panel `hint`/`note`, `open-url`'s `aa start -U` note) are in that tool's description. This page covers what spans tools.
 

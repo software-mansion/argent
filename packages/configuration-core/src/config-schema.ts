@@ -28,6 +28,11 @@ export interface ConfigDefinition<T = unknown> {
    */
   readonly manageCommand?: string;
   /**
+   * Only `argent config set/unset` change it: the `set-config` tool refuses, so
+   * nothing an agent reads can talk it into the change.
+   */
+  readonly cliOnly?: boolean;
+  /**
    * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
    * the user's own ~/.argent still holds. For booleans about something every
    * Argent home shares.
@@ -212,6 +217,8 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
   // Global-scope only: a checked-in `.argent/config.json` must not raise the
   // ceiling on how much of the machine a script step may occupy. `merge` is
   // nominal here — the project scope of a global-only key is never read.
+  // `cliOnly` for the same reason: the agent that writes a script step must not
+  // raise its own ceiling.
   {
     key: "scripts.maxTimeoutMs",
     description:
@@ -228,6 +235,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     merge: "prioritize-global",
     default: 5 * 60_000,
     example: "300000",
+    cliOnly: true,
   },
   {
     key: "scripts.heapLimitMb",
@@ -245,6 +253,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     merge: "prioritize-global",
     default: 512,
     example: "512",
+    cliOnly: true,
   },
 ] as const;
 

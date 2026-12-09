@@ -25,6 +25,9 @@ export interface FlagDefinition {
   // Opt-OUT flag: on until explicitly disabled, so `argent disable <name>` persists
   // an explicit `false` instead of unsetting. Only `isFeatureEnabled` applies it.
   readonly defaultEnabled?: boolean;
+  // Only `argent enable` / `argent disable` change it: the `set-flag` tool
+  // refuses, so nothing an agent reads can talk it into the change.
+  readonly cliOnly?: boolean;
 }
 
 // Adding an entry here is the only change needed for `argent enable <name>` to
@@ -72,6 +75,7 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
     name: "forward-secrets",
     description:
       "Over `argent link` or ARGENT_TOOLS_URL, resolve each `{{secret:NAME}}` a call names on this machine and send the value with the call, so a remote tool-server can type a secret it does not hold. The linked tool-server then receives every secret of this machine that a call names, so link only one you trust with all of them. Values go only over https:// with the certificate checked, or to a loopback address. Off by default.",
+    cliOnly: true,
   },
   {
     name: "ios-audio-always-inserted",

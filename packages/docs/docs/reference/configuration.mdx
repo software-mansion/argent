@@ -32,6 +32,8 @@ argent config set lens.agent codex --scope project
 argent config get ios.additionalDeviceSets
 ```
 
+The agent writes or removes a key with the [`set-config`](/docs/reference/tools#change-settings) tool. The tool refuses `telemetry.enabled`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb`: Only you change these keys.
+
 ### Available keys
 
 | Key                        | Scopes          | Merge            | Description                                                                                                                                                                                                                                          |
@@ -99,6 +101,8 @@ A project value overrides the global value. If the project value contradicts a g
 argent enable argent-lens                    # global
 argent enable argent-lens --scope project    # this project only
 ```
+
+The agent turns a flag on or off with the [`set-flag`](/docs/reference/tools#change-settings) tool. The tool refuses `forward-secrets`: Only you change that flag.
 
 ### Available flags
 

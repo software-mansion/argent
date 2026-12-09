@@ -29,7 +29,8 @@ const flag = useMacosAppsFlag();
 
 const APP = "com.argent.probe";
 const MAC_DEVICE = `macos-app-${APP}`;
-const FLAG_OFF = "the macos-apps flag is off. Run: argent enable macos-apps";
+const FLAG_OFF =
+  "the macos-apps flag is off. Turn it on with the set-flag tool, or run: argent enable macos-apps";
 const HOST = "native Mac apps can only be driven on macOS";
 
 /** The flag at its default (on), on a Linux host; `useMacosAppsFlag` restores the platform. */
@@ -222,7 +223,7 @@ describe("resolveFlowDevice with Mac app rows", () => {
     expect(String(await errOf())).not.toMatch(/macos-apps flag/);
     flag.off();
     expect(String(await errOf())).toMatch(
-      /No booted macos device found\..*The macos-apps flag is off, so no Mac app is listed\. Run: argent enable macos-apps\./
+      /No booted macos device found\..*The macos-apps flag is off, so no Mac app is listed\. Turn it on with the set-flag tool, or run: argent enable macos-apps\./
     );
   });
 

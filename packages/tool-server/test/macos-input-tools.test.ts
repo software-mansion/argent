@@ -364,7 +364,9 @@ describe("the flag gate on flow sub-invocations", () => {
       const { invoke, calls, urns } = harness();
       // Registry.invokeTool, the path flows take, skips the HTTP capability gate.
       const err = await errorOf(invoke(id, args));
-      expect(err?.message).toMatch(/macos-apps flag is off\. Run: argent enable macos-apps/);
+      expect(err?.message).toMatch(
+        /macos-apps flag is off\. Turn it on with the set-flag tool, or run: argent enable macos-apps/
+      );
       expect(calls).toEqual([]);
       if (!["launch-app", "restart-app", "open-url"].includes(id)) expect(urns).toEqual([]);
     }

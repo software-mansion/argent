@@ -30,4 +30,4 @@ A forgotten recording keeps capturing until its `timeLimitSeconds` cap fires, ho
 - **One size per video**: the video keeps the size of the screen at the start; a later size change is letterboxed. On a foldable simulator, start recording on the panel you need at full size.
 - **Remote (`remote:`) simulators**: the video keeps the screen's portrait orientation, so a device in landscape plays sideways.
 - **Android**: secure screens (DRM, some password fields) come out black.
-- **Watermark**: a faint Argent logo is stamped bottom-left. Turn it off with `argent disable video-watermark`; the flag is read when a recording starts.
+- **Watermark**: a faint Argent logo is stamped bottom-left. Turn it off with `set-flag` (`name: "video-watermark"`, `enabled: false`); the flag is read when a recording starts.
