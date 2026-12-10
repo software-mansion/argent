@@ -9,7 +9,7 @@
 Argent 覆盖移动端、Web、桌面和电视平台（[查看支持的平台](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)）。它支持原生应用以及 React Native、Expo、Flutter 等框架。你可以通过 MCP 或 CLI 将它接入 Claude Code、Codex、Cursor 等智能体：
 
 ```bash
-npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
+npx argent@latest init  # pnpm: pnpm dlx argent@latest init
 ```
 
 ![Argent 操作演示](assets/showcase.gif)

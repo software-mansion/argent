@@ -9,7 +9,7 @@
 Argent はモバイル、Web、デスクトップ、テレビで動作します（[対応プラットフォームを見る](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)）。ネイティブアプリに加え、React Native、Expo、Flutter などのフレームワークにも対応しています。MCP または CLI で、Claude Code、Codex、Cursor などのエージェントに接続できます：
 
 ```bash
-npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
+npx argent@latest init  # pnpm: pnpm dlx argent@latest init
 ```
 
 ![Argent の操作例](assets/showcase.gif)

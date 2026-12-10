@@ -9,7 +9,7 @@
 Argent works across mobile, web, desktop, and TV ([see supported platforms](https://docs.swmansion.com/argent/docs/fundamentals/supported-platforms/)). It supports native apps and frameworks like React Native, Expo, and Flutter. Connect it to agents like Claude Code, Codex, and Cursor via MCP or CLI:
 
 ```bash
-npx @swmansion/argent@latest init  # pnpm: pnpm dlx @swmansion/argent@latest init
+npx argent@latest init  # pnpm: pnpm dlx argent@latest init
 ```
 
 ![Argent in action](assets/showcase.gif)
