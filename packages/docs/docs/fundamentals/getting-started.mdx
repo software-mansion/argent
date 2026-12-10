@@ -13,13 +13,27 @@ Argent is an agentic toolkit that gives your AI assistant direct access to iOS s
 
 ## Install
 
+Argent needs Node.js 22.18 or later, except 23.0 to 23.7. See [Installation](/docs/fundamentals/installation) for the other prerequisites, the pnpm command, the manual install, and the team setup.
+
+### MCP installation (recommended)
+
 Run the installation wizard from your project root:
 
 ```bash
-npx @swmansion/argent@latest init
+npx argent@latest init
 ```
 
-The wizard registers the Argent MCP server in your editor. See [Installation](/docs/fundamentals/installation) for the prerequisites, the pnpm command, the manual install, and the team setup.
+The wizard installs the `argent` command, registers the Argent MCP server in your editor, and copies the agent skills into your workspace. MCP (Model Context Protocol) is the standard that coding agents use to call external tools. With this setup, the agent sees every Argent tool and gets guidance on when to use each one. Choose this setup for any editor that supports MCP.
+
+### CLI installation
+
+Install the Argent command-line tool (CLI) globally:
+
+```bash
+npm install -g @swmansion/argent
+```
+
+Tell your agent to use the `argent` command. The agent runs `argent tools` to list the tools and `argent run <tool>` to call one. This setup does not register an MCP server or install skills. Choose it for an agent that runs shell commands but does not support MCP. See the [CLI reference](/docs/reference/cli).
 
 ## Try it out
 

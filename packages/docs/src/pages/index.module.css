@@ -50,3 +50,25 @@
 .linkList a {
   font-weight: 600;
 }
+
+.prompts {
+  margin: 0 0 32px;
+  padding: 8px 0;
+  list-style: none;
+  border-left: 3px solid var(--ifm-color-primary);
+  background: var(--swm-off-background);
+  border-radius: 0 var(--swm-radius-small) var(--swm-radius-small) 0;
+}
+
+.prompts li {
+  margin: 0;
+  padding: 6px 16px 6px 32px;
+  text-indent: -16px;
+  font-family: var(--swm-code-font);
+  font-size: 0.9375rem;
+}
+
+.prompts li::before {
+  content: "> ";
+  color: var(--ifm-color-primary);
+}
