@@ -23,7 +23,7 @@ Each platform needs its own tools:
 
 - macOS with **Xcode**.
 - Apple TV uses tvOS simulators. Xcode downloads the tvOS runtime on demand.
-- After you install or update Xcode, see [macOS hosts after an Xcode update](#macos-hosts-after-an-xcode-update).
+- After you install or update Xcode, see [After an Xcode update](#after-an-xcode-update).
 
 </TabItem>
 <TabItem value="android" label="Android">
@@ -215,36 +215,18 @@ The command changes nothing, except as any Argent Cloud client command does. See
 
 With a project install, run `npx argent doctor` in the project. With a global install, run `argent doctor` directly: Under `npx`, the `PATH` check also finds the copy that `npx` started, which your editors may not find.
 
-## macOS hosts after an Xcode update
+## After an Xcode update
 
-After you install or update Xcode, Xcode must install its system components. Until then, a `simctl` or `devicectl` call can start that install. The install waits for an administrator password, also when nobody sees the prompt.
+After you install or update Xcode, Xcode must install its system components. Until then, Argent does not list local iOS simulators or physical iPhones. The tools that use them fail with a message that names the Xcode to set up.
 
-Argent reads Xcode’s files to find if a `simctl` or `devicectl` call starts the install.
-
-If a `simctl` call starts the install:
-
-- Argent does not look for booted simulators in the background.
-- `list-devices` does not show local iOS simulators. Its `notes` field gives the reason to the agent.
-- The tools that need `simctl` fail. Most of them return an error that gives the same reason to the agent.
-
-Argent reads the type of a simulator with `simctl`. Argent must know the type to find an Apple TV simulator or a foldable iOS simulator. Thus, the tools that send input to a simulator or capture its screen also fail if Argent does not know its type yet. This occurs, for example, when Argent starts after the Xcode update.
-
-If a `devicectl` call starts the install:
-
-- `list-devices` does not show physical iPhones. Its `notes` field gives the reason to the agent.
-- The tools that need `devicectl` fail. Most of them return an error that gives the same reason to the agent.
-- A tool that only talks to the runner on the iPhone keeps working while the runner is up.
-
-Argent stops only its own calls. An `xcrun simctl` or `xcrun devicectl` command that the agent or you run still starts the install. Commands that call `simctl` or `devicectl` also start the install. For example, `npx react-native run-ios` starts it.
-
-The note and the error name the Xcode that must install its components. If you have more than one Xcode, use the Xcode that Argent names.
+If you run `xcrun simctl` or `xcrun devicectl` yourself, the command starts the install. Commands that call them (for example, `npx react-native run-ios`) also start it. The install waits for an administrator password, even when no prompt is visible.
 
 To install the components, do one of these steps:
 
-- Open that Xcode and let it install the components.
+- Open the Xcode that Argent names and let it install the components.
 - Run the `xcodebuild` of that Xcode with `sudo` (for example, `sudo /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch`).
 
-Argent finds the installed components at the next tool call. You do not need to restart Argent.
+Argent finds the components at the next tool call. You do not need to restart Argent.
 
 ## Linux hosts running Android emulators
 
