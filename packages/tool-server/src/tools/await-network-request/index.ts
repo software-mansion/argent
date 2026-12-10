@@ -16,7 +16,7 @@ import {
   type UnmetWaitCause,
 } from "../../utils/wait-result";
 import { CAPTURE_CAPABILITY } from "../network/network-capture";
-import { networkRedactorOf, networkSecrets } from "../network/network-secrets";
+import { appRedactorOf, appSecrets } from "../../utils/app-secrets";
 import { assertMacosAppBundle } from "../native-devtools/macos-view-hierarchy";
 import { markedLayers, type LayerRead, type MarkedLayer } from "./layers";
 import {
@@ -258,8 +258,8 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
        * notes, which can quote an agent or the app. The ids and counts are
        * argent's own and stay, and so does the agent's own pattern in the note.
        */
-      const atStart = networkSecrets(ctx);
-      let redact: (text: string) => string = networkRedactorOf(atStart);
+      const atStart = appSecrets(ctx);
+      let redact: (text: string) => string = appRedactorOf(atStart);
       /**
        * The secrets are read again when the result is built, since a value can
        * be typed while the wait polls. The values read at the start stay, in
@@ -268,7 +268,7 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
        * still found whole.
        */
       const readSecretsAgain = () => {
-        redact = networkRedactorOf([...networkSecrets(ctx), ...atStart]);
+        redact = appRedactorOf([...appSecrets(ctx), ...atStart]);
       };
       const shown = <T extends WaitRecord>(record: T): T => ({
         ...record,

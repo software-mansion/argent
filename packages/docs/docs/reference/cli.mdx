@@ -2,47 +2,121 @@
 sidebar_position: 1
 sidebar_label: CLI
 title: CLI reference
-description: "Reference for the argent command-line tool: init, update, tools, run, e2e, config, secrets, telemetry, and the other commands."
+description: "Reference for every argent command and its options: init, update, doctor, tools, run, e2e, server, link, flags, config, secrets, telemetry, cloud, and more."
 sidebar_custom_props:
   icon: terminal
 ---
 
-| Command            | Description                                                                                                                                                                                                                                                                                                                  |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `argent init`      | Install and configure MCP in the current workspace (`--global` default, `--local` for a committable devDependency). `--no-telemetry` turns telemetry off, and with `--local` also writes the committed project opt-out. `--no-allowlist` skips the editor auto-approve step                                                  |
-| `argent install`   | Alias for `init`                                                                                                                                                                                                                                                                                                             |
-| `argent update`    | Pull the latest version and refresh workspace configuration. Acts on the present install; `--global` and `--local` select explicitly when both coexist.                                                                                                                                                                      |
-| `argent uninstall` | Unregister the MCP server and uninstall the package. `--global` and `--local` choose which install is removed; non-interactive runs never remove a coexisting global install.                                                                                                                                                |
-| `argent remove`    | Alias for `uninstall`                                                                                                                                                                                                                                                                                                        |
-| `argent doctor`    | Check the install, the editor MCP entries, the skills and rules, and the Xcode and `adb` toolchains. It prints advice for each failed check (`--verbose` also lists the passed checks) and exits with code `1` on an error (`✖`), `0` when there are only warnings (`⚠`)                                                     |
-| `argent mcp`       | Start an MCP server instance, used internally by the agent                                                                                                                                                                                                                                                                   |
-| `argent tools`     | List tools exposed by the tool-server (`describe <name>` for details)                                                                                                                                                                                                                                                        |
-| `argent run`       | Invoke a tool by name. `--out <path>` saves an image result at `<path>`, see [`out` of `screenshot`](/docs/reference/tools#inspecting-the-screen). The command exits with status 1 when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)) |
-| `argent e2e`       | Run or check an e2e test by name or YAML path (`argent e2e --help` for options)                                                                                                                                                                                                                                              |
-| `argent flow`      | Alias for `e2e`                                                                                                                                                                                                                                                                                                              |
-| `argent server`    | Manage the shared tool-server: `start` / `status` / `stop` / `logs`                                                                                                                                                                                                                                                          |
-| `argent lens`      | Open Argent Lens bound to a fresh coding-agent session. Shows a picker when more than one agent is installed, or pass `--agent` to select `claude`, `codex`, `gemini`, `opencode`, or `cursor` (macOS; behind the `argent-lens` flag, run `argent enable argent-lens` first)                                                 |
-| `argent link`      | Route client requests to a remote tool-server                                                                                                                                                                                                                                                                                |
-| `argent unlink`    | Remove the persisted remote tool-server link                                                                                                                                                                                                                                                                                 |
-| `argent enable`    | Enable a predefined feature flag (`--scope project` for project-local)                                                                                                                                                                                                                                                       |
-| `argent disable`   | Disable a feature flag (`--scope project` for project-local)                                                                                                                                                                                                                                                                 |
-| `argent flags`     | List available feature flags and their state                                                                                                                                                                                                                                                                                 |
-| `argent config`    | Manage configuration: `list` / `get` / `set` / `unset`, project and global                                                                                                                                                                                                                                                   |
-| `argent secrets`   | List the secrets a `{{secret:NAME}}` placeholder can resolve, and their sources                                                                                                                                                                                                                                              |
-| `argent providers` | Inspect and manage external device providers: `list` / `check` / `publish` / `withdraw` / `prune`. See [Device providers](./device-providers.mdx)                                                                                                                                                                            |
-| `argent telemetry` | Manage telemetry: `status` / `enable` / `disable`. Add `--scope project` to write the committed project file. `false` in either scope turns telemetry off                                                                                                                                                                    |
+| Command                                 | Description                                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| [`argent init`](#argent-init)           | Install Argent, register the MCP server, and install the skills                                   |
+| `argent install`                        | Alias for `init`                                                                                  |
+| [`argent update`](#argent-update)       | Update Argent and refresh the configuration                                                       |
+| [`argent uninstall`](#argent-uninstall) | Unregister the MCP server and uninstall the package                                               |
+| `argent remove`                         | Alias for `uninstall`                                                                             |
+| [`argent doctor`](#argent-doctor)       | Check the install, the editor setup, the device toolchains, and the Argent Cloud client           |
+| [`argent mcp`](#argent-mcp)             | Start the MCP server. Editors start it                                                            |
+| [`argent tools`](#argent-tools)         | List the tools of the tool-server, or describe one tool                                           |
+| [`argent run`](#argent-run)             | Call a tool by name                                                                               |
+| [`argent e2e`](#argent-e2e)             | Run, list, or check e2e tests                                                                     |
+| `argent flow`                           | Alias for `e2e`                                                                                   |
+| [`argent server`](#argent-server)       | Start, inspect, and stop the shared tool-server: `start` / `status` / `stop` / `logs`             |
+| [`argent lens`](#argent-lens)           | Open Argent Lens bound to a new coding-agent session (macOS)                                      |
+| [`argent link`](#argent-link)           | Send client requests to a remote tool-server                                                      |
+| [`argent unlink`](#argent-unlink)       | Remove the remote tool-server link                                                                |
+| [`argent enable`](#feature-flags)       | Enable a feature flag                                                                             |
+| [`argent disable`](#feature-flags)      | Disable a feature flag                                                                            |
+| [`argent flags`](#feature-flags)        | List the feature flags and their state                                                            |
+| [`argent config`](#argent-config)       | Manage configuration: `list` / `get` / `set` / `unset`, project and global                        |
+| [`argent secrets`](#argent-secrets)     | List the secrets that a `{{secret:NAME}}` placeholder can resolve, and their sources              |
+| [`argent providers`](#argent-providers) | Inspect and manage external device providers: `list` / `check` / `publish` / `withdraw` / `prune` |
+| [`argent telemetry`](#argent-telemetry) | Manage telemetry: `status` / `enable` / `disable`                                                 |
+| [`argent cloud`](#argent-cloud)         | Run the Argent Cloud client that comes with Argent                                                |
 
-Run `argent --help` for the full set of options, and `argent --version` to print the installed version.
+Run `argent --help` for the list of commands, and `argent <command> --help` for the options of one command. Run `argent --version` (`-v`) to print the installed version. An unknown command prints the list of commands and exits with code `1`.
 
-`argent init` exits with code `1` when the skills install fails and no skills are on disk.
+## `argent init`
+
+`argent init` installs Argent, registers the MCP server in your editors, and installs the skills and rules. Without `--global`, `--local`, or `--yes`, the command asks for the install type.
+
+| Option           | Description                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--global`       | Install `argent` on `PATH` and write the global config of each editor (see [Config scope](/docs/reference/editors#config-scope)). This is the default install type |
+| `--local`        | Add Argent as a devDependency of the project and write a setup that you commit. The team gets it on `npm install`                                                  |
+| `--yes`, `-y`    | Do not prompt, and use the defaults. Without `--global` or `--local`, Argent keeps the install type of the project, or installs globally                           |
+| `--no-telemetry` | Turn telemetry off. With `--local`, Argent also writes the opt-out to the project config, which you commit                                                         |
+| `--no-allowlist` | Do not add the Argent tools to the auto-approve lists of the editors                                                                                               |
+| `--from <path>`  | Install from a local tarball or package spec instead of the npm release                                                                                            |
+
+`argent init` exits with code `2` when you pass both `--global` and `--local`. It exits with code `1` when the skills install fails and no skills are on disk.
+
+## `argent update`
+
+`argent update` updates Argent to the latest version and refreshes the configuration. The command acts on the install that is present. When a global install and a project-local install are both present, the command asks which to update. With `--yes`, it updates both.
+
+| Option                | Description                                                                                               |
+| --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `--global`            | Update the global install                                                                                 |
+| `--local`             | Update the project-local install                                                                          |
+| `--version <version>` | Update to this version instead of the latest. A version at or below the installed version changes nothing |
+| `--yes`, `-y`         | Do not prompt                                                                                             |
+| `--no-telemetry`      | Turn telemetry off                                                                                        |
+
+`argent update` exits with code `1` when `--version` is not a stable version number, or when an update fails.
 
 `argent update` and `argent uninstall` use the package manager that installed the global `argent` on `PATH`: npm, pnpm, Bun, or Yarn Classic.
 
-Global installations support [automatic updates](/docs/features/automatic-updates). Project-local installations and a tool server started with `argent server start` require confirmation.
+Global installations support [automatic updates](/docs/fundamentals/installation#update-argent). Project-local installations and a tool server started with `argent server start` require confirmation.
 
 After an update, the agent tells you the main changes once, on its first Argent tool call (`argent disable whats-new` turns this off).
 
+## `argent uninstall`
+
+`argent uninstall` unregisters the MCP server and uninstalls the package. When a global install and a project-local install are both present, the command asks which to remove. With `--yes`, it removes only the project-local install, because other projects share the global install.
+
+| Option        | Description                                                  |
+| ------------- | ------------------------------------------------------------ |
+| `--global`    | Remove the global install: the package and its config        |
+| `--local`     | Remove the project-local install: the package and its config |
+| `--yes`, `-y` | Do not ask for confirmation                                  |
+
 `argent uninstall` exits with code `1` when a package removal fails, or when a global `argent` is still on `PATH` after the removal.
+
+## `argent doctor`
+
+`argent doctor` checks the install, the editor MCP entries, the skills and rules, the Xcode and `adb` toolchains, and the Argent Cloud client. It prints advice for each failed check. See [`argent cloud`](#argent-cloud) for the Argent Cloud checks.
+
+| Option      | Description                    |
+| ----------- | ------------------------------ |
+| `--verbose` | Also list the checks that pass |
+
+The command exits with code `1` when a check fails (`✖`). Warnings (`⚠`) do not change the exit code. An unknown option makes the command exit with code `2`.
+
+## `argent mcp`
+
+`argent mcp` starts the MCP server over stdio. Your editor starts it from the entry that `argent init` writes. The command has no options. When you run it in a terminal, it waits for JSON-RPC requests on stdin. See [MCP server](/docs/fundamentals/mcp-server).
+
+## `argent tools`
+
+`argent tools` lists the tools of the tool-server. `argent tools describe <name>` shows the description and the flags of one tool. When no tool-server runs, the command starts one, unless [`argent link`](#argent-link) or `ARGENT_TOOLS_URL` names a remote tool-server.
+
+| Option   | Description              |
+| -------- | ------------------------ |
+| `--json` | Print the result as JSON |
+
+## `argent run`
+
+`argent run <tool>` calls a tool by name. Run `argent run <tool> --help` to list the flags of the tool. The command exits with code `1` when the tool fails or when the result reports a failure (see [Tool-server API](/docs/reference/tool-server-api#failure-in-the-response)).
+
+| Option                  | Description                                                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--<field> <value>`     | Set one field of the tool input                                                                                                                     |
+| `--<field>-json <json>` | Set one field as JSON, for objects and nested arrays                                                                                                |
+| `--args <json>`         | Give the full tool input as a JSON object. A `--<field>` flag overrides the same field                                                              |
+| `--args -`              | Read the full tool input as JSON from stdin                                                                                                         |
+| `--json`                | Print only the raw JSON result                                                                                                                      |
+| `--capture`             | After an interaction tool, wait for the screen to settle and print the screenshot path and the element tree on stderr                               |
+| `--out <path>`          | Save an image result at `<path>`, or the screen after an interaction tool. See [`out` of `screenshot`](/docs/reference/tools#inspecting-the-screen) |
 
 By default, `argent run` returns the interaction result without waiting for the screen to settle, taking a screenshot, or reading the element tree. Call `await-ui-element` when the next step requires a particular element.
 
@@ -77,6 +151,43 @@ argent run gesture-tap --x 0.5 --y 0.5
 argent run describe --udid <OTHER_UDID>
 ```
 
+## `argent e2e`
+
+`argent e2e` replays e2e tests without an agent. `argent flow` is an alias.
+
+| Subcommand                       | Description                                                                |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| `run <name \| path.yaml \| dir>` | Run a saved e2e test, an e2e test file, or the e2e tests in a directory    |
+| `list [dir]`                     | List the e2e tests in `.argent/e2e` and `.argent/flows`, or in a directory |
+| `check <name \| path.yaml>`      | Check an e2e test without a device and without running a step              |
+
+The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) section of the E2E YAML reference lists the options of each subcommand.
+
+## `argent server`
+
+`argent server` manages the tool-server of this Argent install.
+
+| Subcommand | Description                                                                                                           |
+| ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `start`    | Start a tool-server. It runs in the foreground unless you pass `--detach`                                             |
+| `status`   | Show the URL, the process ID, and the health of the tool-server. `--json` prints the result as JSON                   |
+| `stop`     | Stop the tool-server                                                                                                  |
+| `logs`     | Print the tool-server log, `<argent-home>/tool-server.log`. `--follow` (`-f`) prints new lines until you press Ctrl-C |
+
+Options of `argent server start`:
+
+| Option                 | Description                                                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                       |
+| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces |
+| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests. Default: `0`, which never stops                                                                          |
+| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                  |
+| `--force`              | Stop the running tool-server of this install first                                                                                                  |
+| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                |
+| `--json`               | Print one JSON line when the tool-server listens                                                                                                    |
+
+By default, `argent server start` creates a token and prints a connection string for [`argent link`](#argent-link). When a tool-server of this install already runs, the command exits with code `1`, unless you pass `--force`.
+
 `argent server start` uses the same Node.js executable as the CLI in both foreground and detached mode.
 If that executable no longer exists, or the CLI runs under Bun, Deno, or Electron, Argent uses `node` from `PATH`.
 
@@ -90,3 +201,144 @@ argent server start --port 0 --detach --json
 ```
 
 See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the state of that tool-server apart from the global install.
+
+## `argent lens`
+
+`argent lens` opens the [Argent Lens](/docs/features/lens) window and runs a coding agent in the current terminal. The command runs on macOS only. Run `argent enable argent-lens` first. When more than one agent is installed, the window shows a picker.
+
+| Option                         | Description                                                                                                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--agent <id>`, `-a <id>`      | The agent to run: `claude`, `codex`, `gemini`, `opencode`, or `cursor`                                                                                                                                                                                   |
+| `--terminal <app>`, `-t <app>` | `iterm` or `terminal`: the app for a new agent window. Argent opens a new window only when it cannot run the agent in the current terminal (for example, when the output goes to a pipe). Default: `iterm` when iTerm is installed, otherwise `terminal` |
+| `--forget`                     | Forget the agent that you chose to remember in the picker, then exit                                                                                                                                                                                     |
+
+## `argent link`
+
+`argent link [<target>]` sends the requests of the CLI and the MCP server to a remote tool-server. Argent saves the link in `<argent-home>/link.json`. The `ARGENT_TOOLS_URL` environment variable takes precedence over the link. Restart your editor after you change the link, because a running `argent mcp` reads the link only when it starts.
+
+The target is one of these:
+
+- `argent://[<token>@]<host>:<port>`: the connection string that `argent server start` prints.
+- `http(s)://<host>[:<port>][/path]`: the URL of a reverse proxy or a tunnel.
+
+| Option                 | Description                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--host <h>`           | The host name or IP address of the tool-server. Argent does not accept a wildcard address such as `0.0.0.0` |
+| `--port <n>`, `-p <n>` | The port of the tool-server. Default: `3001`                                                                |
+| `--token <t>`          | The token of a tool-server that requires one                                                                |
+| `--no-verify`          | Save the link without first checking that the tool-server answers                                           |
+| `--yes`, `-y`          | Do not prompt. Requires a target or `--host`                                                                |
+
+Without a target, `--host`, and `--yes`, `argent link` asks for the host and the port.
+
+Before Argent saves the link, it checks that the tool-server answers. When the check fails, `argent link` asks what to do. With `--yes`, it exits with code `1` instead.
+
+## `argent unlink`
+
+`argent unlink` removes the link and returns to the local tool-server. It does not stop a tool-server. When no link is set, the command does nothing and exits with code `0`.
+
+| Option        | Description                 |
+| ------------- | --------------------------- |
+| `--yes`, `-y` | Do not ask for confirmation |
+
+## Feature flags
+
+| Command                                           | Description                                                                                                                                                                                                                |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent enable <flag> [--scope global\|project]`  | Enable a feature flag. Default scope: `global`                                                                                                                                                                             |
+| `argent disable <flag> [--scope global\|project]` | Disable a feature flag. Default scope: `global`. For a flag that is on by default, Argent saves `false` in the scope. For other flags, Argent removes the flag from the scope, so a value in the other scope still applies |
+| `argent flags [--json]`                           | List the feature flags and their state. A project value overrides a global value                                                                                                                                           |
+
+[Feature flags](/docs/reference/configuration#feature-flags) lists the flags and where Argent stores them.
+
+## `argent config`
+
+| Command                                                      | Description                                                           |
+| ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `argent config list [--json]`                                | Show each key, its effective value, and the value at each scope       |
+| `argent config get <key> [--scope global\|project] [--json]` | Print the effective value, or with `--scope`, the value at that scope |
+| `argent config set <key> <value> [--scope global\|project]`  | Set a value. Default scope: `global`                                  |
+| `argent config unset <key> [--scope global\|project]`        | Remove a value. Default scope: `global`                               |
+
+[Configuration keys](/docs/reference/configuration#configuration-keys) lists the keys and where Argent stores them.
+
+## `argent secrets`
+
+`argent secrets` (or `argent secrets list`) lists the names of the secrets that a `{{secret:NAME}}` placeholder can resolve, and the source of each. It does not print the values. Run it from the project directory.
+
+| Option                  | Description                                                          |
+| ----------------------- | -------------------------------------------------------------------- |
+| `--json`                | Print the result as JSON                                             |
+| `--secrets-file <path>` | Read this file first, as `argent e2e run --secrets-file <path>` does |
+
+[Secrets](/docs/reference/configuration#secrets) lists the sources and their order.
+
+## `argent providers`
+
+| Subcommand      | Description                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| `list`          | Show the providers and the devices that Argent sees at this moment                            |
+| `check`         | Validate every descriptor on disk, or one descriptor with `--file <path>`                     |
+| `publish`       | Validate a descriptor from `--file <path>` or `--stdin` and write it                          |
+| `withdraw <id>` | Remove the descriptor of a provider                                                           |
+| `prune`         | Remove the descriptors of every provider whose process stopped. `--dry-run` only reports them |
+
+| Option                 | Description                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------- |
+| `--file <path>`        | `check`: the descriptor to validate. `publish`: the file to read the descriptor from              |
+| `--stdin`              | `publish`: read the descriptor from stdin                                                         |
+| `--pid <n>`            | `publish`: the process ID of the provider. `prune` removes the descriptor when this process stops |
+| `--schema-version <n>` | `check` and `publish`: the contract version to validate against. Default: the current version     |
+| `--dry-run`            | `prune`: report the descriptors, and remove nothing                                               |
+| `--json`               | Print the report as JSON                                                                          |
+
+Each subcommand exits with code `0` on success, `1` on failure, and `2` on a usage error. See [Device providers](./device-providers.mdx).
+
+## `argent telemetry`
+
+| Command                                              | Description                                |
+| ---------------------------------------------------- | ------------------------------------------ |
+| `argent telemetry status`                            | Show the telemetry state and the device ID |
+| `argent telemetry enable [--scope global\|project]`  | Enable telemetry. Default scope: `global`  |
+| `argent telemetry disable [--scope global\|project]` | Disable telemetry. Default scope: `global` |
+
+`--scope project` writes `<project-root>/.argent/config.json`, which you can commit. `false` in either scope turns telemetry off. See [Telemetry and privacy](/docs/reference/telemetry).
+
+## `argent cloud`
+
+`argent cloud` runs the Argent Cloud client that Argent installs as its `argent-cloud` dependency. It does not run an `argent-cloud` on `PATH`.
+
+- `argent cloud` gives all arguments to the client. For example, `argent cloud login` runs `argent-cloud login`.
+- The client uses the terminal of the command. Its hints and errors name `argent cloud` commands.
+- `argent` starts the client and waits for it. `argent` sends `SIGINT`, `SIGTERM`, `SIGHUP`, and `SIGQUIT` to the client and exits with the exit code of the client. If `argent` stops on a different signal, such as `SIGKILL`, the client continues to run.
+- `argent cloud --help` lists the commands of the client. The [Argent Cloud CLI reference](/docs/cloud/reference/cli) describes them.
+
+The client has builds for these platforms:
+
+- macOS on Apple silicon
+- Linux on x64 or arm64, with glibc 2.35 or later
+
+On other platforms, `argent cloud` shows why it cannot run the client and exits with code `1`. On Windows, install Argent in WSL. On an Apple silicon Mac, use the arm64 build of Node.js: under Rosetta, Argent cannot run the client. To use a different client binary for development, set [`ARGENT_DEV_CLOUD_BIN`](/docs/reference/configuration#devices).
+
+The bundled client and a standalone `argent-cloud` use the same background process, the daemon. A client from version 1.6.0 replaces an earlier 1.6 or later daemon and keeps its session and leases. It cannot replace a daemon from a release before 1.6.0. Then the client and `list-devices` tell you to stop that daemon with `argent cloud daemon stop`. This command releases the machine that the daemon holds.
+
+The client is part of the Argent install:
+
+- `argent init` installs no separate client. For a global install on the platforms above, its summary points to `argent cloud login`.
+- When a global install of Argent is already the newest release, `argent update` updates its client to the newest release that Argent’s `argent-cloud` range allows:
+  - With npm, it reinstalls the same Argent release from the registry. With Yarn, it upgrades Argent. Both also update the other dependencies of Argent to the newest releases that their ranges allow. Yarn can also update dependencies that other global packages share with Argent. With pnpm and Bun, it updates only the client.
+  - It asks first. With `--yes`, it does not ask. Without `--yes` and without a terminal, it does not update the client and tells you to run `argent update --yes --global`.
+  - It does not update the client and says why in these conditions: the newest release in the range is still held by your minimum release age, the global package directory is not writable, Bun is before 1.4, pnpm or Bun also manages a standalone `argent-cloud` global install, Argent is not a registry install (for example, a linked checkout or a local tarball), or the npm registry does not answer when `argent update` checks an npm install.
+  - It does not update the client and says nothing in these conditions: every newer release in the range is still held by your minimum release age, pnpm is 11 or later, or the client cannot run on this platform. The `update-argent` tool also does not update the client.
+  - A project-local install keeps the client version of its lockfile.
+- `argent doctor` shows a warning with a fix in these conditions:
+  - The client cannot run on one of the platforms above. On other platforms, `argent doctor --verbose` gives the reason as information.
+  - The client does not answer `--version`.
+  - The running client daemon refuses the client. The fix is `argent cloud daemon stop`, which releases the machine of the session.
+  - A process that is not a client daemon owns the daemon socket. The fix is to stop only that process.
+  - The client daemon does not answer `status` within 3 seconds.
+  - `status` fails for a different reason.
+  - `ARGENT_CLOUD_SESSION` is not a valid session name.
+  - The path of the daemon socket is longer than 103 bytes, because `HOME` or the session name is too long.
+- `argent doctor --verbose` also shows the client and its version, and whether you are logged in when the client daemon is running. `argent doctor` does not start the client daemon. But the login check is a client command: it hands a daemon from an older client to Argent’s client, and it starts a new daemon if the daemon stops during the check.
+- `argent uninstall` removes the client with Argent. It leaves a standalone `argent-cloud` install alone.

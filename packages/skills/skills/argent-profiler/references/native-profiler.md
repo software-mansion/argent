@@ -4,7 +4,7 @@
 - `profiler-stack-query`: drill into the analyzed data (hang stacks, function callers, thread breakdown, leaks).
 - `profiler-load`: reload an earlier session from disk.
 
-**iOS** (Instruments via `xctrace`): simulator or physical iPhone. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs, and memory leaks. For React profiling or a combined report on iOS, use a simulator.
+**iOS** (Instruments via `xctrace`): simulator or physical iPhone. Needs full Xcode (`xcrun xctrace version`). Reports CPU hotspots, UI hangs, and memory leaks.
 
 On a physical iPhone, use an installed development build with debugging enabled. For connection or Developer Mode issues, load `argent-targets` and read `references/ios-device-setup.md`. If recording ends early, call `native-profiler-stop` and check `exportDiagnostics`. If Instruments could not attach, check the build before retrying.
 
@@ -47,7 +47,7 @@ While logging is off, avoid `Leaks`, `Allocations`, and other templates that use
 
 ## 4. App Launch (iOS)
 
-For any iOS app (Swift, Objective-C, React Native, Flutter) when the user asks about launch or startup time.
+For any iOS app (Swift, Objective-C, React Native, Flutter) on a Mac with Xcode when the user asks about launch or startup time.
 
 1. Build a Release build and install it yourself with the project's own scripts or build setup (for React Native, load `argent-metro-debugger` and read `references/react-native-app-workflow.md`); the tool only measures an installed build. Debug-build timings are not meaningful.
 2. Target a physical iPhone on USB. Ask the user before you use a booted simulator: its timings reflect the Mac hardware.

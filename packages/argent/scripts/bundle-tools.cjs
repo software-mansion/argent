@@ -461,10 +461,19 @@ const ASSETS = [
   ),
 ];
 
+// `argent-cloud` MUST stay external in every bundle. It is proprietary, and
+// Argent's LICENSE carves out only the binaries it lists, so none of its JS
+// may be inlined into Argent's tarball. External keeps a runtime import that
+// resolves `argent-cloud` (and through it the platform package with the
+// binary) from the install's node_modules, where it is a dependency of
+// @swmansion/argent.
+const ALWAYS_EXTERNAL = ["argent-cloud"];
+
 /**
  * @param {{ entry: string, out: string, format: "cjs" | "esm", label: string, external?: string[] }} opts
  */
-function buildBundle({ entry, out, format, label, external = [] }) {
+function buildBundle({ entry, out, format, label, external: callerExternal = [] }) {
+  const external = [...new Set([...ALWAYS_EXTERNAL, ...callerExternal])];
   esbuild.buildSync({
     entryPoints: [entry],
     bundle: true,
@@ -476,12 +485,10 @@ function buildBundle({ entry, out, format, label, external = [] }) {
     mainFields: MAIN_FIELDS,
     define: BUILD_DEFINE,
     // ESM bundles need the require() shim and must keep node: builtins external;
-    // CJS bundles externalise only what the caller passes.
+    // CJS bundles externalise only what the caller passes, and `argent-cloud`.
     ...(format === "esm"
       ? { banner: ESM_REQUIRE_BANNER, external: [...new Set(["node:*", ...external])] }
-      : external.length > 0
-        ? { external }
-        : {}),
+      : { external }),
   });
   console.log(`✓ Bundled ${label} → ${path.relative(process.cwd(), out)}`);
 }

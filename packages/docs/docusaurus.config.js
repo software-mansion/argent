@@ -104,7 +104,7 @@ const config = {
         },
       }),
     ],
-    require.resolve("@swmansion/t-rex-ui/preset"),
+    [require.resolve("@swmansion/t-rex-ui/preset"), { landingPage: false }],
   ],
   themeConfig:
     /** @type {import('@docusaurus/preset-classic').ThemeConfig} */
@@ -115,7 +115,6 @@ const config = {
       },
       navbar: {
         title: "Argent",
-        hideOnScroll: true,
         logo: {
           alt: "Argent",
           src: "img/logo.svg",
@@ -168,6 +167,10 @@ const config = {
           { from: "/docs/features/flows", to: "/docs/features/e2e" },
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          {
+            from: "/docs/features/automatic-updates",
+            to: "/docs/fundamentals/installation#update-argent",
+          },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
           { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
@@ -175,6 +178,7 @@ const config = {
     ],
     // Renders one Open Graph card per page after the build and repoints the social image tags.
     require.resolve("./plugins/og-image"),
+    require.resolve("./plugins/landing-sidebar"),
     // The default docs instance owns docs/, and its MDX webpack rule matches every file
     // under it by path prefix, other products included. The `exclude` option above only
     // filters content discovery, so without this the pages of the other products would run

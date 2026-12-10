@@ -3,6 +3,7 @@ import { FAILURE_CODES, FailureError } from "@argent/registry";
 import type { ServiceRef, ToolCapability, ToolDefinition } from "@argent/registry";
 import { chromiumCdpRef, type ChromiumCdpApi } from "../../blueprints/chromium-cdp";
 import { resolveDevice } from "../../utils/device-info";
+import { appRedactorOf, appSecrets, redactAppResult } from "../../utils/app-secrets";
 import {
   clearStorage,
   getStorageAll,
@@ -45,7 +46,7 @@ type Params = z.infer<typeof zodSchema>;
 
 export const chromiumStorageTool: ToolDefinition<Params, Result> = {
   id: "chromium-storage",
-  description: `Read and write localStorage / sessionStorage of a Chromium (CDP) app, for the origin of the active tab's page.
+  description: `Read and write localStorage / sessionStorage of a Chromium (CDP) app, for the origin of the active tab's page. Secret values exposed to Argent show as {{secret:NAME}} placeholders in \`get\` results.
 Use when seeding feature flags / auth tokens before an e2e test or asserting persisted app state after one.
 Returns { value } for one key, { entries, count } for all keys, and { set } / { removed } / { cleared } for the writes. Fails if the device is not a Chromium (CDP) device, or the action is missing the \`key\` / \`value\` it needs.`,
   zodSchema,
@@ -70,15 +71,20 @@ Returns { value } for one key, { entries, count } for all keys, and { set } / { 
     }
     return {};
   },
-  async execute(services, params): Promise<Result> {
+  async execute(services, params, ctx): Promise<Result> {
     const api = services.chromium as ChromiumCdpApi;
     const cdp = api.cdp;
     switch (params.action) {
       case "get": {
+        const atStart = appSecrets(ctx);
         if (params.key != null) {
-          return { value: await getStorageItem(cdp, params.store, params.key) };
+          const value = await getStorageItem(cdp, params.store, params.key);
+          const redact = appRedactorOf([...appSecrets(ctx), ...atStart]);
+          return { value: value === null ? null : redact(value) };
         }
-        const entries = await getStorageAll(cdp, params.store);
+        const rawEntries = await getStorageAll(cdp, params.store);
+        const redact = appRedactorOf([...appSecrets(ctx), ...atStart]);
+        const entries = redactAppResult(rawEntries, redact);
         return { entries, count: Object.keys(entries).length };
       }
       case "set": {

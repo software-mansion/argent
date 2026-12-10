@@ -521,10 +521,12 @@ function nodesNestedInSameName(
   return nested;
 }
 
-const timeWindowSchema = z.object({
-  start: z.coerce.number().describe("Start ms."),
-  end: z.coerce.number().describe("End ms."),
-});
+const timeWindowSchema = z
+  .object({
+    start: z.coerce.number().describe("Start ms."),
+    end: z.coerce.number().describe("End ms."),
+  })
+  .strict();
 
 const zodSchema = z.object({
   port: metroPortField,

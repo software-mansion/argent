@@ -91,6 +91,25 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   // Host-side readers of the xctrace sessions the tools above write.
   "profiler-load",
   "profiler-stack-query",
+  // Metro and CDP on the host; the app reaches Metro over the LAN.
+  "debugger-connect",
+  "debugger-status",
+  "debugger-evaluate",
+  "debugger-log-registry",
+  "debugger-component-tree",
+  "debugger-inspect-element",
+  "debugger-reload-metro",
+  "react-profiler-start",
+  "react-profiler-stop",
+  "react-profiler-status",
+  "react-profiler-analyze",
+  "react-profiler-fiber-tree",
+  "react-profiler-renders",
+  "react-profiler-cpu-summary",
+  "react-profiler-component-source",
+  "profiler-cpu-query",
+  "profiler-commit-query",
+  "profiler-combined-report",
 ];
 
 describe("apple.device capability ratchet", () => {
