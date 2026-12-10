@@ -53,7 +53,7 @@ In a normal agent session, the agent stages the variants with `propose_variant` 
 
 ### From the `argent lens` command
 
-The `argent lens` command opens the Lens window and starts one coding agent in the current terminal. Lens owns this agent. When you submit a round, Lens types your decision into the agent session as a message with the prefix `[Argent Lens]`. The agent does not call `await_user_selection` in this mode. Lens ends when you close the agent.
+The `argent lens` command opens the Lens window and starts one coding agent in the current terminal. Lens owns this agent. When you submit a round, Lens types your decision into the agent session as a message with the prefix `[Argent Lens]`. In this mode, the **Complete** button reads **Request changes**. The agent does not call `await_user_selection` in this mode. Lens ends when you close the agent.
 
 ```bash
 argent lens                      # pick the agent in the window
@@ -67,9 +67,9 @@ argent lens --forget             # forget the remembered agent
 | `-t, --terminal <app>` | Terminal for the new-window fallback: `iterm` or `terminal`         |
 | `--forget`             | Forget the remembered agent, then exit                              |
 
-When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the `lens.agent` setting, in the global or in the project configuration. `argent lens --forget` clears it from both configurations.
+When more than one agent is installed, the window shows a picker. The picker can remember your choice. Argent stores the choice in the global `lens.agent` setting. A project `lens.agent` setting takes precedence. `argent lens --forget` clears the setting in both configurations.
 
-If you use a terminal other than iTerm or Terminal.app (for example, tmux or VS Code), `argent lens` opens the agent in a new terminal window instead.
+If the current terminal is not interactive, `argent lens` opens the agent in a new iTerm or Terminal window instead.
 
 ## Example instructions
 
