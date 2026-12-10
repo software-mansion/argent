@@ -62,6 +62,8 @@ If the editor does not start from a terminal, set `command` to the absolute path
 
 The key of the top-level object depends on the editor. Claude Code, Cursor, and Devin Desktop use `mcpServers`. VS Code uses `servers`. See [Supported editors](/docs/reference/editors) for the config file of each editor.
 
+Adding the MCP server by hand does not copy the Argent skills onto disk. The agent can still read the bundled skills through the `get-skill` MCP tool. Over a link (`argent link` or `ARGENT_TOOLS_URL`), the linked tool-server provides `get-skill`.
+
 ## How the MCP server works
 
 The editor starts `argent mcp` as a child process and talks to it over standard input and output. The MCP server does not control the devices itself. The MCP server forwards each tool call to the Argent tool-server. The tool-server owns the simulators, emulators, and device sessions.

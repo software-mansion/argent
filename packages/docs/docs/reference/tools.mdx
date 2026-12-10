@@ -1363,10 +1363,13 @@ Staged through [Argent Lens](/docs/features/lens) so you can compare proposals a
 
 | Tool             | Description                                                                 |
 | ---------------- | --------------------------------------------------------------------------- |
+| `get-skill`      | Read an Argent skill or one of its reference guides, or list the skills     |
 | `update-argent`  | Apply a pending Argent update                                               |
 | `dismiss-update` | Postpone the update reminder and the automatic update for a number of hours |
 
-Argent hides these tools and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
+`get-skill` takes an optional `name` and an optional `reference`. Omit `name` to list the available skills and their reference files. Pass `name` to read `SKILL.md` for that skill. Pass `name` and `reference` (`references/ios-device-setup.md` or `ios-device-setup.md`) to read a reference guide linked from a skill; `get-skill` ignores trailing `#anchor` fragments and resolves relative links to `SKILL.md` or another bundled skill. Passing `reference` without `name`, or passing an unknown `name` or `reference`, returns an error that lists the valid options. Argent lists and reads `argent-lens` only on macOS, and only when the `argent-lens` flag is on.
+
+Argent hides `update-argent`, `dismiss-update`, and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. That variable does not hide `get-skill`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
 
 ## SDK-only tools
 
