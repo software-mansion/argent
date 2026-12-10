@@ -174,6 +174,8 @@ describe("planArgentCloudRefresh", () => {
   };
 
   beforeEach(() => {
+    // The plan reads the real clock, and the release ages below count from NOW.
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "argent-cloud-plan-")));
     // A pnpm/Bun/Yarn-style global project listing Argent.
     write(path.join(root, "package.json"), { dependencies: { "@swmansion/argent": "^0.38.0" } });
@@ -194,6 +196,7 @@ describe("planArgentCloudRefresh", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     fs.rmSync(root, { recursive: true, force: true });
   });
 

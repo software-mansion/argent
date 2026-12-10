@@ -56,10 +56,11 @@ export const nativeProfilerStartTool: ToolDefinition<
   // iOS can outlast the 30s MCP fetch timeout, whose replay would start a second xctrace.
   longRunning: true,
   description: `Start native profiling: Instruments (CPU, hangs, leaks) on iOS<flag:macos-apps> and Mac apps</flag:macos-apps>, or Perfetto (CPU, jank, memory) on Android.
-Launch the app before attaching. Wait for this call to return before reproducing the scenario. Call \`native-profiler-stop\` while the app is running.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
+Use when profiling native performance; load skill \`argent-profiler\` (or call \`get-skill\`) first. Launch the app before attaching. Wait for this call to return before reproducing the scenario. Call \`native-profiler-stop\` while the app is running.<flag:macos-apps> Mac apps need a dev-signed build launched via Argent (use "Time Profiler" if signing/WebKit blocks the bundled template, or set \`malloc_stack_logging: true\` for leak stacks).</flag:macos-apps>
 On a physical iPhone, use an installed development build with debugging enabled. When attaching, \`template_path\` defaults to Time Profiler with Leaks (no allocation stacks). For allocation stacks, omit \`template_path\` and set \`malloc_stack_logging: true\` to launch the app, terminating any running instance first.
 Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
   zodSchema,
+  destructive: true,
   interaction: {
     startedMsg: () => "Starting native profiler",
     completedMsg: () => "Started native profiler",

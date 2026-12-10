@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { networkSecretRedactor, redactNetworkResult } from "../network/network-secrets";
+import { appSecretRedactor, redactAppResult } from "../../utils/app-secrets";
 import {
   FAILURE_CODES,
   FailureError,
@@ -151,7 +151,7 @@ Returns recent requests oldest-first with capture status in \`header\` (or a pre
        * in-app agent's capture state, as network-capture-start returns it, and
        * holds numbers a short secret value would replace, such as a pid.
        */
-      return redactNetworkResult(await readListing(services, params), networkSecretRedactor(ctx), [
+      return redactAppResult(await readListing(services, params), appSecretRedactor(ctx), [
         "status",
         "header",
         "capture",

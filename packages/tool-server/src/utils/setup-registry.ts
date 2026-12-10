@@ -108,6 +108,7 @@ import { flowReadPrerequisiteTool } from "../tools/flows/flow-read-prerequisite"
 import { gatherWorkspaceDataTool } from "../tools/workspace/gather-workspace-data";
 import { updateArgentTool } from "../tools/system/update-argent";
 import { dismissUpdateTool } from "../tools/system/dismiss-update";
+import { getSkillTool } from "../tools/system/get-skill";
 import { createScreenshotDiffTool } from "../tools/screenshot-diff";
 import { createProposeVariantTool } from "../tools/variants/propose-variant";
 import { awaitUserSelectionTool } from "../tools/variants/await-user-selection";
@@ -258,6 +259,7 @@ export function createRegistry(): Registry {
 
   registry.registerTool(updateArgentTool);
   registry.registerTool(dismissUpdateTool);
+  registry.registerTool(getSkillTool);
 
   // Argent Lens is macOS-only, so these are not registered off-darwin at all —
   // unknown there rather than hidden. On darwin their `featureFlag:

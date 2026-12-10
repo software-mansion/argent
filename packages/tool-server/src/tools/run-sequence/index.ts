@@ -90,18 +90,20 @@ const zodSchema = z.object({
   udid: z.string().describe("Target device id from `list-devices`, shared across all steps."),
   steps: z
     .array(
-      z.object({
-        tool: z.string().describe("Allowed tool name (see description)."),
-        args: z
-          .record(z.string(), z.unknown())
-          .describe("Tool arguments (omit `udid`, injected automatically)."),
-        delayMs: z
-          .number()
-          .optional()
-          .describe(
-            `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
-          ),
-      })
+      z
+        .object({
+          tool: z.string().describe("Allowed tool name (see description)."),
+          args: z
+            .record(z.string(), z.unknown())
+            .describe("Tool arguments (omit `udid`, injected automatically)."),
+          delayMs: z
+            .number()
+            .optional()
+            .describe(
+              `Extra pause in ms after step settle (default ${DEFAULT_INTER_STEP_DELAY_MS}).`
+            ),
+        })
+        .strict()
     )
     .min(1)
     .describe("Ordered steps to execute."),

@@ -33,7 +33,7 @@ import {
 } from "../../utils/debugger/scripts/network-interceptor";
 import { metroPortField } from "../../utils/debugger/metro-port";
 import type { SecretRedactor } from "../../utils/secrets";
-import { networkSecretRedactor, redactNetworkResult } from "./network-secrets";
+import { appSecretRedactor, redactAppResult } from "../../utils/app-secrets";
 import {
   isRedirect,
   jsCaptureDebuggerRef,
@@ -328,12 +328,12 @@ Returns request/response details, or a not-found message (refresh the log after 
     return capture ? { debugger: jsCaptureDebuggerRef(params, capture) } : {};
   },
   async execute(services, params, ctx) {
-    const redact = networkSecretRedactor(ctx);
+    const redact = appSecretRedactor(ctx);
     const details = await readDetails(services, params, redact);
     // A string is argent's own message, which quotes no app data.
     if (typeof details === "string") return details;
     // Argent's own id and state, which a short secret value must not break.
-    return redactNetworkResult(details, redact, [
+    return redactAppResult(details, redact, [
       "requestId",
       "initiator.requestId",
       "state",
