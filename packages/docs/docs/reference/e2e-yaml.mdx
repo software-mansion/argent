@@ -53,49 +53,30 @@ steps:
 
 The file has six top-level keys:
 
-| Key                     | Required | Description                                                                                                                           |
-| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                                                                     |
-| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)                                                      |
-| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it                                                               |
-| `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)                                                             |
-| `vars`                  | no       | The inputs of the e2e test, with their default values. See [Vars](#vars)                                                              |
-| `version`               | no       | The file format version. The value is `2`. Argent writes it. A file without `version` is version 1. See [File version](#file-version) |
+| Key                     | Required | Description                                                                       |
+| ----------------------- | -------- | --------------------------------------------------------------------------------- |
+| `steps`                 | yes      | The list of steps. Argent runs the steps in order                                 |
+| `shutdown`              | no       | Steps that run after `steps`, also when a step failed. See [Shutdown](#shutdown)  |
+| `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it           |
+| `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)         |
+| `vars`                  | no       | The inputs of the e2e test, with their default values. See [Vars](#vars)          |
+| `version`               | no       | The file format version. Use `2`. Argent sets this key when it starts a recording |
 
-Argent refuses a file with a `version` that is higher than the version it reads. Update Argent to run that file.
+Argent reads a file without `version` as version 1. Set `version: 2` in a new file you write by hand. See [Repair or update an existing test](#repair-or-update-an-existing-test) before changing an existing file. Argent refuses a file with an unsupported version.
 
-Argent releases from before the `version` key refuse a file that has the key. To run the file on such a release, delete the `version` line.
+<a id="file-version" />
 
-### File version
+### Repair or update an existing test
 
-On an iOS simulator, local or remote, the version sets how Argent runs the e2e test:
+On iOS simulators, version 1 resolves selectors against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 2.
 
-| Version                  | Run on an iOS simulator                                                                                                          |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `2`                      | Selectors resolve on the accessibility tree of `describe`. See [Runner tree and discovery tree](#runner-tree-and-discovery-tree) |
-| `1`, or no `version` key | Selectors resolve on the native view hierarchy of the app, as in Argent releases from before version 2                           |
+Keep the original file while you validate a copy. For an older file, set a single `version: 2` key in the copy.
 
-- On other platforms and on a physical iPhone, the version has no effect, except that a version 1 e2e test cannot set `from` in `scroll-to`, a [state field](#state-fields) in a selector, or a `has` scope.
-- A `run:` fragment resolves its selectors on the tree of the e2e test that runs it, with the rules of that e2e test. Only its coordinates follow its own version. An e2e test that a `tool: e2e-execute` step runs uses its own version.
-- A selector from `describe` can miss in a version 1 e2e test.
-- On an iOS simulator, the steps of a version 1 e2e test do not get the rules that came with version 2. For example, a run of whitespace does not match one space in `id` and `text`, and a toggle does not have the role `AXSwitch`. The rules for the [on-screen keyboard](#on-screen-keyboard) and for covered elements do not apply either. For text fields, see [Conditions](#conditions). A `tool:` step runs the tool itself: for example, `tool: await-ui-element` reads the `describe` tree in a version 1 e2e test too.
+1. Review the selectors and use `e2e-tree` to replace selectors that depend on the older runner tree.
+2. On rotated iOS simulators, check point gestures against the upright screen. Review baselines whose orientation or size changes.
+3. Run `argent e2e check <file>` with the intended inputs. Then replay the candidate twice from its declared start. Check required outcomes and review warnings before replacing the original.
 
-To change a version 1 e2e test:
-
-1. Set `version: 2`. Change the `version: 1` line, or add the line if the file has no `version` key.
-2. Replay the e2e test.
-3. Replace each selector that fails. In a landscape or upside-down UI, also replace the coordinates of each `tap`, `long-press`, `swipe`, and `tool:` step.
-
-The versions also differ in coordinates on an iOS simulator with a landscape or upside-down UI:
-
-| Version | Coordinates in `tap: { x, y }` and `long-press: { x, y }`, in the `from`, `to`, and `by` of `swipe`, and in a `tool:` step |
-| ------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `1`     | The portrait axes of the screen. Earlier Argent releases sent them that way                                                |
-| `2`     | The UI as the user sees it, like the `describe` frames                                                                     |
-
-Argent still runs a version 1 file as it was recorded. It turns the coordinates of a `tap`, a `long-press`, and a `swipe` to the UI. It runs a `tool:` step with the portrait axes of the screen. For coordinates, a fragment keeps its own version: a version 2 e2e test can run a version 1 fragment, and the reverse.
-
-A `snapshot` baseline that an earlier release took of a landscape UI on an iOS simulator is sideways. Its key has the width and the height of the screen swapped. When Argent finds no baseline with the key of the upright capture, it compares against the sideways one, with the capture turned to match. The step has a warning. To store an upright baseline, run the e2e test with `--update-baselines`.
+Keep relative paths to fragments valid. If you rename the candidate, review the baseline paths and verify the test at its new location. For snapshot baseline locations, see [Snapshots](#snapshots).
 
 A standalone e2e test starts its own app with a leading `launch:` step. A fragment uses the app in its existing state.
 
@@ -157,17 +138,19 @@ The `requires` block names the targets that an e2e test supports. An e2e test wi
 ```yaml
 requires:
   platform: [ios, android]
-  runtimeKind: tv
+  runtimeKind: mobile
 steps:
-  - launch: com.example.tvapp
+  - launch: com.example.notes
 ```
 
 | Key           | Value                                                                                                                                 |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `platform`    | `ios`, `android`, `chromium`, `vega`, or `macos`, or a list of them. `ios` also covers a remote simulator, where the audio tools fail |
-| `runtimeKind` | `tv` for Apple TV, Android TV, and Fire TV. `mobile` for all other targets except a Mac app, which satisfies neither                  |
+| `runtimeKind` | `mobile` for mobile targets and Chromium. `tv` for TV runtimes. Mac apps match neither                                                |
 
 The block must have one key or both keys. A target must satisfy all keys in the block. Parsing rejects an unknown key and an unknown value.
+
+Argent supports TV e2e tests on Fire TV (Vega). Apple TV and Android TV are unsupported.
 
 The requirements change how Argent selects the device:
 
@@ -280,7 +263,11 @@ A selector can scope its matches by the frames of other elements:
 
 ### Runner tree and discovery tree
 
-The runner resolves a selector against the runner tree. `e2e-tree` prints it: one line for each element in reading order, with its role, label, value, id, marks, and frame. The marks `disabled`, `selected`, `checked`, and `unchecked` are states that a selector can require. See [State fields](#state-fields). An element has the mark `covered` when a tap at its center would reach something else, such as a dialog, a bar, or the on-screen keyboard. The lines at the top name each cover and count the elements it covers. A covered element counts as hidden for `assert`, `await`, and `when`, and a tap on it fails. On Chromium, one dialog can give several cover names, one for each element that a covered point reaches. With more than four covers, the three largest show and one line counts the rest. The center of a frame is the point for a `tap: { x, y }` step. Copy the ids, texts, and roles of a selector from `e2e-tree`. A version 1 e2e test on an iOS simulator resolves on the native view hierarchy, which `e2e-tree` does not print. On some platforms, the runner tree is different from the `describe` tree:
+Use `e2e-tree` to find selectors for a recording or to diagnose a replay. It shows the tree that the runner uses. Each line shows the role, label, value, ID, state, and frame of an element. Elements appear in reading order. Use the center of the frame for a point tap when needed.
+
+An element marked `covered` cannot receive a tap at its center. The tree lists the covers above the elements. A covered element can satisfy `exists` but does not satisfy `visible`. See [State fields](#state-fields) for the other marks.
+
+Use `describe` for general UI inspection. The runner tree can differ from the discovery tree:
 
 | Platform        | Runner tree                                                                                | `describe` tree            |
 | --------------- | ------------------------------------------------------------------------------------------ | -------------------------- |
@@ -291,8 +278,6 @@ The runner resolves a selector against the runner tree. `e2e-tree` prints it: on
 | Vega            | Toolkit page source                                                                        | Same source                |
 | Mac app         | The elements of the app tree that have an id, a label, a value, a clickable role, or focus | The full app tree, nested  |
 | HarmonyOS       | None                                                                                       | `uitest` layout dump       |
-
-On an iOS simulator, a version 1 e2e test resolves selectors on the native view hierarchy of the app. As a `run:` fragment, it uses the tree of the e2e test that runs it. See [File version](#file-version).
 
 On an iOS simulator and on a physical iPhone, the runner and `describe` read one tree. On an iOS simulator, a toggle has the role `AXSwitch` in e2e tests, `describe`, `await-ui-element` and `ui-tree`. The runner tree on an iOS simulator has these differences:
 
@@ -369,7 +354,6 @@ More rules:
 - An exact match of a `text` selector gets no warning. A second exact match past the cut is not in the tree.
 - When a dialog, a sheet or an alert covers the target, the reason says that the target is covered, not that the tree was cut.
 - `e2e-add-step` runs a step as a replay does. It saves a step that passes on a cut tree, and its answer holds the warning.
-- A version 1 e2e test on an iOS simulator does not get these warnings.
 
 To make a step that has this warning reliable, reduce what the screen shows before the step. For example, close a long list or web page. After a `hidden` condition, add an `await: { visible: ... }` step for an element of the next screen.
 
@@ -427,7 +411,7 @@ Each step contains one directive. See [Shutdown](#shutdown) for cleanup after a 
 | `pinch`           | `{ on: <selector>, scale }`                                        | Pinch around the element, or the screen center when `on` is absent. `scale` > 1 zooms in                                             |
 | `rotate`          | `{ on: <selector>, by }`                                           | Two-finger rotation in degrees, clockwise positive. This is a gesture, not the device orientation                                    |
 | `fold`            | `<posture>`, `<angle>`, or `{ posture }` / `{ angle }`             | Fold or unfold a foldable device. See [Foldable devices](#foldable-devices)                                                          |
-| `system-settings` | `{ <setting>: <value> }`                                           | Change [device-wide settings](#system-settings)                                                                                      |
+| `system-settings` | `{ <setting>: <value> }`                                           | Change [device-wide settings](#system-settings) on local iOS simulators and Android emulators or devices. TV targets are unsupported |
 | `await`           | `{ <condition>, timeout }` or `{ idle: true, stableFor, timeout }` | Wait for a condition. Default `timeout` 7500 ms                                                                                      |
 | `assert`          | `{ <condition> }`                                                  | Check a condition now, with a fixed 1000 ms grace. Rejects `timeout`                                                                 |
 | `wait`            | `<milliseconds>`                                                   | Pause for a fixed time                                                                                                               |
@@ -479,7 +463,7 @@ On Chromium, the step also fails when its target is a disabled form control, for
 
 On each platform, `scroll-to` scrolls on while another element covers the center of the target, for example a tab bar or a sticky header. When the scroll ends and the target is still covered, the step fails and names the cover. When the scroll moves a covered target out of view, for example under a sticky header at the top, the step fails and names the other direction. When the target is under a sheet, a dialog, an alert, a popover, or another window, the step fails with no scroll: dismiss the window first. On Android a dialog leaves the elements below it out of the tree. With no `within`, the step then swipes only on the dialog, so that no swipe closes it. It scrolls the dialog to its end and then says that a dialog is on top. On Chromium a cover is always an element of the page, so the scroll goes on.
 
-A scroll container can cut the `scroll-to` target at the edge that the scroll reveals. Argent then scrolls inside that container, also with no `within`, until the target is fully inside it. When the scrolls stop moving the target, the step passes with the target still cut. Android reports only the part of an element that shows, so a whole target that ends exactly on the container's edge reads as cut, and the step scrolls once before it passes. At the top of a list, that scroll can trigger pull-to-refresh. This rule applies on iOS, Android, Chromium, and Mac apps. It does not apply to `version: 1` e2e tests.
+A scroll container can cut the `scroll-to` target at the edge that the scroll reveals. Argent then scrolls inside that container, also with no `within`, until the target is fully inside it. When the scrolls stop moving the target, the step passes with the target still cut. Android reports only the part of an element that shows, so a whole target that ends exactly on the container's edge reads as cut, and the step scrolls once before it passes. At the top of a list, that scroll can trigger pull-to-refresh. This rule applies on iOS, Android, Chromium, and Mac apps.
 
 The `button` of a `tap` is `left` (the default) or `right`. `button: right` is a right-click (for example, to open a context menu). Argent supports it only on a Mac app. On other platforms, the step fails before the runner reads the tree. To open a context menu on iOS or Android, use `long-press`.
 
@@ -762,16 +746,11 @@ On an iOS simulator, a `text` check reads a text field as follows:
 - A text field with an accessibility label reads as the label, then a space, then the text or the placeholder. For example, an empty field with the label `Email` and the placeholder `Required` reads as `Email Required`.
 - Argent does not read the text in a secure text field.
 
-A version 1 e2e test on an iOS simulator reads the view hierarchy of the app, also in the `run:` fragments that it runs. There, these rules are different:
-
-- `matches` never reads a text field as empty.
-- The runner knows a text field by the class name of its view. The name must contain `TextField`, `TextView`, or `SearchField`. Argent does not read the text in a text field of a different class (for example, a `UITextField` subclass with the name `AmountField`). For such a field, `matches: '^$'` passes also when the field contains text.
-
 A negative condition passes before the element appears, for a typo, and on the wrong screen. First prove the screen and the same selector with `visible`. Then perform the action and check `hidden`.
 
 ### Prove a navigation
 
-Each screen change needs two checks:
+Check the destination after navigation. If the next action needs a still screen, add an idle wait:
 
 ```yaml
 - await: { visible: { id: profile-screen } } # identity
@@ -806,6 +785,8 @@ On HarmonyOS, the runner has no UI tree, so `idle` cannot run. The step errors i
 ```
 
 The guard accepts one `exists`, `visible`, `hidden`, or `text` condition, an [`output` check](#check-an-output), or `{ platform: ios | android | chromium | vega | macos }`. A run on a remote simulator matches `ios`. A UI guard uses the assert grace and rejects `timeout`. There is no `else`. A skipped block reports as skipped. A failure inside an entered block is a real failure. Do not put a required check inside `when:`.
+
+To record a block, send its guard and nested steps in one `e2e-add-step` call. Argent can save the block when the guard is false. Check the replay report to confirm that the steps ran.
 
 ## Composition
 
@@ -865,7 +846,7 @@ If a reference has no value or fallback, Argent rejects the test before the firs
 
 Use `{{secret:NAME}}` for credentials. Literal credentials in `--var` can appear in shell history and in the `re-run:` command. A var that contains a secret placeholder can go in `type` text, tool arguments, or a [script’s `env`](#script-environment). Argent rejects it in selectors and checks.
 
-Argent reports the placeholder. A typing step or tool step that uses a secret also suppresses failure screenshots for the rest of the run. See [Typed secrets in a report](#typed-secrets-in-a-report).
+Argent reports the placeholder. A step other than a script that contains a secret placeholder suppresses failure screenshots for the rest of the run. Argent also omits that step’s runner tree from the recording result. See [Typed secrets in a report](#typed-secrets-in-a-report).
 
 ### Set vars while recording
 
@@ -886,11 +867,11 @@ A snapshot compares the current screen, or the frame of `cropOn`, with a stored 
 
 Before the capture, the step waits until the screen stops changing:
 
-| Device                                                                            | The step waits until                      |
-| --------------------------------------------------------------------------------- | ----------------------------------------- |
-| Local iOS simulator or Android emulator, without `cropOn`                         | Two screenshots 100 ms apart are the same |
-| Other devices, a remote simulator, an Apple TV simulator, or a step with `cropOn` | Two reads of the UI tree are the same     |
-| HarmonyOS                                                                         | The step does not wait                    |
+| Device                                                     | The step waits until                      |
+| ---------------------------------------------------------- | ----------------------------------------- |
+| Local iOS simulator or Android emulator, without `cropOn`  | Two screenshots 100 ms apart are the same |
+| Other devices, a remote simulator, or a step with `cropOn` | Two reads of the UI tree are the same     |
+| HarmonyOS                                                  | The step does not wait                    |
 
 On a local iOS simulator or an Android emulator, a step without `cropOn` also waits until a quiet time has passed. The quiet time is 300 ms on iOS and 400 ms on Android. It starts at the start of the test and again at the end of each step that can change the screen. The steps `await`, `assert`, `wait`, `echo`, and `snapshot` do not change the screen.
 
@@ -1630,14 +1611,19 @@ With `--json`, an error that gives exit code 2 writes one JSON object with `even
 
 The other files stay on the client.
 
-A file argument is an argument that a `tool:` step reads as one file, named by an absolute path that ends in `.png` or `.yaml`. The case of the letters does not matter. An example is `baselinePath` of `screenshot-diff`.
+A `tool:` step can name a single file by an absolute path. Argent supports these extensions for file arguments, regardless of case:
+
+- `.png` or `.yaml`
+- `.wav`, `.mp3`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, or `.flac` for audio
+
+For example, `baselinePath` of `screenshot-diff` takes a PNG file.
 
 | E2E test content                                                                                                                                                               | Over a link                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Directives that drive the device, `echo`, `when`                                                                                                                               | Runs                                                                                                                                                                                                                                    |
 | `run:`, `snapshot:`, a `tool:` step with a file argument                                                                                                                       | Runs. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step                                                                                                                   |
 | `script:`                                                                                                                                                                      | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
-| A `tool:` step that names a file by a relative path, or a file that does not end in `.png` or `.yaml`                                                                          | The tool-server rejects the e2e test before the first step. Use an absolute path to a `.png` or `.yaml` file                                                                                                                            |
+| A `tool:` step with a relative file path or an unsupported extension                                                                                                           | The tool-server rejects the e2e test before the first step. Use an absolute path with a supported extension                                                                                                                             |
 | A `tool:` step that takes a directory, an app, or an output directory (for example, `react-profiler-component-source`, `reinstall-app`, or `screenshot-diff` with `outputDir`) | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | A `tool:` step that builds a file path from two or more arguments (for example, `e2e-read-prerequisite` with `name`)                                                           | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | `tool: e2e-execute` with `name` and an absolute `project_root` without a `..` segment                                                                                          | Runs. The CLI also uploads the e2e test that the step names, with its own files. The same rules apply to that e2e test. When the CLI or the tool-server is an older version, the tool-server rejects the e2e test before the first step |
@@ -1645,7 +1631,7 @@ A file argument is an argument that a `tool:` step reads as one file, named by a
 | A `tool:` step that records an e2e test (for example, `e2e-add-step`)                                                                                                          | The tool-server rejects the e2e test before the first step                                                                                                                                                                              |
 | A relative `launch: { chromium: <path> }`                                                                                                                                      | The launch fails. Use an absolute path on the tool-server                                                                                                                                                                               |
 
-The rejections in the table apply to the e2e test file and to each fragment and nested e2e test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an e2e test with `run:` steps, `snapshot:` steps, nested e2e tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For a file that does not end in `.png` or `.yaml`, the error says that a `tool:` step can name only such a file.
+The rejections in the table apply to the e2e test file and to each fragment and nested e2e test that the CLI uploads. For each rejection, the error lists the steps that caused it. When an older CLI sends an e2e test with `run:` steps, `snapshot:` steps, nested e2e tests, or file arguments, the error also tells you to update the Argent CLI. For a `tool:` step that names a file by a relative path, the error tells you to use an absolute path. For an unsupported extension, check the list above.
 
 The CLI uploads each fragment that a `run:` step names, and each nested e2e test that a `tool: e2e-execute` step names with `name`. This includes the steps in fragments, in nested e2e tests, and in `when:` blocks. The CLI uploads a fragment or a nested e2e test only when its real location is under one of these directories:
 
@@ -1683,7 +1669,7 @@ The CLI also uploads each file argument of the `tool:` steps in the e2e test, it
 The CLI does not upload these file arguments:
 
 - a file argument whose real location is outside the directories above
-- a name that links to a file that does not end in `.png` or `.yaml`
+- a name that links to a file with an unsupported extension
 - a file argument that is not on the client
 
 Such a file argument does not stop the e2e test before the first step. Its `tool:` step reports `error` when it runs. The tool-server never uses a file at the same path on its own computer.

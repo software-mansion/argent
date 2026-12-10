@@ -49,23 +49,21 @@ const zodSchema = z.object({
   step: z
     .string()
     .describe(
-      "One e2e test step as YAML, as it is under `steps:`, for example `tap: { id: save-button }`. " +
-        "The runner does the step on `udid`. The step is saved only if it passes. An action whose " +
-        "selector matches several elements fails, and the answer lists the matches. A saved " +
-        "`snapshot:` step writes its baseline."
+      "One YAML entry from a test's steps list, such as `tap: { id: save-button }`. " +
+        "A `when:` entry includes its child `steps:` in the same string."
     ),
-  udid: z.string().min(1).describe("The device that the step runs on."),
+  udid: z.string().min(1).describe("The device from `e2e-start-recording`."),
   tree: z
     .boolean()
     .optional()
     .describe(
-      "The e2e tree of the screen after the step. Default: after a step that passed, or that changed the screen before it failed. false: none. true: also after any failed step."
+      "Return the runner tree after the step. By default, return it after a recorded step or a failure that changed the screen. Set false to skip the read or true to request it after any failure. A non-script step containing a secret placeholder suppresses the tree, including placeholders supplied through vars."
     ),
   shutdown: z
     .boolean()
     .optional()
     .describe(
-      "Save the call in the shutdown list. Pending fragment cleanup runs before the call. stepCount counts shutdown entries."
+      "Append to the shutdown list and count its entries in stepCount. Pending fragment cleanup runs before the step."
     ),
   // The removed `command` form. Declared so the parse refuses them with this
   // guidance instead of stripping them and running nothing in their place.
@@ -95,9 +93,9 @@ export function createFlowAddStepTool(registry: Registry): ToolDefinition<Params
   const tool = deferredShutdownFirst<Params, AddStepResult>(
     {
       id: "e2e-add-step",
-      description: `Run one step on \`udid\` and record it in the open e2e test named by \`name\` + \`project_root\`. Send \`step\`: one step as YAML, with ids and texts from e2e-tree. The step is saved only when it passes.
-Returns { message, recorded, stepCount, savedTo, resolved, warning, tree, baselines, toolResult }. No \`recorded\` means nothing was saved and the file did not change: \`message\` gives the reason. \`resolved\` shows the element that each selector matched. \`warning\` holds the warnings of the step, such as a cut tree. \`toolResult\` is the answer of a \`tool:\` or \`system-settings:\` step. \`tree\` is the screen after the step, so an alert it opened shows there. It also comes after a failed step that changed the screen. \`baselines\` lists the snapshot baselines the saved step wrote; a write that failed is only in \`message\`.
-Call recording tools, including \`e2e-add-script\`, directly.`,
+      description: `Run one YAML step on the recording's device. Use when adding a live action or check to an open recording. Use \`e2e-tree\` or the previous step's runner tree for selectors. Call recording tools such as \`e2e-add-script\` directly.
+Returns \`message\`, selector matches in \`resolved\`, and, when available, \`warning\` (for example a cut tree), \`tree\`, and \`toolResult\`. No \`recorded\` means the step was not saved. Check \`savedTo\` for the file write and \`baselines\` or \`message\` for snapshot writes.
+When an action needs one match and finds several, \`message\` lists the matches. A step that was not saved can still change the device. The call fails if there is no open recording for the name and project.`,
       zodSchema,
       aliases: ["flow-add-step"],
       destructive: true,

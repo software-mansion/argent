@@ -33,15 +33,17 @@ Earlier versions of Argent called this feature Argent flows. Argent still reads 
 
 ## Recording an e2e test
 
-The agent records an e2e test while it operates the app. You describe the path in one instruction. The agent starts a recording. Then the agent reads the tree that a replay uses, and writes each step. Argent runs each step on the device and saves the step only when it passes. A step that fails does not change the e2e test file.
+Describe the path you want to test. The agent starts a recording and writes each step as it operates the app. Argent runs the step on the device and saves it when it passes. A failed step can still change the app. Argent leaves the failed step out of the file.
 
-The agent adds a label between the steps. A label explains what the step does and which screen the agent expects. During a replay, Argent prints each label. Thus the report of a replay is readable.
+The agent labels key transitions with the action and expected result. Argent prints the labels in the replay report.
 
 When the agent has recorded the last step, the agent finishes the recording. Argent writes the e2e test to a file in the project.
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls of the agent to a tool-server. Both are a link. Over a link, Argent writes the e2e test file into the project on the computer of the agent. This is also true when the tool-server runs on the same computer, or when its computer has a directory at the same path.
 
-The agent names each element by a stable text or identifier from that tree, not by its coordinates. During a replay, Argent finds the element on the screen again. When an action names more than one element, the step fails and lists the matches. The agent then adds a container or a neighbor that makes the element unique. A tap on an element that another element covers, such as a sheet or the on-screen keyboard, fails and names the cover. The agent taps a point on the screen only when the control is not in the tree, or when the control needs a click at one point, such as a slider. On an iOS simulator, the tree also holds some controls that the accessibility tree leaves out, such as a button in a list row. The Argent library in the app finds these controls.
+The agent uses a stable text or identifier from the runner tree. Argent finds the element again during replay. If an action matches more than one target during recording, Argent lists the matches so the agent can narrow the selector.
+
+The agent uses coordinates when the control has no usable selector or the action requires a specific point, such as a slider position. See [Runner tree and discovery tree](/docs/reference/e2e-yaml#runner-tree-and-discovery-tree).
 
 <a id="the-flow-file" />
 
@@ -72,7 +74,7 @@ Use shutdown steps to clean up data the e2e test creates, such as a test user. A
 
 The file is plain text. You can commit the file, review the file in a pull request, and edit a step by hand.
 
-The file also states the version of its format. On an iOS simulator, Argent replays an e2e test from an older Argent release on the view hierarchy of the app, as that release did.
+Argent writes `version: 2` in a new recording. See [Repair or update an existing test](/docs/reference/e2e-yaml#repair-or-update-an-existing-test).
 
 <a id="replaying-a-flow" />
 
