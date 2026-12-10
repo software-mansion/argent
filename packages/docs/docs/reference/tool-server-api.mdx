@@ -70,7 +70,7 @@ An entry with `"readOnly": true` is a tool that only reads state. The MCP adapte
 
 Each entry also has `destructive` and `openWorld`, with the value `true` or `false`. The MCP adapter sends them as the `destructiveHint` and `openWorldHint` annotations. If a tool-server does not send these two fields, the MCP adapter sends only `readOnlyHint`.
 
-The tool-server answers `400` to a call with a top-level param that the input schema does not list, and runs nothing. The message names the unknown param. The input schema says so with `"additionalProperties": false`, except for `e2e-execute` and `e2e-read-prerequisite`, which also take their old param names (see below).
+The tool-server answers `400` to a call with a param, top-level or inside a nested object, that the input schema does not list, and runs nothing. The message names the unknown param. The input schema says so with `"additionalProperties": false`, except at the top level of `e2e-execute` and `e2e-read-prerequisite`, which also take their old param names (see below), and for freeform maps such as `vars` or a `run-sequence` step’s `args`.
 
 `e2e-execute` applies the same rule to the args of each `tool:` step, including the steps of a `run-sequence` step, but not to the device keys it binds. It checks the e2e test before the first step runs and refuses it with `FLOW_FILE_INVALID`. It checks a fragment when its `run:` step loads it, and that step fails. `e2e-check` reports each unknown key.
 

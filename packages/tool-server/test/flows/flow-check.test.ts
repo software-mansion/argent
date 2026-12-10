@@ -9,7 +9,9 @@ import { createAudioInputTool } from "../../src/tools/audio/audio-input";
 import { createCheckFlowTool } from "../../src/tools/flows/flow-check";
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
 import { gestureSwipeTool } from "../../src/tools/gesture-swipe";
+import { gestureTapTool } from "../../src/tools/gesture-tap";
 import { createKeyboardTool } from "../../src/tools/keyboard";
+import { createRunSequenceTool } from "../../src/tools/run-sequence";
 import { createTvRemoteTool } from "../../src/tools/tv-remote";
 
 vi.mock("../../src/utils/capability", async (importOriginal) => {
@@ -37,7 +39,9 @@ describe("e2e-check", () => {
   let root: string;
   const registry = new Registry();
   registry.registerTool(gestureSwipeTool);
+  registry.registerTool(gestureTapTool);
   registry.registerTool(createKeyboardTool(registry));
+  registry.registerTool(createRunSequenceTool(registry));
   registry.registerTool(createTvRemoteTool(registry));
   registry.registerTool(createAudioInputTool(registry));
   registry.registerTool(createRunFlowTool(registry));
@@ -407,6 +411,22 @@ describe("e2e-check", () => {
 
     expect((await check("audio")).problems).toEqual([
       { at: [{ step: 1 }], message: expect.stringContaining("source=file requires `path`") },
+    ]);
+  });
+
+  it("reports an unknown key inside a nested object of a tool step once, before running", async () => {
+    await write(
+      "nested-unknown",
+      "steps:\n  - tool: run-sequence\n    args:\n      steps:\n        - tool: gesture-tap\n          args: { x: 0.5, y: 0.5 }\n          delayMS: 100\n"
+    );
+
+    expect((await check("nested-unknown")).problems).toEqual([
+      {
+        code: FAILURE_CODES.FLOW_FILE_INVALID,
+        message: expect.stringContaining(
+          "passes `steps.0.delayMS`, a key run-sequence does not take"
+        ),
+      },
     ]);
   });
 
