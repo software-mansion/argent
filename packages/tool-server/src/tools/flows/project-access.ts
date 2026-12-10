@@ -212,7 +212,7 @@ export class StagedBaselines implements ProjectAccess {
   readonly mode: ProjectAccess["mode"];
   private readonly held = new Map<string, Buffer>();
 
-  constructor(private readonly inner: ProjectAccess) {
+  constructor(readonly inner: ProjectAccess) {
     this.mode = inner.mode;
   }
 

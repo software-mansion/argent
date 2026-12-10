@@ -1,9 +1,11 @@
 import * as path from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import {
+  baselineKeyFor,
   canonicalToolId,
   FAILURE_CODES,
   FailureError,
+  type ClientFileDirective,
   type DeviceInfo,
   type Registry,
   type ToolContext,
@@ -34,6 +36,7 @@ import { settleTree, type SelectorResolution } from "./flow-actions";
 import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
 import { walkSteps } from "./flow-preflight";
 import {
+  assertUploadSelfContained,
   restoreLaunch,
   runRecordingStep,
   SCREEN_READING_STEPS,
@@ -42,9 +45,8 @@ import {
 } from "./flow-run";
 import { summarizeShutdownStep, summarizeStep } from "./flow-step-definitions";
 import { elementLine, renderFlowTree } from "./flow-tree-text";
-import { toolStepUploadIssue } from "./flow-tool-inputs";
 import { RECORDING_TOOL_IDS } from "./flow-add-step";
-import type { StagedBaselineWrite } from "./project-access";
+import { ClientProjectAccess, clientBaselineDir, type StagedBaselineWrite } from "./project-access";
 import {
   holdRecordingDevice,
   reserveRecordingDevice,
@@ -67,6 +69,8 @@ export interface StepLineResult {
    * before, from an older take.
    */
   baselines?: { path: string; replaced: boolean }[];
+  /** Over a link: the baselines the saved step wrote, for the client to write. */
+  baselineWrites?: ClientFileDirective[];
   /** The saved step as the finish summary writes it. Absent when nothing was saved. */
   recorded?: string;
   stepCount?: number;
@@ -160,11 +164,7 @@ export function parseStepLine(text: string): FlowStep {
 }
 
 /** Why a step line cannot run as sent, or undefined. */
-function stepRefusal(
-  registry: Registry,
-  step: FlowStep,
-  linked: boolean
-): { message: string; stage: string } | undefined {
+function stepRefusal(step: FlowStep): { message: string; stage: string } | undefined {
   for (const { step: s } of walkSteps([step])) {
     // It would write into this recording, or end it.
     if (s.kind === "tool" && RECORDING_TOOL_IDS.has(canonicalToolId(s.name))) {
@@ -183,22 +183,43 @@ function stepRefusal(
         stage: "flow_add_step_line_read_only",
       };
     }
-    if (
-      linked &&
-      (s.kind === "run" ||
-        s.kind === "script" ||
-        s.kind === "snapshot" ||
-        (s.kind === "tool" && toolStepUploadIssue(registry, s.name, s.args ?? {}, false)))
-    ) {
-      return {
-        message:
-          "Nothing ran: over a link, a step line cannot use project files. Record this step " +
-          "without a link.",
-        stage: "flow_add_step_line_link",
-      };
-    }
   }
   return undefined;
+}
+
+/** Over a link: the files the client sent with the call, as a run of the step reads them. */
+type ClientFiles = NonNullable<Parameters<typeof runRecordingStep>[2]["client"]>;
+
+/**
+ * The files of a step line over a link: those the client sent with the call,
+ * anchored on the recording's real file on the client, which the client sends
+ * too. A step that a replay over the link refuses is refused here, and so is
+ * every step that reads project files from a client that did not send the
+ * recording: an older client sends an empty list.
+ */
+function clientFiles(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  step: FlowStep
+): ClientFiles {
+  const project = new ClientProjectAccess(ctx?.fileInputs?.project_root?.members ?? {});
+  const self = project.member(path.dirname(session.filePath), path.basename(session.filePath));
+  const canonical = self?.canonical ?? session.filePath;
+  assertUploadSelfContained(
+    registry,
+    { executionPrerequisite: "", steps: [step] },
+    self && { project, rootCanonical: canonical },
+    {
+      subject: "This step",
+      arrival: "it arrived over a link",
+      remedy:
+        "Record the e2e test on the computer that runs the tool-server, with no link and no " +
+        "ARGENT_TOOLS_URL, so that the tool-server reads the files in place.",
+    }
+  );
+  const key = baselineKeyFor(canonical, session.name);
+  return { project, canonical, baselineDir: clientBaselineDir(canonical, key, self?.baselineDir) };
 }
 
 /** The flow with `step` added to `block`, for the checks a save makes. */
@@ -217,17 +238,19 @@ export async function checkStepLine(
   ctx: ToolContext | undefined,
   session: RecordingSession,
   params: StepLineParams
-): Promise<{ device: DeviceInfo; linked: boolean }> {
+): Promise<{ device: DeviceInfo; client?: ClientFiles }> {
   if (isVersion1(session.flow)) {
     throw invalidStep("Nothing ran. Step lines record version 2 e2e tests only.");
   }
-  const linked = isLinkedRecorderCall(session, ctx);
-  const refusal = stepRefusal(registry, params.step, linked);
+  const refusal = stepRefusal(params.step);
   if (refusal) throw refusedStep(refusal.message, refusal.stage);
+  const client = isLinkedRecorderCall(session, ctx)
+    ? clientFiles(registry, ctx, session, params.step)
+    : undefined;
   const device = await resolveFlowDevice(registry, ctx, { device: params.udid });
   await assertDeviceMeetsRequires(device, session.flow.requires);
   boundRun(session, device);
-  return { device, linked };
+  return { device, ...(client && { client }) };
 }
 
 /** One device for each recording, from its start: the run state describes it. */
@@ -256,7 +279,7 @@ export async function addStepLine(
 ): Promise<StepLineResult> {
   const block: RecordedBlock = params.shutdown ? "shutdown" : "steps";
   const { step } = params;
-  const { device, linked } = await checkStepLine(registry, ctx, session, params);
+  const { device, client } = await checkStepLine(registry, ctx, session, params);
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
     const run = boundRun(session, device);
@@ -285,7 +308,7 @@ export async function addStepLine(
       step,
       shutdown: block === "shutdown",
       filePath: session.filePath,
-      linked,
+      ...(client && { client }),
       display: session.name,
       projectRoot: session.projectRoot,
       fileVars: session.flow.vars ?? {},
@@ -302,17 +325,19 @@ export async function addStepLine(
     if (!failed && !result.aborted) {
       // Queued before the append, which waits for the flow-file lock: a
       // finish that holds it then runs the block, or ends the session, and
-      // the append fails and runs it now.
+      // the append fails and runs it now. Over a link the fragment's files
+      // are those of this call, so its shutdown runs at the end of the call.
       const deferred = result.deferredShutdown;
-      if (deferred) (session.deferredShutdown ??= []).push(deferred);
+      const queued = client ? undefined : deferred;
+      if (queued) (session.deferredShutdown ??= []).push(queued);
       try {
         saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
       } catch (err) {
         // The file has no launch: a launch sent again must not be refused.
         restoreLaunch(run, result.launch.before, result.launch.after);
-        const at = deferred ? (session.deferredShutdown?.indexOf(deferred) ?? -1) : -1;
-        if (at >= 0) {
-          session.deferredShutdown!.splice(at, 1);
+        const at = queued ? (session.deferredShutdown?.indexOf(queued) ?? -1) : -1;
+        if (at >= 0) session.deferredShutdown!.splice(at, 1);
+        if (queued ? at >= 0 : deferred) {
           notes.push(await runFragmentShutdown(deferred!, ctx, result.output));
           if (err instanceof Error) err.message += ` ${notes.join(" ")}`;
         }
@@ -327,6 +352,9 @@ export async function addStepLine(
       for (const [key, app] of result.snapshotChanges) run.snapshotApps.set(key, app);
       // The step is saved, so its baselines are written.
       writes = await result.baselines.apply();
+      if (deferred && !queued) {
+        notes.push(await runFragmentShutdown(deferred, ctx, structuredClone(result.output), true));
+      }
     } else if (result.deferredShutdown) {
       // No step was saved, so a replay has no `run:` step to run it for.
       notes.push(await runFragmentShutdown(result.deferredShutdown, ctx, result.output));
@@ -371,6 +399,8 @@ export async function addStepLine(
         ? { toolResult: result.reports[0].result }
         : {}),
       ...(written.length > 0 ? { baselines: written } : {}),
+      // Only a saved step writes: a failed one may have run a nested run that wrote.
+      ...(saved && client ? baselineWrites(client.project) : {}),
       resolved: [...resolutions.values()].map((r) => resolvedEntry(r, run.device.id)),
       ...(warning.length > 0 ? { warning: warning.join(" ") } : {}),
       ...(tree.text !== undefined ? { tree: tree.text } : {}),
@@ -493,21 +523,41 @@ function resolvedEntry(r: SelectorResolution, deviceId: string): ResolvedSelecto
   };
 }
 
-/** Run a fragment shutdown that no saved `run:` step keeps, and say so. */
+function baselineWrites(project: ClientProjectAccess): { baselineWrites?: ClientFileDirective[] } {
+  const directives = project.baselineDirectives();
+  return directives.length > 0 ? { baselineWrites: directives } : {};
+}
+
+/**
+ * Run a fragment shutdown now, and say so: no saved `run:` step keeps it, or,
+ * over a link, the step is `saved` and the fragment's files are only those of
+ * this call.
+ */
 async function runFragmentShutdown(
   run: NonNullable<RecordingSession["deferredShutdown"]>[number],
   ctx: ToolContext | undefined,
-  output: Record<string, unknown>
+  output: Record<string, unknown>,
+  saved = false
 ): Promise<string> {
   const steps: object[] = [];
   await run(ctx, { doc: output }, steps).catch(() => undefined);
   const ok = !steps.some((s) =>
     ["fail", "error"].includes((s as { status?: string }).status ?? "")
   );
-  return (
-    `No step was recorded, so the shutdown: of the fragment ran now (${ok ? "it passed" : "a step failed"}), ` +
-    `and the device is as it would be after a replay of it.`
-  );
+  // Nothing keeps the rest for later: the call ran the block as its last chance.
+  if (ctx?.signal?.aborted) {
+    return (
+      `The call was cancelled while the shutdown: of the fragment ran, so a part of it may not ` +
+      `have run. Undo what the fragment changed with direct tool calls, not e2e-add-step.` +
+      (saved ? " A replay runs it at the end of the e2e test." : "")
+    );
+  }
+  const outcome = ok ? "it passed" : "a step failed";
+  return saved
+    ? `The shutdown: of the fragment ran at the end of this call (${outcome}), because over a ` +
+        `link its files came with this call only. A replay runs it at the end of the e2e test.`
+    : `No step was recorded, so the shutdown: of the fragment ran now (${outcome}), ` +
+        `and the device is as it would be after a replay of it.`;
 }
 
 /**

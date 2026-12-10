@@ -27,12 +27,12 @@ export const RECORDING_TOOL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Over a link, the argent client sends with the call the files the one
- * recorded step makes this tool read, as a replay over the same link reads
- * them: the file arguments of the step, the flow a nested `flow-execute` names
- * with that flow's own files, and the recording file and the sibling the
- * recorder checks a nested flow against. The probe passes `project_root`
- * through unchanged.
+ * Over a link, the argent client sends with the call the files the step makes
+ * this tool read, as a replay over the same link reads them: the recording
+ * file, the fragments of `run:` steps and the e2e tests a nested `e2e-execute`
+ * names, each with their own files, the file arguments of `tool:` steps, and
+ * the baselines of `snapshot:` steps. The probe passes `project_root` through
+ * unchanged.
  */
 const fileInputs: FileInputSpec[] = [
   { target: "project_root", path: "${project_root}", kind: "probe", collect: "step" },
