@@ -115,7 +115,6 @@ const config = {
       },
       navbar: {
         title: "Argent",
-        hideOnScroll: true,
         logo: {
           alt: "Argent",
           src: "img/logo.svg",
