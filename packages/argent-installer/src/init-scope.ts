@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { InitCancelled } from "./init-args.js";
 import type { InstallMode } from "./install-record.js";
+import { ALL_ADAPTERS, findConfiguredAdapterScopes } from "./mcp-configs.js";
 
 export type Scope = "local" | "global" | "custom";
 
@@ -12,18 +13,27 @@ interface ScopeChoice {
   customRoot?: string;
 }
 
+function hasProjectArgentConfig(projectRoot: string): boolean {
+  return findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot).some(
+    ({ adapter, scope, configPath }) => scope === "project" && configPath !== adapter.globalPath()
+  );
+}
+
 // Step 1b — where the MCP config is written. Local install mode commits
-// project-scoped files, so it forces "local"; non-interactive defaults to
-// "local" too.
+// project-scoped files, so it forces "local". Otherwise the default is
+// "global", or "local" when the project already has a project-scoped argent
+// entry, so a re-run keeps the project setup.
 export async function chooseScope(opts: {
   installMode: InstallMode;
   nonInteractive: boolean;
+  projectRoot: string;
 }): Promise<ScopeChoice> {
   if (opts.installMode === "local") {
     return { scope: "local" };
   }
+  const defaultScope = hasProjectArgentConfig(opts.projectRoot) ? "local" : "global";
   if (opts.nonInteractive) {
-    return { scope: "local" };
+    return { scope: defaultScope };
   }
 
   p.log.message(pc.dim("  Use arrow keys to move, enter to confirm."));
@@ -32,14 +42,14 @@ export async function chooseScope(opts: {
     message: "Install MCP server globally or locally?",
     options: [
       {
+        value: "global" as const,
+        label: "Global (recommended)",
+        hint: "Available across all projects - ~/.*/mcp.json",
+      },
+      {
         value: "local" as const,
         label: "Local",
         hint: "Current project only - .cursor/mcp.json, .mcp.json, ...",
-      },
-      {
-        value: "global" as const,
-        label: "Global",
-        hint: "Available across all projects - ~/.*/mcp.json",
       },
       {
         value: "custom" as const,
@@ -47,6 +57,7 @@ export async function chooseScope(opts: {
         hint: "Specify a directory to use as the project root",
       },
     ],
+    initialValue: defaultScope,
   });
 
   if (p.isCancel(scopeChoice)) throw new InitCancelled("scope");
