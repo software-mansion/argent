@@ -22,7 +22,7 @@ Each platform needs its own tools:
 <TabItem value="ios" label="iOS">
 
 - macOS with **Xcode**.
-- Apple TV uses tvOS simulators. Xcode downloads the tvOS runtime on demand.
+- For Apple TV, Argent drives tvOS simulators only. Install the tvOS simulator runtime in the Components settings of Xcode.
 - If simulators or physical iPhones disappear after you install or update Xcode, see [After an Xcode update](#after-an-xcode-update).
 
 </TabItem>
@@ -38,6 +38,7 @@ Each platform needs its own tools:
 </TabItem>
 <TabItem value="fire-tv" label="Fire TV">
 
+- Argent drives Vega Virtual Devices only. It does not drive physical Fire TV devices.
 - The **Vega SDK** (`vega` CLI) on `PATH`.
 - **Android SDK Platform Tools** (`adb`) on `PATH`. Most Vega tools, including UI inspection and screenshots, run over `adb`.
 
@@ -105,9 +106,11 @@ The `argent` package on npm is a short alias for `@swmansion/argent` and runs th
 
 The wizard does these steps:
 
-1. It asks how to install Argent: globally (the default) or in this project only. See [Choose an install type](#choose-an-install-type).
-2. It detects your editors and registers the Argent MCP server in the editors that you select.
-3. It copies the agent skills.
+1. On the first run, it asks if Argent can send telemetry. See [Telemetry and privacy](/docs/reference/telemetry).
+2. It asks how to install Argent: globally (the default) or in this project only. See [Choose an install type](#choose-an-install-type).
+3. It detects your editors and registers the Argent MCP server in the editors that you select.
+4. It asks to add the Argent tools to the auto-approve list of your editors. Then the editor does not ask you before each tool call.
+5. It copies the agent skills.
 
 <Video
   src="/video/installation-wizard.mp4"
@@ -117,6 +120,8 @@ The wizard does these steps:
 />
 
 By default, the wizard registers the MCP server and copies the skills for all projects. `--yes` uses the same default. To set them up in the current project only, select **Local**. See [Config scope](/docs/reference/editors#config-scope) for the details.
+
+`--yes` also keeps telemetry on and adds the Argent tools to the auto-approve lists. To turn these off, add `--no-telemetry` or `--no-allowlist`. With `--yes`, the wizard does not update an older global install. Run `argent update` to update it.
 
 The MCP server gives the agent its usage guidance in the server instructions. For all projects, the wizard writes no rule file. For one project, the wizard also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
 
