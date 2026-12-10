@@ -185,15 +185,6 @@ argent init
 
 Argent’s own dependencies still come from your configured npm registry.
 
-## Read-only global install locations
-
-npm derives its global prefix from the location of the `node` binary. On a Nix-managed system, that location is inside the read-only Nix store, so `npm install -g` fails.
-
-`argent init` and `argent update` check that the global install directory is writable before they install. When it is not, they install nothing and print the cause. To continue, do one of these steps:
-
-- Point npm at a writable prefix with `npm config set prefix "$HOME/.npm-global"`, and add `$HOME/.npm-global/bin` to your `PATH`.
-- Make a [project install](#share-argent-with-your-team) with `npx argent@latest init --local`.
-
 ## Argent Cloud CLI
 
 [Argent Cloud](/docs/cloud/fundamentals/getting-started) hosts iOS simulators. Android emulators are coming in December 2026: [join the waitlist](https://argent.swmansion.com/cloud/#android-waitlist). Argent 0.38.0 and later include the Argent Cloud CLI on these platforms:
