@@ -16,7 +16,7 @@ When the app feels slow, your agent records a profile while it uses the app. The
 - [UI hangs](#ui-hangs), when the app stops responding to touches.
 - [Memory leaks](#memory) on iOS and Mac, and memory growth on Android.
 - [The render that caused a hang](#the-render-that-caused-a-hang).
-- [The launch time of an iOS app](#app-launch), and the work that slows the launch.
+- [The launch time of an iOS app](#profiling-app-launches), and the work that slows the launch.
 - [Whether a fix helped](#compare-before-and-after).
 
 <Video
@@ -68,11 +68,23 @@ On iOS and Mac, the native profiler finds leaked objects. The report shows how m
 
 When both profilers record at the same time, the agent can ask for a combined report. Argent matches the native hangs with the React updates by time. Thus the report tells you which React update caused which hang.
 
-## App launch
+## Profiling app launches
 
-On iOS, the agent measures how long the app takes to launch. The agent builds the app in Release mode, and Argent times five launches. The agent can also profile one launch to find the functions that use the most CPU time before the first frame. The agent prefers a physical iPhone and uses a simulator only with your permission.
+On iOS, the agent checks how fast the app launches. Argent has two ways to do this:
 
-See [iOS launch performance](/docs/features/ios-launch-performance) for the details and the common pitfalls.
+- **A measurement** times five launches of the app. Use it to get a baseline, and to check if a change made the launch faster or slower.
+- **A launch trace** records one launch with Xcode Instruments. Use it to find the functions that use the most CPU time before the first frame.
+
+The agent queries a launch trace in the same way as other native profiles.
+
+Before a launch measurement or trace:
+
+- **Use a Release build.** Debug build timings do not show the real launch time. Argent cannot detect the build configuration of an installed app, so the agent builds and installs a Release build first.
+- **Use a physical iPhone.** A simulator runs on the hardware of your Mac, so its timings do not show iPhone performance. The agent uses a simulator only with your permission.
+- **Let Argent sign its runner.** On a physical iPhone, a measurement uses the Argent test runner on the phone. Argent signs the runner with a development team from your Xcode account. A launch trace does not need the runner.
+- **Rebuild after each change.** After a change to native code or JavaScript, the agent builds and installs the app again before the next measurement.
+
+Launch profiling is available on iOS only. See [iOS launch analysis](/docs/reference/tools#ios-launch-analysis) in the tools reference for the options.
 
 ## Compare before and after
 
@@ -97,7 +109,11 @@ Argent saves each session to disk. The agent can load an earlier session and que
 ## Limits
 
 - Profiling is not available for Chromium, Electron, and Vega apps.
-- Launch measurement is available for iOS apps only.
+- A launch measurement or trace ends at the first frame. Work after it, such as JavaScript bundle loading or the first render of a React Native screen, is not in the result. The first frame is often only a splash screen.
+- A launch trace on a simulator has no launch phases.
+- On a simulator, Xcode 26.4.x stalls when it records a launch. Argent stops before it launches the app. Use Xcode 27 or a physical iPhone.
+- With Xcode 26.4.1, the export of a launch trace can crash, so the result can be incomplete. Open the saved trace in Instruments, or use Xcode 27 and record again.
+- On iPhones with iOS 18, a measurement can return fewer than five launches. Argent reports the number of launches. Run the measurement again for a full set.
 - Argent records from the start of the session only. Start the profiler before you do the interaction.
 - One agent at a time can record a React profile of an app. If another agent records, Argent tells the agent which agent owns the recording. The agent asks you before it takes over.
 - A React recording that the agent does not check for 5 minutes is stale. Another agent can take it over without asking you. Argent tells both agents about the takeover.
@@ -110,6 +126,5 @@ Argent saves each session to disk. The agent can load an earlier session and que
 ## Learn more
 
 - [Tools reference](/docs/reference/tools) for every profiling tool and its options.
-- [iOS launch performance](/docs/features/ios-launch-performance) for launch measurements and launch profiles.
 - [Mac apps](/docs/features/mac-apps#profile-your-app) for profiling on a Mac.
 - [Debugging](/docs/features/debugging) for logs, network requests, and the component tree.

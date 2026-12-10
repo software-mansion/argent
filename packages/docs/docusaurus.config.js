@@ -158,7 +158,8 @@ const config = {
       "@docusaurus/plugin-content-docs",
       { ...docsOptions, id: product.id, path: product.dir, routeBasePath: product.routeBasePath },
     ]),
-    // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions),
+    // Pages moved by renames (Argent flows to Argent e2e, Argent Cloud machines to sessions,
+    // iOS launch performance into Profiling),
     // and the docs roots, which have no page of their own.
     [
       "@docusaurus/plugin-client-redirects",
@@ -167,6 +168,10 @@ const config = {
           { from: "/docs/features/flows", to: "/docs/features/e2e" },
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          {
+            from: "/docs/features/ios-launch-performance",
+            to: "/docs/features/profiling#profiling-app-launches",
+          },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
           { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
