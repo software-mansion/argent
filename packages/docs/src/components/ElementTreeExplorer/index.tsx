@@ -175,30 +175,60 @@ function Tree({
   );
 }
 
-const VALUE_RE = / value="(.*?)"(?= id=| hint=| \[| |$)/;
+const VALUE_RE = / value="((?:[^"\\]|\\.)*)"/;
 
-function countTextMatches(lines: TreeLine[], label: string): number {
-  const needle = label.toLowerCase();
+function lineValue(line: TreeLine): string | undefined {
+  return VALUE_RE.exec(line.text)?.[1];
+}
+
+function countTextMatches(lines: TreeLine[], text: string): number {
+  const needle = text.toLowerCase();
   return lines.filter((line) =>
-    [line.label, VALUE_RE.exec(line.text)?.[1]].some((text) => text?.toLowerCase().includes(needle))
+    [line.label, lineValue(line)].some((candidate) => candidate?.toLowerCase().includes(needle))
   ).length;
 }
 
-function LabelSelector({ label, matches }: { label: string; matches: number }) {
-  const selector = `await-ui-element { "condition": "visible", "selector": { "text": ${JSON.stringify(label)} } }`;
+function TextSelector({
+  text,
+  source,
+  matches,
+}: {
+  text: string;
+  source: string;
+  matches: number;
+}) {
+  const selector = `await-ui-element { "condition": "visible", "selector": { "text": ${JSON.stringify(text)} } }`;
   return (
     <>
       <p className={styles.selector}>
-        <span>Find it by label</span>
+        <span>Wait for it by its {source}</span>
         <code>{selector}</code>
       </p>
       {matches > 1 ? (
         <p className={styles.note}>
-          This text also matches other elements on this screen. Add a role or an identifier to the
-          selector to find only this element.
+          This text also matches other elements on this screen, and the wait succeeds when any of
+          them is visible. A role or an identifier in the selector narrows the match.
         </p>
       ) : null}
     </>
+  );
+}
+
+function SelectorDetails({ screen, line }: { screen: Screen; line: TreeLine }) {
+  const text = line.label ?? lineValue(line);
+  if (!text) {
+    return (
+      <p className={styles.note}>
+        This element has no label or value. A text selector cannot find it.
+      </p>
+    );
+  }
+  return (
+    <TextSelector
+      text={text}
+      source={line.label ? "label" : "value"}
+      matches={countTextMatches(screen.lines, text)}
+    />
   );
 }
 
@@ -218,11 +248,7 @@ function Details({ screen, line }: { screen: Screen; line: TreeLine | undefined 
         </span>
         <span>Label {line.label ? <code>{line.label}</code> : "none"}</span>
       </p>
-      {line.label ? (
-        <LabelSelector label={line.label} matches={countTextMatches(screen.lines, line.label)} />
-      ) : (
-        <p className={styles.note}>This element has no label. A text selector cannot find it.</p>
-      )}
+      <SelectorDetails screen={screen} line={line} />
     </div>
   );
 }

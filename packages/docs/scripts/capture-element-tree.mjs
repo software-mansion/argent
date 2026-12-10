@@ -7,7 +7,8 @@
 // For each screen, the script launches the app on a booted iOS simulator with the
 // global `argent` CLI, saves a WebP screenshot to static/img/element-tree/, and
 // writes the real `describe` output, with the frame of each line, to
-// src/components/ElementTreeExplorer/screens/. Needs `argent` and `cwebp` on PATH.
+// src/components/ElementTreeExplorer/screens/. Needs `argent`, `cwebp`, and
+// `webpinfo` on PATH.
 //
 // `describe` prints a tap point for most lines. The frame of such a line comes from
 // a second `describe` call with `raw: true`, by role, label, and center.

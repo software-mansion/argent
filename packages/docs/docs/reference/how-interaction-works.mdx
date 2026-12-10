@@ -15,7 +15,7 @@ Each action of the agent has three steps. The agent reads the screen as a list o
 
 The agent reads the screen with the `describe` tool. The result is an element tree: each button, text, field, and list on the screen, with its role, label, value, state, and position. The agent selects an element by its label, for example “Sign In,” and uses the position from the tree.
 
-The example below shows a real `describe` result from an iOS simulator, next to a screenshot of the same screen. Select a line in the tree to show its element on the screenshot. The details under the tree show how a selector finds the element by its label.
+The example below shows a real `describe` result from an iOS simulator, next to a screenshot of the same screen. Select a line in the tree to show its element on the screenshot. Under the tree, an `await-ui-element` call shows how a selector finds the element by its label or value.
 
 <ElementTreeExplorer />
 
