@@ -2,7 +2,11 @@ import clsx from "clsx";
 import Head from "@docusaurus/Head";
 import Link from "@docusaurus/Link";
 import useBaseUrl from "@docusaurus/useBaseUrl";
+import { usePluginData } from "@docusaurus/useGlobalData";
+import type { PropSidebar } from "@docusaurus/plugin-content-docs";
+import { DocsSidebarProvider } from "@docusaurus/plugin-content-docs/client";
 import CodeBlock from "@theme/CodeBlock";
+import DocRootLayout from "@theme/DocRoot/Layout";
 import Heading from "@theme/Heading";
 import Layout from "@theme/Layout";
 import React from "react";
@@ -91,7 +95,10 @@ const EXAMPLE_PROMPTS = [
 const PLATFORMS = [
   { platform: "iOS", targets: "Simulators and physical iPhones" },
   { platform: "Android", targets: "Emulators and physical devices" },
-  { platform: "TV", targets: "Apple TV, Android TV, Google TV, and Amazon Fire TV" },
+  {
+    platform: "TV",
+    targets: "Apple TV simulators, Android TV and Google TV, and Vega Virtual Devices for Fire TV",
+  },
   {
     platform: "Desktop and web",
     targets: "Electron apps, and web apps in Chrome or other Chromium browsers",
@@ -137,6 +144,10 @@ const SECTIONS = [
 
 type LinkItem = { to: string; label: string; text: string };
 
+type LandingSidebar = { name: string; items: PropSidebar };
+
+type DocsPageLayoutProps = { title: string; description: string; children: React.ReactNode };
+
 function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
   return (
     <ul className={styles.linkList}>
@@ -157,13 +168,24 @@ function StructuredData(): React.JSX.Element {
   );
 }
 
+function DocsPageLayout({ title, description, children }: DocsPageLayoutProps): React.JSX.Element {
+  const sidebar = usePluginData("argent/landing-sidebar") as LandingSidebar;
+  return (
+    <Layout title={title} description={description}>
+      <DocsSidebarProvider name={sidebar.name} items={sidebar.items}>
+        <DocRootLayout>{children}</DocRootLayout>
+      </DocsSidebarProvider>
+    </Layout>
+  );
+}
+
 export default function Home(): React.JSX.Element {
   const screenshot = useBaseUrl("/video/ios-android-web.jpg");
 
   return (
-    <Layout title={TITLE} description={DESCRIPTION}>
+    <DocsPageLayout title={TITLE} description={DESCRIPTION}>
       <StructuredData />
-      <main className={clsx("markdown", styles.page)}>
+      <article className={clsx("markdown", styles.page)}>
         <Heading as="h1">Argent documentation</Heading>
         <p className={styles.lead}>
           Argent is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile,
@@ -217,7 +239,10 @@ export default function Home(): React.JSX.Element {
         <Heading as="h3" id="mcp-installation">
           MCP installation <span className="recommended-badge">Recommended</span>
         </Heading>
-        <p>Run the installation wizard from your project root:</p>
+        <p>
+          Run the installation wizard in any folder. To set up one project only, or if you use VS
+          Code, run the wizard in the folder of that project:
+        </p>
         <CodeBlock language="bash">npx argent@latest init</CodeBlock>
         <p>
           The wizard installs the <code>argent</code> command, registers the Argent MCP server in
@@ -287,7 +312,7 @@ export default function Home(): React.JSX.Element {
         </ul>
         <p>
           See <Link to="/docs/fundamentals/supported-platforms">Supported platforms</Link> for the
-          interaction model of each target.
+          requirements and the limits of each platform.
         </p>
 
         <Heading as="h2" id="explore-the-docs">
@@ -298,7 +323,7 @@ export default function Home(): React.JSX.Element {
           The product website is at{" "}
           <Link to="https://argent.swmansion.com">argent.swmansion.com</Link>.
         </p>
-      </main>
-    </Layout>
+      </article>
+    </DocsPageLayout>
   );
 }

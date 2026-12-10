@@ -1,48 +1,74 @@
 ---
 sidebar_position: 6
 sidebar_label: Audio
-title: Audio
-description: Argent controls the microphone input of an app in an iOS Simulator. The agent gives the app an audio file or a tone to test voice and speech features.
+title: Test voice and microphone features of iOS apps with an AI agent
+description: Your agent chooses what an app in an iOS simulator hears from the microphone, an audio file or a tone, to test voice messages and speech recognition.
 sidebar_custom_props:
   icon: audio-lines
 ---
 
-Argent controls the microphone input of an app in an iOS Simulator. The agent chooses what the app hears.
+# Audio
 
-Use this to test features that depend on sound without a person who speaks. Examples are voice messages, speech recognition, and calls.
+Argent lets your agent choose what an app in an iOS simulator hears from the microphone. Thus the agent tests voice messages, speech recognition, and calls, and nobody has to speak into the Mac. Your agent can:
 
-## Microphone input
+- [Play an audio file](#play-an-audio-file) to the app as the microphone input.
+- [Play a tone](#play-a-tone) with a pitch and a volume that it sets.
+- [Change the input](#change-or-release-the-input) while the app records.
+- [Give the real microphone back](#change-or-release-the-input) to the app.
 
-The agent gives the app an audio file or a generated tone in place of the microphone. The app uses its normal audio APIs and does not change. The app does not hear the real microphone of your Mac.
+This works on iOS simulators on your Mac and on [Argent Cloud](#argent-cloud-simulators) simulators. The app uses its normal audio code and needs no change.
 
-- A file plays from the moment the agent sets it. The agent sets how many times the file plays. By default, the file plays one time. After the last play, the app hears silence. Each time the app opens a new audio input, the file starts again from the first play. An app that keeps its audio session open between recordings does not open a new input, so the agent sets the file again right before the app records.
-- A tone has a frequency and a level.
-- The agent can change the input while the app records. A new source starts from its beginning.
-- The agent releases the input to give the real microphone back. The release also removes an input that a different tool server set.
+## Play an audio file
 
-## How it starts
+The agent gives the app an audio file (for example, a voice message in `.wav`, `.mp3`, or `.m4a`) in place of the microphone. A file can be up to 10 minutes long.
 
-Argent needs a small hook in the app process. Argent loads the hook into every app that starts after Argent connects to the simulator. The hook does nothing until the app opens audio: It starts no thread and costs no measurable launch time or memory. So the agent can use the audio input on an app that it started with Argent, without a restart.
+- The file starts to play when the agent sets it. Thus the agent sets the file right before the app starts to record.
+- The file plays one time, or as many times as the agent sets. After the last play, the app hears silence.
+- Each time the app opens a new audio input, the file starts again from the beginning. An app that keeps its audio input open does not start the file again.
 
-An app that started before Argent connected to the simulator does not have the hook. The agent restarts that app once.
+## Play a tone
 
-To load the hook only into simulators where the agent used an audio tool, run `argent disable ios-audio-always-inserted`. Then the first audio request loads the hook, and only apps that start after that request have it. See [feature flags](/docs/reference/configuration).
+The agent gives the app a steady tone with a pitch (for example, 440 Hz) and a volume. Use a tone to check that a level meter moves or that the app detects sound.
 
-A simulator that already has the hook keeps it until the simulator shuts down. After you disable the flag, shut down the simulator and boot it again.
+## Change or release the input
+
+The agent can change the input while the app records. The new file or tone starts from its beginning.
+
+When the agent releases the input, the app hears the real microphone of your Mac again. Argent also gives the real microphone back when it disconnects from the simulator.
+
+## Before you start
+
+Apps that start after Argent connects to the simulator can use the audio input at once. An app that started before Argent connected needs one restart. The agent does this restart for you.
+
+By default, Argent prepares every app that starts on the simulator for the audio input. Until an app uses audio, this preparation has no effect on it. To prepare apps only after the first audio request, run `argent disable ios-audio-always-inserted`. Then shut down the simulator and boot it again. See [feature flags](/docs/reference/configuration#available-flags).
+
+## Argent Cloud simulators
+
+The agent plays files and tones to apps in Argent Cloud simulators in the same way, with these differences:
+
+- Argent prepares the simulator for the audio input at the first audio request. An app that started before that request needs one restart. The agent does this restart for you.
+- The `ios-audio-always-inserted` flag applies only to simulators on your Mac.
+- The simulator host has no microphone. Thus an app hears silence after the agent releases the input.
 
 ## Example instructions
 
 - “Play `hello.mp3` as the microphone and check that the app shows the transcript.”
 - “Give the app one second of a 440 Hz tone and check that the level meter moves.”
+- “Record a voice message with `greeting.m4a` and check that the message plays back.”
 
 ## Limits
 
-- Argent supports iOS simulators on the same Mac as the tool server and on Argent Cloud (`remote:`). Argent does not support tvOS simulators or physical iPhones.
-- On Argent Cloud a helper process in the simulator feeds the input. A hosted Mac has no microphone, so the hook adds an input to the app, and `source: "microphone"` gives silence.
-- Argent does not cover web content in `WKWebView` such as `getUserMedia`, and does not cover `AVCaptureSession` audio.
-- The tool server feeds the microphone input. When the tool server stops, or when `stop-all-simulator-servers` releases the simulator, Argent gives the real microphone back. Argent keeps an input that a different tool server set after this one. If the tool server stops without a clean exit, the app hears silence until a new tool server connects to the simulator. The new tool server then gives the microphone back. It does not change the input of a different tool server that runs.
-- An app that a tool starts with its own injected libraries does not get the hook. Xcode runs with the Main Thread Checker, Detox, and XCUITest do this. Start the app with Argent instead.
-- The audio hook uses private parts of the simulator audio stack that Apple can change. Argent tests it on iOS 17.4, 18.5, 26.5, and 27.2.
-- Your Mac keeps the real microphone open during a test, so the microphone indicator can show.
+- Argent does not support tvOS simulators, physical iPhones, or Android.
+- Web content does not hear the audio input. This includes Safari and `WKWebView` pages that use the microphone.
+- Apps that record with `AVCaptureSession` do not hear the audio input.
+- An app that Xcode starts with the Main Thread Checker, or that Detox or XCUITest starts, does not hear the audio input. Start the app with Argent.
+- If Argent stops unexpectedly, the app hears silence until Argent connects to the simulator again.
+- Your Mac keeps its real microphone open during a test, so the microphone indicator of macOS can show.
+- The audio input depends on parts of the simulator that Apple can change. Argent tests it on iOS 17.4, 18.5, 26.5, and 27.2.
 
-Argent does this with the `audio-input` tool. The [tools reference](/docs/reference/tools) contains all tools.
+## Learn more
+
+- [Tools reference](/docs/reference/tools#audio) for the audio tool and its options.
+- [Interacting with apps](/docs/features/interacting-with-apps) for the taps and swipes that start a recording in the app.
+- [Record and replay e2e tests](/docs/features/e2e) to repeat a voice test on each run.
+- [Screen recording](/docs/features/screen-recording) for a video of the test.
