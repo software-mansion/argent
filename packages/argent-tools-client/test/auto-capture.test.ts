@@ -631,6 +631,57 @@ describe("evaluateAdaptiveScreenshot", () => {
     ).toEqual({ capture: false, reason: "rich-tree" });
   });
 
+  it("captures a large web image that has only an id, such as a canvas in Android Chrome without CDP", () => {
+    const chromeChrome = [
+      '  Button "Home" id="com.android.chrome:id/home_button" [clickable,long-clickable] @(0.058,0.084)',
+      '  LinearLayout "Your connection to this site is not secure" id="com.android.chrome:id/location_bar_status" [clickable,long-clickable] @(0.166,0.084)',
+      '    Image "Your connection to this site is not secure" id="com.android.chrome:id/location_bar_status_icon" @(0.165,0.084)',
+      '  TextField "data:text/html,<p>Big canvas</p>" id="com.android.chrome:id/url_bar" [clickable,long-clickable] @(0.413,0.084)',
+      '  Button "New tab" id="com.android.chrome:id/optional_toolbar_button" [clickable,long-clickable] @(0.704,0.084)',
+      '  Button "Switch or close tabs" id="com.android.chrome:id/tab_switcher_button" [clickable,long-clickable] @(0.825,0.084)',
+      '  Button "More options" id="com.android.chrome:id/menu_button" [clickable] @(0.942,0.084)',
+    ];
+    const chromePage = (image: string) =>
+      [
+        "Source: android-devtools | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+        "  WebView [scrollable,focused] (0,0.115,1,0.86)",
+        '    StaticText "Big canvas" @(0.5,0.122)',
+        `    ${image}`,
+        ...chromeChrome,
+      ].join("\n");
+    const evaluate = (treeText: string) =>
+      evaluateAdaptiveScreenshot({
+        toolName: "run-sequence",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "android-devtools" },
+        treeText,
+      });
+
+    expect(evaluate(chromePage('Image id="c" (0.007,0.134,0.981,0.599)'))).toEqual({
+      capture: true,
+      reason: "opaque-visual-surface",
+    });
+    // A described photo or a small image keeps the tree-only result.
+    expect(evaluate(chromePage('Image "Team photo" id="hero" (0.007,0.134,0.981,0.599)'))).toEqual({
+      capture: false,
+      reason: "rich-tree",
+    });
+    expect(evaluate(chromePage('Image id="c" (0.007,0.134,0.369,0.277)'))).toEqual({
+      capture: false,
+      reason: "rich-tree",
+    });
+    // The same image outside web content, after the WebView, is a native view.
+    const nativeImage = [
+      "Source: android-devtools | Mode: nested | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      "  WebView [scrollable] (0,0.115,1,0.1)",
+      '    StaticText "Banner" @(0.5,0.16)',
+      '  Image id="com.example:id/hero" (0,0.25,1,0.6)',
+      ...chromeChrome,
+    ].join("\n");
+    expect(evaluate(nativeImage)).toEqual({ capture: false, reason: "rich-tree" });
+  });
+
   it("treats run-sequence as visual when any step is a visual-spatial tool", () => {
     expect(
       isVisualActionTool("run-sequence", {
@@ -735,6 +786,21 @@ describe("evaluateAdaptiveScreenshot", () => {
     expect(isEffectivelyUnchangedTree(t1, tSwitchToggle)).toBe(false);
   });
 
+  it("ignores a leading Hint line that comes or goes between otherwise identical trees", () => {
+    const tree = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      '  AXHeading "Settings" @(0.205,0.16)',
+      '  AXButton "General" @(0.5,0.465)',
+    ].join("\n");
+    const withHint = `Hint: Argent could not verify all pre-boot accessibility settings.\n${tree}`;
+
+    expect(isEffectivelyUnchangedTree(withHint, tree)).toBe(true);
+    expect(isEffectivelyUnchangedTree(tree, withHint)).toBe(true);
+    expect(isEffectivelyUnchangedTree(withHint, tree.replace('"General"', '"Privacy"'))).toBe(
+      false
+    );
+  });
+
   it("captures fallback screenshot within the single capture deadline when deferred describe hangs", async () => {
     const calls: string[] = [];
     const started = Date.now();
@@ -783,6 +849,42 @@ describe("evaluateAdaptiveScreenshot", () => {
         })
       ).toEqual({ capture: true, reason: "opaque-visual-surface" });
     }
+  });
+
+  it("captures when the iOS tree shows the app only as a SpringBoard scene card", () => {
+    // Read right after a system permission alert is answered: SpringBoard still
+    // shows Maps as a scene card, and the status bar is the only other content.
+    const statusBar = [
+      '  AXStaticText "15:10" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.204,0.037)',
+      '  AXImage "Wi-Fi" id="wifi" @(0.785,0.037)',
+      '  AXGroup "Cellular" value="No signal" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.715,0.036)',
+      '  AXGroup "100% battery power" value="Not charging" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.865,0.037)',
+      '  AXGroup value="SSID, 3 of 3 Wi-Fi bars" id="3 of 3 Wi-Fi bars" hint="Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top" @(0.784,0.037)',
+    ];
+    const evaluateCard = (card: string) =>
+      evaluateAdaptiveScreenshot({
+        toolName: "gesture-tap",
+        settled: true,
+        treeEnabled: true,
+        describeResult: { source: "ax-service", bundleId: "com.apple.springboard" },
+        treeText: [
+          "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+          card,
+          ...statusBar,
+        ].join("\n"),
+        treeUnchanged: false,
+      });
+    for (const card of [
+      '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" @(0.5,0.5)',
+      '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" (0,0,1,1)',
+    ]) {
+      expect(evaluateCard(card)).toEqual({ capture: true, reason: "opaque-visual-surface" });
+    }
+    expect(
+      evaluateCard(
+        '  AXGroup "Maps" id="card:com.apple.Maps:sceneID:com.apple.Maps-9A2632C9-D6E4-4660-8439-5DBDC301945A" (0.95,0,0.05,0.05)'
+      )
+    ).toEqual({ capture: false, reason: "rich-tree" });
   });
 
   it("captures on occluded flat AX overlays (e.g. iOS Settings search suggestions over root rows)", () => {

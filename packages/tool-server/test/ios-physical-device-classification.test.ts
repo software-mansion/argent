@@ -84,10 +84,32 @@ const PHYSICAL_IOS_PORTED_TOOLS: readonly string[] = [
   "screen-recording-stop",
   // Build and launch through xcodebuild / xctrace --device, which target hardware directly.
   "native-profiler-launch-analysis",
-  // Host-side readers of the xctrace session native-profiler-launch-analysis
-  // writes in profile mode; the native-profiler capture tools stay simulator-only.
+  // xctrace --device records the phone; devicectl finds the app and its pid.
+  "native-profiler-start",
+  "native-profiler-stop",
+  "native-profiler-analyze",
+  // Host-side readers of the xctrace sessions the tools above write.
   "profiler-load",
   "profiler-stack-query",
+  // Metro and CDP on the host; the app reaches Metro over the LAN.
+  "debugger-connect",
+  "debugger-status",
+  "debugger-evaluate",
+  "debugger-log-registry",
+  "debugger-component-tree",
+  "debugger-inspect-element",
+  "debugger-reload-metro",
+  "react-profiler-start",
+  "react-profiler-stop",
+  "react-profiler-status",
+  "react-profiler-analyze",
+  "react-profiler-fiber-tree",
+  "react-profiler-renders",
+  "react-profiler-cpu-summary",
+  "react-profiler-component-source",
+  "profiler-cpu-query",
+  "profiler-commit-query",
+  "profiler-combined-report",
 ];
 
 describe("apple.device capability ratchet", () => {

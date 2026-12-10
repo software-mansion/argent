@@ -9,7 +9,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { FLOW_FILE_NAME_PATTERN, FLOW_NAME_PATTERN } from "./file-inputs";
-import { e2eFileCandidates } from "./e2e-dirs";
+import { e2eDirOf, e2eFileCandidates } from "./e2e-dirs";
 import { canonicalToolArgs, canonicalToolId } from "./tool-ids";
 
 /**
@@ -185,6 +185,27 @@ export function baselineKeyFor(canonicalPath: string, flowName: string): string 
   // nothing) — the pattern rejects that spelling too, so it falls back as well.
   const stem = path.basename(canonicalPath, ".yaml");
   return FLOW_NAME_PATTERN.test(stem) ? stem : flowName;
+}
+
+/**
+ * The directory that holds the snapshot baselines of a run whose root test is
+ * at `canonicalPath`: `<dir>/__baselines__/<key>/` beside it by default. For a
+ * test in an e2e test directory whose project sets a baselines directory
+ * (`configuredDir`, `e2e.baselinesDirectory`), that directory plus the test's
+ * path in the e2e test directory, so tests with one name in two
+ * subdirectories keep apart. Shared by the runner and the argent client.
+ */
+export function baselineDirFor(
+  canonicalPath: string,
+  flowName: string,
+  configuredDir: (projectRoot: string) => string | null
+): string {
+  const key = baselineKeyFor(canonicalPath, flowName);
+  const testDir = path.dirname(canonicalPath);
+  const saved = e2eDirOf(canonicalPath);
+  const root = saved === null ? null : configuredDir(saved.project);
+  if (saved === null || root === null) return path.join(testDir, "__baselines__", key);
+  return path.join(root, path.relative(saved.e2eDir, testDir), key);
 }
 
 /** The key of a `run:` resolution: the directory the target resolves against, and the target as written. */

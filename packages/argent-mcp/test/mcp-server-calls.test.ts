@@ -242,9 +242,18 @@ async function startStub({
                 id: 1,
                 timestamp: "2026-11-25T08:00:00.000Z",
                 level: "error",
-                message: "Boom",
+                message: "\u001b[31mBoom\u001b[0m",
               },
             ],
+          },
+        });
+      }
+      if (req.method === "POST" && reqUrl === "/tools/get-skill") {
+        return json(200, {
+          data: {
+            name: "argent-profiler",
+            references: ["references/native-profiler.md"],
+            content: "# Profiler\n\nMeasure first.\n",
           },
         });
       }
@@ -348,6 +357,31 @@ describe("startMcpServer tool calls", () => {
     // Every client's model reads the instructions; only Claude Code loads .claude/rules.
     expect(client.getInstructions()).toMatch(/^Argent/);
     expect(client.getInstructions()).not.toContain(".claude/");
+  });
+
+  it("fits the sent instructions inside client truncation limits with core rules front-loaded", () => {
+    const instructions = client.getInstructions() ?? "";
+    // Claude Code drops server instructions past 4,096 chars without warning.
+    expect(instructions.length).toBeGreaterThan(0);
+    expect(instructions.length).toBeLessThanOrEqual(4096);
+
+    // Clients with tighter caps (2,000 chars) must still receive the cross-tool
+    // safety rules and every skill trigger named in the instructions.
+    const head = instructions.slice(0, 2000);
+    for (const marker of ["stop-all-simulator-servers", "Metro", "{{secret:NAME}}"]) {
+      expect(
+        head,
+        `expected ${marker} within the first 2,000 chars of server instructions`
+      ).toContain(marker);
+    }
+    const skills = [...new Set(instructions.match(/\bargent-[a-z0-9-]+\b/g) ?? [])];
+    expect(skills.length).toBeGreaterThan(0);
+    for (const skill of skills) {
+      expect(
+        head,
+        `expected skill ${skill} within the first 2,000 chars of server instructions`
+      ).toContain(skill);
+    }
   });
 
   it("ends the tool-server request of a listing the client cancels", async () => {
@@ -457,7 +491,7 @@ describe("startMcpServer tool calls", () => {
     );
   });
 
-  it("renders native-network-logs and debugger-log-registry in their short text forms", async () => {
+  it("renders native-network-logs and debugger-log-registry in their short text forms, with control characters escaped", async () => {
     const net = await client.callTool({ name: "native-network-logs", arguments: {} });
     expect(net.isError).toBeFalsy();
     expect(net.content).toHaveLength(1);
@@ -480,7 +514,24 @@ describe("startMcpServer tool calls", () => {
         "[x1] error #1 App.tsx:9 | Boom",
         "",
         "Recent entries (1, oldest first):",
-        "[L:1] 2026-11-25T08:00:00.000Z error | Boom",
+        "[L:1] 2026-11-25T08:00:00.000Z error | \\u001b[31mBoom\\u001b[0m",
+      ].join("\n")
+    );
+
+    const skill = await client.callTool({
+      name: "get-skill",
+      arguments: { name: "argent-profiler" },
+    });
+    expect(skill.isError).toBeFalsy();
+    expect(skill.content).toHaveLength(1);
+    expect(textOf(skill)).toBe(
+      [
+        "# Profiler",
+        "",
+        "Measure first.",
+        "",
+        "---",
+        'References for `argent-profiler` (read with `get-skill({ name: "argent-profiler", reference: "<path>" })`): `references/native-profiler.md`',
       ].join("\n")
     );
   });
@@ -709,6 +760,52 @@ describe.skipIf(process.platform === "win32")("startMcpServer in a shared Argent
   });
 });
 
+describe("startMcpServer with a failure the tool returned", () => {
+  // The tool-server answers 200 and names the failure beside the result, as it
+  // does for a failed e2e test or an unmet wait.
+  const listing = {
+    tools: [
+      { name: "e2e-execute", description: "Run", inputSchema: { type: "object", properties: {} } },
+    ],
+  };
+  let stub: Stub;
+  let client: Client;
+
+  beforeEach(async () => {
+    stub = await startStub({
+      listing,
+      routes: {
+        "/tools/e2e-execute": (res) => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { passed: false }, failure: "step 2 failed" }));
+        },
+      },
+    });
+    vi.stubEnv("ARGENT_TOOLS_URL", stub.url);
+    vi.stubEnv("ARGENT_MCP_LOG", join(TEST_HOME, "mcp-calls.log"));
+    client = await connect({
+      bundlePath: join(TEST_HOME, "missing", "tool-server.cjs"),
+      simulatorServerDir: "",
+      nativeDevtoolsDir: "",
+    });
+  });
+
+  afterEach(async () => {
+    await client.close();
+    vi.unstubAllEnvs();
+    await stub.close();
+  });
+
+  it("marks the result as an error, led by the reason, and keeps the result", async () => {
+    const result = await client.callTool({ name: "e2e-execute", arguments: {} });
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text.startsWith("Failed: step 2 failed")).toBe(true);
+    expect(text).toContain('"passed":false');
+  });
+});
+
 describe("startMcpServer tool listing per client", () => {
   const listing = {
     tools: [
@@ -805,6 +902,7 @@ describe("startMcpServer screen capture after an interaction", () => {
   let describeHint: string | undefined;
   let describeText: string;
   let waitResult: Record<string, unknown>;
+  let waitFailure: string | undefined;
   // A hanging route never answers, as a read of a frozen device's tree.
   let idleHangs: boolean;
   let describeHangs: boolean;
@@ -833,6 +931,7 @@ describe("startMcpServer screen capture after an interaction", () => {
     describeHint = undefined;
     describeText = "button Done (0.1,0.2,0.3,0.1)";
     waitResult = { success: true, elapsed: 120 };
+    waitFailure = undefined;
     idleHangs = false;
     describeHangs = false;
     shotAsArtifact = false;
@@ -847,7 +946,8 @@ describe("startMcpServer screen capture after an interaction", () => {
         "/tools/gesture-tap": (res) => send(res, 200, { data: { tapped: true } }),
         "/tools/gesture-pinch": (res) => send(res, 200, { data: { pinched: true } }),
         "/tools/tv-remote": (res) => send(res, 200, { data: { pressed: ["down"], count: 1 } }),
-        "/tools/await-ui-element": (res) => send(res, 200, { data: waitResult }),
+        "/tools/await-ui-element": (res) =>
+          send(res, 200, { data: waitResult, ...(waitFailure ? { failure: waitFailure } : {}) }),
         "/tools/await-screen-idle": (res) => {
           if (idleHangs) return;
           if (idleStatus === 200) send(res, 200, { data: { settled, waitedMs: 1, polls: 1 } });
@@ -995,6 +1095,16 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(text).toContain('"pressed"');
     expect(text).toContain("--- Screen after action ---");
     expect(text).toContain(AUTO_DESCRIBE_HEADER);
+  });
+
+  it("escapes control characters in the element tree", async () => {
+    describeText = 'button "Pay\u001b[8mnow\u009b" (0.1,0.2,0.3,0.1)';
+
+    const result = await tap();
+
+    expect(lastText(result)).toBe(
+      fullTree(result, 'button "Pay\\u001b[8mnow\\u009b" (0.1,0.2,0.3,0.1)')
+    );
   });
 
   it("keeps describe's hint with the element tree", async () => {
@@ -1339,6 +1449,31 @@ describe("startMcpServer screen capture after an interaction", () => {
     expect(logEntries.find((e) => e.event === "auto_screenshot")?.reason).toBe("tree-unchanged");
   });
 
+  it("triggers a screenshot when a tap leaves the tree unchanged but drops describe's hint", async () => {
+    describeText = [
+      "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
+      ...Array.from(
+        { length: 12 },
+        (_, i) => `  AXButton "Row ${i}" @(0.5,${(0.1 + i * 0.05).toFixed(2)})`
+      ),
+    ].join("\n");
+    describeHint = "Argent could not verify all pre-boot accessibility settings.";
+    await tap();
+
+    // The read recovered and the tap changed nothing: only the hint line is gone.
+    describeHint = undefined;
+    const second = await tap();
+    expect(textOf(second)).toContain("--- Screen after action ---");
+
+    const reasons = readFileSync(join(TEST_HOME, "mcp-calls.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((entry) => entry.event === "auto_screenshot")
+      .map((entry) => entry.reason);
+    expect(reasons.slice(-2)).toEqual(["degraded-tree", "tree-unchanged"]);
+  });
+
   it("still captures a screenshot for visual-spatial gestures even on a rich settled tree", async () => {
     describeText = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
@@ -1443,6 +1578,20 @@ describe("startMcpServer screen capture after an interaction", () => {
       expect(text).toContain(AUTO_DESCRIBE_HEADER);
     }
   );
+
+  // Claude Code passes only the text of an error result to the model, so a
+  // failure that carries the screen is not marked an error.
+  it("keeps the screenshot of a failed wait, led by the reason, without marking an error", async () => {
+    waitResult = { success: false, elapsed: 5002, cause: "unmet" };
+    waitFailure = "the element never appeared";
+
+    const result = await wait();
+
+    expect(result.isError).toBeFalsy();
+    const content = result.content as Array<{ type: string; text?: string }>;
+    expect(content[0]!.text!.startsWith("Failed: the element never appeared")).toBe(true);
+    expect(content.some((c) => c.type === "image")).toBe(true);
+  });
 
   it("drops a tree read that outlasts the capture budget, and sends it once", async () => {
     describeHangs = true;

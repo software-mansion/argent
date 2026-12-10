@@ -70,15 +70,19 @@ An entry with `"readOnly": true` is a tool that only reads state. The MCP adapte
 
 Each entry also has `destructive` and `openWorld`, with the value `true` or `false`. The MCP adapter sends them as the `destructiveHint` and `openWorldHint` annotations. If a tool-server does not send these two fields, the MCP adapter sends only `readOnlyHint`.
 
+The tool-server answers `400` to a call with a param, top-level or inside a nested object, that the input schema does not list, and runs nothing. The message names the unknown param. The input schema says so with `"additionalProperties": false`, except at the top level of `e2e-execute` and `e2e-read-prerequisite`, which also take their old param names (see below), and for freeform maps such as `vars` or a `run-sequence` step’s `args`.
+
+`e2e-execute` applies the same rule to the args of each `tool:` step, including the steps of a `run-sequence` step, but not to the device keys it binds. It checks the e2e test before the first step runs and refuses it with `FLOW_FILE_INVALID`. It checks a fragment when its `run:` step loads it, and that step fails. `e2e-check` reports each unknown key.
+
 `GET /tools` also lists each old `flow-*` name as an entry with `"hideFromMcp": true` and `aliasOf`, the new name. A call to the old name runs the new tool.
 
-`e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one and answers `400` to a call that sets both names of one param. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.
+`e2e-execute` and `e2e-read-prerequisite` also take their old param names: `flow_path` for `e2e_test_path`, and `flow_file` for `e2e_test_file`. The input schema lists only the new names. The tool-server reads an old name as the new one and answers `400` to a call that sets both names of one param. The body of that `400` holds `message` and `issues`. The Argent client refuses such a call before it sends it, with the same `message` and `issues`. The last entry of `fileInputs`, with the target `flow_path`, is the `e2e_test_path` input under its old name, so that a client older than the rename sends the file of a call by `flow_path`.
 
 <a id="the-flow-file-input" />
 
 ## The e2e test file input
 
-Over a link, the client replaces the file argument with a file-input object. This is also true for a link to a tool-server on the same computer. For an input with `collect`, the object has three more fields:
+Over a link, the client replaces the file argument with a file-input object. This is also true for a link to a tool-server on the same computer. For an input with `collect`, the object has four more fields:
 
 ```json
 {
@@ -89,6 +93,7 @@ Over a link, the client replaces the file argument with a file-input object. Thi
   "content": "<base64>",
   "canonical": "/work/proj/.argent/e2e/withrun.yaml",
   "spelling": { "state": "listed" },
+  "baselineDir": "/work/proj/.argent/e2e/__baselines__/withrun",
   "members": [
     {
       "role": "flow",
@@ -104,11 +109,12 @@ Over a link, the client replaces the file argument with a file-input object. Thi
 }
 ```
 
-| Field       | Value                                                                                                                                                                                                                                          |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `canonical` | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                             |
-| `spelling`  | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                              |
-| `members`   | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step, or file argument exists |
+| Field         | Value                                                                                                                                                                                                                                          |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canonical`   | The real path of `path` on the client. The `run:` targets of the e2e test resolve beside this file                                                                                                                                             |
+| `spelling`    | How the directory of `path` on the client lists the basename of `path`. See [Spelling](#spelling)                                                                                                                                              |
+| `baselineDir` | The client directory of the baselines of the run. See [Baselines](#baselines)                                                                                                                                                                  |
+| `members`     | One entry for each `run:` target and each nested e2e test that the e2e test reaches, and one for each baseline and each tool file that the client sends. Empty when no `run:` step, nested e2e test, `snapshot:` step, or file argument exists |
 
 The client sends these fields only when it can read the e2e test file.
 
@@ -133,6 +139,7 @@ An e2e test member has these fields:
 | `path`        | The real directory of the file that names the target, a path separator, and the target as written. For a nested e2e test, `<project_root>/.argent/e2e/<name>.yaml` or `<project_root>/.argent/flows/<name>.yaml`                                                          |
 | `canonical`   | The real path of the target on the client. For a missing file, the real path of the nearest directory that exists, with the rest of the path                                                                                                                              |
 | `spelling`    | How the directory of `path` lists the basename of the target                                                                                                                                                                                                              |
+| `baselineDir` | For a nested e2e test, the client directory of the baselines of its run. See [Baselines](#baselines)                                                                                                                                                                      |
 | `content`     | The file as base64, when the file is in the call body                                                                                                                                                                                                                     |
 | `uploadId`    | The id that `POST /upload` returned, when the client sent the file to `POST /upload`. Set together with `contentHash`                                                                                                                                                     |
 | `contentHash` | The SHA-256 digest of the uploaded archive                                                                                                                                                                                                                                |
@@ -160,6 +167,7 @@ The client sends a member only when the real path of the member is under one of 
 - `project_root` and its `.argent/e2e` and `.argent/flows` directories
 - the directory of the e2e test file and the directory of its real file
 - the project `<P>` of an e2e test file under `<P>/.argent/e2e/` or `<P>/.argent/flows/`, by its path or by its real path
+- for a baseline only, the `e2e.baselinesDirectory` of the project of a run, by its real path
 
 The client marks a member `refused` in these cases:
 
@@ -177,7 +185,12 @@ When the environment of the client has `ARGENT_E2E_FILES_LOG=1`, the client prin
 
 ### Baselines
 
-When the e2e test or a fragment that it reaches has a `snapshot:` step, the client also sends the baselines of the run. The baselines are in the directory `<dir>/__baselines__/<key>/`. `<dir>` is the directory of `canonical` of the e2e test file. `<key>` is the stem of `canonical`, or the stem of `path` when the first is not a valid e2e test name. The runner looks for the baselines at the same paths. A nested e2e test is a run of its own. Its baselines are beside `canonical` of that e2e test, and the `name` of its step takes the place of the stem of `path`.
+When the e2e test or a fragment that it reaches has a `snapshot:` step, the client also sends the baselines of the run. The baselines are in the directory `baselineDir` of the e2e test file. The client sets `baselineDir` to `<dir>/__baselines__/<key>/`:
+
+- `<dir>` is the directory of `canonical` of the e2e test file.
+- `<key>` is the stem of `canonical`, or the stem of `path` when the first is not a valid e2e test name.
+
+When `canonical` is in `.argent/e2e` or `.argent/flows` of a project that sets `e2e.baselinesDirectory`, `baselineDir` is `<baselines directory>/<directory of canonical, relative to .argent/e2e or .argent/flows>/<key>/` instead. The runner reads and writes the baselines in `baselineDir`. When the client does not send `baselineDir`, the runner uses `<dir>/__baselines__/<key>/`. A nested e2e test is a run of its own, with the `baselineDir` of its member. The `name` of its step takes the place of the stem of `path`.
 
 | Run                           | Members                                                                                                                                                                                                                                               |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -203,7 +216,7 @@ A tool file member has `role: "tool"`, and its `key` and `path` are the argument
 
 ## The call
 
-The client asks for a stream for each call with a `members` field, also when the list is empty. It sends `Accept: application/x-ndjson` and `Accept-Encoding: identity`.
+The client asks for a stream for each `e2e-execute` call, and for each call with a `members` field, also when the list is empty. It sends `Accept: application/x-ndjson` and `Accept-Encoding: identity`. Without a stream, the tool-server sends nothing until the e2e test ends. Node’s `fetch` closes the connection after 5 minutes without a byte. The tool-server sends the head of the response with the first progress line, when the first step ends. Thus an e2e test still fails when 5 minutes pass before its first step ends, or when one later step runs for 5 minutes or longer.
 
 The tool-server sends the stream with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`. A proxy that holds the stream delays the progress lines, but the result does not change. The tool-server sends a progress line after each step. A proxy ends the response when no data arrives from the tool-server within its read timeout. The default is 60 seconds in nginx. Thus a step that runs longer than this timeout fails the call.
 
@@ -213,22 +226,24 @@ The client sends a call with a `members` field only one time. When the connectio
 
 The tool-server adds a `failure` field beside `data` when the result of a call reports a failure. The field holds the reason. The tool-server adds the field to the JSON response and to the `result` line of the stream. These results report a failure:
 
-| Tool                                                                                                              | Result                                                                                   |
-| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `e2e-execute`                                                                                                     | The e2e test does not pass, or does not run because its prerequisite is not acknowledged |
-| `await-ui-element`, `await-network-request`                                                                       | `success` is `false`                                                                     |
-| `run-sequence`                                                                                                    | A step stops the sequence                                                                |
-| `debugger-log-registry`                                                                                           | The debugger is not connected                                                            |
-| `debugger-inspect-element`                                                                                        | The result has an `error`                                                                |
-| `debugger-component-tree`                                                                                         | The result starts with `Error: `                                                         |
-| `launch-app`, `restart-app`, and the `native-*` tools other than `native-devtools-status` and `native-profiler-*` | The native-devtools precheck stops the tool                                              |
-| `native-profiler-analyze`                                                                                         | `status` is `analysis_failed`                                                            |
-| `e2e-add-script`                                                                                                  | The script does not pass                                                                 |
-| `e2e-add-step`                                                                                                    | The call records no step                                                                 |
+| Tool                                                                                                                                    | Result                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `e2e-execute`                                                                                                                           | The e2e test does not pass, or does not run because its prerequisite is not acknowledged |
+| `await-ui-element`, `await-network-request`                                                                                             | `success` is `false`                                                                     |
+| `run-sequence`                                                                                                                          | A step stops the sequence                                                                |
+| `debugger-log-registry`                                                                                                                 | The debugger is not connected                                                            |
+| `debugger-inspect-element`                                                                                                              | The result has an `error`                                                                |
+| `debugger-component-tree`                                                                                                               | The result starts with `Error: `                                                         |
+| `launch-app`, `restart-app`, `network-conditions`, and the `native-*` tools other than `native-devtools-status` and `native-profiler-*` | The native-devtools precheck stops the tool                                              |
+| `native-profiler-analyze`                                                                                                               | `status` is `analysis_failed`                                                            |
+| `e2e-add-script`                                                                                                                        | The script does not pass                                                                 |
+| `e2e-add-step`                                                                                                                          | The call records no step                                                                 |
 
 Other results have no `failure` field, also when they give a negative answer. Examples are `debugger-status` when the debugger is not connected and `await-screen-idle` with `settled: false`.
 
 The client also gives a failure when it does not write a baseline that the result returns. `argent run` prints the result, then it prints the reason on stderr and exits with code 1.
+
+The MCP server starts the result content with `Failed: ` and the reason, followed by the rest of the result. It marks the result as an error (`isError: true`) only when the content has no image, because some MCP clients give the model only the text of an error result.
 
 ## What the tool-server does with the members
 
@@ -248,7 +263,7 @@ Then the runner uses the members as the files of the client:
    - a `tool: e2e-execute` step that does not name its e2e test with `name` and an absolute `project_root` without a `..` segment
    - a `tool:` step with a file input that is not a file argument: a directory, an app, an output directory, a path that the tool builds from two or more arguments, a relative path, or a file that does not end in one of the extensions of [Tool files](#tool-files)
    - a `refused` e2e test member
-2. When the e2e test has a `run:` or `snapshot:` step, the `run:` targets and the baselines of the e2e test resolve beside the `canonical` path of the e2e test file. A `case_folded` spelling of the e2e test file stops the run, as it does without a link.
+2. When the e2e test has a `run:` or `snapshot:` step, the `run:` targets of the e2e test resolve beside the `canonical` path of the e2e test file, and the baselines are in `baselineDir`. A `case_folded` spelling of the e2e test file stops the run, as it does without a link.
 3. A `run:` step finds its member by `key`. The step fails when no member has that key. The runner applies the same checks as without a link: A cycle, a chain deeper than 20 levels, and a `case_folded` spelling each fail the step. The runner never opens the `canonical` path. It uses the path only as a key and in messages.
 4. A `missing` member makes its `run:` step report `could not load fragment "<target>": ENOENT: no such file or directory, open '<canonical>'`. A `run:` step in a `when:` block that does not run needs no file.
 5. A `tool: e2e-execute` step looks up its e2e test by `key`. The nested run gets that e2e test and all members of the call, and finds its own fragments, nested e2e tests, baselines, and file arguments there. The cycle guard and the depth limit count `run:` fragments and nested runs together. A `missing` e2e test makes the step report `error`: `ENOENT: no such file or directory, open '<canonical>'`. A `case_folded` spelling makes the step report `error` with `Invalid e2e test name`, as on one computer.
@@ -335,7 +350,7 @@ The tool-server ignores a value that is not a positive integer. A proxy that clo
 
 This header carries secret values for `POST /tools/<name>`. Encode a JSON object as base64. Use secret names as keys and strings as values. Include only names the call uses. Send `{}` encoded as base64 when there are no values.
 
-Current Argent clients send the header on every local call. Over a link, they send it when `forward-secrets` is on and the call contains a secret placeholder. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
+Current Argent clients send the header on every local call. Over a link, they send it when the call contains a secret placeholder and either `forward-secrets` is on or a secrets file gives a value for one of those placeholders. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
 
 | Request headers                                                                    | Secret lookup order                                 |
 | ---------------------------------------------------------------------------------- | --------------------------------------------------- |
@@ -363,7 +378,7 @@ To fit the header limit, Argent clears the `names` arrays or omits this header. 
 
 The header names the session of the caller. The MCP server sends a new random value for each connection. The CLI and the SDK send the value of the `ARGENT_SESSION` environment variable, when it is set. The tool-server removes spaces at the start and at the end of the value. The remaining value must have 1 to 128 printable ASCII characters and no spaces. The tool-server answers `400` to a call with a value of a different form.
 
-A call that names a device claims that device for its session. The tool-server reads the device from `udid`, `device_id`, `devices`, the `device` parameter of `e2e-execute` and the `args` of `e2e-add-step`. A call from a different session to a claimed device gets `409` with `error_code: "DEVICE_IN_USE"`, and no tool runs. When `e2e-execute`, `boot-device` or `native-profiler-launch-analysis` selects a claimed device itself, the call also gets `409` with this `error_code`. A call without the header claims no device and is never refused. See [Device claims](/docs/reference/tools#device-claims).
+A call that names a device claims that device for its session. The tool-server reads the device from `udid`, `device_id`, `devices`, the `device` parameter of `e2e-execute` and the `args` of `e2e-add-step`. A call from a different session to a claimed device gets `409` with `error_code: "DEVICE_IN_USE"`, and no tool runs. When `e2e-execute`, `boot-device`, or `native-profiler-launch-analysis` selects a claimed device itself, the call also fails with this `error_code`. A call without a stream gets `409`. A stream ends with a line that has `event: "error"`. A call without the header claims no device and is never refused. See [Device claims](/docs/reference/tools#device-claims).
 
 ## The `x-argent-client-flags` header
 

@@ -156,8 +156,7 @@ async function pngPixel(file: string, x: number, y: number): Promise<[number, nu
 
 function opts(overrides: Partial<Parameters<typeof runSnapshot>[1]> = {}) {
   return {
-    flowsDir: tmpDir,
-    flowName: "checkout",
+    baselineDir: path.join(tmpDir, "__baselines__", "checkout"),
     name: "home",
     maxMismatch: 0.5,
     updateBaselines: false,

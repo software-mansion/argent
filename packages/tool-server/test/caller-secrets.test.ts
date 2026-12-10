@@ -18,7 +18,7 @@ import { createHttpApp, type HttpAppHandle } from "../src/http";
 import { createRunSequenceTool } from "../src/tools/run-sequence";
 import { resolveSecretPlaceholders } from "../src/utils/secrets";
 import { resolveScriptEnv } from "../src/tools/flows/flow-script-step";
-import { networkSecretRedactor } from "../src/tools/network/network-secrets";
+import { appSecretRedactor } from "../src/utils/app-secrets";
 import { __resetReceivedSecretsForTesting } from "../src/utils/received-secrets";
 
 vi.mock("../src/utils/update-checker", () => ({
@@ -156,7 +156,7 @@ describe("a call from a client on this machine", () => {
       [CLIENT_SECRETS_HEADER]: encode({ PASSWORD: "bank-pass-12345" }),
     });
     // A later call that names no secret, such as a read of the network log.
-    const redact = networkSecretRedactor({ artifacts: {} } as unknown as ToolContext);
+    const redact = appSecretRedactor({ artifacts: {} } as unknown as ToolContext);
     expect(redact('{"password":"bank-pass-12345"}')).toBe('{"password":"{{secret:PASSWORD}}"}');
   });
 });

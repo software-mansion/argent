@@ -455,8 +455,7 @@ Returns a markdown breakdown. Fails if no native trace is loaded.`,
     completedMsg: ({ params }) => `Queried native stacks by ${stackQueryMode[params.mode]}`,
     failedMsg: ({ failureSignal }) => `Failed to query native stacks: ${failureSignal.error_code}`,
   },
-  // No chromium entry: it has no native trace capture. Physical iPhones only
-  // reach it through profiler-load of a native-profiler-launch-analysis session.
+  // No chromium entry: it has no native trace capture.
   capability: {
     apple: { simulator: true, device: true },
     android: { emulator: true, device: true, unknown: true },
@@ -480,8 +479,7 @@ Returns a markdown breakdown. Fails if no native trace is loaded.`,
       throw new FailureError(
         `No native profiler capture is loaded for device \`${params.device_id}\`. Run ` +
           "native-profiler-start → native-profiler-stop → native-profiler-analyze on this device " +
-          "first, or load a saved session with profiler-load mode=load_native (the only path on a " +
-          "physical iPhone, for a native-profiler-launch-analysis session). (If that id came from debugger-connect, pass the id from list-devices instead — " +
+          "first, or load a saved session with profiler-load mode=load_native. (If that id came from debugger-connect, pass the id from list-devices instead — " +
           "the simulator UDID or adb serial — since profiler sessions are keyed by that one.)",
         {
           error_code: FAILURE_CODES.PROFILER_DATA_NOT_LOADED,

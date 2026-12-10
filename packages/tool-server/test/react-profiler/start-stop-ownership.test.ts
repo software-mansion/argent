@@ -47,11 +47,20 @@ import { profilerLoadTool } from "../../src/tools/profiler/query/profiler-load";
 // Stop writes its dumps through these; keep them off the disk.
 vi.mock("../../src/utils/react-profiler/debug/dump", () => ({
   getDebugDir: async () => debugDir.path,
-  writeDumpCompact: async (dir: string, name: string, payload: DumpPayload) => {
-    dumps.written.push({ name, payload });
-    if (dumps.hold) await dumps.hold();
-    if (dumps.failure) throw dumps.failure;
-    return `${dir}/${name}`;
+  writeSessionDumps: async (dir: string, ts: string, cpu: DumpPayload, commits: DumpPayload) => {
+    for (const [kind, payload] of [
+      ["cpu", cpu],
+      ["commits", commits],
+    ] as const) {
+      dumps.written.push({ name: `react-profiler-${ts}_${kind}.json`, payload });
+      if (dumps.hold) await dumps.hold();
+      if (dumps.failure) throw dumps.failure;
+    }
+    return {
+      sessionId: ts,
+      cpuProfilePath: `${dir}/react-profiler-${ts}_cpu.json`,
+      commitsPath: `${dir}/react-profiler-${ts}_commits.json`,
+    };
   },
 }));
 const debugDir = vi.hoisted(() => ({ path: "/tmp/argent-test-debug" }));

@@ -14,9 +14,13 @@ import { metroPort } from "../../utils/debugger/metro-port";
  * (React Native's `fetch` runs over it) in the JS runtime rather than using the
  * CDP `Network` domain. Requires a Debug `.vpkg` + Metro reachable from the
  * device; see the argent-targets skill.
+ *
+ * A physical iPhone reports the generic name "iPhone" and has no log argent can
+ * read, so its UDID finds the runtime only when it is the one device on Metro;
+ * with more, the agent passes the runtime's logicalDeviceId.
  */
 export const DEBUGGER_TOOL_CAPABILITY: ToolCapability = {
-  apple: { simulator: true },
+  apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   chromium: { app: true },
@@ -53,7 +57,7 @@ export const DEBUGGER_TOOL_CAPABILITY: ToolCapability = {
  *     against the legacy inspector.
  */
 export const RN_ONLY_TOOL_CAPABILITY: ToolCapability = {
-  apple: { simulator: true },
+  apple: { simulator: true, device: true },
   appleRemote: { simulator: true },
   android: { emulator: true, device: true, unknown: true },
   macos: { app: true, catalyst: true },

@@ -2,16 +2,17 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { argentHomeDir, type CloudAndroidCredential } from "@argent/configuration-core";
 import {
-  ARGENT_CLOUD_INSTALL_DOCS_URL,
-  MIN_ARGENT_CLOUD_ANDROID_VERSION,
+  ArgentCloudUnavailableError,
   argentCloudBin,
-  argentCloudVersion,
-  isArgentCloudTooOldForAndroid,
+  argentCloudCommand,
+  argentCloudEnv,
+  asArgentCloudCommand,
+  forgetArgentCloudBin,
 } from "../argent-cloud-bin";
 import type { CloudAndroidConfig } from "./config";
 
 /**
- * The Argent Cloud client's lease verbs, as `argent-cloud` runs them:
+ * The Argent Cloud client's lease verbs, as the bundled client runs them:
  *
  * | Command | |
  * |---|---|
@@ -74,7 +75,7 @@ function errorLine(stderr: string): string {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith("error:"));
-  return (line ? line.slice("error:".length) : stderr).trim() || "no output";
+  return asArgentCloudCommand((line ? line.slice("error:".length) : stderr).trim()) || "no output";
 }
 
 const NOT_LOGGED_IN = /^(not logged in|your session is no longer valid)\b/;
@@ -84,8 +85,17 @@ async function run(
   args: string[],
   options: { timeoutMs?: number; signal?: AbortSignal; withCredential?: boolean } = {}
 ): Promise<string> {
-  const bin = await argentCloudBin();
-  const env = { ...process.env };
+  let bin: string;
+  try {
+    bin = await argentCloudBin();
+  } catch (err) {
+    if (err instanceof ArgentCloudUnavailableError) {
+      throw new ArgentCloudCliError(err.message, "missing");
+    }
+    throw err;
+  }
+  const cmd = `${argentCloudCommand()} ${args[0]}`;
+  const env = argentCloudEnv();
   const session = "session" in config ? config.session : cloudAndroidSession(config);
   if (session) env[SESSION_ENV] = session;
   else delete env[SESSION_ENV];
@@ -95,11 +105,10 @@ async function run(
     env.ARGENT_CLOUD_API_KEY = config.apiKey;
   }
   return new Promise((resolve, reject) => {
-    // Named `argent-cloud` whatever the file is called: a `sim-remote` binary
-    // serves the lease verbs only under that name.
+    // Spawned by its path, whose name starts with `argent-cloud`: the binary picks its
+    // command set by that name.
     options.signal?.throwIfAborted();
     const child = spawn(bin, args, {
-      argv0: "argent-cloud",
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -123,13 +132,13 @@ async function run(
     };
     child.on("error", (err: NodeJS.ErrnoException) => {
       done();
+      // Resolve the client again next time, as `sim-remote.ts` does.
+      if (err.code === "ENOENT") forgetArgentCloudBin();
       reject(
-        err.code === "ENOENT"
-          ? new ArgentCloudCliError(
-              `the Argent Cloud client (\`argent-cloud\`) is not installed; see ${ARGENT_CLOUD_INSTALL_DOCS_URL}`,
-              "missing"
-            )
-          : new ArgentCloudCliError(`\`argent-cloud\` did not start: ${err.message}`, "failed")
+        new ArgentCloudCliError(
+          `the Argent Cloud client (${bin}) did not start: ${err.message}`,
+          err.code === "ENOENT" ? "missing" : "failed"
+        )
       );
     });
     child.on("close", (code) => {
@@ -139,7 +148,7 @@ async function run(
         return;
       }
       if (timedOut) {
-        reject(new ArgentCloudCliError(`\`argent-cloud ${args[0]}\` timed out`, "timeout"));
+        reject(new ArgentCloudCliError(`\`${cmd}\` timed out`, "timeout"));
         return;
       }
       if (code === 0) {
@@ -150,7 +159,7 @@ async function run(
       if (code === 2 && /unrecognized subcommand|unexpected argument|invalid value/.test(stderr)) {
         reject(
           new ArgentCloudCliError(
-            `the installed Argent Cloud client (${bin}) has no \`${args.slice(0, 3).join(" ")}\`; install the newest one (${ARGENT_CLOUD_INSTALL_DOCS_URL})`,
+            `the Argent Cloud client (${bin}) has no \`${args.slice(0, 3).join(" ")}\``,
             "outdated"
           )
         );
@@ -167,7 +176,10 @@ function parse<T>(stdout: string, what: string): T {
   try {
     return JSON.parse(stdout.trim().split("\n").pop() ?? "") as T;
   } catch {
-    throw new ArgentCloudCliError(`\`argent-cloud ${what} --json\` printed no JSON`, "failed");
+    throw new ArgentCloudCliError(
+      `\`${argentCloudCommand()} ${what} --json\` printed no JSON`,
+      "failed"
+    );
   }
 }
 
@@ -203,13 +215,6 @@ export async function acquire(
   config: CloudAndroidConfig,
   options: { adbKeyPath: string; timeoutSecs: number; timeoutMs: number; signal?: AbortSignal }
 ): Promise<CliLease> {
-  const version = await argentCloudVersion();
-  if (version && isArgentCloudTooOldForAndroid(version)) {
-    throw new ArgentCloudCliError(
-      `the installed Argent Cloud client (${await argentCloudBin()} ${version}) is older than ${MIN_ARGENT_CLOUD_ANDROID_VERSION}, the first that leases Android emulators; install the newest one (${ARGENT_CLOUD_INSTALL_DOCS_URL})`,
-      "outdated"
-    );
-  }
   const wait = options.timeoutSecs > 0 ? ["--timeout", String(options.timeoutSecs)] : ["--no-wait"];
   const stdout = await runLoggedIn(
     config,
@@ -227,7 +232,10 @@ export async function acquire(
   );
   const lease = parse<CliLease>(stdout, "acquire");
   if (lease.platform !== "android" || !lease.instance_id || !lease.adb_serial) {
-    throw new ArgentCloudCliError("`argent-cloud acquire` printed no Android instance", "failed");
+    throw new ArgentCloudCliError(
+      `\`${argentCloudCommand()} acquire\` printed no Android instance`,
+      "failed"
+    );
   }
   return lease;
 }
@@ -248,7 +256,7 @@ export async function heldAndroidLeases(config: CloudAndroidConfig): Promise<Cli
   return (leases ?? []).filter((l) => l.platform === "android" && l.held_here && l.adb_serial);
 }
 
-/** Discovery is read-only. Older clients omit platforms and offer no shared Android target. */
+/** Discovery is read-only. A login without Android lists no `android` among its platforms. */
 export async function sessionAllowsAndroid(
   config: { session: string },
   timeoutMs: number
