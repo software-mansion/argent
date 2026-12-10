@@ -58,6 +58,7 @@ type ChoiceGroupProps<T extends string> = {
   choices: Choice<T>[];
   selected: T;
   onSelect: (value: T) => void;
+  disabled?: boolean;
 };
 
 function ChoiceGroup<T extends string>({
@@ -66,9 +67,10 @@ function ChoiceGroup<T extends string>({
   choices,
   selected,
   onSelect,
+  disabled = false,
 }: ChoiceGroupProps<T>): React.ReactElement {
   return (
-    <fieldset className={styles.group}>
+    <fieldset className={styles.group} disabled={disabled}>
       <legend className={styles.legend}>{legend}</legend>
       <div className={styles.choices}>
         {choices.map((choice) => (
@@ -89,7 +91,7 @@ function ChoiceGroup<T extends string>({
 }
 
 const NO_QUESTIONS =
-  "The wizard asks no questions. It sets up the editors that it detects, or all supported editors if it detects none.";
+  "It asks no questions and uses the default answers. It sets up the editors that it detects, or every editor that it can set up if it detects none.";
 
 function Summary({
   installType,
@@ -118,14 +120,14 @@ function Summary({
   }
   return (
     <p>
-      Installs the <code>argent</code> command globally. Registers the MCP server and copies the
-      skills for all your projects.{" "}
-      {skipQuestions ? NO_QUESTIONS : "The wizard asks you to select your editors."}
+      By default, the wizard installs the <code>argent</code> command globally, and registers the
+      MCP server and copies the skills for all your projects.{" "}
+      {skipQuestions ? NO_QUESTIONS : "It asks how to install Argent and which editors to set up."}
     </p>
   );
 }
 
-function RunnerNote({
+function CommandNote({
   runner,
   installType,
 }: {
@@ -135,8 +137,8 @@ function RunnerNote({
   if (installType === "manual") {
     return (
       <p className={styles.note}>
-        The <code>argent</code> alias refuses global installs, so this command installs{" "}
-        <code>@swmansion/argent</code> with npm.
+        This command installs <code>@swmansion/argent</code>, because the <code>argent</code> alias
+        refuses global installs.
       </p>
     );
   }
@@ -177,6 +179,7 @@ export default function InstallBuilder(): React.ReactElement {
           choices={RUNNERS}
           selected={runner}
           onSelect={setRunner}
+          disabled={!isWizard}
         />
         <ChoiceGroup
           legend="Install type"
@@ -200,7 +203,7 @@ export default function InstallBuilder(): React.ReactElement {
       <div className={styles.output} aria-live="polite">
         <CodeBlock language="bash">{buildCommand(runner, installType, skipQuestions)}</CodeBlock>
         <Summary installType={installType} skipQuestions={isWizard && skipQuestions} />
-        <RunnerNote runner={runner} installType={installType} />
+        <CommandNote runner={runner} installType={installType} />
       </div>
     </section>
   );

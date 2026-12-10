@@ -68,7 +68,7 @@ Choose your package runner and install type, then run the command. Run it in any
 
 <InstallBuilder>
 
-The default command starts the installation wizard and makes a global install:
+The default command starts the installation wizard. With the default answers, it makes a global install:
 
 ```bash
 npx argent@latest init
@@ -80,7 +80,7 @@ Change the command for your setup:
 - Bun: `bunx argent@latest init`.
 - Yarn 2 or later: `yarn dlx argent@latest init`. Yarn 1 has no `dlx` command.
 - Project install: add `--local`. See [Share Argent with your team](#share-argent-with-your-team).
-- No questions: add `--yes`. The wizard sets up the editors that it detects, or all supported editors if it detects none.
+- No questions: add `--yes`. The wizard sets up the editors that it detects, or every editor that it can set up if it detects none.
 - Without the wizard: `npm install -g @swmansion/argent`. See [Install without the wizard](#install-without-the-wizard).
 
 </InstallBuilder>
