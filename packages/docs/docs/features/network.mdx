@@ -45,7 +45,7 @@ When the agent stops the capture, the requests that Argent recorded stay in the 
 
 The agent reads the URL, the status, the duration, the headers, and the bodies of a request. For a native request, the agent also sees each redirect before the final response. Argent shows a preview of a large body.
 
-Argent hides the values of sensitive headers. When the agent gave Argent a [secret](/docs/reference/configuration#secrets), the agent sees a placeholder such as `{{secret:APP_PASSWORD}}` in place of its value. Other credentials still show (for example, a token that the server sends). Treat the log as app data.
+Argent hides the values of sensitive headers. When you give Argent a [secret](/docs/reference/configuration#secrets), the agent sees a placeholder such as `{{secret:APP_PASSWORD}}` in place of its value. Other credentials still show (for example, a token that the server sends). Treat the log as app data.
 
 Argent keeps a recent history of requests. If you need the body of a native request for a comparison, ask the agent to read it before the app exits or restarts.
 

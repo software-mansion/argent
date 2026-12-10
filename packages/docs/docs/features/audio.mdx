@@ -44,7 +44,11 @@ By default, Argent prepares every app that starts on the simulator for the audio
 
 ## Argent Cloud simulators
 
-The agent plays files and tones to apps in Argent Cloud simulators in the same way. The simulator host has no microphone. Thus an app hears silence after the agent releases the input.
+The agent plays files and tones to apps in Argent Cloud simulators in the same way, with these differences:
+
+- Argent prepares the simulator for the audio input at the first audio request. An app that started before that request needs one restart. The agent does this restart for you.
+- The `ios-audio-always-inserted` flag applies only to simulators on your Mac.
+- The simulator host has no microphone. Thus an app hears silence after the agent releases the input.
 
 ## Example instructions
 
