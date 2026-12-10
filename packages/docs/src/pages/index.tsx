@@ -50,49 +50,52 @@ const CAPABILITIES = [
   {
     to: "/docs/features/interacting-with-apps",
     label: "Interact with apps",
-    text: "Tap, swipe, pinch, rotate, type, and press hardware buttons. Use a D-pad on TVs or a mouse and keyboard in desktop apps.",
-  },
-  {
-    to: "/docs/features/e2e",
-    label: "Record and replay e2e tests",
-    text: "Record a sequence of actions once, then replay it to reproduce a bug or run a smoke test.",
-  },
-  {
-    to: "/docs/features/visual-regression",
-    label: "Visual regression testing",
-    text: "Compare a screenshot with a stored baseline.",
-  },
-  {
-    to: "/docs/features/profiling",
-    label: "Profiling",
-    text: "Inspect renders, find CPU hotspots, and diagnose hangs with Hermes, React DevTools, Xcode Instruments, and Perfetto.",
+    text: "Tap, swipe, pinch, rotate, type, and press hardware buttons to check that a change works. On TVs, use the arrow buttons of the remote. In desktop apps, use a mouse and keyboard.",
   },
   {
     to: "/docs/features/debugging",
     label: "Debugging",
-    text: "Read logs, evaluate JavaScript, and inspect the native view tree and the React component tree.",
+    text: "Read logs, run JavaScript in the app, and inspect the native view tree and the React component tree.",
   },
   {
     to: "/docs/features/network",
     label: "Network inspection",
-    text: "Inspect the native and JavaScript network requests of the app.",
+    text: "See the network requests that the app sends from native code and from JavaScript.",
+  },
+  {
+    to: "/docs/features/profiling",
+    label: "Profiling",
+    text: "Find components that render too often, functions that use the CPU, UI hangs, and memory leaks.",
+  },
+  {
+    to: "/docs/features/e2e",
+    label: "Record and replay end-to-end tests",
+    text: "Record a sequence of actions once, then replay it to reproduce a bug or check the main flows again.",
+  },
+  {
+    to: "/docs/features/visual-regression",
+    label: "Visual regression testing",
+    text: "Compare a screenshot with a stored baseline to find unwanted changes in the look of the app.",
   },
 ];
 
 const EXAMPLE_PROMPTS = [
   "Boot an iOS simulator and launch my app.",
   "Tap through the sign-up flow and tell me where it breaks.",
-  "Take a screenshot of the settings screen.",
+  "Find out why the feed screen is slow.",
   "What can Argent do?",
 ];
 
 const PLATFORMS = [
   { platform: "iOS", targets: "Simulators and physical iPhones" },
-  { platform: "Android", targets: "Emulators (AVDs) and physical devices over adb" },
-  { platform: "TV", targets: "Apple TV (tvOS), Android TV / Google TV, Amazon Fire TV (Vega)" },
-  { platform: "Desktop and web", targets: "Electron and Chromium apps over CDP" },
+  { platform: "Android", targets: "Emulators and physical devices" },
+  { platform: "TV", targets: "Apple TV, Android TV, Google TV, and Amazon Fire TV" },
+  {
+    platform: "Desktop and web",
+    targets: "Electron apps, and web apps in Chrome or other Chromium browsers",
+  },
   { platform: "Mac apps", targets: "AppKit, SwiftUI, react-native-macos, and Mac Catalyst apps" },
-  { platform: "HarmonyOS", targets: "Phones over hdc and DevEco Studio emulator instances" },
+  { platform: "HarmonyOS", targets: "Phones and DevEco Studio emulators" },
 ];
 
 const LIMITATIONS = [
@@ -121,12 +124,12 @@ const SECTIONS = [
   {
     to: "/docs/reference/tools",
     label: "Tools reference",
-    text: "Every MCP tool, its parameters, and its limits.",
+    text: "Every Argent tool, its parameters, and its limits.",
   },
   {
     to: "/docs/cloud/fundamentals/getting-started",
     label: "Argent Cloud",
-    text: "Hosted iOS simulators on dedicated Apple hardware for AI agents and CI pipelines on Linux.",
+    text: "Hosted iOS simulators on dedicated Apple hardware for AI agents and for automated test runs on Linux.",
   },
 ];
 
@@ -139,6 +142,16 @@ function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
         <li key={item.label}>
           <Link to={item.to}>{item.label}</Link>: {item.text}
         </li>
+      ))}
+    </ul>
+  );
+}
+
+function PromptList({ prompts }: { prompts: string[] }): React.JSX.Element {
+  return (
+    <ul className={styles.prompts}>
+      {prompts.map((prompt) => (
+        <li key={prompt}>{prompt}</li>
       ))}
     </ul>
   );
@@ -161,9 +174,18 @@ export default function Home(): React.JSX.Element {
       <main className={clsx("markdown", styles.page)}>
         <Heading as="h1">Argent documentation</Heading>
         <p className={styles.lead}>
-          Argent is an agentic toolkit by Software Mansion. It lets AI coding agents control, test,
-          debug, and profile apps on iOS simulators, Android emulators, physical devices, TVs, and
-          desktop apps. Argent ships as an MCP server, a CLI, and a set of agent skills.
+          Argent is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile,
+          web, and desktop apps. It gives your coding agent fingers to tap through the app and
+          efficient tools to inspect and profile it. Use it to check if a change works or to track
+          down a bug, with faster actions and less context spent along the way.
+        </p>
+        <p>
+          Argent works across mobile, web, desktop, and TV (
+          <Link to="/docs/fundamentals/supported-platforms">see supported platforms</Link>). It
+          supports native apps and frameworks like React Native, Expo, and Flutter. Connect it to
+          agents like Claude Code, Codex, and Cursor via{" "}
+          <Link to="/docs/fundamentals/mcp-server">MCP</Link> or CLI. See{" "}
+          <Link to="/docs/reference/editors">Supported editors</Link> for the full list.
         </p>
         <div className={styles.actions}>
           <Link
@@ -177,10 +199,6 @@ export default function Home(): React.JSX.Element {
             Argent Cloud
           </Link>
         </div>
-        <p>
-          The Argent MCP server works with Claude Code, Cursor, Codex CLI, and other MCP clients.
-          See <Link to="/docs/reference/editors">Supported editors</Link> for the full list.
-        </p>
 
         <figure className={styles.figure}>
           <img
@@ -198,25 +216,40 @@ export default function Home(): React.JSX.Element {
         <Heading as="h2" id="install">
           Install
         </Heading>
-        <p>Run the installation wizard from your project root:</p>
-        <CodeBlock language="bash">npx @swmansion/argent@latest init</CodeBlock>
         <p>
-          The wizard installs <code>@swmansion/argent</code> globally, registers the MCP server in
-          your editor, and copies the agent skills into your workspace. Argent needs Node.js 22.18
-          or later, except 23.0 to 23.7. See{" "}
+          Argent needs Node.js 22.18 or later, except 23.0 to 23.7. See{" "}
           <Link to="/docs/fundamentals/installation">Installation</Link> for the other
           prerequisites.
         </p>
 
-        <Heading as="h2" id="example-prompts">
-          Example prompts
+        <Heading as="h3" id="mcp-installation">
+          MCP installation (recommended)
         </Heading>
-        <p>Open your editor and ask your agent to do something on a device:</p>
-        <ul>
-          {EXAMPLE_PROMPTS.map((prompt) => (
-            <li key={prompt}>“{prompt}”</li>
-          ))}
-        </ul>
+        <p>Run the installation wizard from your project root:</p>
+        <CodeBlock language="bash">npx @swmansion/argent@latest init</CodeBlock>
+        <p>
+          The wizard installs the <code>argent</code> command, registers the Argent MCP server in
+          your editor, and copies the agent skills into your workspace. MCP (Model Context Protocol)
+          is the standard that coding agents use to call external tools. With this setup, the agent
+          sees every Argent tool and gets guidance on when to use each one. Choose this setup for
+          any editor that supports MCP.
+        </p>
+
+        <Heading as="h3" id="cli-installation">
+          CLI installation
+        </Heading>
+        <p>Install the Argent command-line tool (CLI) globally:</p>
+        <CodeBlock language="bash">npm install -g @swmansion/argent</CodeBlock>
+        <p>
+          Tell your agent to use the <code>argent</code> command. The agent runs{" "}
+          <code>argent tools</code> to list the tools and <code>argent run &lt;tool&gt;</code> to
+          call one. This setup does not register an MCP server or install skills. Choose it for an
+          agent that runs shell commands but does not support MCP, or to call Argent from your own
+          scripts. See the <Link to="/docs/reference/cli">CLI reference</Link>.
+        </p>
+
+        <p>Then ask your agent to do something on a device:</p>
+        <PromptList prompts={EXAMPLE_PROMPTS} />
 
         <Heading as="h2" id="what-argent-does">
           What Argent does
