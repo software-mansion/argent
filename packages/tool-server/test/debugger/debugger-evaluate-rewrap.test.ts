@@ -147,5 +147,18 @@ describe("debugger-evaluate runtime-exception rewrap", () => {
       expect((thrown as Error).message).toBe("Error: bad token {{secret:API_TOKEN}}");
       expect((thrown as Error).cause).toBeUndefined();
     });
+
+    it("picks up secrets added while an evaluated promise is pending", async () => {
+      const services = makeServices(async () => {
+        vi.stubEnv("ARGENT_SECRET_LATE_TOK", "late-secret-val-77");
+        return { token: "late-secret-val-77" };
+      });
+      const out = (await debuggerEvaluateTool.execute(services, {
+        port: 8081,
+        device_id: "dev",
+        expression: "fetchToken()",
+      })) as { result: { token: string } };
+      expect(out.result).toEqual({ token: "{{secret:LATE_TOK}}" });
+    });
   });
 });

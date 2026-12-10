@@ -1,6 +1,6 @@
 import { STATUS_CODES } from "node:http";
 import type { SecretRedactor } from "../../utils/secrets";
-import { networkSecretRedactor } from "./network-secrets";
+import { appSecretRedactor } from "../../utils/app-secrets";
 import { z } from "zod";
 import bytesUtil from "bytes";
 import { canonicalDeviceId } from "../../utils/debugger/device-alias";
@@ -378,7 +378,7 @@ Returns a paginated list of request IDs, status, size, and timing. Fails if Chro
     return capture ? { debugger: jsCaptureDebuggerRef(params, capture) } : {};
   },
   async execute(services, params, ctx) {
-    const redact = networkSecretRedactor(ctx);
+    const redact = appSecretRedactor(ctx);
     const device = resolveDevice(params.device_id);
     if (device.platform === "chromium") {
       const chromium = services.chromium as ChromiumCdpApi;

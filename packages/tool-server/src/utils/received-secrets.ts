@@ -16,16 +16,25 @@ const MAX_VALUES = 256;
 
 /** Value to the name it was sent under, oldest first. */
 const received = new Map<string, string>();
+let version = 0;
 
 /** Keep every value of `secrets`, a call's client secrets. */
 export function noteReceivedSecrets(secrets: ReadonlyMap<string, string>): void {
+  let changed = false;
   for (const [name, value] of secrets) {
     if (value.length === 0) continue;
     // Re-inserted, so a value sent again counts as the newest.
     received.delete(value);
     received.set(value, name);
     if (received.size > MAX_VALUES) received.delete(received.keys().next().value as string);
+    changed = true;
   }
+  if (changed) version++;
+}
+
+/** Monotonic counter bumped whenever the received-secrets set changes. */
+export function receivedSecretsVersion(): number {
+  return version;
 }
 
 /** Every value kept, newest first, with the name it was last sent under. */
@@ -36,4 +45,5 @@ export function receivedSecrets(): Array<{ name: string; value: string }> {
 /** @internal The values outlive a call on purpose, so tests clear them. */
 export function __resetReceivedSecretsForTesting(): void {
   received.clear();
+  version++;
 }

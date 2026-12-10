@@ -428,7 +428,13 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       { device: chromiumDevice }
     );
     const write = vi.spyOn(instance.api.logWriter, "write");
-    const received = () => write.mock.calls.map(([{ level, message }]) => ({ level, message }));
+    const received = () =>
+      write.mock.results
+        .filter((r) => r.type === "return")
+        .map((r) => {
+          const { level, message } = r.value as { level: string; message: string };
+          return { level, message };
+        });
     return { fake, instance, write, received };
   }
 
@@ -537,9 +543,9 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
       }
     });
 
-    it("redacts secrets from Runtime.consoleAPICalled messages and stacks", async () => {
+    it("redacts secrets from Runtime.consoleAPICalled messages and source paths without percent-encoding placeholders", async () => {
       vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
-      const { fake, instance, received, write } = await captureLogs();
+      const { fake, instance, received } = await captureLogs();
       try {
         fake.events.emit("consoleAPICalled", {
           type: "log",
@@ -550,7 +556,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
             callFrames: [
               {
                 functionName: "submit_zq7SECRETval991",
-                url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                url: "http://127.0.0.1/zq7SECRETval991/app.js?api_key=zq7SECRETval991",
                 lineNumber: 12,
                 columnNumber: 4,
                 scriptId: "1",
@@ -570,18 +576,20 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
           },
         });
         expect(received()[0].message).toBe("token={{secret:APIKEY}}");
-        expect(JSON.stringify(write.mock.calls)).not.toContain("zq7SECRETval991");
+        const clusters = instance.api.logWriter.getClusters();
+        expect(clusters[0]?.sourceFile).toBe("{{secret:APIKEY}}/app.js");
         const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
-        expect(file).toContain("token={{secret:APIKEY}}");
+        expect(file).toContain("{{secret:APIKEY}}/app.js:12 | token={{secret:APIKEY}}");
+        expect(file).not.toContain("%7B%7Bsecret:");
         expect(file).not.toContain("zq7SECRETval991");
       } finally {
         await instance.dispose();
       }
     });
 
-    it("redacts secrets from Runtime.exceptionThrown messages and stacks", async () => {
+    it("redacts secrets from Runtime.exceptionThrown messages and source paths", async () => {
       vi.stubEnv("ARGENT_SECRET_APIKEY", "zq7SECRETval991");
-      const { fake, instance, received, write } = await captureLogs();
+      const { fake, instance, received } = await captureLogs();
       try {
         fake.events.emit("event", "Runtime.exceptionThrown", {
           timestamp: 1710000002.5,
@@ -595,7 +603,7 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
               callFrames: [
                 {
                   functionName: "auth",
-                  url: "http://127.0.0.1/app.js?api_key=zq7SECRETval991",
+                  url: "http://127.0.0.1/zq7SECRETval991/app.js?api_key=zq7SECRETval991",
                   lineNumber: 7,
                   columnNumber: 2,
                   scriptId: "2",
@@ -605,9 +613,37 @@ describe("ChromiumJsRuntimeDebugger blueprint", () => {
           },
         });
         expect(received()[0].message).toBe("Uncaught Error: rejected {{secret:APIKEY}}");
-        expect(JSON.stringify(write.mock.calls)).not.toContain("zq7SECRETval991");
+        expect(instance.api.logWriter.getClusters()[0]?.sourceFile).toBe(
+          "{{secret:APIKEY}}/app.js"
+        );
         const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).toContain(
+          "{{secret:APIKEY}}/app.js:7 | Uncaught Error: rejected {{secret:APIKEY}}"
+        );
         expect(file).not.toContain("zq7SECRETval991");
+      } finally {
+        await instance.dispose();
+      }
+    });
+
+    it("redacts multiline secrets split by the first-line cut in Runtime.exceptionThrown", async () => {
+      vi.stubEnv("ARGENT_SECRET_MULTI", "secret-line-1\nsecret-line-2");
+      const { fake, instance, received } = await captureLogs();
+      try {
+        fake.events.emit("event", "Runtime.exceptionThrown", {
+          timestamp: 1710000003.5,
+          exceptionDetails: {
+            text: "Uncaught",
+            exception: {
+              type: "object",
+              description:
+                "Error: secret-line-1\nsecret-line-2\n    at http://127.0.0.1/app.js:1:1",
+            },
+          },
+        });
+        expect(received()[0].message).toBe("Uncaught Error: {{secret:MULTI}}");
+        const file = fs.readFileSync(instance.api.logWriter.getFilePath(), "utf8");
+        expect(file).not.toContain("secret-line-1");
       } finally {
         await instance.dispose();
       }

@@ -485,7 +485,7 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                   |
 | `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                               |
 
-When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise.
+When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
 
 For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac app](#javascript-debugging-on-a-mac-app).
 
@@ -512,7 +512,9 @@ After Argent finds a device by its name, the device ID stays bound to the app on
 
 Argent cuts each message in `entries` to 300 characters. The counts and the clusters do not change with these parameters. Argent stops the capture after 50,000 entries in one session.
 
-On Chromium, the log also contains uncaught errors and unhandled promise rejections as `error` entries, and the messages of the browser itself, such as a failed resource load, which starts with its URL. In a message of the browser, a secret value shows as its `{{secret:NAME}}` placeholder. Selecting a tab again does not add its earlier messages a second time.
+On Chromium, the log also contains uncaught errors and unhandled promise rejections as `error` entries, and the messages of the browser itself, such as a failed resource load, which starts with its URL. Selecting a tab again does not add its earlier messages a second time.
+
+Across React Native and Chromium, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder in console messages, uncaught errors, browser messages, and source paths; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Argent redacts `file` when it writes each line, so a secret that Argent learns later shows as its placeholder in `entries` and `clusters`, while earlier lines in `file` stay as written.
 
 ### Network capture on iOS, Android, and Mac apps
 
@@ -565,7 +567,7 @@ On Mac apps, keep `macos-app-<bundle id>` for start, stop, and JS reads. Omit `l
 
 Native logs exclude requests to the Metro port on loopback addresses and, on Android, `10.0.2.2`. Requests to Metro on a LAN address can still appear. The JavaScript log filters local Metro bundle and development traffic.
 
-Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in network results](/docs/reference/configuration#secrets-in-network-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
+Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
 
 Read native bodies before the app exits. Argent can reuse recently read bodies, up to 64 per app, subject to retention limits. On Apple platforms, some inline UTF-8 request bodies survive the process without a prior read.
 
@@ -725,6 +727,8 @@ On a Mac, native capture requires a supported build started by Argent. Quit a co
 | ------------------ | ------------------------------------------------------ |
 | `chromium-tabs`    | List, switch, open, and close tabs or `BrowserWindow`s |
 | `chromium-cookies` | Read and write cookies, including `HttpOnly` ones      |
+
+In `chromium-cookies` (`get`) and `chromium-storage` (`get`) results, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
 
 ### Network capture on Chromium and Electron
 

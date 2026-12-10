@@ -31,7 +31,7 @@ import { createSourceResolver, type SourceResolver } from "../utils/debugger/sou
 import { SourceMapsRegistry } from "../utils/debugger/source-maps";
 import { DISABLE_LOGBOX_SCRIPT } from "../utils/debugger/scripts/disable-logbox";
 import { LogFileWriter, type RichLogEntry } from "../utils/debugger/log-file-writer";
-import { networkSecretRedactor, redactStackTrace } from "../tools/network/network-secrets";
+import { createCachedAppSecretRedactor } from "../utils/app-secrets";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
 
 export const JS_RUNTIME_DEBUGGER_NAMESPACE = "JsRuntimeDebugger";
@@ -316,18 +316,18 @@ export const jsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebuggerApi, 
     // Hermes replays its buffered console messages to a new client before it
     // answers `Runtime.enable`, so the listener must be in place before the
     // setup below, or the startup logs of an app that launched earlier are lost.
-    const logWriter = new LogFileWriter(port);
+    const logWriter = new LogFileWriter(port, {
+      getRedactor: createCachedAppSecretRedactor(),
+    });
     let nextLogId = 0;
 
     const onConsoleAPI = (params: ConsoleAPICalledParams) => {
-      const redact = networkSecretRedactor();
-      const rawStack = params.stackTrace as RichLogEntry["stackTrace"];
       logWriter.write({
         id: nextLogId++,
         timestamp: consoleTimestampToIso(params.timestamp),
         level: params.type,
-        message: redact(formatConsoleArgs(params)),
-        stackTrace: redactStackTrace(rawStack, redact),
+        message: formatConsoleArgs(params),
+        stackTrace: params.stackTrace as RichLogEntry["stackTrace"],
       });
     };
     cdp.events.on("consoleAPICalled", onConsoleAPI);
