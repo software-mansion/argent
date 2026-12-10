@@ -27,7 +27,7 @@ A free Personal Team is sufficient. You do not need a paid Apple Developer accou
 
 Connect the iPhone to the Mac with a USB cable one time, then tap **Trust** on the iPhone. After that, Argent also reaches the iPhone over Wi-Fi when the iPhone and the Mac are on the same network. Keep the iPhone unlocked while the agent works.
 
-Argent signs its automation app with the Apple Development certificate in the keychain of your Mac. If you have no certificate, open Xcode > Settings > Accounts, then select Manage Certificates > + > Apple Development. If your certificates come from several teams, Argent selects a team and names it in the result. To select the team yourself, set `ARGENT_IOS_TEAM_ID` in the [configuration](/docs/reference/configuration#devices).
+Argent signs its automation app with the Apple Development certificate in the keychain of your Mac. If you have no certificate, open Xcode > Settings > Accounts, then select Manage Certificates > + > Apple Development. If your certificates come from several teams, Argent selects a team and tells the agent which one. To select the team yourself, set `ARGENT_IOS_TEAM_ID` in the [configuration](/docs/reference/configuration#devices).
 
 ### The first run {#the-first-run}
 
@@ -35,7 +35,7 @@ The first interaction with an iPhone takes longer than the next ones:
 
 1. Argent builds a small automation app and installs it on the iPhone. The first build takes a few minutes. Later builds take seconds.
 2. iOS asks you to trust the developer. Open Settings > General > VPN & Device Management on the iPhone and trust it.
-3. An app named **Argent Runner** appears on the Home Screen. The agent uses it to read the screen and to touch. Keep it installed.
+3. An app named **Argent Runner** appears on the Home Screen. The agent uses it to read and touch the screen. Keep it installed.
 
 With a free Personal Team, the signature of Argent Runner expires after about 7 days. Argent then builds and signs it again at the next interaction.
 
@@ -63,7 +63,7 @@ When the app is in the background, a screen read fails and leaves the app in the
 - The agent cannot change app permissions or device settings, such as dark mode or text size. Change them in the Settings app of the iPhone.
 - The agent cannot press the side button or open the App Switcher. Of the special keys, the agent can type only Enter and Backspace.
 - Pinches, two-finger turns, and multi-finger paths need the app drawn in portrait. They use two fingers at most and last 30 seconds at most.
-- These gestures use a part of XCTest that Apple does not document. A future Xcode can remove it. Taps, swipes, long presses, and drags then keep working.
+- These gestures use an undocumented part of XCTest, the Apple test framework. A future Xcode can remove it. Taps, swipes, long presses, and drags then keep working.
 - A web URL opens in Safari. To open the URL in your app, or to open another URL scheme, the agent names the app.
 
 ### Troubleshooting {#troubleshooting}
@@ -78,7 +78,7 @@ When the app is in the background, a screen read fails and leaves the app in the
 
 ## Physical Android devices {#physical-android-devices}
 
-Argent drives an Android phone or tablet that adb connects to, over a USB cable or wireless debugging.
+Argent drives an Android phone or tablet through adb (Android Debug Bridge), over a USB cable or wireless debugging.
 
 <Video
   src="/video/physical-android.mp4"
@@ -116,7 +116,7 @@ A development build on the device reaches Metro on your computer through `adb re
 ### Android limits {#android-limits}
 
 - The agent cannot fold a foldable device, shake the device, paste text, or simulate network conditions. Use an emulator for these.
-- For screenshots and recordings, Argent starts a screen-sharing process on the device. Argent stops it when the session ends.
+- When the agent first touches the screen or takes a screenshot, Argent starts a screen-sharing process on the device. Argent stops it when the session ends.
 - The screen-sharing process can keep running when the computer sleeps, the cable is disconnected, or the Argent process is killed. To stop it, connect the device and run `adb -s <serial> shell pkill -f 'screensharing[.]Main'`. This command also stops the device mirror of Android Studio.
 
 The [tools reference](/docs/reference/tools#devices-and-apps) contains all tools and describes how a physical device appears in the device list.
