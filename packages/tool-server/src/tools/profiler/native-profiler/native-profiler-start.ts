@@ -60,6 +60,7 @@ Use when profiling native performance; load skill \`argent-profiler\` (or call \
 On a physical iPhone, use an installed development build with debugging enabled. When attaching, \`template_path\` defaults to Time Profiler with Leaks (no allocation stacks). For allocation stacks, omit \`template_path\` and set \`malloc_stack_logging: true\` to launch the app, terminating any running instance first.
 Returns \`{ status: "recording", pid, traceFile, warning? }\` (warns on iOS/Android if native network capture is active). Fails if the app, xctrace, or adb is unavailable.`,
   zodSchema,
+  destructive: true,
   interaction: {
     startedMsg: () => "Starting native profiler",
     completedMsg: () => "Started native profiler",

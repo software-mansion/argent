@@ -12,4 +12,11 @@ describe("tool annotations", () => {
       .map(([id]) => id);
     expect(both).toEqual([]);
   });
+
+  it("marks profiler start tools that can terminate/relaunch an app as destructive", () => {
+    const defs = definitionsById(createRegistry());
+    expect(defs.get("native-profiler-start")?.destructive).toBe(true);
+    expect(defs.get("native-profiler-launch-analysis")?.destructive).toBe(true);
+    expect(defs.get("react-profiler-start")?.destructive).toBe(true);
+  });
 });
