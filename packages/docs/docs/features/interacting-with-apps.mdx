@@ -47,13 +47,13 @@ The agent opens your app by its bundle ID or package name. Thus each run starts 
 - Open a deep link.
 - Restart the app.
 - Reinstall the app with clean data, to test the first run.
-- Give launch arguments to the app, for example to turn on a feature flag. This works on Apple simulators, physical iPhones, and Mac apps.
+- Give launch arguments to the app (for example, to turn on a feature flag). This works on Apple simulators, physical iPhones, and Mac apps.
 
 ## Type text and passwords
 
 The agent taps a text field first and then types into it. The agent can also press keys such as enter or escape. On iOS simulators, Android emulators, and Mac apps, the agent can paste text in one step.
 
-To sign in, give the agent a placeholder for the password, for example `{{secret:APP_PASSWORD}}`. Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
+To sign in, give the agent a placeholder for the password (for example, `{{secret:APP_PASSWORD}}`). Argent fills in the value from your environment. The password does not go into the agent conversation. See [Secrets](/docs/reference/configuration#secrets) for where to store the value.
 
 ## Permissions
 
