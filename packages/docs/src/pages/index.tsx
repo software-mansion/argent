@@ -7,6 +7,8 @@ import Heading from "@theme/Heading";
 import Layout from "@theme/Layout";
 import React from "react";
 
+import PromptList from "@site/src/components/PromptList";
+
 import styles from "./index.module.css";
 
 const TITLE = "MCP toolkit for iOS simulators and Android emulators";
@@ -147,16 +149,6 @@ function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
   );
 }
 
-function PromptList({ prompts }: { prompts: string[] }): React.JSX.Element {
-  return (
-    <ul className={styles.prompts}>
-      {prompts.map((prompt) => (
-        <li key={prompt}>{prompt}</li>
-      ))}
-    </ul>
-  );
-}
-
 function StructuredData(): React.JSX.Element {
   return (
     <Head>
@@ -252,7 +244,13 @@ export default function Home(): React.JSX.Element {
           Try it out
         </Heading>
         <p>Ask your agent to do something on a device:</p>
-        <PromptList prompts={EXAMPLE_PROMPTS} />
+        <PromptList>
+          <ul>
+            {EXAMPLE_PROMPTS.map((prompt) => (
+              <li key={prompt}>{prompt}</li>
+            ))}
+          </ul>
+        </PromptList>
 
         <Heading as="h2" id="what-argent-does">
           What Argent does

@@ -9,11 +9,13 @@ sidebar_custom_props:
 
 # Getting started
 
-Argent is an agentic toolkit that gives your AI assistant direct access to iOS simulators, Android emulators and physical devices, TVs (Apple TV, Android TV, and Fire TV), and Electron or Chromium desktop and web apps. Argent also drives native Mac apps. Ask it to tap a button, run a profiler, or reproduce an issue.
+Argent is an agent-optimized toolset for verifying, inspecting, and diagnosing mobile, web, and desktop apps. It gives your coding agent fingers to tap through the app and efficient tools to inspect and profile it. Use it to check if a change works or to track down a bug, with faster actions and less context spent along the way.
+
+Argent works across mobile, web, desktop, and TV ([see supported platforms](/docs/fundamentals/supported-platforms)). It supports native apps and frameworks like React Native, Expo, and Flutter. Connect it to agents like Claude Code, Codex, and Cursor via [MCP](/docs/fundamentals/mcp-server) or CLI. See [Supported editors](/docs/reference/editors) for the full list.
 
 ## Install
 
-Argent needs Node.js 22.18 or later, except 23.0 to 23.7. See [Installation](/docs/fundamentals/installation) for the other prerequisites, the pnpm command, the manual install, and the team setup.
+Argent needs Node.js 22.18 or later, except 23.0 to 23.7. See [Installation](/docs/fundamentals/installation) for the other prerequisites.
 
 ### MCP installation (recommended)
 
@@ -33,15 +35,20 @@ Install the Argent command-line tool (CLI) globally:
 npm install -g @swmansion/argent
 ```
 
-Tell your agent to use the `argent` command. The agent runs `argent tools` to list the tools and `argent run <tool>` to call one. This setup does not register an MCP server or install skills. Choose it for an agent that runs shell commands but does not support MCP. See the [CLI reference](/docs/reference/cli).
+Tell your agent to use the `argent` command. The agent runs `argent tools` to list the tools and `argent run <tool>` to call one. This setup does not register an MCP server or install skills. Choose it for an agent that runs shell commands but does not support MCP, or to call Argent from your own scripts. See the [CLI reference](/docs/reference/cli).
 
 ## Try it out
 
-Open your editor and ask your assistant to do something on a device:
+Ask your agent to do something on a device:
 
-- “Boot an iOS simulator and launch my app.”
-- “Tap through the sign-up flow and tell me where it breaks.”
-- “Take a screenshot of the settings screen.”
+<PromptList>
+
+- Boot an iOS simulator and launch my app.
+- Tap through the sign-up flow and tell me where it breaks.
+- Find out why the feed screen is slow.
+- What can Argent do?
+
+</PromptList>
 
 <Video
   src="/video/interact.mp4"
@@ -49,12 +56,6 @@ Open your editor and ask your assistant to do something on a device:
   height={900}
   caption="The agent describes the screen, taps a photo, and then pinches to zoom in on one person"
 />
-
-To see the full surface, ask:
-
-> What can Argent do?
-
-Your assistant will walk you through every capability available in your workspace.
 
 ## Next steps
 
