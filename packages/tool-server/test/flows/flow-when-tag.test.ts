@@ -20,7 +20,12 @@ import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
+import {
+  __resetRecordingsForTesting,
+  parseFlow,
+  placeStep,
+  type FlowStep,
+} from "../../src/tools/flows/flow-utils";
 import { parseStepLine } from "../../src/tools/flows/flow-step-line";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
@@ -264,6 +269,24 @@ describe("the when tag of e2e-add-step", () => {
     expect(await file()).toBe(before);
   });
 
+  it("checks a guard against the vars of the file, with a hand edit made mid-recording", async () => {
+    serve("Got it");
+    await start("t");
+    const yaml = path.join(tmpDir, ".argent", "e2e", "t.yaml");
+    await fs.writeFile(yaml, `${await fs.readFile(yaml, "utf8")}vars:\n  TIP: Got it\n`);
+    const tag = 'visible: { text: "{{var:TIP}}" }';
+
+    const step = await addStep('tap: { text: "{{var:TIP}}" }', { when: tag });
+    const echo = await echoTool.execute(
+      {},
+      { name: "t", project_root: tmpDir, message: "x", when: 'exists: { text: "{{var:TIP}}" }' }
+    );
+
+    expect(step.message).toMatch(/^Recorded step 1 of when block 1 .*It opened the block/);
+    expect(echo.message).toMatch(/Recorded step 1 of when block 2 .*It opened the block/);
+    expect(taps).toHaveLength(1);
+  });
+
   it("refuses a tag that is not a guard, before anything runs", async () => {
     serve("Got it");
     await start("t");
@@ -366,26 +389,27 @@ describe("the when tag of e2e-add-echo", () => {
     expect(taps).toHaveLength(1);
   });
 
-  it("refuses the second of two parallel calls that open the same block, instead of a second block", async () => {
+  it("checks and saves a tagged echo in one turn, so a step line sent alongside joins its block", async () => {
     serve("Got it");
     await start("t");
+    const tag = "visible: { text: Got it }";
 
-    const results = await Promise.allSettled(
-      ["a", "b"].map((message) =>
-        echoTool.execute(
-          {},
-          { name: "t", project_root: tmpDir, message, when: "visible: { text: Got it }" }
-        )
-      )
-    );
+    const [echo, step, second] = await Promise.all([
+      echoTool.execute({}, { name: "t", project_root: tmpDir, message: "a", when: tag }),
+      addStep("tap: { text: Got it }", { when: tag }),
+      echoTool.execute({}, { name: "t", project_root: tmpDir, message: "b", when: tag }),
+    ]);
 
-    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
-    const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
-    expect((rejected.reason as Error).message).toBe(
-      "Another call opened the when block for this step as the last entry of the steps list " +
-        "after its guard was checked: the e2e test file changed. Nothing was saved."
-    );
-    expect(parseFlow(await file()).steps).toHaveLength(1);
+    // Whichever call takes the lock first opens the block; the others join it.
+    const messages = [echo.message, step.message, second.message];
+    expect(messages.filter((m) => m.includes("It opened the block"))).toHaveLength(1);
+    expect(messages.filter((m) => m.includes("It joined the block"))).toHaveLength(2);
+    expect(step.recorded).toBeDefined();
+    expect(taps).toHaveLength(1);
+    const steps = parseFlow(await file()).steps;
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ kind: "when" });
+    expect((steps[0] as { steps: unknown[] }).steps).toHaveLength(3);
   });
 
   it("puts an echo in the last block, and refuses one that would open a block whose guard does not hold", async () => {
@@ -420,5 +444,25 @@ describe("the when tag of e2e-add-echo", () => {
         "  - echo: tip closed",
       ].join("\n")
     );
+  });
+});
+
+describe("placeStep", () => {
+  // A script checks its guard, then runs outside the step-line lock: another
+  // call can open the same block before the script's step is saved.
+  it("refuses a step that would open a block another call opened after its guard was checked", () => {
+    const opened = parseStepLine("{ when: { visible: { text: Got it } }, steps: [ { echo: a } ] }");
+    const flow = parseFlow(`version: 3\nsteps: []\n`);
+    const withBlock = { ...flow, steps: [opened] };
+    const guard = (opened as Extract<FlowStep, { kind: "when" }>).condition;
+    const step = parseStepLine("{ when: { visible: { text: Got it } }, steps: [ { echo: b } ] }");
+
+    expect(() => placeStep(withBlock, step, { block: "steps", into: [], open: [guard] })).toThrow(
+      "Another call opened the when block for this step as the last entry of the steps list " +
+        "after its guard was checked: the e2e test file changed. Nothing was saved."
+    );
+    expect(placeStep(flow, step, { block: "steps", into: [], open: [guard] }).position).toEqual([
+      1,
+    ]);
   });
 });

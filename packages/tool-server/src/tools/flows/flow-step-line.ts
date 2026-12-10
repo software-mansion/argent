@@ -354,7 +354,8 @@ export async function addStepLine(
       ...(client && { client }),
       display: session.name,
       projectRoot: session.projectRoot,
-      fileVars: session.flow.vars ?? {},
+      // The file as this step reads it: a tagged step reads it off the disk.
+      fileVars: flow.vars ?? {},
       output: structuredClone(ranAgainst),
       onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
     });
@@ -844,10 +845,12 @@ export interface TaggedPlacement {
 }
 
 /**
- * Where an echo or a script tagged `guards` goes. A block it opens has its
- * guards checked first, by the replay engine: a `when:` block of no steps, run
- * on the recording's device. Throws when such a guard does not hold, and
- * nothing ran. In the step-line lock, so the block it reads stays the last.
+ * Where a script tagged `guards` goes. A block it opens has its guards checked
+ * first, by the replay engine: a `when:` block of no steps, run on the
+ * recording's device. Throws when such a guard does not hold, and nothing ran.
+ * In the step-line lock, so the block it reads stays the last while it is
+ * checked. The script runs after the lock is released: the save refuses a
+ * block another call opened meanwhile ({@link placeStep}).
  */
 export async function placeTaggedStep(
   registry: Registry,
@@ -856,52 +859,64 @@ export async function placeTaggedStep(
   block: RecordedBlock,
   guards: readonly WhenCondition[]
 ): Promise<TaggedPlacement> {
-  return withKeyedLock(stepLineLocks, session.key, async () => {
-    const run = session.runner?.state;
-    if (!run) {
-      throw refusedStep(
-        "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
-        "flow_when_tag_device"
-      );
-    }
-    const platform = authoringPlatform(run.device.platform);
-    const plan = planTag(await recordedFlow(session), block, guards);
-    const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
-    if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
-    if (plan.open.length === 0) return { plan };
-    stepLineRan(session);
-    const probe = wrapInBlocks(plan.open, [])[0]!;
-    const result = await runRecordingStep(registry, ctx, {
-      run,
-      step: probe,
-      shutdown: block === "shutdown",
-      filePath: session.filePath,
-      display: session.name,
-      projectRoot: session.projectRoot,
-      fileVars: session.flow.vars ?? {},
-      output: structuredClone(recordingOutput(session, block)),
-    });
-    touchRecordingDevice(session);
-    if (result.aborted) {
-      throw refusedStep("Nothing ran: the call was cancelled.", "flow_when_tag_guard");
-    }
-    const failed = result.reports.find((r) => r.status === "fail" || r.status === "error");
-    if (failed) {
-      throw refusedStep(
-        `Nothing ran: the when guard could not be checked: ${failureReason(failed)}.`,
-        "flow_when_tag_guard"
-      );
-    }
-    const unheld = guardOutcome(probe, result.reports, session.name, platform).unheld;
-    if (unheld) {
-      throw refusedStep(
-        `Nothing ran: the guard ${guardLabel(unheld.block.condition)} does not hold. ` +
-          `${opensWhileHeld(unheld.block.condition)}.`,
-        "flow_when_tag_guard"
-      );
-    }
-    return { plan };
+  return withKeyedLock(stepLineLocks, session.key, () =>
+    checkTag(registry, ctx, session, block, guards)
+  );
+}
+
+/** {@link placeTaggedStep} without the lock: the caller holds it. */
+async function checkTag(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  block: RecordedBlock,
+  guards: readonly WhenCondition[]
+): Promise<TaggedPlacement> {
+  const run = session.runner?.state;
+  if (!run) {
+    throw refusedStep(
+      "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
+      "flow_when_tag_device"
+    );
+  }
+  const platform = authoringPlatform(run.device.platform);
+  const flow = await recordedFlow(session);
+  const plan = planTag(flow, block, guards);
+  const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
+  if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
+  if (plan.open.length === 0) return { plan };
+  stepLineRan(session);
+  const probe = wrapInBlocks(plan.open, [])[0]!;
+  const result = await runRecordingStep(registry, ctx, {
+    run,
+    step: probe,
+    shutdown: block === "shutdown",
+    filePath: session.filePath,
+    display: session.name,
+    projectRoot: session.projectRoot,
+    fileVars: flow.vars ?? {},
+    output: structuredClone(recordingOutput(session, block)),
   });
+  touchRecordingDevice(session);
+  if (result.aborted) {
+    throw refusedStep("Nothing ran: the call was cancelled.", "flow_when_tag_guard");
+  }
+  const failed = result.reports.find((r) => r.status === "fail" || r.status === "error");
+  if (failed) {
+    throw refusedStep(
+      `Nothing ran: the when guard could not be checked: ${failureReason(failed)}.`,
+      "flow_when_tag_guard"
+    );
+  }
+  const unheld = guardOutcome(probe, result.reports, session.name, platform).unheld;
+  if (unheld) {
+    throw refusedStep(
+      `Nothing ran: the guard ${guardLabel(unheld.block.condition)} does not hold. ` +
+        `${opensWhileHeld(unheld.block.condition)}.`,
+      "flow_when_tag_guard"
+    );
+  }
+  return { plan };
 }
 
 /** The `when` tag of the recording tools, as a zod field. */
@@ -917,10 +932,11 @@ export const whenTagSchema = z
   );
 
 /**
- * Save `step`, which a recorder ran apart from the replay engine or does not
- * run (an echo), under the `when` tag `guards`, after
+ * Save an echo `step` under the `when` tag `guards`, checked as in
  * {@link placeTaggedStep}: the block it landed in, and a warning when a
- * platform guard for another platform keeps it from running.
+ * platform guard for another platform keeps it from running. The check and
+ * the save share the step-line lock, so a step line sent alongside sees the
+ * echo's block.
  */
 export async function recordTagged(
   registry: Registry,
@@ -930,13 +946,15 @@ export async function recordTagged(
   guards: readonly WhenCondition[],
   step: FlowStep
 ): Promise<{ saved: SavedStep; sentence: string; warning?: string }> {
-  const { plan, notRun } = await placeTaggedStep(registry, ctx, session, block, guards);
-  const saved = await appendStepToFlow(session, wrapInBlocks(plan.open, [step])[0]!, block, plan);
-  return notRun
-    ? {
-        saved,
-        sentence: `${landedSentence(saved, block, plan, guards)}. It did not run: see warning.`,
-        warning: notRun,
-      }
-    : { saved, sentence: savedSentence(saved, block, plan, guards) };
+  return withKeyedLock(stepLineLocks, session.key, async () => {
+    const { plan, notRun } = await checkTag(registry, ctx, session, block, guards);
+    const saved = await appendStepToFlow(session, wrapInBlocks(plan.open, [step])[0]!, block, plan);
+    return notRun
+      ? {
+          saved,
+          sentence: `${landedSentence(saved, block, plan, guards)}. It did not run: see warning.`,
+          warning: notRun,
+        }
+      : { saved, sentence: savedSentence(saved, block, plan, guards) };
+  });
 }
