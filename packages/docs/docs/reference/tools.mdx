@@ -378,7 +378,7 @@ By default, `describe` omits bare structural wrapper containers, redundant child
 - A live capture has full resolution. Save a baseline with `screenshot` and `scale: 1` so that the sizes match.
 - Argent compares only images of the same size. For a different size, the summary shows `status: dimension_mismatch` and Argent compares nothing. Capture both images on the same device model, in the same orientation and foldable posture. On a Mac app, keep the same window size.
 - Argent ignores the top 6% of the image, where a phone shows the status bar. On a Mac app, Argent compares the full window.
-- `rotation` sets the orientation of a live capture. A physical iPhone ignores it, and HarmonyOS rejects it.
+- `rotation` sets the orientation of a live capture. A physical iPhone and a Mac app ignore it, and HarmonyOS rejects it.
 
 When pixels differ, Argent writes two diff images: `diffPath` at full size and `contextDiffPath` at 30% of the size. Green marks pixels that are brighter in the current image, and red marks pixels that are darker. Yellow rectangles outline the changed areas. `outputDir` sets the directory of the images. The default is a temporary directory.
 
