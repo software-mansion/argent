@@ -2,7 +2,11 @@ import clsx from "clsx";
 import Head from "@docusaurus/Head";
 import Link from "@docusaurus/Link";
 import useBaseUrl from "@docusaurus/useBaseUrl";
+import { usePluginData } from "@docusaurus/useGlobalData";
+import type { PropSidebar } from "@docusaurus/plugin-content-docs";
+import { DocsSidebarProvider } from "@docusaurus/plugin-content-docs/client";
 import CodeBlock from "@theme/CodeBlock";
+import DocRootLayout from "@theme/DocRoot/Layout";
 import Heading from "@theme/Heading";
 import Layout from "@theme/Layout";
 import React from "react";
@@ -132,6 +136,10 @@ const SECTIONS = [
 
 type LinkItem = { to: string; label: string; text: string };
 
+type LandingSidebar = { name: string; items: PropSidebar };
+
+type DocsPageLayoutProps = { title: string; description: string; children: React.ReactNode };
+
 function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
   return (
     <ul className={styles.linkList}>
@@ -152,13 +160,24 @@ function StructuredData(): React.JSX.Element {
   );
 }
 
+function DocsPageLayout({ title, description, children }: DocsPageLayoutProps): React.JSX.Element {
+  const sidebar = usePluginData("argent/landing-sidebar") as LandingSidebar;
+  return (
+    <Layout title={title} description={description}>
+      <DocsSidebarProvider name={sidebar.name} items={sidebar.items}>
+        <DocRootLayout>{children}</DocRootLayout>
+      </DocsSidebarProvider>
+    </Layout>
+  );
+}
+
 export default function Home(): React.JSX.Element {
   const screenshot = useBaseUrl("/video/ios-android-web.jpg");
 
   return (
-    <Layout title={TITLE} description={DESCRIPTION}>
+    <DocsPageLayout title={TITLE} description={DESCRIPTION}>
       <StructuredData />
-      <main className={clsx("markdown", styles.page)}>
+      <article className={clsx("markdown", styles.page)}>
         <Heading as="h1">Argent documentation</Heading>
         <p className={styles.lead}>
           Argent is an agentic toolkit by Software Mansion. It lets AI coding agents control, test,
@@ -264,7 +283,7 @@ export default function Home(): React.JSX.Element {
           The product website is at{" "}
           <Link to="https://argent.swmansion.com">argent.swmansion.com</Link>.
         </p>
-      </main>
-    </Layout>
+      </article>
+    </DocsPageLayout>
   );
 }
