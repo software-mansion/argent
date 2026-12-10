@@ -25,6 +25,9 @@ async function fetchMarkdown(url: string): Promise<string> {
   if (!response.ok) {
     throw new Error(`${url} returned ${response.status}`);
   }
+  if (response.headers.get("content-type")?.includes("text/html")) {
+    throw new Error(`${url} returned an HTML page`);
+  }
   return response.text();
 }
 
