@@ -1729,7 +1729,7 @@ export function getAdapterByName(name: string): McpConfigAdapter | undefined {
 
 type AdapterConfigScope = "project" | "global";
 
-interface ConfiguredAdapterScope {
+export interface ConfiguredAdapterScope {
   adapter: McpConfigAdapter;
   scope: AdapterConfigScope;
   configPath: string;

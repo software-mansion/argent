@@ -24,6 +24,18 @@ sidebar_custom_props:
 | OpenCode      | `opencode.json` (project) or `~/.config/opencode/opencode.json` (global)    |
 | Kiro          | `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (global) |
 
+## Config scope
+
+By default, `argent init` writes the global config of each editor and installs the skills globally. VS Code has no global config, so `argent init` writes `.vscode/mcp.json` in the project.
+
+`argent init` uses the project config in these cases:
+
+- You run `argent init --local`.
+- The project already has an Argent entry in a project config other than `.vscode/mcp.json`. `argent init` and `argent init --yes` keep the project config.
+- You select **Local** or a directory at the question “Install MCP server globally or locally?”
+
+`argent update` refreshes the config files that already have an Argent entry. It does not move them to another scope.
+
 ## Zed request timeout
 
 Zed stops an MCP request after 60 seconds by default, and the agent gets an error. Some Argent tools can run longer (for example, `boot-device` and `await-ui-element`). If the request for the tool list stops, Zed shows no Argent tools until Zed restarts.

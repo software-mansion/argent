@@ -221,10 +221,10 @@ export default function Home(): React.JSX.Element {
         <CodeBlock language="bash">npx argent@latest init</CodeBlock>
         <p>
           The wizard installs the <code>argent</code> command, registers the Argent MCP server in
-          your editor, and copies the agent skills into your workspace. MCP (Model Context Protocol)
-          is the standard that coding agents use to call external tools. With this setup, the agent
-          sees every Argent tool and gets guidance on when to use each one. Choose this setup for
-          any editor that supports MCP.
+          your editor, and copies the agent skills. MCP (Model Context Protocol) is the standard
+          that coding agents use to call external tools. With this setup, the agent sees every
+          Argent tool and gets guidance on when to use each one. Choose this setup for any editor
+          that supports MCP.
         </p>
 
         <Heading as="h3" id="cli-installation">
