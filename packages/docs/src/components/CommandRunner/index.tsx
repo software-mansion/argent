@@ -1,9 +1,9 @@
 import React from "react";
 import { Play, RotateCcw } from "lucide-react";
 
-import { COMMANDS, type Command } from "./captures";
+import { COMMANDS, type Command } from "./commands";
 import Phone from "./Phone";
-import { TerminalCommand, TerminalFile, TerminalOutput, TerminalShell } from "./Terminal";
+import { TerminalCommand, TerminalFile, TerminalOutput } from "./Terminal";
 import useStage from "./useStage";
 import styles from "./styles.module.css";
 
@@ -30,6 +30,13 @@ function CommandPicker({
   );
 }
 
+function runLabel(hasRun: boolean, running: boolean): string {
+  if (running) {
+    return "Running";
+  }
+  return hasRun ? "Run again" : "Run";
+}
+
 function RunButton({
   hasRun,
   running,
@@ -43,15 +50,14 @@ function RunButton({
   return (
     <button type="button" className={styles.runButton} disabled={running} onClick={onClick}>
       <Icon size={14} aria-hidden="true" />
-      {running ? "Running" : hasRun ? "Run again" : "Run"}
+      {runLabel(hasRun, running)}
     </button>
   );
 }
 
-export default function TryIt(): React.ReactElement {
+export default function CommandRunner(): React.ReactElement {
   const [selected, setSelected] = React.useState<Command>(COMMANDS[0]);
   const [hasRun, setHasRun] = React.useState(false);
-  const [highlight, setHighlight] = React.useState<string | null>(null);
   const { stage, rest, play, finishClip } = useStage(COMMANDS[0].before ?? "home");
 
   function select(command: Command) {
@@ -66,33 +72,25 @@ export default function TryIt(): React.ReactElement {
   }
 
   return (
-    <div className={styles.playground}>
-      <div className={styles.controls}>
-        <CommandPicker selectedId={selected.id} onSelect={select} />
-        <TerminalShell>
-          {selected.file ? <TerminalFile file={selected.file} /> : null}
-          <div className={styles.commandRow}>
-            <TerminalCommand command={selected.command} />
-            <RunButton hasRun={hasRun} running={stage.clip !== null} onClick={run} />
+    <div className={styles.runner}>
+      <div className={styles.layout}>
+        <div className={styles.controls}>
+          <CommandPicker selectedId={selected.id} onSelect={select} />
+          <div className={styles.terminal}>
+            {selected.file ? <TerminalFile file={selected.file} /> : null}
+            <div className={styles.commandRow}>
+              <TerminalCommand command={selected.command} />
+              <RunButton hasRun={hasRun} running={stage.clip !== null} onClick={run} />
+            </div>
+            {hasRun ? (
+              <TerminalOutput key={stage.playId} text={selected.output} />
+            ) : (
+              <p className={styles.outputHint}>Run the command to see the real output.</p>
+            )}
           </div>
-          {hasRun ? (
-            <TerminalOutput
-              text={selected.output}
-              runId={stage.playId}
-              highlight={highlight}
-              onHighlight={setHighlight}
-            />
-          ) : (
-            <p className={styles.outputHint}>Run the command to see the real output.</p>
-          )}
-        </TerminalShell>
+        </div>
+        <Phone stage={stage} onClipEnd={finishClip} />
       </div>
-      <Phone
-        stage={stage}
-        onClipEnd={finishClip}
-        highlight={highlight}
-        onHighlight={setHighlight}
-      />
     </div>
   );
 }
