@@ -960,7 +960,7 @@ describe("queryAndroidFullHierarchy", () => {
   });
 });
 
-// Window roots as helper 0.5.0 writes them (1080x2400, API 36), cut to the
+// Window roots as helper 0.6.0 writes them (1080x2400, API 36), cut to the
 // attributes the parsers read. Roots are topmost first.
 const SYSTEM_UI_W = 1080;
 const SYSTEM_UI_H = 2400;

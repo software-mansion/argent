@@ -10,7 +10,7 @@ import { serializeFlow } from "../../src/tools/flows/flow-utils";
 import { useAutoAdvancingClock } from "../helpers/auto-clock";
 
 // A control drawn outside a parent with no size: Android clips its screen
-// bounds to the parent, so they are empty, and helper 0.5.0 writes its own
+// bounds to the parent, so they are empty, and helper 0.6.0 writes its own
 // `size` on a hit-data read. A 1080x2400 screen.
 const W = 1080;
 const H = 2400;

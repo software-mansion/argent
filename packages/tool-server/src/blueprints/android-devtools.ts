@@ -52,7 +52,7 @@ export interface GetHierarchyOptions {
   /**
    * Also write the data that tells what gets a tap: each window's touch area
    * (`window-region`, API 30+), each view's `drawing-order`, and the `size` of
-   * a view with empty bounds (helper 0.5.0; an older helper ignores it). Only
+   * a view with empty bounds (helper 0.6.0; an older helper ignores it). Only
    * the e2e runner's read asks for it.
    */
   hitData?: boolean;

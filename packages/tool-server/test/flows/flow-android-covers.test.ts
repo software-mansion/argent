@@ -6,14 +6,14 @@ import {
 } from "../../src/tools/flows/flow-android-tree";
 import { resolveDevice } from "../../src/utils/device-info";
 
-// A 1080x2400 screen, as helper 0.5.0 writes a hit-data read (API 30+ unless a
+// A 1080x2400 screen, as helper 0.6.0 writes a hit-data read (API 30+ unless a
 // test says otherwise). Window roots are topmost first.
 const W = 1080;
 const H = 2400;
 
 type Attrs = Record<string, string>;
 
-// Helper 0.5.0 on API 24 and up writes each view's `drawing-order` on a
+// Helper 0.6.0 on API 24 and up writes each view's `drawing-order` on a
 // hit-data read; `node` gives each child its position, unless a test set one.
 // API 23 writes none (`withoutOrder`).
 let drawingOrders = true;
@@ -480,7 +480,7 @@ describe("Android covers in the runner tree", () => {
     });
   });
 
-  it("marks nothing in a dump of a helper older than 0.5.0", () => {
+  it("marks nothing in a dump of a helper older than 0.6.0", () => {
     // No window-bounds, region or drawing-order. The heads-up root is full
     // screen, so with it as a touch area each app leaf would be covered.
     const headsUp = node(

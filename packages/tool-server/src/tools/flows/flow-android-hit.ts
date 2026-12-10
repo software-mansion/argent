@@ -100,7 +100,7 @@ function parseRegion(raw: string | undefined): PixelRect[] | null {
  * up and left by its surface insets, and elsewhere the two agree. Another
  * window uses its `window-bounds`: the root of the keyboard and of a heads-up
  * notification is near full screen while the window is not. Without them (a
- * helper older than 0.5.0) it takes none here, so it covers nothing.
+ * helper older than 0.6.0) it takes none here, so it covers nothing.
  */
 function touchArea(root: ParsedXmlNode): PixelRect[] {
   const region = parseRegion(root.attrs["window-region"]);
