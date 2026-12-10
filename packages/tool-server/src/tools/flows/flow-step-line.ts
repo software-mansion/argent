@@ -16,6 +16,7 @@ import { claimKey } from "../../utils/device-claims";
 import { withKeyedLock } from "../../utils/keyed-lock";
 import { sleepOrAbort } from "../../utils/timing";
 import {
+  MAX_BLOCK_DEPTH,
   appendStepToFlow,
   authoringPlatform,
   describeSelector,
@@ -185,6 +186,14 @@ export function parseWhenTag(tag: string | readonly string[]): WhenCondition[] {
     ? value.map((g: unknown) => (typeof g === "string" ? read(g) : g))
     : [value];
   if (guards.length === 0) throw invalidStep("Nothing ran: the when tag is an empty list.");
+  // Each guard is one level of blocks: refused here, before a `shutdown: true`
+  // call runs the deferred fragment shutdown.
+  if (guards.length > MAX_BLOCK_DEPTH) {
+    throw invalidStep(
+      `Nothing ran: the when tag lists ${guards.length} guards, more than the ` +
+        `${MAX_BLOCK_DEPTH} levels of when: blocks an e2e test file allows.`
+    );
+  }
   return guards.map((guard) => {
     const block = parseStepValue({ when: guard, steps: [{ echo: "-" }] }, "the when tag");
     return (block as Extract<FlowStep, { kind: "when" }>).condition;
@@ -882,16 +891,7 @@ export async function placeTaggedStep(
       );
     }
     const platform = authoringPlatform(run.device.platform);
-    const flow = await recordedFlow(session);
-    const plan = planTag(flow, block, guards);
-    // The blocks the step would land in fit the file (at most 20 levels), checked
-    // with a stand-in for the step before anything runs.
-    validateFlow(
-      placeStep(flow, wrapInBlocks(plan.open, [{ kind: "echo", message: "" }])[0]!, {
-        block,
-        ...plan,
-      }).flow
-    );
+    const plan = planTag(await recordedFlow(session), block, guards);
     const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
     if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
     if (plan.open.length === 0) return { plan };

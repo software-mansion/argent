@@ -124,7 +124,8 @@ describe("the when tag of e2e-add-script", () => {
     );
 
     expect(refused.message).toBe(
-      "`when:` blocks would nest deeper than 20 levels, the most an e2e test file allows."
+      "Nothing ran: the when tag lists 21 guards, more than the 20 levels of when: blocks " +
+        "an e2e test file allows."
     );
     await expect(fs.access(path.join(tmpDir, "ran"))).rejects.toThrow();
   });

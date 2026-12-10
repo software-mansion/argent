@@ -3379,7 +3379,7 @@ function parseWhenCondition(raw: unknown): WhenCondition {
  * ONE counter shared by every block directive: a per-directive counter would let
  * an alternating chain evade all of them.
  */
-const MAX_BLOCK_DEPTH = 20;
+export const MAX_BLOCK_DEPTH = 20;
 
 /**
  * Guard a block directive's recursion depth. Called FIRST in a block's parse —

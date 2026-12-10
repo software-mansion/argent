@@ -532,12 +532,37 @@ describe("a list of guards in the when tag", () => {
     const result = await refusal(addStep("tap: { text: Got it }", { when: when(21) }));
 
     expect(result.message).toBe(
-      "`when:` blocks would nest deeper than 20 levels, the most an e2e test file allows."
+      "Nothing ran: the when tag lists 21 guards, more than the 20 levels of when: blocks " +
+        "an e2e test file allows."
     );
     expect(taps).toEqual([]);
     expect(await file()).toBe(before);
     const deepest = await addStep("tap: { text: Got it }", { when: when(20) });
     expect(deepest.message).toMatch(/^Recorded step 1 of when block (1\.){19}1 /);
+  });
+
+  it("refuses a list past 20 guards before the deferred fragment shutdown runs", async () => {
+    // The fragment's shutdown taps "Close": a refused call must not run it.
+    serve("Close");
+    await start("t");
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
+      "version: 3\nsteps:\n  - echo: in\nshutdown:\n  - tap: { text: Close }\n"
+    );
+    await addStep("run: frag.yaml");
+    const when = Array.from({ length: 21 }, () => "platform: android");
+    const expected =
+      "Nothing ran: the when tag lists 21 guards, more than the 20 levels of when: blocks " +
+      "an e2e test file allows.";
+
+    const step = await refusal(addStep("tap: { text: Close }", { when, shutdown: true }));
+    const echo = await refusal(
+      echoTool.execute({}, { name: "t", project_root: tmpDir, message: "x", shutdown: true, when })
+    );
+
+    expect(step.message).toBe(expected);
+    expect(echo.message).toBe(expected);
+    expect(taps).toEqual([]);
   });
 
   it("takes the list as one YAML string, and refuses an empty list", async () => {
