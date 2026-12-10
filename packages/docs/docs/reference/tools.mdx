@@ -373,6 +373,31 @@ On a physical iPhone, `describe` includes a web sign-in sheet or an in-app Safar
 
 By default, `describe` omits bare structural wrapper containers and redundant child elements whose text is already in an enclosing control. On an iOS simulator, `describe` also replaces the character and utility keys of the software keyboard with one line that shows the keyboard bounds. This occurs for Latin and non-Latin letter layouts, such as Cyrillic and Greek, and for the number and symbol pages. The action keys, such as Return, Search, and Delete, stay in the tree. Pass `raw: true` to keep all elements and print full `(x,y,w,h)` frames on every node.
 
+### Screenshot comparisons
+
+`screenshot-diff` compares a baseline image with a current image. Each side is a saved PNG (`baselinePath`, `currentPath`) or a live capture of the device (`captureBaseline`, `captureCurrent`). Only one side can be a live capture.
+
+- A live capture has full resolution. Save a baseline with `screenshot` and `scale: 1` so that the sizes match.
+- Argent compares only images of the same size. For a different size, the summary shows `status: dimension_mismatch` and Argent compares nothing. Capture both images on the same device model, in the same orientation and foldable posture. On a Mac app, keep the same window size.
+- Argent ignores the top 6% of the image, where a phone shows the status bar. On a Mac app, Argent compares the full window.
+- `rotation` sets the orientation of a live capture. A physical iPhone and a Mac app ignore it, and HarmonyOS rejects it.
+
+When pixels differ, Argent writes two diff images: `diffPath` at full size and `contextDiffPath` at 30% of the size. Green marks pixels that are brighter in the current image, and red marks pixels that are darker. Yellow rectangles outline the changed areas. `outputDir` sets the directory of the images. The default is a temporary directory.
+
+When pixels differ, Argent also reads the text of both images with Tesseract OCR, in English. Install Tesseract to get text changes (for example, `brew install tesseract`). Without Tesseract, the summary shows `text_analysis: status=unavailable` and lists the changed areas only.
+
+The summary lists the overall status, the percentage of changed pixels, up to 10 text changes, and up to 8 changed areas. Positions are fractions of the image size. A text change has one of these labels:
+
+| Label         | Meaning                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Changed`     | The words of the text changed                                                                              |
+| `Restyled`    | The text changed its appearance: `color`, `contrast`, `size/layout`, `weight/stroke`, or `shape/rendering` |
+| `Moved`       | The text is at a different position. `Moved/restyled` also names the changes in appearance                 |
+| `Appeared`    | The text is only in the current image                                                                      |
+| `Disappeared` | The text is only in the baseline image                                                                     |
+
+`screenshot-diff` captures live on iOS simulators, physical iPhones, Android, HarmonyOS, and Mac apps. On an Apple TV simulator, it compares saved images only. It is not available on remote iOS simulators, Chromium, or Vega.
+
 ## Interacting
 
 | Tool                     | Description                                                                                  |
