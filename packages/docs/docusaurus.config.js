@@ -172,6 +172,10 @@ const config = {
             from: "/docs/features/ios-launch-performance",
             to: "/docs/features/profiling#profiling-app-launches",
           },
+          {
+            from: "/docs/features/automatic-updates",
+            to: "/docs/fundamentals/installation#update-argent",
+          },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
           { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
