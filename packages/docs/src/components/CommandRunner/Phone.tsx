@@ -8,16 +8,26 @@ import styles from "./styles.module.css";
 
 const FRAMES: Frame[] = ["home", "launch", "tap", "packed", "type", "dark", "url"];
 
-function useAssetBase(): string {
-  return useBaseUrl("/command-runner/");
-}
-
 function ClipPlayer({ clip, onEnded }: { clip: Clip; onEnded: () => void }) {
-  const base = useAssetBase();
+  const base = useBaseUrl("/command-runner/");
+  const videoRef = React.useRef<HTMLVideoElement>(null);
+
+  React.useEffect(() => {
+    let mounted = true;
+    videoRef.current?.play().catch(() => {
+      if (mounted) {
+        onEnded();
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [onEnded]);
+
   return (
     <video
+      ref={videoRef}
       className={styles.screenMedia}
-      autoPlay
       muted
       playsInline
       onEnded={onEnded}
@@ -29,7 +39,7 @@ function ClipPlayer({ clip, onEnded }: { clip: Clip; onEnded: () => void }) {
 }
 
 function Stills({ frame }: { frame: Frame }) {
-  const base = useAssetBase();
+  const base = useBaseUrl("/command-runner/");
   return FRAMES.map((name) => (
     <img
       key={name}

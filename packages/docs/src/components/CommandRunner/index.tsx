@@ -48,7 +48,7 @@ function RunButton({
 }) {
   const Icon = hasRun ? RotateCcw : Play;
   return (
-    <button type="button" className={styles.runButton} disabled={running} onClick={onClick}>
+    <button type="button" className={styles.runButton} onClick={onClick}>
       <Icon size={14} aria-hidden="true" />
       {runLabel(hasRun, running)}
     </button>
@@ -85,7 +85,7 @@ export default function CommandRunner(): React.ReactElement {
             {hasRun ? (
               <TerminalOutput key={stage.playId} text={selected.output} />
             ) : (
-              <p className={styles.outputHint}>Run the command to see the real output.</p>
+              <p className={styles.outputHint}>Run a command to see its recorded output.</p>
             )}
           </div>
         </div>
