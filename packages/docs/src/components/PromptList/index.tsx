@@ -70,14 +70,19 @@ function CopyButton({ text }: { text: string }): React.ReactElement {
   const Icon = COPY_ICONS[state];
 
   return (
-    <button
-      type="button"
-      className={clsx(styles.copy, state === "copied" && styles.copied)}
-      onClick={copy}
-      aria-label={COPY_LABELS[state]}
-      title={COPY_LABELS[state]}>
-      <Icon size={16} strokeWidth={2} aria-hidden="true" />
-    </button>
+    <>
+      <button
+        type="button"
+        className={clsx(styles.copy, state === "copied" && styles.copied)}
+        onClick={copy}
+        aria-label={`${COPY_LABELS.idle}: ${text}`}
+        title={COPY_LABELS[state]}>
+        <Icon size={16} strokeWidth={2} aria-hidden="true" />
+      </button>
+      <span className={styles.status} aria-live="polite">
+        {state === "idle" ? "" : COPY_LABELS[state]}
+      </span>
+    </>
   );
 }
 
