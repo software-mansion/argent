@@ -13,27 +13,26 @@ Each action of the agent has three steps. The agent reads the screen as a list o
 
 ## The element tree
 
-The agent reads the screen with the `describe` tool. The result is an element tree: each button, text, field, and list on the screen, with its role, label, value, state, and position. The agent selects an element by its label, for example “Sign In,” and uses the position from the tree.
+The agent reads the screen with the `describe` tool. The result is an element tree: each button, text, field, and list on the screen, with its role, label, value, state, and position. The agent selects an element by its label (for example, “Sign In”) and uses the position from the tree.
 
 The example below shows a real `describe` result from an iOS simulator, next to a screenshot of the same screen. Select a line in the tree to show its element on the screenshot. Under the tree, an `await-ui-element` call shows how a selector finds the element by its label or value.
 
 <ElementTreeExplorer />
 
-The source of the tree depends on the target:
+The content of the tree depends on the target:
 
-| Target                     | Source of the element tree                                                                                        |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| iOS simulator              | The iOS accessibility system, read by a helper that Argent starts in the simulator. This includes system dialogs. |
-| Physical iPhone            | A test runner app that Argent installs on the phone. The tree covers the app that the agent launched.             |
-| Android emulator or device | The Android accessibility tree, read by the Argent helper app on the device.                                      |
-| Chrome tab on Android      | The page DOM, read through the DevTools connection of Chrome.                                                     |
-| Chromium and Electron      | The page DOM, read through the Chrome DevTools Protocol.                                                          |
-| Mac app                    | The accessibility tree of the app, read by a library that Argent loads into the app when it starts the app.       |
-| Apple TV, Android TV       | The focusable elements, and the element that has the focus.                                                       |
-| Fire TV (Vega)             | The Vega automation toolkit on the device.                                                                        |
-| HarmonyOS                  | The `uitest` tool of the device.                                                                                  |
+| Target                                    | What the tree contains                                                              |
+| ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| iOS simulator                             | The iOS accessibility tree of the screen, including system dialogs                  |
+| Physical iPhone                           | The iOS accessibility tree of the app that the agent launched                       |
+| Android emulator or device                | The Android accessibility tree of the screen                                        |
+| Chromium, Electron, and Chrome on Android | The elements of the web page                                                        |
+| Mac app                                   | The accessibility tree of the app, read by a library that Argent loads into the app |
+| Apple TV, Android TV                      | The focusable elements, and the element that has the focus                          |
+| Fire TV (Vega)                            | The UI tree that the Vega automation toolkit reports                                |
+| HarmonyOS                                 | The UI tree that the `uitest` tool of the device reports                            |
 
-Every target gives the agent the same text format. Thus the agent uses one method on all platforms.
+Every target except Apple TV and Android TV gives the agent the same text format. Thus the agent uses one method on phones, browsers, and desktop apps. On Apple TV and Android TV, the agent gets a list of the focusable elements without positions, and moves the focus with the remote.
 
 ## Positions on the screen
 
@@ -49,16 +48,16 @@ Screenshots still show what the tree cannot show: colors, images, layout, and an
 
 ## How input gets to the device
 
-Argent sends input through the channel that fits each target:
+Argent sends input in the way that fits each target:
 
-- **iOS simulators and Android emulators.** A helper process on your computer sends touch, key, and button events to the simulator or emulator.
-- **Physical Android devices.** The same helper starts a small agent on the phone over adb. Argent stops this agent when the session ends.
-- **Physical iPhones.** A test runner app on the phone performs the taps, swipes, and typing. Argent builds and installs the runner the first time, so the first action takes longer.
-- **Chromium and Electron.** Argent sends mouse and keyboard events to the page through the Chrome DevTools Protocol. A hidden or minimized window does not process mouse input, so Argent refuses the action.
+- **iOS simulators and Apple TV simulators.** Argent sends touch, key, and button events directly to the simulator.
+- **Android emulators.** Argent sends touch events directly to the emulator. Argent sends key and button events over adb, the Android debug connection.
+- **Physical Android devices.** Argent sends input over adb.
+- **Android TV.** Argent sends remote button presses over adb.
+- **Physical iPhones.** A test runner app on the phone performs the taps, swipes, and typing. Argent builds and installs the runner the first time, so the first action takes longer. See [Physical iOS devices](/docs/features/physical-ios-devices).
+- **Chromium and Electron.** Argent sends mouse and keyboard events to the page of the active tab. If the browser stops input to a hidden window, Argent refuses mouse actions and asks you to bring the window to the front.
 - **Mac apps.** The library in the app receives clicks, scrolls, and text. Argent uses its own pointer, so your Mac pointer stays free. See [Mac apps](/docs/features/mac-apps).
-- **Apple TV simulators.** A helper on your computer sends remote button presses as hardware events.
-- **Android TV.** Argent sends key events for the remote buttons over adb.
-- **Fire TV (Vega).** Argent sends remote events through the input tool of the device, over adb.
+- **Fire TV (Vega).** Argent sends remote button presses over adb.
 - **HarmonyOS.** The `uitest` tool of the device performs the taps, swipes, and typing.
 
 TVs move the focus from element to element. Thus on a TV the agent presses the arrow buttons until the target element has the focus, and then presses select.
@@ -78,20 +77,20 @@ To keep the conversation short, Argent does not send the same tree or the same s
 
 ## Waiting and sequences
 
-The agent does not take screenshots in a loop to wait for a screen. The agent asks Argent to wait for a condition, for example “the Done button is visible” or “the screen stopped changing.” Argent checks the element tree until the condition is true or the time limit ends.
+The agent does not take screenshots in a loop to wait for a screen. The agent asks Argent to wait for a condition (for example, “the Done button is visible” or “the screen stopped changing”). Argent checks the element tree until the condition is true or the time limit ends.
 
-When the agent knows several steps in advance, the agent sends them as one sequence. One call replaces several round trips. On iOS simulators, Android, and Chromium, Argent waits for the screen to settle after a tap or an enter key in the sequence.
+When the agent knows several steps in advance, the agent sends them as one sequence. One call replaces several calls, so the steps run faster. On local iOS simulators, Android, and Chromium, Argent waits for the screen to settle after a step that can change the screen: a tap, a hardware button, a wait for an element, or an enter or escape key.
 
 ## Typing and secrets
 
-The agent taps a text field to give it the focus, and then types. Argent types the text into the focused field, or pastes it through the device clipboard.
+The agent taps a text field to give it the focus, and then types. Argent types the text into the focused field, or pastes it in one step. On simulators and emulators, the paste goes through the device clipboard. On Mac apps, Argent inserts the text directly and does not change your Mac clipboard.
 
-A secret placeholder, such as `{{secret:APP_PASSWORD}}`, stays a placeholder in the agent conversation. Argent replaces it with the value from your environment just before it sends the input. Argent shows the placeholder in place of the value in reports, logs, and network results. See [Secrets](/docs/reference/configuration#secrets).
+A secret placeholder, such as `{{secret:APP_PASSWORD}}`, stays a placeholder in the agent conversation. Argent replaces it with the value from your environment just before it sends the input. When the value appears in network captures or console logs, Argent shows the placeholder in place of the value. The screen text still contains the value when the app shows it (for example, in a text field without secure entry). See [Secrets](/docs/reference/configuration#secrets).
 
 ## Trade-offs and limits
 
-- **System dialogs on iOS simulators.** The simulator reads its accessibility settings when it starts. On a simulator that Argent did not start, the tree can miss system dialogs, such as permission prompts. Argent then reads the app’s own view tree, and the result says so. Restart the simulator through Argent to fix this. See [Accessibility on a pre-booted iOS simulator](/docs/reference/tools#accessibility-on-a-pre-booted-ios-simulator).
-- **The Android helper.** Android allows one UiAutomation connection for each device, and the Argent helper uses it. While the helper runs, other UiAutomation tools on the device fail. Argent stops the helper after 3 minutes without use.
-- **One app on a physical iPhone.** The test runner controls the app that the agent launched. To read a system alert, the agent launches the Home screen app.
+- **System dialogs on iOS simulators.** The simulator reads its accessibility settings when it starts. On a simulator that Argent did not start, the tree can miss system dialogs, such as permission prompts. Argent then adds a note to the result. Restart the simulator through Argent to fix this. See [Accessibility on a pre-booted iOS simulator](/docs/reference/tools#accessibility-on-a-pre-booted-ios-simulator).
+- **The Android helper.** Argent reads the Android screen through its helper app on the device. Android lets one UI automation tool read the screen of a device at a time. While the Argent helper app runs, instrumented tests and `uiautomator dump` fail on that device. Argent stops the helper after 3 minutes without use.
+- **One app on a physical iPhone.** The test runner controls the app that the agent launched. To read a system alert or the Home screen, the agent switches the test runner to the system UI, and then back to the app.
 - **Controls without labels.** A game, a map, or a custom-drawn control can have no elements in the tree. The agent then uses screenshots. Add accessibility labels or identifiers to your controls to make interaction more reliable.
 - **TV focus engines.** On Android TV, the system tree does not show focus that react-native-tvos moves with its own focus engine. The agent can still move the focus with the remote and check the result in a screenshot.
