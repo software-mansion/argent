@@ -468,6 +468,7 @@ function isSingleCharacter(label: string): boolean {
 function isUnidentifiedKey(n: DescribeNode): boolean {
   return (
     (n.role === "AXGroup" || n.role === "AXButton") &&
+    !!n.label &&
     !n.identifier &&
     !n.value &&
     n.frame.y >= 0.42 &&
@@ -612,9 +613,14 @@ function collapseSoftwareKeyboard(
     n.frame.height <= 0.16 &&
     n.frame.width <= 0.6;
 
+  const isWithinKeyRows = (f: DescribeFrame): boolean =>
+    f.x >= keyRows.x - 0.015 && f.x + f.width <= keyRows.x + keyRows.width + 0.015;
+
   // Keys named in words (the `123` page's "ampersand") sit in the matched rows.
   const isCollapsedKey = (n: DescribeNode): boolean =>
-    (isUnidentifiedKey(n) && matchedRows.some((r) => isInRow(r, n.frame))) ||
+    (isUnidentifiedKey(n) &&
+      isWithinKeyRows(n.frame) &&
+      matchedRows.some((r) => isInRow(r, n.frame))) ||
     (isBandKey(n) && matchingKeyboardMarker(n, KEYBOARD_UTILITY_MARKERS) !== undefined);
 
   const collapsed = new Set(nodes.filter(isCollapsedKey));

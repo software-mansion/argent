@@ -1899,6 +1899,35 @@ describe("formatDescribeTree", () => {
       ]);
     });
 
+    it("keeps unlabeled buttons and app controls beside a narrower keyboard out of it", () => {
+      const keyboard = systemKeyboard([
+        ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
+        ["A", "S", "D", "F", "G", "H", "J", "K", "L"],
+        ["Z", "X", "C", "V", "B", "N", "M"],
+      ]).map((n) => ({ ...n, frame: { ...n.frame, x: n.frame.x * 0.7 } }));
+      const root: DescribeNode = {
+        role: "AXGroup",
+        frame: { x: 0, y: 0, width: 1, height: 1 },
+        children: [
+          searchField,
+          ...keyboard,
+          leaf({
+            role: "AXButton",
+            label: "Send",
+            frame: { x: 0.85, y: 0.675, width: 0.1, height: 0.062 },
+          }),
+          leaf({ role: "AXButton", frame: { x: 0.3, y: 0.737, width: 0.05, height: 0.062 } }),
+        ],
+      };
+
+      const compact = elementLines(formatDescribeTree(root, { source: "ax-service" }));
+      expect(compact).toContain(
+        "  [software keyboard visible (0.008,0.675,0.721,0.247) — use `keyboard` tool]"
+      );
+      expect(compact).toContain('  AXButton "Send" @(0.9,0.706)');
+      expect(compact).toContain("  AXButton @(0.325,0.768)");
+    });
+
     it("keeps every emoji key, which carries its own identifier", () => {
       const emojiColumns = [0.025, 0.139, 0.254, 0.368, 0.483, 0.597, 0.746, 0.861];
       const emoji = Array.from("😂☺💕👍🙈😴😀🥹❤😊😔✌😎😄😃😅😆😉😍😘😜🤔😏😒😁😌👀😋😇🤗😭🥰");
