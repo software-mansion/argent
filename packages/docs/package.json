@@ -5,6 +5,7 @@
   "scripts": {
     "docusaurus": "docusaurus",
     "encode:video": "./scripts/encode-video.sh",
+    "capture:e2e-playground": "node scripts/e2e-playground/capture.mjs && bunx prettier --write src/components/E2EPlayground/capture/capture.json",
     "start": "docusaurus start",
     "build": "docusaurus build",
     "swizzle": "docusaurus swizzle",

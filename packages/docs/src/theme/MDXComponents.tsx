@@ -2,7 +2,9 @@ import MDXComponents from "@theme-original/MDXComponents";
 
 import { Card, Cards } from "@site/src/components/Cards";
 import CommandRunner from "@site/src/components/CommandRunner";
+import E2EPlayground from "@site/src/components/E2EPlayground";
 import ElementTreeExplorer from "@site/src/components/ElementTreeExplorer";
+import InstallBuilder from "@site/src/components/InstallBuilder";
 import InstallCommand from "@site/src/components/InstallCommand";
 import Prompt from "@site/src/components/Prompt";
 import PromptList from "@site/src/components/PromptList";
@@ -14,7 +16,9 @@ export default {
   Card,
   Cards,
   CommandRunner,
+  E2EPlayground,
   ElementTreeExplorer,
+  InstallBuilder,
   InstallCommand,
   Prompt,
   PromptList,
