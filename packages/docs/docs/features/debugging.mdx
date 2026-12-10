@@ -12,7 +12,7 @@ sidebar_custom_props:
 Argent lets your agent look inside the running app while it finds the cause of a bug. Your agent can:
 
 - [Read the console logs](#what-did-the-app-log) of React Native, Chromium, and Electron apps.
-- [Read the logs from before a crash](#why-did-it-crash), and the native crash reports of iOS and Android.
+- [Read the native crash reports](#why-did-it-crash) of iOS simulators and Android, and the app logs from before a crash.
 - [Inspect the network requests](#what-did-the-network-do) and their responses.
 - [Run JavaScript in the app](#what-is-in-the-app-state) to read a store or call a function.
 - [Find the React component](#what-is-on-screen) that renders an element, with its source file and line.
@@ -20,6 +20,7 @@ Argent lets your agent look inside the running app while it finds the cause of a
 - [Read the cookies and the storage](#what-is-in-the-browser) of Chromium and Electron apps.
 - [Reproduce the bug](#reproduce-the-bug) with a restart, a reload, a permission change, or a link.
 - [Record the screen](/docs/features/screen-recording) to show the bug in a video.
+- [Measure the launch time](/docs/features/profiling#profiling-app-launches) of an iOS app.
 - [Find out why the app is slow](#why-is-it-slow) with the profilers.
 
 <Video
@@ -39,9 +40,9 @@ In a React Native app that uses React Native DevTools, the agent also sees up to
 
 ## Why did it crash?
 
-When the app crashes, Argent keeps its console logs for 24 hours. The agent reads the last logs before the crash after the app restarts.
+Argent keeps the console logs of each session for 24 hours. When the app crashes, the agent reads the last logs before the crash.
 
-For a crash in native code, the agent reads the crash reports that iOS saves on your Mac and the Android system log.
+For a crash in native code, the agent reads the crash reports that your Mac saves for iOS simulators, and the Android system log.
 
 ## What did the network do?
 
@@ -61,7 +62,7 @@ On every platform, the agent can [take a screenshot and read the elements on scr
 
 ## What is in the browser?
 
-In Chromium and Electron apps, the agent lists the open tabs. It reads and changes the cookies and the local storage of the page. The agent debugs the window of an Electron app in the same way as a web page.
+In Chromium and Electron apps, the agent lists the open tabs. It reads and changes the cookies, the local storage, and the session storage of the page. The agent debugs the window of an Electron app in the same way as a web page.
 
 ## Reproduce the bug
 
@@ -91,7 +92,7 @@ For a slow screen, a UI hang, or a slow launch, see [Profiling](/docs/features/p
 
 - The React component tree and the JavaScript reload are not available in Vega, Chromium, and Electron apps.
 - The native view tree is available on iOS simulators and in Mac apps that are not Mac Catalyst apps. In a Mac Catalyst app, the agent reads the elements on screen instead.
-- Hermes keeps 1000 logs at most before the agent connects. If the app writes more logs, the agent does not see the oldest logs.
+- A React Native app keeps 1000 logs at most before the agent connects. If the app writes more logs, the agent does not see the oldest logs.
 
 ## Learn more
 

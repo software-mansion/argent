@@ -109,7 +109,7 @@ Argent saves each session to disk. The agent can load an earlier session and que
 ## Limits
 
 - Profiling is not available for Chromium, Electron, and Vega apps.
-- A launch measurement or trace ends at the first frame. Work after it, such as JavaScript bundle loading or the first render of a React Native screen, is not in the result. The first frame is often only a splash screen.
+- A launch trace ends at the first frame. A launch measurement also ends there, unless the app registers extended launch tasks with iOS. Later work, such as JavaScript bundle loading or the first render of a React Native screen, is not in the result. The first frame is often only a splash screen.
 - A launch trace on a simulator has no launch phases.
 - On a simulator, Xcode 26.4.x stalls when it records a launch. Argent stops before it launches the app. Use Xcode 27 or a physical iPhone.
 - With Xcode 26.4.1, the export of a launch trace can crash, so the result can be incomplete. Open the saved trace in Instruments, or use Xcode 27 and record again.
