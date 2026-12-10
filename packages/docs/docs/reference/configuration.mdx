@@ -251,7 +251,7 @@ Argent finds whole values in these forms:
 
 A value shorter than 6 characters counts only where no letter or digit is next to it. Thus a PIN `4821` stays in the number `14821`. Numbers and booleans stay unchanged in structured results. A body preview or log entry that Argent cuts inside a known value shows the placeholder, not the start of the value.
 
-Argent redacts each line of the `debugger-log-registry` log file when it writes that line. A secret that Argent learns later shows as its placeholder in `entries` and `clusters`, while earlier lines in `file` stay as written.
+Argent redacts each line of the `debugger-log-registry` log file when it writes that line. During a debugger session, typed and received secrets apply at once, while Argent reloads secrets files about once per second. A secret that Argent learns later shows as its placeholder in `entries` and `clusters` while that value stays in memory and fits whole inside the preview. Earlier lines in `file`, or a value that the preview cut already split, stay as written.
 
 Argent does not find a partial slice that the app logs itself, or a value that the app or a URL parser changed (for example, a value in base64 or a URL that loses its tabs and line breaks). Data that is not a secret stays visible (for example, a token that the server issues).
 
