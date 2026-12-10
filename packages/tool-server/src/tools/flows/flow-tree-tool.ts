@@ -35,7 +35,7 @@ export function createFlowTreeTool(
 ): ToolDefinition<z.infer<typeof zodSchema>, { tree: string }> {
   return {
     id: "e2e-tree",
-    description: `Read the tree that e2e steps use to resolve selectors. Use when writing a recording step or diagnosing replay. For general UI inspection, use the interaction tree or \`describe\`.
+    description: `Read the tree that e2e steps use to resolve selectors. Use when writing a recording step or diagnosing replay. For general UI inspection, use \`describe\` or the element tree returned by an interaction tool.
 Returns \`{ tree }\` with one element per line in reading order and normalized frames. For selectors, map disabled, selected, checked, and unchecked marks to \`disabled: true\`, \`selected: true\`, \`checked: true\`, and \`checked: false\`. A center tap on a \`covered\` element reaches a cover listed in the tree.
 Reads the current screen without settling. Fails if the target has no runner tree or the read fails.`,
     zodSchema,

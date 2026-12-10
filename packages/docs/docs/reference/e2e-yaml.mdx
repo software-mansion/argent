@@ -68,6 +68,8 @@ Argent reads a file without `version` as version 1. Set `version: 2` in a new fi
 
 ### Repair or update an existing test
 
+On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 2`.
+
 On iOS simulators, version 1 resolves selectors against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 2.
 
 Keep the original file while you validate a copy. For an older file, set a single `version: 2` key in the copy.
@@ -234,7 +236,6 @@ The platforms give these states:
 
 - A mixed control has no on/off state: an indeterminate checkbox, `aria-checked="mixed"`, `aria-pressed="mixed"`, and a native Mac checkbox with the value `2`. `checked: true` and `checked: false` do not match it. In the web view of a Mac app, a mixed checkbox reads as off.
 - On an iOS simulator and a Mac app, a checkable element shows its state as a mark, not as a `0` or `1` value.
-- On Android TV, `selected` can also mark the item that the D-pad focus highlights.
 - `aria-current` does not make an element selected.
 - On Android and Chromium, an element with a state whose text is on an element inside it, such as a tab around its title, takes that text. A text check with no state field reads the inner element.
 - On Chromium, a checkbox or a radio input has the text of its `aria-labelledby`, its `aria-label`, its `<label>` elements, or its `title`, never its form value. A checkbox and its `<label>` thus have the same text. To tap the checkbox, add `role: input`.
