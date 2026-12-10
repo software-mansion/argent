@@ -13,14 +13,14 @@ Argent drives apps on the platforms in this table. The sections below give the r
 
 <PlatformChecker />
 
-| Platform                              | Devices                                                          | Your computer                                      |
-| ------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
-| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud     | macOS with Xcode. For Argent Cloud, macOS or Linux |
-| [Android](#android)                   | Emulators, physical devices, and emulators on Argent Cloud       | macOS, Linux, or Windows                           |
-| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV       | See [TV](#tv)                                      |
-| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers | macOS, Linux, or Windows                           |
-| [Mac apps](#mac-apps)                 | Your own Mac apps                                                | macOS 14.4 or later                                |
-| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                | macOS or Windows. For phones only, also Linux      |
+| Platform                              | Devices                                                          | Your computer                                              |
+| ------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud     | macOS with Xcode. For Argent Cloud, macOS or Linux         |
+| [Android](#android)                   | Emulators, physical devices, and emulators on Argent Cloud       | macOS, Linux, or Windows. For Argent Cloud, macOS or Linux |
+| [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV       | See [TV](#tv)                                              |
+| [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers | macOS, Linux, or Windows                                   |
+| [Mac apps](#mac-apps)                 | Your own Mac apps                                                | macOS 14.4 or later                                        |
+| [HarmonyOS](#harmonyos)               | Phones and DevEco Studio emulators (experimental)                | macOS or Windows. For phones only, also Linux              |
 
 <Video
   src="/video/ios-android-web.mp4"
@@ -38,7 +38,7 @@ Argent includes the Argent Cloud CLI for macOS with Apple silicon and for Linux.
 Argent also drives physical iPhones that you connect to your Mac with a cable or over the network in Xcode. On a physical iPhone, these limits apply:
 
 - The agent works in one app at a time.
-- Some simulator tools do not work, for example network capture and rotation on command.
+- Some simulator tools do not work (for example, network capture and rotation on command).
 - Physical iPads are not supported yet.
 
 See [Physical iOS devices](/docs/features/physical-ios-devices) for the setup and the full list of limits.
@@ -54,7 +54,7 @@ Argent drives Android emulators and physical Android devices with USB debugging 
   caption="The agent drives a physical Pixel in the same way as an emulator"
 />
 
-Several agents can use the same Android virtual device at the same time. Each agent then starts its own read-only emulator, which keeps the virtual device unchanged. If you start an emulator of that virtual device yourself, start it with the `-read-only` option. Otherwise, the agents cannot start their emulators. See the [tools reference](/docs/reference/tools#devices-and-apps).
+By default, Argent starts one writable emulator for each Android virtual device. When that emulator already runs, Argent uses it. To run several emulators of one virtual device at the same time, ask the agent to start them read-only. A read-only emulator keeps the virtual device unchanged. A read-only emulator cannot run next to a writable emulator of the same virtual device. Thus, when the agents use read-only emulators, start your own emulator of that virtual device with the `-read-only` option. See the [tools reference](/docs/reference/tools#devices-and-apps).
 
 <details>
 <summary>A screen capture service keeps running on a physical device</summary>
@@ -79,11 +79,11 @@ The agent folds and unfolds the iPhone Duo simulator and foldable Android emulat
 
 The agent moves through a TV app with the arrow and select buttons of the remote. After each press, the agent reads which element has the focus. The agent does not use touch gestures on a TV.
 
-| TV platform              | Devices                                             | Requirements                                                         |
-| ------------------------ | --------------------------------------------------- | -------------------------------------------------------------------- |
-| Apple TV                 | tvOS simulators                                     | macOS with Xcode. Xcode downloads tvOS when needed                   |
-| Android TV and Google TV | Emulators and devices                               | The same tools as [Android](#android)                                |
-| Fire TV                  | Vega virtual devices and Fire TV devices on Vega OS | macOS or Ubuntu with the Vega SDK and the Android SDK Platform Tools |
+| TV platform              | Devices               | Requirements                                                                                     |
+| ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------ |
+| Apple TV                 | tvOS simulators       | macOS with Xcode and the tvOS simulator runtime (install it in the Components settings of Xcode) |
+| Android TV and Google TV | Emulators and devices | The same tools as [Android](#android)                                                            |
+| Fire TV                  | Vega Virtual Devices  | macOS or Ubuntu with the Vega SDK and the Android SDK Platform Tools                             |
 
 <Video
   src="/video/tv.mp4"
@@ -94,7 +94,7 @@ The agent moves through a TV app with the arrow and select buttons of the remote
 
 ## Electron and web
 
-Argent controls Electron apps and web apps in Chrome or other Chromium browsers. This includes the web build of a React Native or Expo app. The agent clicks, scrolls, drags, and types with the mouse and the keyboard. The agent can also read the page structure, switch tabs, read cookies and storage, and inspect network traffic.
+Argent controls Electron apps and web apps in Chrome or other Chromium browsers. This includes the web build of a React Native or Expo app. The agent clicks, scrolls, drags, and types with the mouse and the keyboard. The agent can also read the page structure, switch tabs, read and change cookies and storage, and inspect network traffic.
 
 To connect, start the browser or the app with the `--remote-debugging-port` option. Argent can also start your Electron app.
 
@@ -123,7 +123,7 @@ Argent drives HarmonyOS phones with USB debugging turned on and DevEco Studio em
 
 On HarmonyOS, the agent reads the screen, takes screenshots, and opens URLs. The agent taps, swipes, pinches, types, and presses buttons. The agent also starts, restarts, and installs apps. These limits apply:
 
-- Other tools do not work, for example rotation, custom gestures, screen recording, profiling, and JavaScript debugging.
+- Other tools do not work (for example, rotation, custom gestures, screen recording, profiling, and JavaScript debugging).
 - To install an app, give the agent a single `.hap` file.
 - Huawei offers the emulator image for download only in mainland China. Outside mainland China, you cannot create an emulator until you get an image.
 
