@@ -208,9 +208,7 @@ export async function resolveRunningVvdSerial(): Promise<string> {
   // Enforced after a miss only: sleep + retry while time remains. The first attempt
   // always runs and none starts past the deadline, so the loop header needs no check.
   for (let attempt = 0; attempt < 5; attempt++) {
-    const vvd = (await listVegaDevices()).find(
-      (d) => d.kind === "vvd" && d.state === "running" && d.serial
-    );
+    const vvd = (await listVegaDevices()).find((d) => d.state === "running" && d.serial);
     if (vvd?.serial) return vvd.serial;
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 1_000));

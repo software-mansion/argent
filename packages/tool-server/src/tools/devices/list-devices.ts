@@ -652,7 +652,7 @@ async function resolveVvdShadowAdbSerials<T extends { serial: string }>(
   vega: readonly VegaDevice[]
 ): Promise<Set<string>> {
   // Skip the `ps` spawn on the common no-Vega path; list-devices is alwaysLoad.
-  if (!vega.some((d) => d.kind === "vvd" && d.state === "running")) return new Set();
+  if (!vega.some((d) => d.state === "running")) return new Set();
   const vvdPorts = await listRunningVvdConsolePorts();
   if (vvdPorts.size === 0) return new Set();
   const shadows = new Set<string>();
