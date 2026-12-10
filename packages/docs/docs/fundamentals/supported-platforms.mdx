@@ -34,7 +34,7 @@ Argent drives iOS simulators on a Mac with Xcode. On a computer without Xcode (f
 Argent also drives physical iPhones that you connect to your Mac with a cable or over the network in Xcode. On a physical iPhone, these limits apply:
 
 - The agent works in one app at a time.
-- Some simulator tools do not work, for example network capture and rotation on command.
+- Some simulator tools do not work (for example, network capture and rotation on command).
 - Physical iPads are not supported yet.
 
 See [Physical iOS devices](/docs/features/physical-ios-devices) for the setup and the full list of limits.
@@ -75,11 +75,11 @@ The agent folds and unfolds the iPhone Duo simulator and foldable Android emulat
 
 The agent moves through a TV app with the arrow and select buttons of the remote. After each press, the agent reads which element has the focus. The agent does not use touch gestures on a TV.
 
-| TV platform              | Devices               | Requirements                                       |
-| ------------------------ | --------------------- | -------------------------------------------------- |
-| Apple TV                 | tvOS simulators       | macOS with Xcode. Xcode downloads tvOS when needed |
-| Android TV and Google TV | Emulators and devices | The same tools as [Android](#android)              |
-| Fire TV                  | Vega Virtual Devices  | The Vega SDK and the Android SDK Platform Tools    |
+| TV platform              | Devices               | Requirements                                                                                     |
+| ------------------------ | --------------------- | ------------------------------------------------------------------------------------------------ |
+| Apple TV                 | tvOS simulators       | macOS with Xcode and the tvOS simulator runtime (install it in the Components settings of Xcode) |
+| Android TV and Google TV | Emulators and devices | The same tools as [Android](#android)                                                            |
+| Fire TV                  | Vega Virtual Devices  | The Vega SDK and the Android SDK Platform Tools                                                  |
 
 <Video
   src="/video/tv.mp4"
@@ -119,7 +119,7 @@ Argent drives HarmonyOS phones with USB debugging turned on and DevEco Studio em
 
 On HarmonyOS, the agent reads the screen, takes screenshots, and opens URLs. The agent taps, swipes, pinches, types, and presses buttons. The agent also starts, restarts, and installs apps. These limits apply:
 
-- Other tools do not work, for example rotation, custom gestures, screen recording, profiling, and JavaScript debugging.
+- Other tools do not work (for example, rotation, custom gestures, screen recording, profiling, and JavaScript debugging).
 - To install an app, give the agent a single `.hap` file.
 - Huawei offers the emulator image for download only in mainland China. Outside mainland China, you cannot create an emulator until you get an image.
 
