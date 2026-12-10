@@ -6,6 +6,7 @@ import { ServiceState, type Registry } from "@argent/registry";
 import type { AXTreeResponse } from "../../src/blueprints/ax-service";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
+import { claimKey, deviceClaims } from "../../src/utils/device-claims";
 
 // Runs of each file version through the REAL `e2e-execute`. On an iOS simulator
 // a file older than `version: 3` runs on the runner from before version 3
@@ -227,7 +228,11 @@ function device(
       return {};
     },
     invokeTool: async (id: string, args: Record<string, unknown>, options?: object) => {
-      if (id === "list-devices") return { devices: [] };
+      if (id === "list-devices") {
+        return {
+          devices: [{ platform: "ios", kind: "simulator", udid: LOCAL, state: "Booted" }],
+        };
+      }
       // A nested run on the same device, as the real registry runs it.
       if (id === "e2e-execute") {
         return createRunFlowTool(d.registry).execute({}, args as never, options as never);
@@ -362,6 +367,26 @@ describe("the runner each version runs on", () => {
 
     it(`${MAC_APP} runs every version on the current runner`, () =>
       runsEveryVersionOnTheCurrentRunner(MAC_APP, "macos"));
+  });
+});
+
+describe("the device a run picks", () => {
+  // The claim a run takes on the device it picks for its session ends with the
+  // run, on either runner: released, the device is then free for another session.
+  it.each([[2], [3]])("frees the claim of a version %i run once released", async (version) => {
+    await writeFlow("flow", version, [READY]);
+    const r = await createRunFlowTool(device().registry).execute(
+      {},
+      { name: "flow", project_root: root },
+      { session: "a", signal: new AbortController().signal } as never
+    );
+    try {
+      expect("steps" in r && statuses(r)).toEqual(["assert:pass"]);
+      expect(deviceClaims.release("a")).toEqual([claimKey(LOCAL)]);
+      expect(await deviceClaims.ownerOf(claimKey(LOCAL), "b")).toBeUndefined();
+    } finally {
+      deviceClaims.release("a");
+    }
   });
 });
 
