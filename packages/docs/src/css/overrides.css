@@ -199,6 +199,18 @@ td code {
   color: var(--swm-navy-light-100);
 }
 
+:root[data-theme="dark"] .button--secondary {
+  --ifm-button-background-color: var(--swm-navy-dark-80);
+  --ifm-button-border-color: var(--swm-navy-dark-80);
+  color: var(--swm-off-white);
+}
+
+:root[data-theme="dark"] .button--secondary:hover {
+  --ifm-button-background-color: var(--swm-navy-dark-70);
+  --ifm-button-border-color: var(--swm-navy-dark-70);
+  color: var(--swm-off-white);
+}
+
 /* Code blocks read as flat surfaces - no drop shadow, no border. */
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
