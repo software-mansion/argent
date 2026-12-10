@@ -287,7 +287,7 @@ export default function Home(): React.JSX.Element {
         </ul>
         <p>
           See <Link to="/docs/fundamentals/supported-platforms">Supported platforms</Link> for the
-          interaction model of each target.
+          requirements and the limits of each platform.
         </p>
 
         <Heading as="h2" id="explore-the-docs">
