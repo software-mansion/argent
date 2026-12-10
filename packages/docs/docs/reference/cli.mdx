@@ -62,6 +62,8 @@ Run `argent --help` for the list of commands, and `argent <command> --help` for 
 | `--yes`, `-y`         | Do not prompt                                                                                             |
 | `--no-telemetry`      | Turn telemetry off                                                                                        |
 
+`argent update` exits with code `1` when `--version` is not a stable version number, or when an update fails.
+
 `argent update` and `argent uninstall` use the package manager that installed the global `argent` on `PATH`: npm, pnpm, Bun, or Yarn Classic.
 
 Global installations support [automatic updates](/docs/features/automatic-updates). Project-local installations and a tool server started with `argent server start` require confirmation.
@@ -174,17 +176,17 @@ The [`argent e2e` command](/docs/reference/e2e-yaml#the-argent-e2e-command) sect
 
 Options of `argent server start`:
 
-| Option                 | Description                                                                               |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| `--port <n>`, `-p <n>` | The port. `0` picks a free port. Default: `3001`                                          |
-| `--host <h>`           | The bind address. Default: `127.0.0.1`. Use `0.0.0.0` to listen on all network interfaces |
-| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests. Default: `0`, which never stops                |
-| `--detach`, `-d`       | Start the tool-server in the background and return                                        |
-| `--force`              | Stop the running tool-server of this install first                                        |
-| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server      |
-| `--json`               | Print one JSON line when the tool-server listens                                          |
+| Option                 | Description                                                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <n>`, `-p <n>` | The port to listen on. `0` picks a free port. Default: `3001`                                                                                       |
+| `--host <h>`           | The address to listen on. Default: `127.0.0.1`, which accepts connections from this machine only. Use `0.0.0.0` to listen on all network interfaces |
+| `--idle-timeout <m>`   | Stop after `<m>` minutes without requests. Default: `0`, which never stops                                                                          |
+| `--detach`, `-d`       | Start the tool-server in the background and return                                                                                                  |
+| `--force`              | Stop the running tool-server of this install first                                                                                                  |
+| `--no-auth`            | Do not require a token. Every client that can reach the port can use the tool-server                                                                |
+| `--json`               | Print one JSON line when the tool-server listens                                                                                                    |
 
-By default, `argent server start` makes a token and prints a connection string for [`argent link`](#argent-link).
+By default, `argent server start` creates a token and prints a connection string for [`argent link`](#argent-link). When a tool-server of this install already runs, the command exits with code `1`, unless you pass `--force`.
 
 `argent server start` uses the same Node.js executable as the CLI in both foreground and detached mode.
 If that executable no longer exists, or the CLI runs under Bun, Deno, or Electron, Argent uses `node` from `PATH`.
@@ -204,11 +206,11 @@ See [`ARGENT_HOME_DIR`](/docs/reference/configuration#argent-home) to keep the s
 
 `argent lens` opens the [Argent Lens](/docs/features/lens) window and runs a coding agent in the current terminal. The command runs on macOS only. Run `argent enable argent-lens` first. When more than one agent is installed, the window shows a picker.
 
-| Option                   | Description                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `--agent <id>`, `-a`     | The agent to run: `claude`, `codex`, `gemini`, `opencode`, or `cursor`                                          |
-| `--terminal <app>`, `-t` | `iterm` or `terminal`. The app that opens the agent when the current terminal is neither iTerm nor Terminal.app |
-| `--forget`               | Forget the agent that you chose to remember in the picker, then exit                                            |
+| Option                         | Description                                                                                                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--agent <id>`, `-a <id>`      | The agent to run: `claude`, `codex`, `gemini`, `opencode`, or `cursor`                                                                                                                                                                                   |
+| `--terminal <app>`, `-t <app>` | `iterm` or `terminal`: the app for a new agent window. Argent opens a new window only when it cannot run the agent in the current terminal (for example, when the output goes to a pipe). Default: `iterm` when iTerm is installed, otherwise `terminal` |
+| `--forget`                     | Forget the agent that you chose to remember in the picker, then exit                                                                                                                                                                                     |
 
 ## `argent link`
 
@@ -219,15 +221,17 @@ The target is one of these:
 - `argent://[<token>@]<host>:<port>`: the connection string that `argent server start` prints.
 - `http(s)://<host>[:<port>][/path]`: the URL of a reverse proxy or a tunnel.
 
-| Option                 | Description                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `--host <h>`           | The remote host. Argent does not accept a wildcard address such as `0.0.0.0` |
-| `--port <n>`, `-p <n>` | The remote port. Default: `3001`                                             |
-| `--token <t>`          | The token of a tool-server that requires one                                 |
-| `--no-verify`          | Do not check the tool-server with `GET /tools` before Argent saves the link  |
-| `--yes`, `-y`          | Do not prompt. Requires a target or `--host`                                 |
+| Option                 | Description                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--host <h>`           | The host name or IP address of the tool-server. Argent does not accept a wildcard address such as `0.0.0.0` |
+| `--port <n>`, `-p <n>` | The port of the tool-server. Default: `3001`                                                                |
+| `--token <t>`          | The token of a tool-server that requires one                                                                |
+| `--no-verify`          | Save the link without first checking that the tool-server answers                                           |
+| `--yes`, `-y`          | Do not prompt. Requires a target or `--host`                                                                |
 
 Without a target, `--host`, and `--yes`, `argent link` asks for the host and the port.
+
+Before Argent saves the link, it checks that the tool-server answers. When the check fails, `argent link` asks what to do. With `--yes`, it exits with code `1` instead.
 
 ## `argent unlink`
 
@@ -239,11 +243,11 @@ Without a target, `--host`, and `--yes`, `argent link` asks for the host and the
 
 ## Feature flags
 
-| Command                                           | Description                                                                                                                      |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `argent enable <flag> [--scope global\|project]`  | Enable a feature flag. Default scope: `global`                                                                                   |
-| `argent disable <flag> [--scope global\|project]` | Remove the flag from the scope. The value in the other scope then applies. Without one, the flag is off. Default scope: `global` |
-| `argent flags [--json]`                           | List the feature flags and their state. A project value overrides a global value                                                 |
+| Command                                           | Description                                                                                                                                                                                                                |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argent enable <flag> [--scope global\|project]`  | Enable a feature flag. Default scope: `global`                                                                                                                                                                             |
+| `argent disable <flag> [--scope global\|project]` | Disable a feature flag. Default scope: `global`. For a flag that is on by default, Argent saves `false` in the scope. For other flags, Argent removes the flag from the scope, so a value in the other scope still applies |
+| `argent flags [--json]`                           | List the feature flags and their state. A project value overrides a global value                                                                                                                                           |
 
 [Feature flags](/docs/reference/configuration#feature-flags) lists the flags and where Argent stores them.
 
