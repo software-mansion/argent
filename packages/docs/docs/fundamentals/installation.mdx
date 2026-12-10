@@ -187,6 +187,19 @@ argent init
 
 Argent’s own dependencies still come from your configured npm registry.
 
+## Update Argent
+
+The tool server checks npm for a new Argent version when it starts and every 24 hours. What happens next depends on the install type:
+
+- **Global install:** Argent installs the update in the background after the tool server has had no tool calls for 10 minutes.
+- **Project install:** The agent asks you before it updates Argent. Commit the files that the update changes, so that your team gets the same version.
+
+The agent also asks before it updates a tool server that you started with `argent server start`.
+
+To update now, run `argent update`. With a project install, run `npx argent update` in the project.
+
+To make the agent ask before every update, run `argent config set autoUpdate.enabled false`. To stay on one version, set [`ARGENT_DISABLE_UPDATE_CHECK=1`](/docs/reference/configuration#tool-server) in the environment of the tool server.
+
 ## Argent Cloud CLI
 
 [Argent Cloud](/docs/cloud/fundamentals/getting-started) hosts iOS simulators and Android emulators. Argent 0.38.0 and later include the Argent Cloud CLI on these platforms:
