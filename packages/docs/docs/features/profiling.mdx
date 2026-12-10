@@ -40,7 +40,7 @@ Argent has two profilers. The agent can run one profiler or both profilers at th
 3. The agent stops the profiler. Argent saves the data.
 4. The agent reads a report of the problems that Argent found.
 
-A screen capture uses CPU on the device and changes the results. Thus, while a profiler records, Argent does not take a screenshot after each tap. The agent can still take a screenshot when it must see the screen.
+Screenshots and element reads use CPU on the device and change the results. Thus, while a profiler records, Argent does not take a screenshot or read the elements on screen after each action, such as a tap, a swipe, or typing. The agent can still do both when it must see the screen.
 
 ## Slow screens and renders
 
@@ -116,9 +116,9 @@ Argent saves each session to disk. The agent can load an earlier session and que
 - On iPhones with iOS 18, a measurement can return fewer than five launches. Argent reports the number of launches. Run the measurement again for a full set.
 - Argent records from the start of the session only. Start the profiler before you do the interaction.
 - The native profiler stops recording after 10 minutes.
-- One agent at a time can record a React profile of an app. If another agent records, Argent tells the agent which agent owns the recording. The agent asks you before it takes over.
-- A React recording that the agent does not check for 5 minutes is stale. Another agent can take it over without asking you. Argent tells both agents about the takeover.
-- On React Native 0.84 and older, a second agent that connects to the same app disconnects the first agent. The first agent loses its recording.
+- Agents that use the same [tool-server](/docs/fundamentals/mcp-server#how-the-mcp-server-works) share its React recordings. One tool-server at a time can record a React profile of an app. If an agent on another tool-server records, the agent asks you before it takes over.
+- A React recording that no agent checks for 5 minutes is stale. An agent on another tool-server can take it over without asking you. Argent tells both agents about the takeover. An agent on the same tool-server asks you before it discards a stale recording.
+- On React Native 0.84 and older, a second tool-server or another debugger that connects to the same app disconnects the first tool-server. Its agent loses the recording and sees a lost debugger connection.
 - A JavaScript reload ends a React recording, and Argent does not keep its data. The same is true when the debugger connection is lost.
 - A component that unmounts before the session stops can lose its name in the report.
 - Instruments can report a leak only after a leak check that starts after the leak. Keep recording for about 25 seconds after the suspected leak.
