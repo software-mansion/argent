@@ -1,0 +1,104 @@
+name: Sync Claude plugin
+
+# Starts the "Sync with Argent" workflow (sync.yml) in the argent-plugins
+# repository for every stable release, and waits for its result. That workflow
+# copies packages/skills/skills from tag v<version> into the plugin, sets the
+# plugin's version, and pushes to main, which releases the plugin.
+#
+# Triggers:
+#
+#   workflow_run       → after "Publish npm package" succeeds for a stable v*
+#                        tag, so the plugin never names a version that npm
+#                        doesn't have. A publish started by hand isn't
+#                        followed: dispatch this workflow after it.
+#   workflow_dispatch  → syncs the plugin with a stable version, e.g. to retry
+#                        a failed sync.
+#
+# Syncing the version the plugin already has changes nothing, so a retry is
+# safe. Every attempt of a publish run starts this workflow, so re-running a
+# job in an older release's publish run asks for that release again. sync.yml
+# refuses a version older than the plugin's, and this run fails.
+
+on:
+  workflow_run:
+    workflows:
+      - "Publish npm package"
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Stable version to sync (e.g. 0.37.2); the plugin takes its skills from tag v<version>"
+        required: true
+        type: string
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # A release is a publish run for a pushed v* tag, and that run's
+    # head_branch is the tag name. A canary's is main, a prerelease tag has
+    # a "-", and a dry run is always a dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v') &&
+       !contains(github.event.workflow_run.head_branch, '-'))
+    # argent-plugins is reached with the app's token, not GITHUB_TOKEN.
+    permissions: {}
+    env:
+      PLUGINS_REPO: software-mansion/argent-plugins
+
+    steps:
+      # Narrowed to the one repository and the one permission the step below
+      # uses, whatever else the app is granted.
+      - name: Create a token for argent-plugins
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.ARGENT_PLUGINS_SYNC_APP_ID }}
+          private-key: ${{ secrets.ARGENT_PLUGINS_SYNC_PRIVATE_KEY }}
+          owner: software-mansion
+          repositories: argent-plugins
+          permission-actions: write
+
+      # The version is the input or the tag without its "v". sync.yml refuses
+      # anything that isn't a stable X.Y.Z, so it isn't checked here.
+      - name: Sync the plugin
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+
+          # return_run_details makes the API answer with the run it started.
+          run=$(gh api --method POST "repos/${PLUGINS_REPO}/actions/workflows/sync.yml/dispatches" \
+            -f ref=main -f "inputs[version]=${VERSION}" -F return_run_details=true)
+          run_id=$(jq -r '.workflow_run_id // empty' <<<"$run")
+          url=$(jq -r '.html_url // empty' <<<"$run")
+          if [ -z "$run_id" ]; then
+            echo "::error::The sync was started, but GitHub did not say which run it is. Check https://github.com/${PLUGINS_REPO}/actions/workflows/sync.yml"
+            exit 1
+          fi
+          echo "Started ${url}"
+
+          # A sync takes about half a minute. The rest of the 15 minutes is for
+          # one that queues behind another sync in argent-plugins.
+          for attempt in $(seq 1 90); do
+            sleep 10
+            # A failed request says nothing about the sync: ask again.
+            run=$(gh api "repos/${PLUGINS_REPO}/actions/runs/${run_id}") || continue
+            if [ "$(jq -r .status <<<"$run")" != "completed" ]; then
+              continue
+            fi
+            conclusion=$(jq -r .conclusion <<<"$run")
+            if [ "$conclusion" != "success" ]; then
+              echo "::error::The sync with Argent ${VERSION} ended with '${conclusion}': ${url}"
+              exit 1
+            fi
+            echo "The plugin is in sync with Argent ${VERSION}: [sync run](${url})" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done
+          echo "::error::The sync with Argent ${VERSION} has not finished after 15 minutes: ${url}"
+          exit 1
