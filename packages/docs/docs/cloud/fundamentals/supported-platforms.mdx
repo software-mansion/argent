@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Supported platforms
 title: Argent Cloud supported platforms
-description: The Argent Cloud CLI runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators and Android emulators, not physical devices.
+description: The Argent Cloud CLI runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators and Android emulators.
 sidebar_custom_props:
   icon: layers
 ---
@@ -25,7 +25,7 @@ Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. To install th
 
 ## Hosted devices
 
-Argent Cloud hosts these devices:
+Argent Cloud hosts iOS simulators and Android emulators:
 
 | Device           | Status        |
 | ---------------- | ------------- |
@@ -33,7 +33,9 @@ Argent Cloud hosts these devices:
 | Android emulator | Supported     |
 | Physical device  | Not available |
 
-The iOS device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
+### iOS simulators
+
+The device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
 
 ```bash
 argent cloud simctl list devices available
@@ -41,4 +43,6 @@ argent cloud simctl list devices available
 
 A new session can start with one pre-booted iPhone simulator. Create more simulators with `argent cloud simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
 
-The agent reserves an Android emulator when your task needs one. Argent connects the emulator to adb on your computer, so your computer needs the Android SDK Platform Tools. See [Android emulators](/docs/cloud/integrations/argent#android-emulators).
+### Android emulators
+
+The agent reserves an Android emulator when your task needs one. Argent connects the emulator to adb on your computer, so install the Android SDK Platform Tools first. See [Android emulators](/docs/cloud/integrations/argent#android-emulators).

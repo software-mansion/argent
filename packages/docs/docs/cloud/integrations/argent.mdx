@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Argent
 
-Argent, the toolkit for AI agents, controls the hosted iOS simulators and Android emulators through the Argent Cloud CLI that it includes. The agent sees the hosted devices and your local devices in the same device list.
+Argent, the toolkit for AI agents, controls hosted iOS simulators and Android emulators through the Argent Cloud CLI that it includes. The agent sees them in the same device list as your local devices.
 
 ## Setup
 
@@ -24,14 +24,14 @@ Argent uses the login and the session of the CLI that it includes. If you are no
 
 ## Android emulators
 
-You do not reserve an Android emulator yourself. The agent reserves one with the `boot-device` tool when your task needs Android. Before that:
+The agent reserves a hosted Android emulator when your task needs Android, so you don't reserve one yourself. Before the first task:
 
-1. Run `argent cloud login`. Run `argent cloud status --json` to see the platforms that your account can use.
+1. Run `argent cloud login`.
 2. Install the [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools). Argent connects the emulator to adb on your computer.
 
-A new emulator starts freshly wiped. A later `boot-device` call reuses the emulator that the agent already holds. The device list shows the emulator as an Android device, and the agent drives it with the same tools as a local Android device.
+Each emulator starts with a clean state. The agent keeps using the same emulator until it is released, and controls it with the same tools as a local Android device.
 
-The Argent Cloud CLI releases the emulator after 15 minutes without adb traffic or screen streaming. Argent also releases the emulator when the tool server stops.
+The emulator is released after 15 minutes without adb traffic or screen streaming, or when the tool server stops.
 
 ## The QUIC module
 
