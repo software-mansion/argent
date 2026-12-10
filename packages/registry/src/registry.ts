@@ -1,7 +1,9 @@
 import { TypedEventEmitter } from "./event-emitter";
 import {
   ServiceState,
+  isLiveServiceState,
   ServiceNode,
+  ServiceSnapshot,
   ServiceInstance,
   ServiceBlueprint,
   ToolDefinition,
@@ -24,7 +26,7 @@ import {
   withFailureSignal,
 } from "./errors";
 import { FAILURE_CODES } from "./failure-codes";
-import { canonicalToolArgs, ToolParamAliasError } from "./tool-ids";
+import { canonicalToolArgs, ToolParamAliasError, toolParamAliases } from "./tool-ids";
 import { parseURN } from "./urn";
 import { zodObjectToJsonSchema } from "./zod-to-json-schema";
 import { randomUUID } from "node:crypto";
@@ -41,6 +43,13 @@ type ZodIssue = z.core.$ZodIssue;
  */
 const resolvedDuringInvocation = new AsyncLocalStorage<Set<URN>>();
 
+/**
+ * The use sets of the running tool call and of every call that dispatched it
+ * (run-sequence, flow steps), so a device a step used stays in use until the
+ * outermost call ends.
+ */
+const usedByCallChain = new AsyncLocalStorage<readonly Set<URN>[]>();
+
 export class Registry {
   private services = new Map<string, ServiceNode>();
   private blueprints = new Map<string, ServiceBlueprint>();
@@ -55,6 +64,13 @@ export class Registry {
   private disposingUrns = new Set<URN>();
   /** Alias → the id of the tool that declares it in `aliases`. */
   private toolAliases = new Map<string, string>();
+  /**
+   * Epoch ms a tool call last used each live service. Background and dependency
+   * resolves don't count, and the entry goes when the service stops being live.
+   */
+  private lastUsedAt = new Map<URN, number>();
+  /** The services each in-flight tool call, or a call it dispatched, has resolved so far. */
+  private inFlightCalls = new Set<ReadonlySet<URN>>();
   /**
    * Injected so the registry needs no dependency on the flag store; the
    * tool-server wires the real check. The default enables every flag, so a
@@ -100,6 +116,7 @@ export class Registry {
      * of those can be holding just as dead a handle as a declared one.
      */
     resolvedDuringInvocation.getStore()?.add(urn);
+    for (const used of usedByCallChain.getStore() ?? []) used.add(urn);
     return this._resolve<T>(urn, [], options);
   }
 
@@ -111,8 +128,20 @@ export class Registry {
         throw new Error(`Tool "${id}" already registered`);
       }
     }
+    // Refuse unknown top-level params, unless the schema sets its own catchall
+    // (`.passthrough()`, `.catchall()`).
+    const advertised = definition.zodSchema;
+    if (definition.zodSchema && definition.zodSchema.def.catchall === undefined) {
+      definition.zodSchema = definition.zodSchema.strict();
+    }
     if (definition.zodSchema && !definition.inputSchema) {
-      definition.inputSchema = zodObjectToJsonSchema(definition.zodSchema);
+      // A tool that still takes former param names (renamed before validation)
+      // advertises the open schema: the strict one would make a client that
+      // validates before sending refuse a former name the tool-server accepts.
+      const keepsFormerNames = Object.keys(toolParamAliases(definition.id)).length > 0;
+      definition.inputSchema = zodObjectToJsonSchema(
+        keepsFormerNames && advertised ? advertised : definition.zodSchema
+      );
     }
     this.tools.set(definition.id, { definition });
     for (const alias of definition.aliases ?? []) this.toolAliases.set(alias, definition.id);
@@ -199,31 +228,46 @@ export class Registry {
       const ctx: ToolContext = { ...options, toolInvocationId, artifacts: this.artifacts };
 
       let lazilyResolved = new Set<URN>();
+      // Shared by the retry, so a service stays in use while it is disposed for it.
+      const used = new Set<URN>();
 
       const runOnce = async (): Promise<TResult> => {
-        lazilyResolved = new Set<URN>();
+        const resolved = new Set<URN>();
+        lazilyResolved = resolved;
 
-        return resolvedDuringInvocation.run(lazilyResolved, async () => {
-          const resolvedServices: Record<string, unknown> = {};
-          for (const { alias, urn, options: resolveOptions } of refs) {
-            resolvedServices[alias] = await this.resolveService(urn, resolveOptions);
-          }
-          return definition.execute(resolvedServices, effectiveParams, ctx) as Promise<TResult>;
-        });
+        return usedByCallChain.run([used, ...(usedByCallChain.getStore() ?? [])], () =>
+          resolvedDuringInvocation.run(resolved, async () => {
+            const resolvedServices: Record<string, unknown> = {};
+            for (const { alias, urn, options: resolveOptions } of refs) {
+              resolvedServices[alias] = await this.resolveService(urn, resolveOptions);
+            }
+            return definition.execute(resolvedServices, effectiveParams, ctx) as Promise<TResult>;
+          })
+        );
       };
 
       let result: TResult;
+      this.inFlightCalls.add(used);
       try {
-        result = await runOnce();
-      } catch (execError) {
-        // Self-heal a cached-but-dead service: dispose the services that call
-        // this error recoverable — the ones the tool declared and the ones it
-        // resolved itself — and retry against fresh ones. Bounded to a single
-        // retry so a genuinely broken service can't spin.
-        const candidates = [...refs, ...[...lazilyResolved].map((urn) => ({ urn }))];
-        const recovered = await this._recoverFailedServices(candidates, execError);
-        if (!recovered) throw execError;
-        result = await runOnce();
+        try {
+          result = await runOnce();
+        } catch (execError) {
+          // Self-heal a cached-but-dead service: dispose the services that call
+          // this error recoverable — the ones the tool declared and the ones it
+          // resolved itself — and retry against fresh ones. Bounded to a single
+          // retry so a genuinely broken service can't spin.
+          const candidates = [...refs, ...[...lazilyResolved].map((urn) => ({ urn }))];
+          const recovered = await this._recoverFailedServices(candidates, execError);
+          if (!recovered) throw execError;
+          result = await runOnce();
+        }
+      } finally {
+        this.inFlightCalls.delete(used);
+        const now = Date.now();
+        for (const urn of used) {
+          const node = this.services.get(urn);
+          if (node && isLiveServiceState(node.state)) this.lastUsedAt.set(urn, now);
+        }
       }
 
       const duration = performance.now() - startTime;
@@ -293,15 +337,20 @@ export class Registry {
   }
 
   getSnapshot(): {
-    services: Map<string, { state: ServiceState; dependents: string[] }>;
+    services: Map<string, ServiceSnapshot>;
     namespaces: string[];
     tools: string[];
   } {
-    const services = new Map<string, { state: ServiceState; dependents: string[] }>();
+    const now = Date.now();
+    const inUse = new Set<URN>();
+    for (const call of this.inFlightCalls) for (const urn of call) inUse.add(urn);
+    const services = new Map<string, ServiceSnapshot>();
     for (const [urn, node] of this.services) {
+      const lastUsedAt = inUse.has(urn) ? now : this.lastUsedAt.get(urn);
       services.set(urn, {
         state: node.state,
         dependents: [...node.dependents],
+        ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
       });
     }
     return {
@@ -388,6 +437,7 @@ export class Registry {
         blueprint: blueprint as ServiceBlueprint<unknown, unknown>,
         state: ServiceState.IDLE,
         instance: null,
+        initAbort: null,
         initPromise: null,
         dependents: new Set(),
       };
@@ -422,7 +472,16 @@ export class Registry {
     }
 
     this._transition(node, ServiceState.STARTING);
-    const initPromise = this._initialize<T>(node, [...resolutionPath, urn], options);
+    const initAbort = new AbortController();
+    node.initAbort = initAbort;
+
+    const initPromise = this._initialize<T>(
+      node,
+      [...resolutionPath, urn],
+      initAbort.signal,
+      options
+    );
+
     node.initPromise = initPromise;
     return initPromise;
   }
@@ -430,6 +489,7 @@ export class Registry {
   private async _initialize<T>(
     node: ServiceNode,
     resolutionPath: string[],
+    signal: AbortSignal,
     options?: Record<string, unknown>
   ): Promise<T> {
     const { urn, blueprint } = node;
@@ -443,7 +503,20 @@ export class Registry {
         depNode.dependents.add(urn);
       }
 
-      const instance = await blueprint.factory(resolvedDeps, payload, options);
+      /**
+       * Torn down while a dependency resolved, so the factory is not called.
+       * A factory that awaits before it subscribes to `abort` must still check
+       * `signal.aborted` once it does.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      const instance = await blueprint.factory(resolvedDeps, payload, options, signal);
+
+      if (!signal.aborted) node.initAbort = null;
 
       // Terminated while the factory was awaited: discard the fresh instance.
       if (node.state !== ServiceState.STARTING) {
@@ -469,6 +542,19 @@ export class Registry {
 
       return instance.api as T;
     } catch (error) {
+      /**
+       * Torn down while the factory ran, so the factory most likely gave up
+       * because `signal` told it to. The teardown already owns the node's
+       * state, so report the teardown rather than the factory's own error.
+       */
+      if (signal.aborted) {
+        throw new ServiceInitializationError(urn, "Service was terminated during initialization", {
+          cause: terminatingSignalCause("Service was terminated during initialization"),
+        });
+      }
+
+      node.initAbort = null;
+
       const cause = error instanceof Error ? error : new Error(String(error));
       this._transition(node, ServiceState.ERROR, cause);
       node.initPromise = null;
@@ -502,6 +588,7 @@ export class Registry {
   private _transition(node: ServiceNode, to: ServiceState, cause?: Error): void {
     const from = node.state;
     node.state = to;
+    if (!isLiveServiceState(to)) this.lastUsedAt.delete(node.urn);
     this.events.emit("serviceStateChange", node.urn, from, to);
     if (to === ServiceState.ERROR) {
       const err = cause
@@ -517,6 +604,9 @@ export class Registry {
       return;
 
     this._transition(node, ServiceState.TERMINATING);
+
+    node.initAbort?.abort();
+    node.initAbort = null;
 
     for (const depUrn of [...node.dependents]) {
       await this._teardown(depUrn, cause);

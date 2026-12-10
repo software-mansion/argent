@@ -58,7 +58,7 @@ Commands:
   update      ${installerHelpEntry("update")}
   uninstall   ${installerHelpEntry("uninstall")}
   remove      ${installerHelpEntry("remove")}
-  doctor      Check the install, editor MCP entries, skills and device toolchains
+  doctor      Check the install, editor MCP entries, skills, device toolchains, and Argent Cloud
   tools       List tools exposed by the tool-server
   run         Invoke a tool by name (use \`argent run <tool> --help\` for flags)
   e2e         Run an e2e test by name or YAML path (use \`argent e2e --help\` for options)
@@ -73,6 +73,7 @@ Commands:
   config      Manage configuration (list / get / set / unset, project & global)
   secrets     List the secrets a {{secret:NAME}} placeholder can type, and their sources
   telemetry   Manage opt-out telemetry (status / enable / disable)
+  cloud       Run the Argent Cloud client bundled with Argent (\`argent cloud --help\` lists its commands)
 
 Options:
   --help, -h     Show this help message
@@ -112,6 +113,7 @@ function createPrivateArgentHome(): void {
 
 const LEAVES_HOME_ALONE = new Set([
   "",
+  "cloud",
   "doctor",
   "uninstall",
   "remove",
@@ -195,6 +197,8 @@ async function main(): Promise<void> {
       return (await loadCli()).telemetry(rest);
     case "providers":
       return (await loadCli()).providers(rest);
+    case "cloud":
+      return (await loadCli()).cloud(rest);
     case "--version":
     case "-v":
       console.log(getInstalledVersion() ?? "unknown");

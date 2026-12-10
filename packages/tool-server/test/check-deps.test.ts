@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { argentCloudUnavailableReason } from "../src/utils/argent-cloud-bin";
 
 // `probe()` resolves PATH deps (xcrun, etc.) through `commandOnPath`, which
 // abstracts the `command -v` (POSIX) / `where` (Windows) difference. Mock it so
@@ -46,6 +47,9 @@ import {
  * treated as missing, an absolute path otherwise.
  */
 function stubProbe(missing: readonly string[]): void {
+  vi.mocked(argentCloudUnavailableReason).mockResolvedValue(
+    missing.includes("sim-remote") ? "There is no argent-cloud build for Windows." : null
+  );
   commandOnPathMock.mockImplementation(async (name: string) =>
     missing.includes(name) ? null : `/usr/bin/${name}`
   );

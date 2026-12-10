@@ -43,11 +43,55 @@ export const E2E_DIR_CLIENT_HEADER = "x-argent-e2e-dir";
 export const CLIENT_SECRETS_HEADER = "x-argent-client-secrets";
 
 /**
+ * The request header that carries the caller's values of the flags that
+ * follow the caller (`perCaller` in the flag registry): comma-separated
+ * `name=1` or `name=0`. The tool-server reads it as
+ * {@link InvokeToolOptions.clientFlags}.
+ */
+export const CLIENT_FLAGS_HEADER = "x-argent-client-flags";
+
+/**
+ * The request header an argent client sets to `off` on every call while its
+ * user has opted out of telemetry. The tool-server then records no telemetry
+ * for that call.
+ */
+export const CLIENT_TELEMETRY_HEADER = "x-argent-client-telemetry";
+
+/**
  * The request header that names the caller's session: one per MCP connection,
  * or `ARGENT_SESSION` for the CLI and the SDK. The tool-server reads it as
  * {@link InvokeToolOptions.session}.
  */
 export const SESSION_HEADER = "x-argent-session";
+
+/**
+ * Request header set to `1` by post-action auto-describe callers so `describe`
+ * may reuse the tree `await-screen-idle` just settled on instead of doing a
+ * duplicate live dump. Deliberate agent `describe` calls omit it and always
+ * read live.
+ */
+export const REUSE_SETTLED_TREE_HEADER = "x-argent-reuse-settled-tree";
+
+/**
+ * UI element roles representing opaque graphical surfaces whose contents are not
+ * exposed in the accessibility tree (shared by the `describe` formatter and the
+ * adaptive post-action screenshot evaluator).
+ */
+export const OPAQUE_VISUAL_ROLES: ReadonlySet<string> = new Set([
+  "Canvas",
+  "canvas",
+  "iframe",
+  "Map",
+  "MKMapView",
+  "MapView",
+  "SurfaceView",
+  "TextureView",
+  "GLSurfaceView",
+  "VideoView",
+  "Video",
+  "video",
+  "XComponent",
+]);
 
 /** A usable session id: 1 to 128 printable ASCII characters without spaces. */
 export function isValidSession(session: string): boolean {
@@ -113,10 +157,21 @@ export interface ServiceBlueprint<T = unknown, C = unknown> {
   namespace: string;
   getURN(context: C): URN;
   getDependencies?(context: C): Record<string, string>;
+  /**
+   * `signal` aborts when the service is torn down before the factory resolves,
+   * e.g. on tool-server shutdown. A factory that waits on something outside the
+   * process should stop waiting then and release what it holds, because the
+   * registry has no instance to dispose yet. The signal is never already
+   * aborted when the factory is called: a service torn down while its
+   * dependencies resolve rejects with the terminating error instead, without
+   * calling the factory. It can abort during any `await` in the factory, so a
+   * factory that subscribes after one should check `signal.aborted` too.
+   */
   factory(
     deps: Record<string, unknown>,
     context: C,
-    options?: Record<string, unknown>
+    options?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<ServiceInstance<T>>;
   /**
    * Whether an error thrown by a tool that used this instance means the instance
@@ -136,8 +191,21 @@ export interface ServiceNode<T = unknown> {
   blueprint: ServiceBlueprint<T, unknown>;
   state: ServiceState;
   instance: ServiceInstance<T> | null;
+  /** Aborts the factory in flight; set only while the node is STARTING. */
+  initAbort: AbortController | null;
   initPromise: Promise<T> | null;
   dependents: Set<string>;
+}
+
+export interface ServiceSnapshot {
+  state: ServiceState;
+  dependents: string[];
+  /**
+   * Epoch ms a tool call last used this service, or now while one is using it,
+   * whatever the state; otherwise absent unless the service is live and a call
+   * used it since it last started.
+   */
+  lastUsedAt?: number;
 }
 
 /** URN, optionally with options forwarded to the blueprint factory. */
@@ -188,12 +256,31 @@ export interface InvokeToolOptions {
    */
   legacyE2eDir?: boolean;
   /**
+   * True when the call came over HTTP with `x-argent-reuse-settled-tree: 1`
+   * (post-action auto-describe), permitting `describe` to consume the tree
+   * `await-screen-idle` just settled on.
+   */
+  reuseSettledTree?: boolean;
+  /**
    * Secret values by name from the header `x-argent-client-secrets`, which
    * `{{secret:NAME}}` resolves against ahead of the tool-server's own sources,
    * or, when `exclusive`, in place of them. Forwarded to every sub-tool call
    * as the same object, so a sub-tool keeps the call's mode.
    */
   clientSecrets?: ClientSecrets;
+  /**
+   * The caller's values of the flags that follow the caller, from the header
+   * `x-argent-client-flags`, limited to the flags this tool-server marks
+   * `perCaller`. A flag absent here falls back to the tool-server's own files.
+   * Forwarded to every sub-tool call.
+   */
+  clientFlags?: Readonly<Record<string, boolean>>;
+  /**
+   * True when the caller opted out of telemetry (header
+   * `x-argent-client-telemetry: off`): a tool records no telemetry of its own
+   * for the call. Forwarded to every sub-tool call.
+   */
+  telemetryOff?: boolean;
   /**
    * Internal: the run-stack entries of the flow runs that enclose this call,
    * outermost first, which a sub-tool call passes on to a nested
@@ -392,6 +479,19 @@ export interface ToolDefinition<TParams = void, TResult = unknown> {
    * Claude Code runs them without a prompt in plan mode.
    */
   readOnly?: boolean;
+  /**
+   * Sets the MCP `destructiveHint` annotation. For tools that, with any of their
+   * params, can delete or overwrite data, quit or reload an app, close a tab, shut
+   * down a device, or stop a server or another session, and for tools that run
+   * recorded steps or scripts. It shouldn't be used together with `readOnly`.
+   */
+  destructive?: boolean;
+  /**
+   * Sets the MCP `openWorldHint` annotation. For tools that can reach any
+   * destination outside the user's devices and apps, such as any URL, or run
+   * code that can.
+   */
+  openWorld?: boolean;
   /**
    * Gates this tool behind a flag name in @argent/configuration-core's
    * FLAG_REGISTRY. Enforced in TWO places, both re-checked per request so

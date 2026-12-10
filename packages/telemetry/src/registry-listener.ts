@@ -10,6 +10,8 @@ interface InvocationMeta extends AiTelemetryProps {
   device_provider?: string;
   platform?: Platform;
   device_kind?: TelemetryDeviceKind;
+  /** The caller opted out of telemetry: nothing is recorded or counted for the invocation. */
+  telemetryOff?: true;
 }
 
 interface AttachHandle {
@@ -36,8 +38,9 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     _msg: string,
     calledAs?: string
   ): void => {
-    totalToolCalls += 1;
     const meta = activeMetaByInvocationId.get(toolInvocationId) ?? {};
+    if (meta.telemetryOff) return;
+    totalToolCalls += 1;
     track("tool:invoke", {
       tool: toolId,
       ...(calledAs ? { alias_used: true } : {}),
@@ -57,6 +60,7 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     calledAs?: string
   ): void => {
     const meta = consumeActiveMeta(toolInvocationId);
+    if (meta.telemetryOff) return;
     track("tool:complete", {
       tool: toolId,
       ...(calledAs ? { alias_used: true } : {}),
@@ -78,6 +82,7 @@ export function attachRegistryTelemetry(registry: Registry): AttachHandle {
     calledAs?: string
   ): void => {
     const meta = consumeActiveMeta(toolInvocationId);
+    if (meta.telemetryOff) return;
     const signal = getFailureSignalOrFallback(error, {
       error_code: FAILURE_CODES.REGISTRY_TOOL_FAILURE_UNCLASSIFIED,
       failure_stage: "registry_tool_failed_event",

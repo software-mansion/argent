@@ -187,4 +187,19 @@ describe("screen-recording-start on a cabled iPhone", () => {
     expect(resolveService).not.toHaveBeenCalled();
     expect(vi.mocked(isTvOsSimulator)).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    "records with the watermark the caller sent (video-watermark=%s)",
+    async (watermark) => {
+      const tool = createScreenRecordingStartTool({
+        resolveService: vi.fn(),
+      } as unknown as Registry);
+      await tool.execute(
+        { session: await makeSession() } as never,
+        { udid: UDID, timeLimitSeconds: 30 },
+        { clientFlags: { "video-watermark": watermark } } as never
+      );
+      expect(mockStartCapture.mock.calls[0]![1].watermark).toBe(watermark);
+    }
+  );
 });

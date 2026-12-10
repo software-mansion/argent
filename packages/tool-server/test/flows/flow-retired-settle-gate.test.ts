@@ -363,20 +363,58 @@ describe("flow-execute refuses the retired `settle` key through the real registr
     expect(step.reason).not.toContain("settle");
   });
 
-  // The nested pass reads only args the carrying tool DECLARES. A non-batching
-  // tool's schema strips an unknown field before execute, so a stray value that
-  // merely looks like `{ tool, args }` never becomes an invocation.
-  it("control: an arg the tool does not declare is not read as a nested invocation", async () => {
+  // A key the tool does not take is refused at load as well, so a recorded
+  // stray key fails before the device is driven. The nested pass reads only
+  // args the carrying tool DECLARES: a stray value that merely looks like
+  // `{ tool, args }` is refused as itself, never as an invocation.
+  it("refuses a key the tool does not take at load, before an earlier step runs", async () => {
     await writeSteps("swipe-junk", [
+      { kind: "echo", message: "first" },
       swipeStep({ junk: { tool: "gesture-drag", args: { settle: true } } }),
     ]);
 
-    const step = await runSingleStepFlow("swipe-junk", IOS_DEVICE);
+    const err = await refusalOf("swipe-junk", IOS_DEVICE);
+
+    expect(messageOf(err)).toContain(
+      'E2E test "swipe-junk" step 2 as written (echo included) passes `junk`, a key gesture-swipe does not take: remove it'
+    );
+    expect(messageOf(err)).not.toContain("retired");
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
+  });
+
+  it("control: a saved device key the runner rebinds is not refused", async () => {
+    await writeSteps("swipe-device-id", [swipeStep({ device_id: "old-device" })]);
+
+    const step = await runSingleStepFlow("swipe-device-id", IOS_DEVICE);
 
     expect(step).toMatchObject({ kind: "tool", status: "error", tool: "gesture-swipe" });
     expect(step.reason).toContain("Service dependency failed");
-    expect(step.reason).not.toContain("retired");
-    expect(step.reason).not.toContain("gesture-drag");
+    expect(step.reason).not.toContain("device_id");
+  });
+
+  it("refuses a key the nested tool does not take in a run-sequence batch", async () => {
+    await writeSteps("sequence-junk", [
+      sequenceStep([{ tool: "gesture-swipe", args: swipeArgs({ junk: 1 }) }]),
+    ]);
+
+    const err = await refusalOf("sequence-junk", IOS_DEVICE);
+
+    expect(messageOf(err)).toContain(
+      "step 1 of the run-sequence step at step 1 as written (echo included) passes `junk`, a key gesture-swipe does not take"
+    );
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_FILE_INVALID);
+  });
+
+  // run-sequence binds only `udid` in its steps, so a saved `device_id` there
+  // reaches the tool and is refused.
+  it("refuses a device key run-sequence does not bind in a batch step", async () => {
+    await writeSteps("sequence-device-id", [
+      sequenceStep([{ tool: "gesture-swipe", args: swipeArgs({ device_id: "old-device" }) }]),
+    ]);
+
+    const err = await refusalOf("sequence-device-id", IOS_DEVICE);
+
+    expect(messageOf(err)).toContain("passes `device_id`, a key gesture-swipe does not take");
   });
 
   // The second line, pinned directly: every dispatch path that is not a flow

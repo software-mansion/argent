@@ -26,6 +26,7 @@ Changes persist. To undo, pass a nonempty \`restore\` map as \`settings\`. Check
   zodSchema,
   searchHint:
     "system settings dark mode appearance text size font scale accessibility reduce motion bold text contrast language locale region 24-hour clock wifi airplane mode mobile data location do not disturb",
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) =>
       params.settings ? `Changing ${changedKeys(params)}` : "Reading system settings",

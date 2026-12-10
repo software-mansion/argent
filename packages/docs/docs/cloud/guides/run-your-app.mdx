@@ -1,38 +1,43 @@
 ---
 sidebar_position: 1
 sidebar_label: Run your app
-title: Run your app
+title: Run your app on an Argent Cloud iOS simulator
+description: Boot a hosted iOS simulator with argent cloud simctl. Then install your app’s .app bundle and launch the app on the simulator.
 sidebar_custom_props:
   icon: smartphone
 ---
 
-You control a hosted simulator with `sim-remote simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. You need a simulator build of your app (a `.app` bundle) on your computer.
+# Run your app
+
+You control a hosted simulator with `argent cloud simctl`. The command runs `xcrun simctl` on the dedicated simulator host with the same arguments. You need a simulator build of your app (a `.app` bundle) on your computer.
 
 ## Boot a simulator
 
 List the simulators in your session and copy the UDID of one of them. The `bootstatus` command waits until the boot completes. The `-b` option boots the simulator if it is not booted yet.
 
 ```bash
-sim-remote simctl list devices available
-sim-remote simctl bootstatus <UDID> -b
+argent cloud simctl list devices available
+argent cloud simctl bootstatus <UDID> -b
 ```
 
 ## Install and launch the app
 
-Pass the local path to your `.app` bundle. `sim-remote` uploads it for you. The `--console` option streams the output of the app to your terminal.
+Pass the path to your `.app` bundle to `simctl install`. The CLI uploads the bundle. The `--console` option streams the output of the app to your terminal.
 
 ```bash
-sim-remote simctl install <UDID> ./build/MyApp.app
-sim-remote simctl launch --console <UDID> com.example.MyApp
+argent cloud simctl install <UDID> ./build/MyApp.app
+argent cloud simctl launch --console <UDID> com.example.MyApp
 ```
 
 ## See the screen
 
-The hosted simulator has no window on your screen. `sim-remote` downloads screenshots and recordings to your computer. A recording runs until you press Ctrl-C.
+To watch the simulator live and control it with your mouse and keyboard, open it in Argent Cloud Viewer. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
+
+The CLI downloads screenshots and recordings to your computer. The CLI records video until you press Ctrl-C.
 
 ```bash
-sim-remote simctl io <UDID> screenshot shot.png
-sim-remote simctl io <UDID> recordVideo demo.mp4
+argent cloud simctl io <UDID> screenshot shot.png
+argent cloud simctl io <UDID> recordVideo demo.mp4
 ```
 
 ## Read the logs after a crash
@@ -40,7 +45,7 @@ sim-remote simctl io <UDID> recordVideo demo.mp4
 `--console` shows the output of the app while it runs. After a crash, download the crash report and the logs of the simulator. See [Get crash reports and logs](/docs/cloud/guides/logs).
 
 ```bash
-sim-remote logs <UDID> --process com.example.MyApp
+argent cloud logs <UDID> --process com.example.MyApp
 ```
 
 ## Send a push or open a deep link
@@ -48,8 +53,8 @@ sim-remote logs <UDID> --process com.example.MyApp
 `push` reads the payload from a local file or from stdin. `openurl` goes to the simulator host without changes.
 
 ```bash
-sim-remote simctl push <UDID> com.example.MyApp ./payload.apns
-sim-remote simctl openurl <UDID> myapp://profile
+argent cloud simctl push <UDID> com.example.MyApp ./payload.apns
+argent cloud simctl openurl <UDID> myapp://profile
 ```
 
 ## Limits
@@ -57,4 +62,4 @@ sim-remote simctl openurl <UDID> myapp://profile
 - Argent Cloud hosts iOS simulators only. See [Supported platforms](/docs/cloud/fundamentals/supported-platforms).
 - Each upload is limited to 1 GiB.
 
-The [simctl reference](/docs/cloud/reference/simctl) lists every subcommand that `sim-remote` handles on its own. The [CLI reference](/docs/cloud/reference/cli) lists all commands.
+The [simctl reference](/docs/cloud/reference/simctl) lists every subcommand that the CLI handles directly. The [CLI reference](/docs/cloud/reference/cli) lists all commands.

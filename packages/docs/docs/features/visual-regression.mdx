@@ -33,7 +33,7 @@ Use a visual check after a change to the layout, the spacing, the colors, the ty
 
    When more than one device is booted, add `--platform ios` or `--device <id>`.
 
-3. Review the baseline in `.argent/e2e/__baselines__/home/` and commit it.
+3. Review the baseline in `.argent/e2e/__baselines__/home/` and commit it. To keep the baselines in another directory, for example a Git submodule, see [Snapshots](/docs/reference/e2e-yaml#snapshots).
 4. Run the check. The command exits non-zero when the screen does not match the baseline:
 
    ```bash
@@ -94,7 +94,7 @@ Example instructions:
 - On a phone, Argent removes the status bar from the comparison of a full screen.
 - A visual check does not replace a check of the accessibility tree, the logs, or the network record.
 - The `snapshot` step works on each platform where Argent captures screenshots, Chromium and Vega included.
-- Comparisons by the agent work on an iOS simulator, an Android emulator or device, a HarmonyOS device, and a [Mac app](/docs/features/mac-apps). They do not work on Chromium, Apple TV, or Vega apps.
+- Comparisons by the agent work on an iOS simulator, an Android emulator or device, a HarmonyOS device, and a [Mac app](/docs/features/mac-apps). They do not work on Chromium, Apple TV, Vega apps, or remote iOS simulators.
 - On a [physical iPhone](/docs/features/physical-ios-devices), the agent captures full-resolution screenshots and compares them on the host.
 
 See [Snapshots](/docs/reference/e2e-yaml#snapshots) in the e2e YAML reference for the step options and the baseline keys. See the [tools reference](/docs/reference/tools) for `screenshot` and `screenshot-diff`.

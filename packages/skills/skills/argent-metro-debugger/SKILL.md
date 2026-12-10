@@ -1,15 +1,17 @@
 ---
 name: argent-metro-debugger
-description: Debug JS with Argent in React Native (iOS, Android, Vega, macOS) or Chromium/Electron (CDP). Use when reading console logs, inspecting React trees, evaluating JS, or checking HTTP requests.
+description: Develop and debug React Native apps and JS runtimes (Metro, console logs, React trees, JS eval, HTTP). Use when building/debugging RN or inspecting JS/CDP runtimes.
 ---
+
+For starting or building a React Native app, fixing native builds, or running tests on iOS/Android, read [React Native app workflow](references/react-native-app-workflow.md) first.
 
 ## 1. Prerequisites
 
-Physical iPhone: not supported; every `debugger-*` tool rejects `kind: "device"`.
+Physical iPhone: the app loads its bundle from Metro over the network. If Metro lists no target, the app needs Local Network access (phone Settings > Privacy & Security > Local Network). When other devices share the Metro, pass the iPhone app's `logicalDeviceId` from the error.
 
 - **React Native (iOS / Android)**: Metro running (default `localhost:8081`) and the app connected to it. Verify with `debugger-status`.
 - **Android**: a physical device, a TV emulator, or a dev client that loads from `localhost` needs `adb -s <serial> reverse tcp:<port> tcp:<port>` (default 8081). If `list-devices` returns a note about the adb server, prefix the command as the note shows. Run it again after a reboot or an adb restart; Argent doesn't restore it. A bare RN app on a phone emulator uses `10.0.2.2` and doesn't need it; `react-native run-android` and `expo run:android` set it up themselves.
-- **Vega (Fire TV)**: a **Debug `.vpkg`** (a Release build never attaches) and Metro reachable from the device (`vega device start-port-forwarding --port 8081 --forward false`). `debugger-component-tree`, `debugger-inspect-element`, `debugger-reload-metro` and the `react-profiler-*` / `profiler-*` tools are unavailable there; see `references/vega.md` of the `argent-tv-interact` skill.
+- **Vega (Fire TV)**: a **Debug `.vpkg`** (a Release build never attaches) and Metro reachable from the device (`vega device start-port-forwarding --port 8081 --forward false`). `debugger-component-tree`, `debugger-inspect-element`, `debugger-reload-metro` and the `react-profiler-*` / `profiler-*` tools are unavailable there; see `references/vega.md` of the `argent-targets` skill.
 - **Chromium (CDP)**: an Electron app booted with `boot-device` `electronAppPath`, or a Chromium browser exposing a CDP port (`list-devices` finds it). Pass its `chromium-cdp-<port>` id as `device_id`. Only `debugger-connect`, `debugger-status`, `debugger-evaluate`, `debugger-log-registry`, `view-network-logs` and `view-network-request-details` work there; the other debugger and profiler tools are React Native only.
 
 ## 2. Tools
@@ -60,7 +62,7 @@ After a JavaScript reload or relaunch, start JS capture again before repeating t
 
 What the `guidance` does not tell you:
 
-- **Metro not running**: start it yourself unless the user asked you not to, in the background, with the project's own start script (see `argent-react-native-app-workflow`). Wait until it is ready, then retry once. If you cannot determine the project root, ask the user. A non-Metro process on the port lands here too; the `got:` text in `detail` shows what answered.
+- **Metro not running**: start it yourself unless the user asked you not to, in the background, with the project's own start script (see [React Native app workflow](references/react-native-app-workflow.md)). Wait until it is ready, then retry once. If you cannot determine the project root, ask the user. A non-Metro process on the port lands here too; the `got:` text in `detail` shows what answered.
 - **No app connected**: relaunch with `restart-app`. `debugger-reload-metro` cannot fix this; it needs an attached app too.
 - **Was connected, then tools fail**: the app may have crashed or closed. `restart-app`, then `debugger-connect` again; if you were using a `logicalDeviceId`, use the fresh one it returns.
 - **`projectRoot` is `""` and source lookups report no file:line**: not a failure. Legacy Metro (RN 0.72 and older, e.g. Vega) sends no project root. `debugger-evaluate`, console logs and the network inspector still work; do not restart Metro to "fix" it.

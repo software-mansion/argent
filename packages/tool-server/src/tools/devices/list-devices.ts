@@ -1,5 +1,7 @@
+import * as os from "node:os";
+import * as path from "node:path";
 import { z } from "zod";
-import type { ToolDefinition } from "@argent/registry";
+import type { Registry, ToolDefinition } from "@argent/registry";
 import {
   listAndroidDevices,
   isFoldableAvd,
@@ -23,13 +25,11 @@ import {
 import { listIosPhysicalDevices } from "../../utils/ios-device/devicectl";
 import { xcodeFirstLaunchHint, xcodeFirstLaunchPending } from "../../utils/xcode-first-launch";
 import { simctlListDevices, simRemoteExecError } from "../../utils/sim-remote";
+import { ArgentCloudUnavailableError, argentCloudCommand } from "../../utils/argent-cloud-bin";
 import {
-  ARGENT_CLOUD_INSTALL_DOCS_URL,
-  argentCloudCommand,
-  argentCloudVersion,
-  isArgentCloudOutdated,
-  MIN_ARGENT_CLOUD_VERSION,
-} from "../../utils/argent-cloud-bin";
+  rememberArgentCloudLogin,
+  usedArgentCloudRecently,
+} from "../../utils/argent-cloud-login-memory";
 import { resolveAndroidBinary } from "../../utils/android-binary";
 import {
   withRemotePrefix,
@@ -61,6 +61,7 @@ import {
   cloudAndroidListing,
   endedCloudAndroidSerials,
 } from "../../utils/cloud-android/leases";
+import { lastDeviceUse } from "../simulator/device-services";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -216,8 +217,10 @@ type ListedDevice = (
   | VegaDevice
 ) & { claim?: ClaimOwner };
 
+type DeviceUsage = { inUse?: true; idleSeconds?: number };
+
 type ListDevicesResult = {
-  devices: ListedDevice[];
+  devices: Array<ListedDevice & DeviceUsage>;
   /**
    * Present only when one applies, unlike the description, which is read once
    * per session: a platform this machine cannot reach and what would change
@@ -230,36 +233,151 @@ type ListDevicesResult = {
   notes?: string[];
 };
 
-/** Argent Cloud through its CLI (`argent-cloud` or `sim-remote`), as far as list-devices can tell. */
-type CloudState = "absent" | "logged-out" | "logged-in" | "unknown";
+/** The Argent Cloud client bundled with Argent, as far as list-devices can tell. */
+type CloudState =
+  | {
+      state: "unavailable";
+      reason: string;
+      /** No client for this machine however Argent is installed (an Intel Mac, Windows). */
+      unsupportedHere: boolean;
+    }
+  | { state: "unknown"; reason: string }
+  /** Logged in, with no iOS machine: right after login, after `release`, or Android only. */
+  | { state: "no-machine" }
+  | { state: "logged-out" | "logged-in" };
 
 const ARGENT_CLOUD_URL = "https://argent.swmansion.com/cloud/";
 
-const ARGENT_CLOUD_OFFER =
-  `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
-  `once the user sets it up with their API key and the sim-remote CLI, they are listed as platform 'ios-remote'. ` +
-  ARGENT_CLOUD_URL;
+function argentCloudOffer(): string {
+  const cmd = argentCloudCommand();
+  return (
+    `Argent Cloud, a hosted service that is not set up here, runs iOS simulators on remote Macs; ` +
+    `once the user runs \`${cmd} login\` and \`${cmd} acquire --platform ios\` in their own terminal, they are listed as platform 'ios-remote'. ` +
+    ARGENT_CLOUD_URL
+  );
+}
+
+/** A client error about a daemon that this client cannot use. */
+const DAEMON_IN_THE_WAY = /running daemon|owns the daemon socket/i;
+/** The client could not start a daemon: nothing runs that `daemon stop` would stop. */
+const DAEMON_DID_NOT_START = /waiting for the Argent Cloud daemon to start/i;
+/**
+ * The client refuses `ARGENT_CLOUD_SESSION` (or `SIM_REMOTE_SESSION`): a
+ * configuration error that fails every call, so it is reported to everyone.
+ */
+const INVALID_SESSION = /is not a valid session name|makes the daemon socket path .* too long/i;
+
+/** The client daemon's socket for this environment, as the client names it. */
+function daemonSocketPath(env: NodeJS.ProcessEnv = process.env): string {
+  const session = env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION;
+  return path.join(
+    os.homedir(),
+    session ? `.sim-remote-daemon-${session}.sock` : ".sim-remote-daemon.sock"
+  );
+}
+
+/** What the agent does about a client error that names a daemon. */
+function daemonAdvice(reason: string): string {
+  if (DAEMON_DID_NOT_START.test(reason)) {
+    return (
+      ` The client daemon keeps a socket in the home directory, so it cannot start when HOME is not writable ` +
+      `or so deep that the socket path is longer than 103 bytes. Tell the user; when HOME is fixed, call list-devices again.`
+    );
+  }
+  if (!DAEMON_IN_THE_WAY.test(reason)) return "";
+  const stop = /owns the daemon socket/i.test(reason)
+    ? `they stop only the process that owns ${daemonSocketPath()} (\`lsof ${daemonSocketPath()}\` names it)`
+    : `they run \`${argentCloudCommand()} daemon stop\``;
+  return (
+    ` Stopping that daemon ends the Argent Cloud session it holds and releases its machine, so ask the user first: ` +
+    `${stop} in their own terminal, and then call list-devices again.`
+  );
+}
 
 /**
- * Why no iOS target can appear, and what would change that. Only for a host
- * that cannot run local simulators, or when sim-remote waits for a login: on a
- * Mac with Xcode the note would be noise on every call.
+ * Why Argent Cloud simulators are missing, and what would change that. On a
+ * host that cannot run local simulators every state but logged-in gets a note.
+ * On a Mac with Xcode, which has the bundled client too, notes about Argent
+ * Cloud would be noise on every call for someone who does not use it: a lost
+ * login and a failing client are reported only to someone who listed Argent
+ * Cloud iOS simulators here recently. Two failures are reported to everyone:
+ * an invalid session name, which fails every call, and a daemon in the way,
+ * which only a Cloud user has started. A client that cannot run is reported
+ * unless no client exists for the platform (an Intel Mac), and a login without
+ * an iOS machine is not reported: the user may lease Android only.
  */
 function iosReachNote(
   host: { localIos: boolean; darwin: boolean },
-  cloud: CloudState
+  cloud: CloudState,
+  usedCloudRecently: boolean
 ): string | null {
-  if (cloud === "logged-out") {
-    return (
-      `iOS: ${host.localIos ? "" : "this machine cannot run iOS simulators locally; "}` +
-      `${argentCloudCommand()} is installed but not logged in, so Argent Cloud simulators are not listed. ` +
-      `The user runs \`${argentCloudCommand()} login\` in their own terminal.`
-    );
+  if (cloud.state === "logged-in") return null;
+  const cmd = argentCloudCommand();
+  if (host.localIos) {
+    switch (cloud.state) {
+      case "no-machine":
+        return null;
+      case "logged-out":
+        return usedCloudRecently
+          ? `iOS: the Argent Cloud client is not logged in, so no Argent Cloud simulators are listed. To list them again, the user runs \`${cmd} login\` and then \`${cmd} acquire --platform ios\` in their own terminal.`
+          : null;
+      case "unavailable":
+        return cloud.unsupportedHere
+          ? null
+          : `iOS: Argent Cloud simulators are not listed because Argent cannot run its Argent Cloud client: ${cloud.reason}`;
+      case "unknown":
+        return usedCloudRecently ||
+          DAEMON_IN_THE_WAY.test(cloud.reason) ||
+          INVALID_SESSION.test(cloud.reason)
+          ? `iOS: Argent Cloud simulators could not be listed: ${cloud.reason}${daemonAdvice(cloud.reason)}`
+          : null;
+    }
   }
-  if (cloud !== "absent" || host.localIos) return null;
-  return host.darwin
-    ? `iOS: no local simulators because \`simctl\` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed. ${ARGENT_CLOUD_OFFER}`
-    : `iOS: this machine cannot run iOS simulators (they need macOS with Xcode). ${ARGENT_CLOUD_OFFER}`;
+  const local = host.darwin
+    ? "iOS: no local simulators because `simctl` was not found in the active developer directory. Select your Xcode installation, or install Xcode if needed."
+    : "iOS: this machine cannot run iOS simulators (they need macOS with Xcode).";
+  switch (cloud.state) {
+    case "no-machine":
+      return `${local} The Argent Cloud client is logged in but holds no iOS machine. To list Argent Cloud simulators, the user runs \`${cmd} acquire --platform ios\` in their own terminal.`;
+    case "logged-out":
+      return `${local} ${argentCloudOffer()}`;
+    case "unavailable":
+      return `${local} Argent Cloud simulators cannot be used here either: ${cloud.reason}`;
+    case "unknown":
+      return `${local} Argent Cloud simulators could not be listed either: ${cloud.reason}${daemonAdvice(cloud.reason)}`;
+  }
+}
+
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/**
+ * The client's own words in a `sim-remote.ts` error: its `error:` line and its
+ * hints, without the command. A hint about a running daemon is left out: the
+ * note gives its own advice there (`daemonAdvice`).
+ */
+function clientFailure(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  const lines = text
+    .replace(/^[\s\S]*? failed: /, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const error = lines.find((l) => l.startsWith("error:"));
+  const reason = (error ? error.slice("error:".length) : (lines[0] ?? ""))
+    .trim()
+    // Its `pkill -f` would stop the daemons of every session: `daemonAdvice`
+    // names the one process instead.
+    .replace(/;? *stop it \(`pkill[^`]*`\)( and retry)?/, "");
+  if (!reason) return "the client failed without a reason.";
+  // The client's hint to stop the daemon: `daemonAdvice` says it, or says why
+  // it would not help.
+  const hints =
+    DAEMON_IN_THE_WAY.test(reason) || DAEMON_DID_NOT_START.test(reason)
+      ? []
+      : lines
+          .filter((l) => l.startsWith("hint:"))
+          .map((l) => sentence(l.slice("hint:".length).trim()));
+  return [sentence(reason), ...hints].join(" ");
 }
 
 const CLOUD_ANDROID_OFFER_NOTE =
@@ -272,14 +390,6 @@ function cloudAndroidHeldNote(serials: string[]): string {
     `Android: ${serials.map((s) => `'${s}'`).join(", ")} ${one ? "is an Argent Cloud emulator" : "are Argent Cloud emulators"} this tool server leased, ` +
     `connected over adb as ${one ? "a network device" : "network devices"} (kind 'device'). ` +
     `${CLOUD_ANDROID_LIFETIME_NOTE} ${CLOUD_ANDROID_SHELL_HINT}`
-  );
-}
-
-function outdatedCloudCliNote(version: string | null): string | null {
-  if (!version || !isArgentCloudOutdated(version)) return null;
-  return (
-    `iOS: ${argentCloudCommand()} ${version} is older than ${MIN_ARGENT_CLOUD_VERSION}, the version Argent expects. ` +
-    `Argent Cloud simulators still work. The user can update it to the latest release: ${ARGENT_CLOUD_INSTALL_DOCS_URL}`
   );
 }
 
@@ -394,14 +504,13 @@ async function remoteFoldableTypes(
 }
 
 /**
- * Remote iOS simulators via `sim-remote`, with the CLI's state. A missing CLI or
- * a logged-out session lists nothing and is reported through a note, not as an
- * error; any other failure lists nothing and says nothing.
+ * Remote iOS simulators via the Argent Cloud client, with its state. Any
+ * failure lists nothing and is reported through a note (see `iosReachNote`),
+ * not as an error.
  */
 async function listRemoteIosSimulators(): Promise<{
   devices: IosRemoteDevice[];
   cloud: CloudState;
-  version: string | null;
 }> {
   try {
     const started = Date.now();
@@ -419,10 +528,10 @@ async function listRemoteIosSimulators(): Promise<{
       )
     );
     const left = BRANCH_DEADLINE_MS - REMOTE_LISTING_MARGIN_MS - (Date.now() - started);
-    const [foldableTypes, version] = await Promise.all([
-      remoteFoldableTypes(mobileTypes, Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))),
-      argentCloudVersion(),
-    ]);
+    const foldableTypes = await remoteFoldableTypes(
+      mobileTypes,
+      Math.max(0, Math.min(REMOTE_FOLDABLE_LOOKUP_MS, left))
+    );
     const out: IosRemoteDevice[] = listed.map(({ runtime, runtimeKind, d }) => ({
       platform: "ios-remote",
       kind: "simulator",
@@ -435,16 +544,45 @@ async function listRemoteIosSimulators(): Promise<{
         ? { foldable: true as const }
         : {}),
     }));
-    return { devices: out, cloud: "logged-in", version };
+    // Only a listing with iOS simulators: a login that leases Android alone
+    // must not bring the iOS note when it lapses.
+    if (out.length > 0) await rememberArgentCloudLogin();
+    return { devices: out, cloud: { state: "logged-in" } };
   } catch (err) {
-    if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
-      return { devices: [], cloud: "absent", version: null };
+    if (err instanceof ArgentCloudUnavailableError) {
+      return {
+        devices: [],
+        cloud: { state: "unavailable", reason: err.message, unsupportedHere: err.unsupportedHere },
+      };
     }
-    const loggedOut = err instanceof Error && /not logged in/i.test(err.message);
+    if ((simRemoteExecError(err) as { code?: unknown }).code === "ENOENT") {
+      return {
+        devices: [],
+        cloud: {
+          state: "unavailable",
+          reason: "the Argent Cloud client could not be started. Reinstall Argent.",
+          unsupportedHere: false,
+        },
+      };
+    }
+    if ((simRemoteExecError(err) as { killed?: boolean }).killed) {
+      return {
+        devices: [],
+        cloud: { state: "unknown", reason: "the Argent Cloud client did not answer in time." },
+      };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    // First: the refusal quotes the name, which may read like another error.
+    if (INVALID_SESSION.test(message)) {
+      return { devices: [], cloud: { state: "unknown", reason: clientFailure(err) } };
+    }
+    if (/you no longer hold a machine/i.test(message)) {
+      return { devices: [], cloud: { state: "no-machine" } };
+    }
+    const loggedOut = /not logged in|your session is no longer valid/i.test(message);
     return {
       devices: [],
-      cloud: loggedOut ? "logged-out" : "unknown",
-      version: await argentCloudVersion(),
+      cloud: loggedOut ? { state: "logged-out" } : { state: "unknown", reason: clientFailure(err) },
     };
   }
 }
@@ -564,6 +702,7 @@ export async function withDeadline<T>(p: Promise<T>, fallback: T, label: string)
   }
 }
 
+/** The id interaction tools accept for this entry; undefined for a stopped VVD or AVD. */
 function listedDeviceId(device: ListedDevice): string | undefined {
   if ("udid" in device && typeof device.udid === "string") return device.udid;
   if ("serial" in device && typeof device.serial === "string") return device.serial;
@@ -575,6 +714,24 @@ async function withClaim(device: ListedDevice, session: string | undefined): Pro
   const id = listedDeviceId(device);
   const claim = id === undefined ? undefined : await deviceClaims.ownerOf(claimKey(id), session);
   return claim ? { ...device, claim } : device;
+}
+
+function withUsage(
+  devices: readonly ListedDevice[],
+  registry: Registry
+): Array<ListedDevice & DeviceUsage> {
+  const ids = devices.map(listedDeviceId).filter((id): id is string => id !== undefined);
+  const lastUse = lastDeviceUse(registry.getSnapshot().services, ids);
+  const now = Date.now();
+  return devices.map((d) => {
+    // A shut-down device can still hold a session that outlived it, e.g. TvControl.
+    if (readinessRank(d) !== 0) return d;
+    const id = listedDeviceId(d);
+    const used = id === undefined ? undefined : lastUse.get(id);
+    if (used === undefined) return d;
+    const idleSeconds = Math.max(0, Math.floor((now - used) / 1000));
+    return { ...d, inUse: true, idleSeconds };
+  });
 }
 
 function toListedExternal(device: ExternalDevice, foldable: boolean): ExternalListedDevice {
@@ -688,273 +845,295 @@ function externalShadowIds(external: readonly ExternalDevice[]): Set<string> {
 
 const zodSchema = z.object({});
 
-export const listDevicesTool: ToolDefinition<Record<string, never>, ListDevicesResult> = {
-  id: "list-devices",
-  description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
-Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it.`,
-  zodSchema,
-  alwaysLoad: true,
-  searchHint:
-    "list devices simulators emulators avd serial udid ios android chromium vega <flag:harmonyos>harmony harmonyos </flag:harmonyos>app fire tv session start",
-  readOnly: true,
-  interaction: {
-    startedMsg: () => "Listing devices",
-    completedMsg: ({ result }) =>
-      `Listed ${result.devices.length} ${result.devices.length === 1 ? "device" : "devices"}`,
-    failedMsg: ({ failureSignal }) => `Failed to list devices: ${failureSignal.error_code}`,
-  },
-  services: () => ({}),
-  async execute(_services, _params, ctx) {
-    const harmonyEnabled = isHarmonyEnabled();
-    const xcodeInstallPending = (["simctl", "devicectl"] as const).filter(xcodeFirstLaunchPending);
-    // Wrapping even the already-self-bounded iOS / AVD-list / Chromium branches makes
-    // the "no branch can hang the fan-out" guarantee universal. The deadline only
-    // substitutes a fallback on *slowness*; a rejection still propagates, so the
-    // `.catch(() => [])` wrappers (and the lack of one on iOS/AVDs) are unchanged.
-    const [
-      ios,
-      iosPhysical,
-      iosRemote,
-      android,
-      avds,
-      chromium,
-      vega,
-      harmony,
-      harmonyTargets,
-      external,
-      macos,
-      cloudAndroid,
-    ] = await Promise.all([
-      xcodeInstallPending.includes("simctl")
-        ? { simulators: [], timedOut: false }
-        : withDeadline(scanIosSimulators(), { simulators: [], timedOut: true }, "ios"),
-      withDeadline(
-        listIosPhysicalDevices().catch(() => []),
-        [],
-        "ios-physical"
-      ),
-      withDeadline(
-        listRemoteIosSimulators(),
-        { devices: [], cloud: "unknown" as CloudState, version: null },
-        "ios-remote"
-      ),
-      withDeadline(
-        // list-devices is the one caller that surfaces TV vs mobile, so it pays for
-        // runtimeKind's extra per-device probe. The explicit `adb devices` bound
-        // (not runAdb's 30s default) keeps this branch under BRANCH_DEADLINE_MS.
-        listAndroidDevices({ runtimeKind: true, devicesTimeoutMs: ADB_DEVICES_TIMEOUT_MS })
-          .then(nameBootingEmulators)
-          .catch(() => []),
-        [],
-        "android"
-      ),
-      withDeadline(listAvds(), [], "avds"),
-      withDeadline(
-        discoverChromiumDevices().catch(() => []),
-        [],
-        "chromium"
-      ),
-      withDeadline(
-        listVegaDevices().catch(() => []),
-        [],
-        "vega"
-      ),
-      harmonyEnabled
-        ? withDeadline(
-            listHarmonyInstances().catch(() => []),
-            [],
-            "harmony"
+export const LIST_DEVICES_TOOL_ID = "list-devices";
+
+export function createListDevicesTool(
+  registry: Registry
+): ToolDefinition<Record<string, never>, ListDevicesResult> {
+  return {
+    id: LIST_DEVICES_TOOL_ID,
+    description: `List available targets (ready devices first): iOS simulators/iPhones, Android emulators/AVDs/phones, Chromium apps, Vega devices, <flag:harmonyos>HarmonyOS, </flag:harmonyos><flag:macos-apps>Mac apps, </flag:macos-apps>and Argent Cloud simulators (\`ios-remote\`).
+Use when starting a session to discover target ids. Returns { devices, notes? }. Pass a ready device's \`udid\`, \`serial\`, or \`id\` to other tools; start stopped targets via \`boot-device\`. Use physical phones (\`kind: 'device'\`) only when asked. \`runtimeKind: 'tv'\` uses \`tv-remote\`, not gestures. Fails if device discovery errors; surface \`notes\` if a needed platform is unavailable. Skip a device with \`claim: 'another session'\`: another Argent session drives it.
+\`inUse: true\` marks a device that a tool call used through a session that is still open on this tool-server, which every agent on this argent install shares, so it may be yours or another agent's; \`idleSeconds\` is the time since a tool last used it, and a large value suggests a forgotten session. A device that is not running never carries them. Informational only; blind to other argent installs, other programs, tools that only run a platform command (e.g. \`reinstall-app\`, native profiling<flag:macos-apps> past \`native-profiler-start\` on a Mac app</flag:macos-apps>, \`native-network-logs\` and \`network-conditions\` on Android, screen recording past \`screen-recording-start\` on a local device, \`keyboard\` on Android and \`describe\` there without its helper app, \`tv-remote\` on Android TV, or \`boot-device\` while the device boots), a debugger session connected with a \`logicalDeviceId\`, <flag:harmonyos>HarmonyOS, </flag:harmonyos>and every Vega tool except the debugger and network tools.`,
+    zodSchema,
+    alwaysLoad: true,
+    searchHint:
+      "list devices simulators emulators avd serial udid ios android chromium vega <flag:harmonyos>harmony harmonyos </flag:harmonyos>app fire tv session start",
+    readOnly: true,
+    interaction: {
+      startedMsg: () => "Listing devices",
+      completedMsg: ({ result }) =>
+        `Listed ${result.devices.length} ${result.devices.length === 1 ? "device" : "devices"}`,
+      failedMsg: ({ failureSignal }) => `Failed to list devices: ${failureSignal.error_code}`,
+    },
+    services: () => ({}),
+    async execute(_services, _params, ctx) {
+      const harmonyEnabled = isHarmonyEnabled();
+      const xcodeInstallPending = (["simctl", "devicectl"] as const).filter(
+        xcodeFirstLaunchPending
+      );
+      // Wrapping even the already-self-bounded iOS / AVD-list / Chromium branches makes
+      // the "no branch can hang the fan-out" guarantee universal. The deadline only
+      // substitutes a fallback on *slowness*; a rejection still propagates, so the
+      // `.catch(() => [])` wrappers (and the lack of one on iOS/AVDs) are unchanged.
+      const [
+        ios,
+        iosPhysical,
+        iosRemote,
+        android,
+        avds,
+        chromium,
+        vega,
+        harmony,
+        harmonyTargets,
+        external,
+        macos,
+        cloudAndroid,
+      ] = await Promise.all([
+        xcodeInstallPending.includes("simctl")
+          ? { simulators: [], timedOut: false }
+          : withDeadline(scanIosSimulators(), { simulators: [], timedOut: true }, "ios"),
+        withDeadline(
+          listIosPhysicalDevices().catch(() => []),
+          [],
+          "ios-physical"
+        ),
+        withDeadline(
+          listRemoteIosSimulators(),
+          {
+            devices: [],
+            cloud: {
+              state: "unknown",
+              reason: `the Argent Cloud client did not answer within ${BRANCH_DEADLINE_MS / 1000} seconds.`,
+            } as CloudState,
+          },
+          "ios-remote"
+        ),
+        withDeadline(
+          // list-devices is the one caller that surfaces TV vs mobile, so it pays for
+          // runtimeKind's extra per-device probe. The explicit `adb devices` bound
+          // (not runAdb's 30s default) keeps this branch under BRANCH_DEADLINE_MS.
+          listAndroidDevices({ runtimeKind: true, devicesTimeoutMs: ADB_DEVICES_TIMEOUT_MS })
+            .then(nameBootingEmulators)
+            .catch(() => []),
+          [],
+          "android"
+        ),
+        withDeadline(listAvds(), [], "avds"),
+        withDeadline(
+          discoverChromiumDevices().catch(() => []),
+          [],
+          "chromium"
+        ),
+        withDeadline(
+          listVegaDevices().catch(() => []),
+          [],
+          "vega"
+        ),
+        harmonyEnabled
+          ? withDeadline(
+              listHarmonyInstances().catch(() => []),
+              [],
+              "harmony"
+            )
+          : [],
+        harmonyEnabled
+          ? withDeadline(
+              listHarmonyHdcTargets().catch(() => []),
+              [],
+              "harmony-hdc"
+            )
+          : [],
+        /**
+         * One directory stat when no provider is registered (the common case)
+         * and a short HTTP probe per provider otherwise, then the foldable
+         * check of each lent simulator.
+         */
+        withDeadline(
+          listExternalDevices()
+            .catch(() => [])
+            .then(withFoldableFlags),
+          [],
+          "external"
+        ),
+        withDeadline(
+          listMacosApps().catch(() => []),
+          [],
+          "macos"
+        ),
+        withDeadline(
+          cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
+          { offer: false, held: new Map<string, string>() },
+          "cloud-android"
+        ),
+      ]);
+
+      const externalShadows = externalShadowIds(external.map(({ device }) => device));
+
+      const iosTagged: IosDevice[] = ios.simulators
+        .filter((simulator) => !externalShadows.has(simulator.udid))
+        .map((simulator) => ({ platform: "ios", kind: "simulator", ...simulator }));
+
+      iosTagged.sort(sortIos);
+      const iosPhysicalTagged: IosPhysicalDevice[] = iosPhysical
+        .filter((d) => !externalShadows.has(d.udid))
+        .map((d) => ({
+          platform: "ios",
+          kind: "device",
+          udid: d.udid,
+          name: d.name,
+          state:
+            d.transportType === "wired" || d.transportType === "localNetwork"
+              ? "connected"
+              : "paired",
+          runtime: d.osVersion ? `iOS ${d.osVersion} (physical device)` : "iOS (physical device)",
+          model: d.model,
+          developerModeEnabled: d.developerModeEnabled,
+          pairingState: d.pairingState,
+          transportType: d.transportType,
+          tunnelState: d.tunnelState,
+        }));
+      const iosRemoteSorted = [...iosRemote.devices].sort(sortIosRemote);
+      // One config.ini read per AVD name, shared by the running emulators and the AVD list.
+      const foldableAvds = new Set(
+        (
+          await Promise.all(
+            [...new Set([...avds.map((a) => a.name), ...android.map((d) => d.avdName)])]
+              .filter((name): name is string => name !== null)
+              .map(async (name) => ((await isFoldableAvd(name)) ? name : null))
           )
-        : [],
-      harmonyEnabled
-        ? withDeadline(
-            listHarmonyHdcTargets().catch(() => []),
-            [],
-            "harmony-hdc"
-          )
-        : [],
-      /**
-       * One directory stat when no provider is registered (the common case)
-       * and a short HTTP probe per provider otherwise, then the foldable
-       * check of each lent simulator.
-       */
-      withDeadline(
-        listExternalDevices()
-          .catch(() => [])
-          .then(withFoldableFlags),
-        [],
-        "external"
-      ),
-      withDeadline(
-        listMacosApps().catch(() => []),
-        [],
-        "macos"
-      ),
-      withDeadline(
-        cloudAndroidListing().catch(() => ({ offer: false, held: new Map<string, string>() })),
-        { offer: false, held: new Map<string, string>() },
-        "cloud-android"
-      ),
-    ]);
-
-    const externalShadows = externalShadowIds(external.map(({ device }) => device));
-
-    const iosTagged: IosDevice[] = ios.simulators
-      .filter((simulator) => !externalShadows.has(simulator.udid))
-      .map((simulator) => ({ platform: "ios", kind: "simulator", ...simulator }));
-
-    iosTagged.sort(sortIos);
-    const iosPhysicalTagged: IosPhysicalDevice[] = iosPhysical
-      .filter((d) => !externalShadows.has(d.udid))
-      .map((d) => ({
-        platform: "ios",
-        kind: "device",
-        udid: d.udid,
-        name: d.name,
-        state:
-          d.transportType === "wired" || d.transportType === "localNetwork"
-            ? "connected"
-            : "paired",
-        runtime: d.osVersion ? `iOS ${d.osVersion} (physical device)` : "iOS (physical device)",
-        model: d.model,
-        developerModeEnabled: d.developerModeEnabled,
-        pairingState: d.pairingState,
-        transportType: d.transportType,
-        tunnelState: d.tunnelState,
-      }));
-    const iosRemoteSorted = [...iosRemote.devices].sort(sortIosRemote);
-    // One config.ini read per AVD name, shared by the running emulators and the AVD list.
-    const foldableAvds = new Set(
-      (
-        await Promise.all(
-          [...new Set([...avds.map((a) => a.name), ...android.map((d) => d.avdName)])]
-            .filter((name): name is string => name !== null)
-            .map(async (name) => ((await isFoldableAvd(name)) ? name : null))
-        )
-      ).filter((name): name is string => name !== null)
-    );
-    const androidTagged: AndroidDevice[] = android.map((d) => ({
-      platform: "android",
-      serial: d.serial,
-      state: d.state,
-      isEmulator: d.isEmulator,
-      kind: d.isEmulator ? "emulator" : "device",
-      model: d.model,
-      avdName: d.avdName,
-      sdkLevel: d.sdkLevel,
-      runtimeKind: d.runtimeKind,
-      ...(d.avdName !== null && foldableAvds.has(d.avdName) ? { foldable: true as const } : {}),
-      ...(cloudAndroid.held.has(d.serial)
-        ? { cloud: true as const, instanceId: cloudAndroid.held.get(d.serial)! }
-        : {}),
-    }));
-    // Drop a running VVD's adb shadow row so it appears only once (as vega),
-    // and likewise any serial an external provider has claimed.
-    const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
-    // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
-    const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
-    const shadowSerials = new Set([...vvdShadowSerials, ...externalShadows, ...endedCloudSerials]);
-    const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
-    // A running AVD is listed once, as its emulator; the rest can be booted by name.
-    const runningAvds = new Set(
-      android
-        .filter((d) => d.isEmulator)
-        .map((d) => d.avdName)
-        .filter((n) => n !== null)
-    );
-    const avdEntries: AndroidAvdEntry[] = avds
-      .filter((a) => !runningAvds.has(a.name))
-      .map((a) => ({
+        ).filter((name): name is string => name !== null)
+      );
+      const androidTagged: AndroidDevice[] = android.map((d) => ({
         platform: "android",
-        kind: "avd",
-        avdName: a.name,
-        state: "stopped",
-        ...(foldableAvds.has(a.name) ? { foldable: true as const } : {}),
+        serial: d.serial,
+        state: d.state,
+        isEmulator: d.isEmulator,
+        kind: d.isEmulator ? "emulator" : "device",
+        model: d.model,
+        avdName: d.avdName,
+        sdkLevel: d.sdkLevel,
+        runtimeKind: d.runtimeKind,
+        ...(d.avdName !== null && foldableAvds.has(d.avdName) ? { foldable: true as const } : {}),
+        ...(cloudAndroid.held.has(d.serial)
+          ? { cloud: true as const, instanceId: cloudAndroid.held.get(d.serial)! }
+          : {}),
       }));
-    const androidListed: AndroidListed[] = [
-      ...androidDeduped,
-      ...avdEntries,
-      ...(cloudAndroid.offer
-        ? [
-            {
-              platform: "android",
-              kind: "cloud",
-              udid: CLOUD_ANDROID_DEVICE_ID,
-              name: "Argent Cloud Android emulator",
-              state: "stopped",
-              cloud: true,
-            } satisfies AndroidCloudEntry,
-          ]
-        : []),
-    ];
-    androidListed.sort(sortAndroid);
+      // Drop a running VVD's adb shadow row so it appears only once (as vega),
+      // and likewise any serial an external provider has claimed.
+      const vvdShadowSerials = await resolveVvdShadowAdbSerials(androidTagged, vega);
+      // An ended cloud lease that adb could not disconnect yet: no device behind it any more.
+      const endedCloudSerials = endedCloudAndroidSerials(androidTagged.map((d) => d.serial));
+      const shadowSerials = new Set([
+        ...vvdShadowSerials,
+        ...externalShadows,
+        ...endedCloudSerials,
+      ]);
+      const androidDeduped = filterVvdShadowsFromAndroid(androidTagged, shadowSerials);
+      // A running AVD is listed once, as its emulator; the rest can be booted by name.
+      const runningAvds = new Set(
+        android
+          .filter((d) => d.isEmulator)
+          .map((d) => d.avdName)
+          .filter((n) => n !== null)
+      );
+      const avdEntries: AndroidAvdEntry[] = avds
+        .filter((a) => !runningAvds.has(a.name))
+        .map((a) => ({
+          platform: "android",
+          kind: "avd",
+          avdName: a.name,
+          state: "stopped",
+          ...(foldableAvds.has(a.name) ? { foldable: true as const } : {}),
+        }));
+      const androidListed: AndroidListed[] = [
+        ...androidDeduped,
+        ...avdEntries,
+        ...(cloudAndroid.offer
+          ? [
+              {
+                platform: "android",
+                kind: "cloud",
+                udid: CLOUD_ANDROID_DEVICE_ID,
+                name: "Argent Cloud Android emulator",
+                state: "stopped",
+                cloud: true,
+              } satisfies AndroidCloudEntry,
+            ]
+          : []),
+      ];
+      androidListed.sort(sortAndroid);
 
-    const harmonyTagged: HarmonyDevice[] = [
-      ...harmonyTargets.map((t): HarmonyDevice => ({
-        platform: "harmony",
-        udid: harmonyDeviceId(t.connectKey),
-        name: t.connectKey,
-        kind: "device",
-        state: t.state,
-        connection: t.connection,
-      })),
-      ...harmony.map((h): HarmonyDevice => ({
-        platform: "harmony",
-        udid: harmonyEmulatorId(h.name),
-        name: h.name,
-        kind: "emulator",
-        state: h.running ? "running" : "stopped",
-        deviceType: h.deviceType,
-        osVersion: h.osVersion,
-      })),
-    ];
+      const harmonyTagged: HarmonyDevice[] = [
+        ...harmonyTargets.map((t): HarmonyDevice => ({
+          platform: "harmony",
+          udid: harmonyDeviceId(t.connectKey),
+          name: t.connectKey,
+          kind: "device",
+          state: t.state,
+          connection: t.connection,
+        })),
+        ...harmony.map((h): HarmonyDevice => ({
+          platform: "harmony",
+          udid: harmonyEmulatorId(h.name),
+          name: h.name,
+          kind: "emulator",
+          state: h.running ? "running" : "stopped",
+          deviceType: h.deviceType,
+          osVersion: h.osVersion,
+        })),
+      ];
 
-    const devices: ListedDevice[] = [
-      ...iosTagged,
-      ...iosPhysicalTagged,
-      ...iosRemoteSorted,
-      ...androidListed,
-      ...chromium.map(({ platform, ...rest }): ChromiumListedDevice => ({
-        platform,
-        kind: "app",
-        ...rest,
-      })),
-      ...macos,
-      ...vega,
-      ...harmonyTagged,
-      ...external.map(({ device, foldable }) => toListedExternal(device, foldable)),
-    ];
-    devices.sort((a, b) => readinessRank(a) - readinessRank(b));
-    const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
+      const devices: ListedDevice[] = [
+        ...iosTagged,
+        ...iosPhysicalTagged,
+        ...iosRemoteSorted,
+        ...androidListed,
+        ...chromium.map(({ platform, ...rest }): ChromiumListedDevice => ({
+          platform,
+          kind: "app",
+          ...rest,
+        })),
+        ...macos,
+        ...vega,
+        ...harmonyTagged,
+        ...external.map(({ device, foldable }) => toListedExternal(device, foldable)),
+      ];
+      devices.sort((a, b) => readinessRank(a) - readinessRank(b));
+      const listed = await Promise.all(devices.map((device) => withClaim(device, ctx?.session)));
 
-    const [localIos, androidSdk] = await Promise.all([
-      xcodeInstallPending.includes("simctl") ? true : canRunLocalIos(ios.simulators.length > 0),
-      android.length > 0 || avds.length > 0 ? true : androidSdkFound(),
-    ]);
-    const iosNote = iosReachNote(
-      { localIos, darwin: process.platform === "darwin" },
-      iosRemote.cloud
-    );
+      const [localIos, androidSdk] = await Promise.all([
+        xcodeInstallPending.includes("simctl") ? true : canRunLocalIos(ios.simulators.length > 0),
+        android.length > 0 || avds.length > 0 ? true : androidSdkFound(),
+      ]);
+      const iosNote = iosReachNote(
+        { localIos, darwin: process.platform === "darwin" },
+        iosRemote.cloud,
+        (iosRemote.cloud.state === "logged-out" || iosRemote.cloud.state === "unknown") && localIos
+          ? await usedArgentCloudRecently()
+          : false
+      );
 
-    const foldableTimedOut = external
-      .filter((entry) => entry.foldableTimedOut)
-      .map(({ device }) => device.name);
-    const cloudCliNote = outdatedCloudCliNote(iosRemote.version);
+      const foldableTimedOut = external
+        .filter((entry) => entry.foldableTimedOut)
+        .map(({ device }) => device.name);
 
-    const adbPrefix = adbCommandPrefix(process.env);
-    const notes = [
-      ...(iosNote ? [iosNote] : []),
-      ...(cloudCliNote ? [cloudCliNote] : []),
-      ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
-      ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
-      ...(cloudAndroid.held.size > 0 ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])] : []),
-      ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
-      ...(ios.timedOut ? [iosListTimedOutHint()] : []),
-      ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),
-      ...(foldableTimedOut.length > 0 ? [foldableCheckTimedOutHint(foldableTimedOut)] : []),
-      ...(adbPrefix ? [adbServerHint(adbPrefix)] : []),
-    ];
+      const adbPrefix = adbCommandPrefix(process.env);
+      const notes = [
+        ...(iosNote ? [iosNote] : []),
+        ...(androidSdk ? [] : [ANDROID_SDK_MISSING_NOTE]),
+        ...(cloudAndroid.offer ? [CLOUD_ANDROID_OFFER_NOTE] : []),
+        ...(cloudAndroid.held.size > 0
+          ? [cloudAndroidHeldNote([...cloudAndroid.held.keys()])]
+          : []),
+        ...(xcodeInstallPending.length > 0 ? [xcodeFirstLaunchHint(xcodeInstallPending)] : []),
+        ...(ios.timedOut ? [iosListTimedOutHint()] : []),
+        ...(external.length > 0 ? [EXTERNAL_DEVICES_HINT] : []),
+        ...(foldableTimedOut.length > 0 ? [foldableCheckTimedOutHint(foldableTimedOut)] : []),
+        ...(adbPrefix ? [adbServerHint(adbPrefix)] : []),
+      ];
 
-    return { devices: listed, ...(notes.length > 0 ? { notes } : {}) };
-  },
-};
+      return { devices: withUsage(listed, registry), ...(notes.length > 0 ? { notes } : {}) };
+    },
+  };
+}

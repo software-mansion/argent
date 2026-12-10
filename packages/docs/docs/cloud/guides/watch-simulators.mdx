@@ -1,0 +1,59 @@
+---
+sidebar_position: 2
+sidebar_label: Watch in the browser
+title: Watch and control Argent Cloud simulators in the browser
+description: Argent Cloud Viewer shows the screen of a hosted iOS simulator live in your browser. Tap, type, and scroll while your agent or the CLI uses the same session.
+sidebar_custom_props:
+  icon: monitor
+---
+
+# Watch and control simulators in the browser
+
+Argent Cloud Viewer shows the screen of a hosted simulator live in your browser. You can tap, type, and scroll on the simulator while your agent or the CLI uses the same session.
+
+## Open the viewer
+
+1. Open [Viewer](https://dashboard.argent.swmansion.com/viewer) in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/), and sign in with your account if you have not yet. The viewer needs no API key.
+2. Under **Machine**, select one of your sessions. If you hold no session, click **Lease a machine** to reserve one. The viewer calls a session a machine.
+3. Under **Simulators**, select a booted simulator. The viewer shows its screen in the middle of the page.
+
+The viewer shows these sessions in the organization that you select in the dashboard:
+
+- Sessions that the CLI reserved after you signed in with your account.
+- Sessions that the CLI reserved with your personal API keys.
+
+The viewer does not show the sessions of organization API keys or the sessions of your teammates. When your agent boots a simulator, the viewer adds it to the list without a page reload.
+
+To boot a simulator from the viewer, click **+** next to **Simulators**. Select a simulator that is shut down, or create a new one.
+
+## Control the simulator
+
+<Video
+  src="/video/cloud-viewer.mp4"
+  width={1316}
+  height={900}
+  caption="Browsing recipes and the shopping list of an app on a hosted iPhone, then switching to dark mode"
+/>
+
+Click, drag, and type on the screen as you would on a phone. Three gestures work differently:
+
+- **Scroll**: Drag on the screen. Trackpad scrolling does not work.
+- **Pinch or zoom**: Hold Option (Alt on Windows and Linux) and drag. The viewer adds a second finger that mirrors the pointer.
+- **Two-finger drag**: Hold Option and Shift (Alt and Shift on Windows and Linux) and drag. Both fingers move together (for example, to pan a map). You can press or release Shift during the drag.
+
+The buttons under the screen and the panel on the right cover the rest: Home, rotate, light and dark appearance, screenshots, installing an app (up to 1 GiB), opening a URL, and the clipboard.
+
+## Keep or give back the session
+
+The viewer and the CLI each keep the session. It returns to your team only after you give it back in both. See [Give a session back](/docs/cloud/guides/sessions#give-a-session-back).
+
+- **Release** gives the session back from the viewer. Confirm with **Release machine**. If the CLI still uses the session, the simulators keep running. If not, the simulators shut down and Argent Cloud erases the simulator host for the next user.
+- Closing the viewer does not release the session at once. Click **Release** to give it back right away.
+- A tab that stays in the background for more than 15 minutes stops keeping the session.
+
+The old viewer address, `https://cloud.argent.swmansion.com/ui/`, now opens the viewer in the dashboard.
+
+## Limits
+
+- The viewer does not show logs or record videos. Use `argent cloud logs` and `argent cloud simctl io <UDID> recordVideo`. See [Run your app](/docs/cloud/guides/run-your-app#see-the-screen).
+- The viewer cannot open tunnels. Use the CLI. See [Connect to local servers](/docs/cloud/guides/local-servers).

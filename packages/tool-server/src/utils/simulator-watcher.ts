@@ -5,6 +5,7 @@ import {
   nativeDevtoolsRef,
   type NativeDevtoolsApi,
 } from "../blueprints/native-devtools";
+import { classifyDevice, isIosPhysicalUdid } from "./device-info";
 import { externalClaimForAnyId, externalClaimForNativeId } from "./external-devices";
 import {
   configuredAdditionalDeviceSets,
@@ -13,11 +14,18 @@ import {
   type DeviceSetPath,
 } from "./ios-device-sets";
 import { execSimctl, SimctlTimeoutError } from "./simctl-exec";
+import { anySimulatorProcessRunning } from "./simulator-processes";
 import { xcodeFirstLaunchPending, xcodeInstallInstruction } from "./xcode-first-launch";
 
 const POLL_INTERVAL_MS = 10_000;
 /** Ceiling, in ticks, on the polls skipped while `simctl` keeps timing out (5 min). */
 const MAX_BACKOFF_TICKS = 29;
+
+/**
+ * Most polls to sit out after a lent simulator's attach keeps failing, about
+ * five minutes. Each failure in a row doubles the wait up to this.
+ */
+const MAX_ATTACH_BACKOFF_POLLS = 30;
 
 /** Cap on {@link armSimulator}, so a tool call never waits on the arming for longer. */
 const ARM_WAIT_MS = 15_000;
@@ -94,14 +102,15 @@ async function initUdid(
   registry: Registry,
   udid: string,
   trackedServices: Map<string, NativeDevtoolsApi>
-): Promise<void> {
+): Promise<boolean> {
   // A tool call can have started the service before this poll, and the
   // simulator can have rebooted since, out of the watcher's sight.
   const started = await runningNativeDevtools(registry, udid);
   const service = started ?? (await resolveNativeDevtools(registry, udid));
-  if (!service) return;
+  if (!service) return false;
   trackedServices.set(udid, service);
   await started?.reverifyEnv().catch(() => {});
+  return true;
 }
 
 function simulatorNativeDevtoolsRef(udid: string) {
@@ -234,6 +243,21 @@ export function startSimulatorWatcher(registry: Registry): {
   }
 
   /**
+   * Lent simulators whose attach failed, with the failures in a row and the
+   * polls left to sit out. A provider that accepts and then hangs up or one
+   * that stopped listening, would otherwise be dialled on every poll and log a
+   * service error each time.
+   *
+   * The wait is not free. The watcher resolves the raw UDID, while a tool call
+   * that uses the `ext:` id from `list-devices` resolves its own service and
+   * dials the provider itself, so it never uses the watcher's connection. A
+   * tool call by raw UDID during the wait attaches a service the watcher does
+   * not track, so if the simulator shuts down before the next attempt the
+   * watcher does not dispose it and only the provider hanging up ends it.
+   */
+  const attachBackoff = new Map<string, { failures: number; pollsLeft: number }>();
+
+  /**
    * Split the targeted booted set into the simulators the watcher may drive and the ones
    * a provider claims.
    *
@@ -348,9 +372,15 @@ export function startSimulatorWatcher(registry: Registry): {
     return new Set([...booted].flatMap((udid) => targetedUdids.get(udid.toUpperCase()) ?? []));
   }
 
+  /**
+   * Only a local simulator the watcher may arm counts as targeted, so a cloud
+   * simulator, a physical iPhone, or a simulator `ARGENT_SIMULATOR_WATCH_UDIDS`
+   * leaves out does not keep the interval polling.
+   */
   function noteTargeted(urn: string, _from: ServiceState, to: ServiceState): void {
     if (!urn.startsWith(NATIVE_DEVTOOLS_URN_PREFIX)) return;
     const udid = urn.slice(NATIVE_DEVTOOLS_URN_PREFIX.length);
+    if (classifyDevice(udid) !== "ios" || isIosPhysicalUdid(udid) || !isWatched(udid)) return;
     const key = udid.toUpperCase();
     if (to === ServiceState.RUNNING) {
       if (!targetedUdids.has(key)) targetedUdids.set(key, udid);
@@ -389,13 +419,43 @@ export function startSimulatorWatcher(registry: Registry): {
      */
     await handBackClaimed(claimed);
 
+    for (const udid of attachBackoff.keys()) {
+      if (!booted.has(udid) || !claimed.has(udid)) attachBackoff.delete(udid);
+    }
+
     // Read again after the hand-back, which a stop-all can overlap.
-    const newUdids = [...booted].filter(
-      (udid) => targetedUdids.has(udid.toUpperCase()) && !trackedServices.has(udid)
-    );
-    const pendingAttempts: Promise<unknown>[] = newUdids.map((udid) =>
-      initUdid(registry, udid, trackedServices)
-    );
+    const newUdids = [...booted].filter((udid) => {
+      if (!targetedUdids.has(udid.toUpperCase()) || trackedServices.has(udid)) return false;
+
+      const backoff = attachBackoff.get(udid);
+
+      if (backoff && backoff.pollsLeft > 0) {
+        backoff.pollsLeft -= 1;
+        return false;
+      }
+
+      return true;
+    });
+
+    const attemptInit = async (udid: string): Promise<void> => {
+      const attached = await initUdid(registry, udid, trackedServices);
+
+      if (!claimed.has(udid)) return;
+
+      if (attached) {
+        attachBackoff.delete(udid);
+        return;
+      }
+
+      const failures = (attachBackoff.get(udid)?.failures ?? 0) + 1;
+
+      attachBackoff.set(udid, {
+        failures,
+        pollsLeft: Math.min(2 ** (failures - 1), MAX_ATTACH_BACKOFF_POLLS),
+      });
+    };
+
+    const pendingAttempts: Promise<unknown>[] = newUdids.map((udid) => attemptInit(udid));
 
     for (const [udid, service] of trackedServices) {
       if (!booted.has(udid)) continue;
@@ -425,6 +485,25 @@ export function startSimulatorWatcher(registry: Registry): {
     }
   }
 
+  /**
+   * True when an interval poll could change nothing whatever the host runs. Its
+   * answer is filtered down to the targeted simulators, so with none targeted
+   * and none tracked it would be read for nothing.
+   */
+  function pollIsIdle(): boolean {
+    return trackedServices.size === 0 && targetedUdids.size === 0;
+  }
+
+  /**
+   * Whether a poll that is not idle could change anything. With none tracked, it
+   * can only find a targeted simulator that booted, which needs a `launchd_sim`
+   * on the host. A tracked simulator is always polled, so its shutdown is seen
+   * and it is armed again after a reboot.
+   */
+  async function pollCanChangeAnything(): Promise<boolean> {
+    return trackedServices.size > 0 || anySimulatorProcessRunning();
+  }
+
   registry.events.on("serviceStateChange", noteTargeted);
   const armsInFlight = new Map<string, Promise<void>>();
   const armThisWatcher = (udid: string): Promise<void> => {
@@ -451,16 +530,20 @@ export function startSimulatorWatcher(registry: Registry): {
 
   // A tick that lands while the previous poll is still running, or inside the
   // backoff after a timeout, is skipped, so a slow simctl never has more than one
-  // call in flight. Every await in a poll is bounded, so neither holds forever.
+  // call in flight. Every await in a poll is bounded, so neither holds forever. A
+  // tick whose poll could change nothing calls no simctl either, and an idle one
+  // reads nothing at all. The first poll above is not gated, so `ready` still
+  // reads the booted simulators once.
   let inFlight: Promise<void> | null = ready.catch(() => {}).finally(() => (inFlight = null));
   const interval = setInterval(() => {
-    if (inFlight) return;
+    if (inFlight || pollIsIdle()) return;
     if (simctlWouldStartInstall()) return;
     if (ticksToSkip > 0) {
       ticksToSkip -= 1;
       return;
     }
-    inFlight = poll(false)
+    inFlight = pollCanChangeAnything()
+      .then((useful) => (useful && !stopController.signal.aborted ? poll(false) : undefined))
       .catch(() => {})
       .finally(() => (inFlight = null));
   }, POLL_INTERVAL_MS);

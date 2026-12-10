@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import {
+  callerFlagValues,
+  encodeClientFlags,
   encodeClientSecrets,
   encodeSecretSourceSummaries,
   isFeatureEnabled,
@@ -12,18 +14,22 @@ import {
   secretSources,
   secretsFileSource,
   summarizeSecretSources,
+  getConsentState,
   type SecretSource,
   type SecretSourceSummary,
 } from "@argent/configuration-core";
 import {
   CALLER_DEADLINE_HEADER,
+  CLIENT_FLAGS_HEADER,
   CLIENT_SECRETS_HEADER,
   CLIENT_SECRET_SOURCES_HEADER,
+  CLIENT_TELEMETRY_HEADER,
   E2E_DIR_CLIENT_HEADER,
   E2E_DIRS,
   LEGACY_E2E_DIRS,
   LINKED_CALL_HEADER,
   SESSION_HEADER,
+  ToolParamAliasError,
   isValidSession,
   canonicalToolArgs,
   canonicalToolId,
@@ -73,6 +79,10 @@ export interface ToolMeta {
   /** Listed for programmatic callers only; the MCP adapter skips it. */
   hideFromMcp?: boolean;
   readOnly?: boolean;
+  /** Sent by tool-servers that declare the MCP `destructiveHint`, for every tool. */
+  destructive?: boolean;
+  /** Sent by tool-servers that declare the MCP `openWorldHint`, for every tool. */
+  openWorld?: boolean;
   /** Set on a former id of a tool: the tool's current id. */
   aliasOf?: string;
 }
@@ -103,6 +113,8 @@ export interface CallToolOptions {
    * as `fetch` does, never with a ToolInvocationError.
    */
   signal?: AbortSignal;
+  /** Extra per-call request headers (merged ahead of Argent's protocol headers). */
+  headers?: Record<string, string>;
 }
 
 export interface ToolsClient {
@@ -366,6 +378,21 @@ function assertRequiredPresent(meta: ToolMeta, args: unknown): void {
   );
 }
 
+/**
+ * `args` with each former param name renamed ({@link canonicalToolArgs}). A
+ * call that sets both names of one param is refused before anything is sent,
+ * with the message and `issues` the tool-server answers it with, so a caller
+ * reads it as a rejected input.
+ */
+function canonicalArgsOrRefuse(name: string, args: unknown): unknown {
+  try {
+    return canonicalToolArgs(name, args);
+  } catch (err) {
+    if (!(err instanceof ToolParamAliasError)) throw err;
+    throw new ToolInvocationError(err.message, { errorKind: "validation", issues: err.issues });
+  }
+}
+
 /** Cap on the numbers one refusal names: an array of them follows the caller's input. */
 const MAX_NON_FINITE_ISSUES = 12;
 
@@ -450,6 +477,19 @@ function secretValues(names: ReadonlySet<string>, sources: SecretSource[]): Map<
     if (value !== undefined) values.set(name, value);
   }
   return values;
+}
+
+/**
+ * The headers that carry this machine's preferences with a call: the values of
+ * the flags that follow the caller, and the telemetry opt-out. Read per call,
+ * so a change on this machine holds from the next call, on a linked
+ * tool-server too, and only for this caller's calls.
+ */
+export function callerPreferenceHeaders(): Record<string, string> {
+  return {
+    [CLIENT_FLAGS_HEADER]: encodeClientFlags(callerFlagValues()),
+    ...(getConsentState().enabled ? {} : { [CLIENT_TELEMETRY_HEADER]: "off" }),
+  };
 }
 
 /**
@@ -763,9 +803,10 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     args: unknown,
     opts?: CallToolOptions
   ): Promise<ToolInvocationResult> {
-    // An aborted signal must not start a tool-server.
+    // An aborted signal, or a call refused here, must not start a tool-server.
     opts?.signal?.throwIfAborted();
     assertFiniteNumbers(args);
+    let finalArgs = canonicalArgsOrRefuse(name, args);
     const envSession =
       options.ignoreEnvSession || hasSessionHeader(options.headers?.() ?? {})
         ? undefined
@@ -774,7 +815,6 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
     // File boundary, outbound: wrap args the tool declares as file paths so the
     // server can read them in place (local) or from inlined content (routed).
-    let finalArgs = canonicalToolArgs(name, args);
     const { tools, uploadFormats } = await fetchToolList({ signal: opts?.signal });
     const meta = findTool(tools, name);
     if (options.refuseRelativeProjectPaths) assertAbsoluteProjectPaths(meta, finalArgs);
@@ -862,7 +902,12 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
 
     // A call that sends a flow's closure runs that flow over a link, and its
     // progress lines keep the connection busy through a proxy's idle timeout.
-    const stream = opts?.onProgress !== undefined || carriesMembers(finalArgs);
+    // Every e2e run streams too: a buffered reply sends nothing until the test
+    // ends, and fetch gives up on a reply that sends nothing for 300 s.
+    const stream =
+      opts?.onProgress !== undefined ||
+      carriesMembers(finalArgs) ||
+      canonicalToolId(meta?.name ?? name) === "e2e-execute";
     const sentOnce = carriesUpload(finalArgs);
     const sent = await callerSecrets(remote ? finalArgs : scanned, remote, options.secretsFile);
     // Sent even when empty: an unknown-secret error can then say the client
@@ -882,6 +927,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
     const headers: Record<string, string> = {
       ...(envSession ? { [SESSION_HEADER]: envSession } : {}),
       ...options.headers?.(),
+      ...opts?.headers,
       "Content-Type": "application/json",
       // Tells the tool-server the call came over a link, a link to
       // 127.0.0.1 included, which nothing else in the request shows.
@@ -892,6 +938,7 @@ export function createToolsClient(options: CreateToolsClientOptions = {}): Tools
       // So the tool-server reads a hang-up at this time as a timeout, not a cancel.
       [CALLER_DEADLINE_HEADER]: String(callerDeadlineMs(opts?.signal)),
       ...(encodedSecrets ? { [CLIENT_SECRETS_HEADER]: encodedSecrets } : {}),
+      ...callerPreferenceHeaders(),
       // A proxy that compresses the stream holds each line until its buffer
       // fills. `identity` keeps the stream uncompressed end to end.
       ...(stream ? { "Accept": "application/x-ndjson", "Accept-Encoding": "identity" } : {}),

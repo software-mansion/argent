@@ -9,13 +9,13 @@ import {
   commandFailureKind,
   CommandTimeoutError,
   freeProfileLimitMessage,
-  isAppExecutable,
   isCrash,
   runLogged,
   runnerBuildCacheDir,
   withRunnerBuildLock,
   withXctraceCrashRetry,
 } from "../../src/utils/ios-launch-time/workflow";
+import { isAppExecutable } from "../../src/utils/ios-device/devicectl";
 
 let directory: string | null = null;
 

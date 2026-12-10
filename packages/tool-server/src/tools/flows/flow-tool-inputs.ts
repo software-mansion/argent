@@ -302,6 +302,8 @@ async function prepareNestedFlow(
     input.canonical = hop.canonical;
     input.spelling = hop.spelling;
     input.members = project.members;
+    const baselineDir = project.savedTestMember(target.paths)?.baselineDir;
+    if (baselineDir !== undefined) input.baselineDir = baselineDir;
   }
   return {
     args: resolved.args,

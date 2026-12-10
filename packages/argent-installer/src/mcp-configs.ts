@@ -108,9 +108,9 @@ export interface McpConfigAdapter {
   removeAllowlist?(root: string, scope: "local" | "global"): boolean;
 }
 
-// `write` replaces the whole argent server entry, so an approval key the
-// editor keeps inside that entry (Devin's alwaysAllow, Gemini's trust, Kiro's
-// autoApprove) would be lost on every update. This reads it back so the new
+// `write` replaces the whole argent server entry, so a key the user can set
+// inside that entry (Devin's alwaysAllow, Gemini's trust, Kiro's autoApprove,
+// Zed's timeout) would be lost on every update. This reads it back so the new
 // entry carries it over, whatever the user set it to.
 function existingEntryKeys(
   configPath: string,
@@ -1193,6 +1193,9 @@ const zedAdapter: McpConfigAdapter = {
       command: entry.command,
       args: entry.args,
       ...(hasEnv(entry) ? { env: entry.env } : {}),
+      // Seconds. Zed's default is 60 and it caps the value at 600.
+      timeout: 600,
+      ...existingEntryKeys(configPath, "context_servers", ["timeout"]),
     });
   },
 
@@ -1726,7 +1729,7 @@ export function getAdapterByName(name: string): McpConfigAdapter | undefined {
 
 type AdapterConfigScope = "project" | "global";
 
-interface ConfiguredAdapterScope {
+export interface ConfiguredAdapterScope {
   adapter: McpConfigAdapter;
   scope: AdapterConfigScope;
   configPath: string;

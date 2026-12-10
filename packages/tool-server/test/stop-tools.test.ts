@@ -87,6 +87,21 @@ describe("stop-simulator-server", () => {
     expect(registry.disposeService).toHaveBeenCalledWith("SimulatorServer:AAAA-BBBB");
   });
 
+  it("disposes a claimed device's attached server under its raw udid but reports stopped: false, by either id", async () => {
+    const raw = "AAAAAAAA-1111-2222-3333-444444444444";
+    for (const udid of [`ext:prov:${raw}`, raw]) {
+      const registry = createMockRegistry(
+        new Map([[`SimulatorServer:${raw}`, { state: ServiceState.RUNNING, dependents: [] }]])
+      );
+      // Its instance is attached to the provider's server.
+      vi.mocked(registry.resolveService).mockResolvedValue({ external: true });
+      const result = await createStopSimulatorServerTool(registry).execute!({}, { udid });
+
+      expect(result).toEqual({ stopped: false, udid });
+      expect(registry.disposeService).toHaveBeenCalledWith(`SimulatorServer:${raw}`);
+    }
+  });
+
   it("returns stopped: false for a UDID with no running server", async () => {
     const services = new Map<string, { state: ServiceState; dependents: string[] }>();
     const registry = createMockRegistry(services);
@@ -1683,6 +1698,45 @@ describe("stop-all-simulator-servers unmatched ids", () => {
     });
   });
 
+  it("stops a claimed device's raw-udid services by either id, leaving only its attached server out of stopped", async () => {
+    const raw = "AAAAAAAA-1111-2222-3333-444444444444";
+    const services = () =>
+      new Map([
+        [`SimulatorServer:${raw}`, { state: ServiceState.RUNNING, dependents: [] }],
+        [`AXService:${raw}`, { state: ServiceState.RUNNING, dependents: [] }],
+        [`NativeProfilerSession:${raw}`, { state: ServiceState.RUNNING, dependents: [] }],
+        [`JsRuntimeDebugger:8081:${raw}`, { state: ServiceState.RUNNING, dependents: [] }],
+        [`SimulatorServer:${THEIRS}`, { state: ServiceState.RUNNING, dependents: [] }],
+      ]);
+    const ours = [
+      `AXService:${raw}`,
+      `NativeProfilerSession:${raw}`,
+      `JsRuntimeDebugger:8081:${raw}`,
+    ];
+
+    for (const devices of [[`ext:prov:${raw}`], [`ext:prov:${raw}`, raw], [raw]]) {
+      const registry = createMockRegistry(services());
+      // Every simulator-server instance here is attached to its provider's.
+      vi.mocked(registry.resolveService).mockResolvedValue({ external: true });
+      const tool = createStopAllSimulatorServersTool(registry);
+
+      expect(await tool.execute!({}, { devices })).toEqual({ stopped: ours });
+      expect(registry.disposeService).toHaveBeenCalledWith(`SimulatorServer:${raw}`);
+      expect(registry.disposeService).not.toHaveBeenCalledWith(`SimulatorServer:${THEIRS}`);
+    }
+  });
+
+  it("reports a raw-serial simulator-server stopped when an ext: id names a device no provider claims", async () => {
+    const registry = createMockRegistry(
+      new Map([[`SimulatorServer:emulator-5554`, { state: ServiceState.RUNNING, dependents: [] }]])
+    );
+    const tool = createStopAllSimulatorServersTool(registry);
+
+    expect(await tool.execute!({}, { devices: ["ext:prov:emulator-5554"] })).toEqual({
+      stopped: ["SimulatorServer:emulator-5554"],
+    });
+  });
+
   it("reaps AXService on an unscoped machine-wide sweep too", async () => {
     const services = new Map([
       [`AXService:${MINE}`, { state: ServiceState.RUNNING, dependents: [] }],
@@ -2247,6 +2301,44 @@ describe("stop-all-simulator-servers and JS network capture", () => {
 
     expect(jsCapturesOn(MINE)).toEqual([]);
   });
+});
+
+describe("stop-all-simulator-servers and another device's last use", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["SimulatorServer", "NativeDevtools"])(
+    "leaves the last use of another device's %s as it was",
+    async (namespace) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000);
+      const registry = new Registry();
+      for (const ns of ["SimulatorServer", "NativeDevtools"]) {
+        registry.registerBlueprint({
+          namespace: ns,
+          getURN: (id: string) => `${ns}:${id}`,
+          factory: async () => ({
+            api: {},
+            dispose: async () => {},
+            events: new TypedEventEmitter<ServiceEvents>(),
+          }),
+        });
+      }
+      registry.registerTool({
+        id: "tap",
+        services: (params: { urn: string }) => ({ service: params.urn }),
+        execute: async () => ({}),
+      });
+      registry.registerTool(createStopAllSimulatorServersTool(registry));
+      await registry.invokeTool("tap", { urn: `${namespace}:${THEIRS}` });
+      await registry.invokeTool("tap", { urn: `SimulatorServer:${MINE}` });
+
+      vi.setSystemTime(2_000);
+      const result = await registry.invokeTool("stop-all-simulator-servers", { devices: [MINE] });
+
+      expect(result).toEqual({ stopped: [`SimulatorServer:${MINE}`] });
+      expect(registry.getSnapshot().services.get(`${namespace}:${THEIRS}`)?.lastUsedAt).toBe(1_000);
+    }
+  );
 });
 
 describe("stop-metro", () => {

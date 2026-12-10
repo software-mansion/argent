@@ -80,6 +80,7 @@ Common Android packages: com.android.settings, com.android.chrome, com.google.an
     alwaysLoad: true,
     searchHint:
       "open start app bundle id package simulator emulator chromium vega launch tvos apple tv fire tv",
+    destructive: true,
     interaction: {
       startedMsg: ({ params }) => `Launching ${params.bundleId}`,
       completedMsg: ({ params }) => `Launched ${params.bundleId}`,

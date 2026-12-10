@@ -11,7 +11,7 @@ import type { SourceResolver } from "../utils/debugger/source-resolver";
 import { LogFileWriter, detachedCopy, type RichLogEntry } from "../utils/debugger/log-file-writer";
 import { consoleTimestampToIso } from "../utils/debugger/console-timestamp";
 import { recordReapedSession } from "../utils/reaped-sessions";
-import { networkSecretRedactor } from "../tools/network/network-secrets";
+import { createCachedAppSecretRedactor } from "../utils/app-secrets";
 import type { JsRuntimeDebuggerApi } from "./js-runtime-debugger";
 
 export const CHROMIUM_JS_RUNTIME_DEBUGGER_NAMESPACE = "ChromiumJsRuntimeDebugger";
@@ -55,7 +55,11 @@ type StackTrace = RichLogEntry["stackTrace"];
 const MAX_REPLAY_KEYS = 50_000;
 const REPLAY_KEY_PREFIX_CHARS = 64;
 
-type RecordedFields = Omit<RichLogEntry, "marker" | "id" | "timestamp"> & { timestamp: number };
+type RecordedFields = Omit<RichLogEntry, "marker" | "id" | "timestamp"> & {
+  timestamp: number;
+  /** Full multiline description before first-line slicing, so multiline secrets redact whole. */
+  fullMessage?: string;
+};
 
 function replayKey(targetId: string, { timestamp, level, message }: RecordedFields): string {
   const prefix = detachedCopy(message.slice(0, REPLAY_KEY_PREFIX_CHARS));
@@ -130,13 +134,23 @@ function uncaughtExceptionMessage(params: Record<string, unknown>): RecordedFiel
     stackTrace?: StackTrace;
   };
   const exception = details.exception;
+  const fullDescription = exception?.description;
+  const nl = fullDescription?.indexOf("\n") ?? -1;
   const thrown =
-    exception?.description?.split("\n")[0] ??
-    (exception && "value" in exception ? stringifyConsoleValue(exception.value) : undefined);
+    fullDescription !== undefined
+      ? nl === -1
+        ? fullDescription
+        : fullDescription.slice(0, nl)
+      : exception && "value" in exception
+        ? stringifyConsoleValue(exception.value)
+        : undefined;
   const text = details.text ?? "Uncaught";
   return {
     level: "error",
     message: thrown ? `${text} ${thrown}` : text,
+    ...(fullDescription !== undefined && nl > 0
+      ? { fullMessage: `${text} ${fullDescription}` }
+      : {}),
     timestamp: (params.timestamp as number | undefined) ?? NaN,
     stackTrace: details.stackTrace,
   };
@@ -204,7 +218,8 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
     };
     cdp.events.on("disconnected", onDisconnected);
 
-    const logWriter = new LogFileWriter(port);
+    const getRedactor = createCachedAppSecretRedactor();
+    const logWriter = new LogFileWriter(port, { getRedactor });
     let nextLogId = 0;
 
     const replays = createReplayFilter();
@@ -214,17 +229,21 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
       Number.isFinite(fields.timestamp) &&
       replays.isReplay(domain, replayKey(chromium.server.tabs.activeTargetId(), fields));
 
-    const record = (
-      domain: ReplayDomain,
-      fields: RecordedFields,
-      { redactSecrets = false } = {}
-    ) => {
+    const record = (domain: ReplayDomain, fields: RecordedFields) => {
       if (isReplay(domain, fields)) return;
+      let message = fields.message;
+      if (fields.fullMessage !== undefined) {
+        const redact = getRedactor();
+        if (redact.names.size > 0) {
+          const owner = redact.claims(fields.fullMessage);
+          message = redact.render(fields.message, owner.subarray(0, fields.message.length));
+        }
+      }
       logWriter.write({
         id: nextLogId++,
         timestamp: consoleTimestampToIso(fields.timestamp),
         level: fields.level,
-        message: redactSecrets ? networkSecretRedactor()(fields.message) : fields.message,
+        message,
         stackTrace: fields.stackTrace,
       });
     };
@@ -241,7 +260,7 @@ export const chromiumJsRuntimeDebuggerBlueprint: ServiceBlueprint<JsRuntimeDebug
 
     const onBrowserEvent = (method: string, params: Record<string, unknown>) => {
       if (method === "Log.entryAdded") {
-        record("Log", browserLogMessage(params), { redactSecrets: true });
+        record("Log", browserLogMessage(params));
       } else if (method === "Runtime.exceptionThrown") {
         record("Runtime", uncaughtExceptionMessage(params));
       }
