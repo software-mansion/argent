@@ -7,7 +7,76 @@ sidebar_custom_props:
   icon: plug
 ---
 
-This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run, and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
+The tool-server is the HTTP server that runs the Argent tools. The `argent` CLI, the MCP server, and the [Argent SDK](/docs/reference/node-client) are its clients. This page describes the requests that a client sends, and how a client sends the files of an e2e test run to a tool-server over a link. For the user-facing behavior of a link, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link).
+
+## Endpoints
+
+| Endpoint              | Use                                                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /tools`          | List the tools with their input schemas and [file inputs](#collect-in-get-tools), and the [archive formats](#archive-formats) that `POST /upload` reads |
+| `POST /tools/<name>`  | Call one tool. The JSON body holds the arguments                                                                                                        |
+| `POST /upload`        | Upload one compressed tar for a file input of the next call                                                                                             |
+| `GET /artifacts/<id>` | Download an artifact of a tool result (for example, a screenshot or a `.trace` bundle)                                                                  |
+| `GET /artifacts`      | List the artifacts. Only with the `artifacts-list-endpoint` [feature flag](/docs/reference/configuration#available-flags)                               |
+
+## Authentication
+
+A tool-server that Argent starts requires `Authorization: Bearer <token>` on each request. `argent server start` prints the token and saves it in the `tool-server-*.json` file in the [Argent home](/docs/reference/configuration#argent-home) of its computer. Without a valid token, the tool-server answers `401`.
+
+To block DNS rebinding, the tool-server accepts only a `Host` header with a loopback name (`127.0.0.1`, `localhost`, or `::1`) or the address that it binds to. It answers `403` to a different `Host`, and `400` to a request without `Host`. A tool-server that binds to all interfaces (`0.0.0.0` or `::`) skips this check.
+
+## Responses
+
+`POST /tools/<name>` answers with a JSON object:
+
+| Field       | Value                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| `data`      | The result of the tool                                                                                   |
+| `note`      | Optional notes for the agent                                                                             |
+| `failure`   | The reason, when the result reports a failure. See [`failure` in the response](#failure-in-the-response) |
+| `profiling` | `true` while a profiler records on the device of the call                                                |
+
+An error answer holds `error`, and `error_code` and `error_kind` when the tool sets them. These status codes apply:
+
+| Status | Cause                                                                                                                               |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Arguments that do not match the input schema, an invalid header, a missing `Host`, or an operation that the target does not support |
+| `401`  | A missing or wrong token                                                                                                            |
+| `403`  | A `Host` header outside the allowed names                                                                                           |
+| `404`  | An unknown tool, a tool that a feature flag hides, or an unknown device                                                             |
+| `409`  | `DEVICE_IN_USE`: a different session claims the device. See [The `x-argent-session` header](#the-x-argent-session-header)           |
+| `422`  | A file input that fails a check                                                                                                     |
+| `424`  | A dependency that the tool needs is missing on the computer of the tool-server. `missing` names it                                  |
+| `501`  | The tool does not support the platform of the device                                                                                |
+| `500`  | Any other error                                                                                                                     |
+
+With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON lines instead: a `progress` line for each progress event, then one `result` line with the fields above, or one `error` line. The client asks for a stream for each `e2e-execute` call. See [The call](#the-call).
+
+## Request headers
+
+| Header                                                                         | Content                                                       |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| [`x-argent-session`](#the-x-argent-session-header)                             | The session of the caller, for device claims                  |
+| [`x-argent-deadline-ms`](#the-x-argent-deadline-ms-header)                     | How long the client waits for the next byte of the answer     |
+| [`x-argent-client-secrets`](#the-x-argent-client-secrets-header)               | Secret values for the placeholders of the call                |
+| [`x-argent-client-secret-sources`](#the-x-argent-client-secret-sources-header) | The secret sources of the client, for `Unknown secret` errors |
+| [`x-argent-client-flags`](#the-x-argent-client-flags-header)                   | The feature flags of the client that follow the caller        |
+| [`x-argent-client-telemetry`](#the-x-argent-client-telemetry-header)           | The telemetry opt-out of the client                           |
+| [`x-argent-linked`](#the-x-argent-linked-header)                               | The call goes over a link                                     |
+| [`x-argent-e2e-dir`](#the-x-argent-e2e-dir-header)                             | The client writes recording files in `.argent/e2e/`           |
+
+The tool-server accepts at most 16 KiB of request headers in total.
+
+## E2E test files over a link
+
+Over a link, the project files stay on the client, and the e2e test runs on the tool-server. Thus the client sends the files of the run in the file input of the call:
+
+- The e2e test file and its `run:` fragments.
+- The e2e tests that its `tool: e2e-execute` steps run.
+- The snapshot baselines of each run.
+- The file arguments of its `tool:` steps.
+
+The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. The sections below describe this exchange.
 
 ## `collect` in `GET /tools`
 
@@ -358,7 +427,7 @@ Current Argent clients send the header on every local call. Over a link, they se
 | `x-argent-client-secrets` with [`x-argent-linked: 1`](#the-x-argent-linked-header) | Header values first, then the tool-server’s sources |
 | No `x-argent-client-secrets`                                                       | Tool-server sources only                            |
 
-Calls made inside `run-sequence` or `e2e-execute` use the same lookup order and values. The tool-server accepts 16 KiB of request headers in total. It returns `400` if the header fails to decode to a JSON object with valid secret names and string values.
+Calls made inside `run-sequence` or `e2e-execute` use the same lookup order and values. The tool-server returns `400` if the header fails to decode to a JSON object with valid secret names and string values.
 
 ## The `x-argent-client-secret-sources` header
 

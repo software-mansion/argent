@@ -9,7 +9,7 @@ sidebar_custom_props:
 
 # Supported editors
 
-`argent init` auto-detects and configures MCP for:
+`argent init` finds the editors on your computer and adds the Argent MCP server to the config file of each one. It also installs the Argent skills and can add the Argent tools to the auto-approve list of each editor.
 
 | Editor        | Config location                                                             |
 | ------------- | --------------------------------------------------------------------------- |
@@ -23,6 +23,8 @@ sidebar_custom_props:
 | Hermes        | `~/.hermes/config.yaml` (global)                                            |
 | OpenCode      | `opencode.json` (project) or `~/.config/opencode/opencode.json` (global)    |
 | Kiro          | `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (global) |
+
+For OpenCode, `argent init` uses an existing `opencode.jsonc` in place of `opencode.json`. In the global directory, it also uses an existing `config.json`.
 
 ## Config scope
 
@@ -39,13 +41,13 @@ By default, `argent init` writes the global config of each editor and installs t
 
 ## Zed request timeout
 
-Zed stops an MCP request after 60 seconds by default, and the agent gets an error. Some Argent tools can run longer (for example, `boot-device` and `await-ui-element`). If the request for the tool list stops, Zed shows no Argent tools until Zed restarts.
+By default, Zed stops an MCP request after 60 seconds, and the agent gets an error. Some Argent tools can run longer (for example, `boot-device` and `await-ui-element`). If the request for the tool list times out, Zed shows no Argent tools until you restart Zed.
 
-For this reason, `argent init` and `argent update` write `timeout: 600` on the Argent entry in `context_servers`. The value is in seconds. Zed uses 600 for any larger value. If you set a different `timeout`, Argent keeps your value.
+Thus `argent init` and `argent update` write `timeout: 600` (seconds) on the Argent entry in `context_servers`. Zed caps the value at 600. If you set a different `timeout`, Argent keeps your value.
 
 ## Auto-approve
 
-`argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question. `--no-allowlist` skips the step.
+`argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question, and `--no-allowlist` skips the step. The table shows what `argent init` writes for each editor.
 
 | Editor        | What `argent init` writes                                                                                                                  |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -60,9 +62,9 @@ For this reason, `argent init` and `argent update` write `timeout: 600` on the A
 
 VS Code and Hermes have no auto-approve setting that Argent can write.
 
-Cursor enforces `~/.cursor/permissions.json` when its `mcpAllowlist` is not empty. Cursor then changes the Run Everything mode to Allowlist, and the file list replaces the allowlist in the IDE. For this reason, Argent does not create the file or add the key. When Argent skips Cursor, approve the Argent tools in Cursor.
+For Cursor, Argent does not create `~/.cursor/permissions.json` or add the `mcpAllowlist` key. A nonempty `mcpAllowlist` changes the Run Everything mode of Cursor to Allowlist, and the file list then replaces the allowlist in the IDE. When Argent skips Cursor, approve the Argent tools in Cursor.
 
-`argent update` does not add auto-approve rules again. If you remove or change a rule, the change stays. When a new version adds a tool, `argent update` approves the tool for Codex CLI only if at least one Argent tool in the Codex table has `approval_mode = "approve"`. The other editors use a pattern that includes new tools.
+`argent update` does not add auto-approve rules again, so a rule that you remove or change stays that way. The rules of most editors use a pattern that also covers tools that a later version adds. Codex CLI lists each tool. When a new version adds a tool, `argent update` approves it for Codex CLI only if at least one Argent tool in the Codex table has `approval_mode = "approve"`.
 
 <Video
   src="/video/opencode.mp4"
