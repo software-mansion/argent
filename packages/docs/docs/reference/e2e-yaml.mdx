@@ -695,7 +695,7 @@ An e2e test that a `tool: e2e-execute` step runs uses its own baselines: in `__b
 
 Over a link, the baselines stay in the same directory in the project on the client. This is also true for the baselines of an e2e test that a `tool: e2e-execute` step runs. With the call, the client sends the baselines that the run compares. With `--update-baselines`, the client writes each new baseline when the run ends. See [E2E tests over a link](#e2e-tests-over-a-link).
 
-Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run.
+Use a snapshot for layout, color, spacing, typography, clipping, and icons. Do not use a snapshot as the only proof of navigation, data, or network behavior. Avoid timestamps, live data, ads, and animation in the captured region. The runner pins the mobile status bar during a visual run. On an iOS simulator with a status bar override you set yourself, the runner keeps your override.
 
 ## Local scripts
 

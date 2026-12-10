@@ -101,7 +101,7 @@ describe("pinStatusBar (ios)", () => {
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
 
     expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
-    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
     expect(execFileMock).toHaveBeenCalledWith(
       "xcrun",
       [
@@ -122,6 +122,34 @@ describe("pinStatusBar (ios)", () => {
       ],
       undefined
     );
+  });
+
+  it("keeps an override the user set and owes no restore", async () => {
+    execFileMock.mockReturnValue({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 9:41 \nDataNetworkType: 1\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(false);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock.mock.calls[0]![1]).toEqual([
+      "simctl",
+      "status_bar",
+      IOS_SIMULATOR.id,
+      "list",
+    ]);
+  });
+
+  it("pins over a pin a crashed run left behind, so the teardown clears it", async () => {
+    execFileMock.mockReturnValueOnce({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 9:37 \nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
   });
 
   it("skips a physical device without spawning anything and returns false", async () => {
@@ -155,7 +183,7 @@ describe("pinStatusBar (ios-remote)", () => {
     execFileMock.mockReturnValue({ stdout: "", stderr: "" });
 
     await pinStatusBar(IOS_SIMULATOR);
-    const local = (execFileMock.mock.calls[0]![1] as string[]).slice(3);
+    const local = (execFileMock.mock.calls.at(-1)![1] as string[]).slice(3);
     execFileMock.mockClear();
 
     await pinStatusBar(IOS_REMOTE_SIMULATOR);

@@ -12,6 +12,8 @@ const execFileAsync = promisify(execFile);
 
 const DEMO_BROADCAST = "am broadcast -a com.android.systemui.demo";
 
+const IOS_PINNED_TIME = "9:37";
+
 /**
  * The overridden values, shared by the local and remote iOS arms. A remote
  * simulator shares its baselines with a local one of the same capture geometry,
@@ -23,7 +25,7 @@ const DEMO_BROADCAST = "am broadcast -a com.android.systemui.demo";
 const IOS_STATUS_BAR_OVERRIDE = [
   "override",
   "--time",
-  "9:37",
+  IOS_PINNED_TIME,
   "--batteryState",
   "charged",
   "--batteryLevel",
@@ -56,11 +58,28 @@ function isRemoteTvOs(device: DeviceInfo): Promise<boolean> {
 }
 
 /**
+ * Whether the simulator already has a status bar override that Argent did not
+ * set, such as `--time 9:41` for screenshots. `simctl` can list an override but
+ * prints enum fields as numbers, so it cannot be restored after a `clear`. One
+ * with Argent's time is a pin a crashed run left behind.
+ */
+async function hasUserIosOverride(device: DeviceInfo): Promise<boolean> {
+  const { stdout } = await execFileAsync(
+    "xcrun",
+    await simctlArgsForUdid(device.id, ["status_bar", device.id, "list"])
+  );
+  const lines = stdout.split("\n").map((line) => line.trim());
+  const overrides = lines.slice(lines.findIndex((line) => /^=+$/.test(line)) + 1).filter(Boolean);
+  return overrides.length > 0 && !overrides.includes(`Time: ${IOS_PINNED_TIME}`);
+}
+
+/**
  * Returns whether the caller must schedule a run-end {@link restoreStatusBar}:
  * true when the override applied, and also when a partial override could not be
  * undone here, so the teardown restore gets another chance.
  *
  * A run cancelled before this is reached pins nothing, so it owes no restore.
+ * A local simulator with the user's own override keeps it and is not pinned.
  */
 export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return false;
@@ -70,6 +89,7 @@ export async function pinStatusBar(device: DeviceInfo, signal?: AbortSignal): Pr
   if (isIosPhysicalDevice(device)) return false;
   try {
     if (device.platform === "ios") {
+      if (await hasUserIosOverride(device)) return false;
       await execFileAsync(
         "xcrun",
         await simctlArgsForUdid(device.id, ["status_bar", device.id, ...IOS_STATUS_BAR_OVERRIDE])
