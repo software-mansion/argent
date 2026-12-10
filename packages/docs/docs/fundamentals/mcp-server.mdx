@@ -37,7 +37,7 @@ The `argent` command-line tool (CLI) gives the agent the same tools as shell com
 | Usage guidance         | Sent with the tools                        | None. The agent reads `argent --help`                                              |
 | Screen after an action | Element tree, and a screenshot when needed | Nothing by default. `--capture` adds the element tree and the path of a screenshot |
 | Screenshots            | Images in the tool result                  | PNG files. The agent opens the file to see it                                      |
-| Device claims          | One session for each connection            | Only when [`ARGENT_SESSION`](/docs/reference/configuration#mcp-server) is set      |
+| Device claims          | Each connection claims its own devices     | Only when [`ARGENT_SESSION`](/docs/reference/configuration#mcp-server) is set      |
 | Works with             | Editors and agents that support MCP        | Any agent that runs shell commands, and your own scripts                           |
 
 Use the MCP server when your editor supports MCP. Use the CLI for an agent without MCP support, or to call Argent from a script. To set up the CLI only, see [Install without the wizard](/docs/fundamentals/installation#install-without-the-wizard). The [CLI reference](/docs/reference/cli) lists all commands and options.
@@ -54,7 +54,9 @@ When the MCP server starts, it starts the local tool-server, or it uses the tool
 
 `argent link` and the `ARGENT_TOOLS_URL` variable send the tool calls to a tool-server on another computer. The MCP server reads the link when it starts. After you run `argent link` or `argent unlink`, restart the editor.
 
-Over a link, the MCP server sends the files that a tool reads with the call, with the same rules as the CLI. Examples are the app of `reinstall-app`, the images of `screenshot-diff`, and the e2e test files of `e2e-execute` (see [Remote runs](/docs/reference/e2e-yaml#remote-runs)). Other path parameters reach the tool-server as a path only. The tool-server on the other computer must be able to read that path.
+Over a link, the MCP server sends the files that a tool reads with the call, as the CLI does. Examples are the app of `reinstall-app`, the images of `screenshot-diff`, and the e2e test files of `e2e-execute` (see [Remote runs](/docs/reference/e2e-yaml#remote-runs)). Other path parameters reach the tool-server as a path only. The tool-server on the other computer must be able to read that path.
+
+A single file, such as an image of `screenshot-diff`, travels with the call only when it is 32 MiB or less. For a larger file, the tool-server uses the file at the same path on its own computer, and only when that file has the same size and modification time. Otherwise, the call fails. The files of one call can be about 36 MiB in total. The tool-server refuses a larger call.
 
 ## Check the connection
 
@@ -66,4 +68,4 @@ If the agent does not have the Argent tools:
 2. Restart the editor, so that it starts the MCP server again.
 3. If the editor shows the Argent server but no tools, the MCP server cannot reach the tool-server. Run `argent server status` to see the state of the tool-server, and `argent server logs` to read its output.
 
-The MCP server writes each tool call and its result to `mcp-calls.log` in the Argent home. Read this log to see what the agent called. Only your user can read it.
+The MCP server writes each tool call and its result to `mcp-calls.log` in the Argent home. Read this log to see what the agent called. Only your user account can read it.
