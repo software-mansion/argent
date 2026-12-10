@@ -6,8 +6,8 @@ import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import type { Registry } from "@argent/registry";
 
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
@@ -25,6 +25,10 @@ import {
   type FlowFile,
   type FlowStep,
 } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 // Wrap (not replace) `rename` so every call still does the real filesystem
 // rename — every other test's atomicity assertions depend on that — while

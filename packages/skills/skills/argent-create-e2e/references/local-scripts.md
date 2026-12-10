@@ -17,7 +17,7 @@ Ordinary [test vars](e2e-yaml.md#vars) appear in `process.env`. Set the step's `
 
 A script can write JSON to the shared global `output` (`globalThis.output`), for example `output.order = { id: "order-7" }`. Assign to individual keys to keep earlier values. Reassigning `globalThis.output` replaces the entire object. Check `e2e-add-script.outputJson` before relying on a value. Reference it as `"{{output:order.id}}"`. A `run:` fragment shares output. A separate `tool: e2e-execute` run takes explicit inputs through vars.
 
-If setup may leave no order to delete, send this whole block in `e2e-add-step.step` with `shutdown: true`. The guard runs the script only when the output exists.
+If setup may leave no order to delete, call `e2e-add-script` with `shutdown: true` and `"when": "{ output: order.id, exists: true }"` after the setup set it. On replay, the guard runs the script only when the output exists:
 
 ```yaml
 - when: { output: order.id, exists: true }

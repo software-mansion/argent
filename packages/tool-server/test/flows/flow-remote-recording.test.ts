@@ -26,13 +26,16 @@ import {
 } from "@argent/registry";
 
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { summarizeStep } from "../../src/tools/flows/flow-step-definitions";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { createRunFlowTool, resolveFlowSource } from "../../src/tools/flows/flow-run";
 import { flowReadPrerequisiteTool } from "../../src/tools/flows/flow-read-prerequisite";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * Remote-mode flow behavior: the agent's project_root does NOT exist on this

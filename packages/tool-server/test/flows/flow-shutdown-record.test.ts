@@ -4,8 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { CLIENT_FILE_MARKER, type Registry } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import {
@@ -14,6 +14,10 @@ import {
   serializeFlow,
 } from "../../src/tools/flows/flow-utils";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /** The recorders' `shutdown` param: the step goes to `shutdown:` and still runs now. */
 

@@ -9,6 +9,8 @@ import {
   addStepLine,
   checkStepLine,
   parseStepLine,
+  parseWhenTag,
+  whenTagSchema,
   type StepLineParams,
   type StepLineResult,
 } from "./flow-step-line";
@@ -50,8 +52,9 @@ const zodSchema = z.object({
     .string()
     .describe(
       "One YAML entry from a test's steps list, such as `tap: { id: save-button }`. " +
-        "A `when:` entry includes its child `steps:` in the same string."
+        "A `when:` entry includes its child `steps:` in the same string. To guard a step, use `when` instead."
     ),
+  when: whenTagSchema,
   udid: z.string().min(1).describe("The device from `e2e-start-recording`."),
   tree: z
     .boolean()
@@ -84,6 +87,7 @@ function lineOf(params: Params): StepLineParams {
   return {
     udid: params.udid,
     step: parseStepLine(params.step),
+    ...(params.when !== undefined ? { when: parseWhenTag(params.when) } : {}),
     ...(params.shutdown !== undefined ? { shutdown: params.shutdown } : {}),
     ...(params.tree !== undefined ? { tree: params.tree } : {}),
   };
@@ -133,6 +137,7 @@ When an action needs one match and finds several, \`message\` lists the matches.
     ...tool,
     async execute(services, params, ctx) {
       parseStepLine(params.step);
+      if (params.when !== undefined) parseWhenTag(params.when);
       return tool.execute(services, params, ctx);
     },
   };

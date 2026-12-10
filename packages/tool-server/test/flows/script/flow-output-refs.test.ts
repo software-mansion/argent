@@ -5,10 +5,13 @@ import * as path from "node:path";
 import type { Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import { flowSetVarsTool } from "../../../src/tools/flows/flow-set-vars";
 import { __resetRecordingsForTesting, parseFlow } from "../../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 /**
  * `{{output:...}}` references through a real run: what a script leaves in

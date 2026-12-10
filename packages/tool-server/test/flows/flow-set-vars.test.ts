@@ -10,11 +10,15 @@ import {
 } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
 import { flowSetVarsTool } from "../../src/tools/flows/flow-set-vars";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
 import { createRegistry } from "../../src/utils/setup-registry";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * The recording side of vars: `e2e-set-vars` edits the test's top-level

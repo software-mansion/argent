@@ -10,8 +10,8 @@ import {
   type ToolContext,
 } from "@argent/registry";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../../src/tools/flows/flow-insert-echo";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowInsertEchoTool } from "../../../src/tools/flows/flow-insert-echo";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { flowFinishRecordingTool } from "../../../src/tools/flows/flow-finish-recording";
 import { createFlowAddStepTool } from "../../../src/tools/flows/flow-add-step";
 import {
@@ -21,6 +21,10 @@ import {
   type FlowStep,
 } from "../../../src/tools/flows/flow-utils";
 import { SCRIPT_STEP_LOG_LIMIT_BYTES } from "../../../src/tools/flows/script/flow-script-executor";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /** Real child processes, so the budgets are generous. */
 vi.setConfig({ testTimeout: 30_000 });
@@ -454,6 +458,7 @@ describe("recording a script step", () => {
       "shutdown",
       "timeout",
       "udid",
+      "when",
     ]);
     expect(shape.udid.isOptional()).toBe(true);
 

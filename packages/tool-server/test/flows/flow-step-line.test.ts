@@ -181,7 +181,7 @@ describe("a step line", () => {
     ]);
   });
 
-  it("saves a when: whose guard is not met, with the guard's entry and no match", async () => {
+  it("does not save a when: whose guard is not met, and gives the guard's entry and no match", async () => {
     serve([LOCK]);
     await start("unmet");
 
@@ -190,7 +190,7 @@ describe("a step line", () => {
       "{ when: { visible: { text: Allow } }, steps: [ { tap: { text: Allow } } ] }"
     );
 
-    expect(result.message).toBe("Recorded step 1.");
+    expect(result.message).toMatch(/^Not recorded: the guard visible text="Allow" /);
     expect(result.resolved).toEqual([{ selector: 'text="Allow"' }]);
     expect(calls.filter((c) => c.tool === "gesture-tap")).toEqual([]);
   });

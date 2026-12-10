@@ -12,7 +12,7 @@ import {
 } from "@argent/registry";
 
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { summarizeStep } from "../../src/tools/flows/flow-step-definitions";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
@@ -31,6 +31,9 @@ import {
   serializeFlow,
   type FlowStep,
 } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 // An Apple TV simulator: a start checks `requires.runtimeKind` against its device.
 const { TV_UDID } = vi.hoisted(() => ({ TV_UDID: "00000000-0000-0000-0000-0000000000ef" }));
@@ -2142,7 +2145,15 @@ describe("the e2e-add-step schema the CLI tests hand-copy", () => {
   //
   // So the guard lives on this side, where the schema is. If this fails,
   // update those three fixtures in the same change.
-  const CLI_FIXTURE_PROPERTIES = ["name", "project_root", "step", "udid", "tree", "shutdown"];
+  const CLI_FIXTURE_PROPERTIES = [
+    "name",
+    "project_root",
+    "step",
+    "udid",
+    "tree",
+    "shutdown",
+    "when",
+  ];
   const CLI_FIXTURE_RETIRED = ["command", "args", "delayMs"];
   const CLI_FIXTURE_REQUIRED = ["name", "project_root", "step", "udid"];
 

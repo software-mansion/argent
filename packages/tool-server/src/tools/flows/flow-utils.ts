@@ -4751,6 +4751,8 @@ export function serializeFlow(flow: FlowFile): string {
 }
 
 export function validateFlow(flow: FlowFile): void {
+  assertBlockNesting(flow.steps);
+  assertBlockNesting(flow.shutdown ?? []);
   assertOutputReferences(flow.steps);
   if (flow.shutdown) assertOutputReferences(flow.shutdown, [], "Shutdown step");
   if (isE2eFlow(flow) && flow.executionPrerequisite) {
@@ -4763,6 +4765,30 @@ export function validateFlow(flow: FlowFile): void {
         error_kind: "validation",
       }
     );
+  }
+}
+
+/**
+ * The parser's cap on nested blocks ({@link MAX_BLOCK_DEPTH}), for a flow built
+ * in code: a `when` tag nests blocks that no parse has seen, and a file past
+ * the cap would be written and then fail to load.
+ */
+function assertBlockNesting(steps: readonly FlowStep[], depth = 0): void {
+  for (const step of steps) {
+    if (step.kind !== "when") continue;
+    if (depth >= MAX_BLOCK_DEPTH) {
+      throw new FailureError(
+        `\`when:\` blocks would nest deeper than ${MAX_BLOCK_DEPTH} levels, the most an e2e ` +
+          `test file allows.`,
+        {
+          error_code: FAILURE_CODES.FLOW_FILE_INVALID,
+          failure_stage: "flow_file_validate",
+          failure_area: "tool_server",
+          error_kind: "validation",
+        }
+      );
+    }
+    assertBlockNesting(step.steps, depth + 1);
   }
 }
 
@@ -5353,18 +5379,99 @@ export async function setRecordingVars(
   });
 }
 
-/** Read and parse the flow file, append a step, write it back. */
-async function appendStep(filePath: string, step: FlowStep, block: RecordedBlock): Promise<string> {
+/** Whether two `when:` guards are the same condition, however each was spelled. */
+export function sameGuard(a: WhenCondition, b: WhenCondition): boolean {
+  // Through JSON: a field the parser left undefined is no difference.
+  return isDeepStrictEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+}
+
+/**
+ * Where a recorder saves a step: in `block`, inside the chain of last `when:`
+ * blocks whose guards are `into`, outermost first. Without `into`, after the
+ * last entry of `block`.
+ */
+export interface StepPlacement {
+  block: RecordedBlock;
+  /** The guards of the last blocks the step goes into, outermost first. */
+  into?: readonly WhenCondition[];
+  /** The guards of the blocks the step opens there, which were checked against the file. */
+  open?: readonly WhenCondition[];
+}
+
+/**
+ * `flow` with `step` saved at `placement`, as a copy. Throws when the file
+ * changed since the placement was chosen: the last entries of the list no
+ * longer hold the `when:` blocks of `into`, or the step would now join a block
+ * of `open` that another call opened meanwhile. `position` is the 1-based path
+ * of the saved step: `[4, 2]` is step 2 of the block at step 4.
+ */
+export function placeStep(
+  flow: FlowFile,
+  step: FlowStep,
+  placement: StepPlacement
+): { flow: FlowFile; position: number[] } {
+  const into = placement.into ?? [];
+  const opens = placement.open?.[0];
+  const listName = placement.block === "shutdown" ? "shutdown list" : "steps list";
+  const changed = (what: string) =>
+    new FailureError(`${what}: the e2e test file changed. Nothing was saved.`, {
+      error_code: FAILURE_CODES.FLOW_FILE_WRITE_FAILED,
+      failure_stage: "flow_place_step",
+      failure_area: "tool_server",
+      error_kind: "validation",
+    });
+  const position: number[] = [];
+  const insert = (list: readonly FlowStep[], depth: number): FlowStep[] => {
+    const last = list.at(-1);
+    if (depth === into.length) {
+      if (opens && last?.kind === "when" && sameGuard(last.condition, opens)) {
+        throw changed(
+          `Another call opened the when block for this step as the last entry of the ${listName} ` +
+            `after its guard was checked`
+        );
+      }
+      position.push(list.length + 1);
+      return [...list, step];
+    }
+    if (last?.kind !== "when" || !sameGuard(last.condition, into[depth]!)) {
+      throw changed(`The when block for this step is no longer the last entry of the ${listName}`);
+    }
+    position.push(list.length);
+    return [...list.slice(0, -1), { ...last, steps: insert(last.steps, depth + 1) }];
+  };
+  const next =
+    placement.block === "shutdown"
+      ? { ...flow, shutdown: insert(flow.shutdown ?? [], 0) }
+      : { ...flow, steps: insert(flow.steps, 0) };
+  return { flow: next, position };
+}
+
+/**
+ * The flow a recorder places a step against: the file on the host, where a
+ * hand edit made mid-recording is part of the take, or the in-memory copy
+ * that travels to the client.
+ */
+export async function recordedFlow(session: RecordingSession): Promise<FlowFile> {
+  return session.persist === "host"
+    ? parseFlow(await fs.readFile(session.filePath, "utf8"))
+    : session.flow;
+}
+
+/** Read and parse the flow file, place a step, write it back. */
+async function appendStep(
+  filePath: string,
+  step: FlowStep,
+  placement: StepPlacement
+): Promise<{ updated: string; position: number[] }> {
   const content = await fs.readFile(filePath, "utf8");
-  const flow = parseFlow(content);
-  (block === "shutdown" ? (flow.shutdown ??= []) : flow.steps).push(step);
+  const { flow, position } = placeStep(parseFlow(content), step, placement);
   // Re-validate with the new step: a leading `launch` recorded into a
   // prerequisite-bearing recording must error here (nothing written), not
   // produce a file that fails to validate at replay.
   validateFlow(flow);
   const updated = serializeFlow(flow);
   await writeFlowFile(filePath, updated);
-  return updated;
+  return { updated, position };
 }
 
 export function clientFileDirective(filePath: string, content: string): ClientFileDirective {
@@ -5463,13 +5570,16 @@ function assertSessionStillLive(session: RecordingSession, step: FlowStep): void
  * Append a step to a recording and persist it. In "host" mode the file on disk
  * is re-read first, so a manual edit made mid-recording is honored; in "client"
  * mode this process never sees the client's disk, so the in-memory copy is
- * authoritative and the updated YAML travels back in the directive.
+ * authoritative and the updated YAML travels back in the directive. `tag`
+ * saves the step inside the last `when:` blocks ({@link placeStep}).
  */
 export async function appendStepToFlow(
   session: RecordingSession,
   step: FlowStep,
-  block: RecordedBlock = "steps"
-): Promise<{ savedTo: FlowSavedTo; stepCount: number }> {
+  block: RecordedBlock = "steps",
+  tag?: Pick<StepPlacement, "into" | "open">
+): Promise<{ savedTo: FlowSavedTo; stepCount: number; position: number[]; flow: FlowFile }> {
+  const placement: StepPlacement = { block, ...tag };
   // The session's OWN key, not a fresh resolution of it: the lock this append
   // takes and the identity {@link assertSessionStillLive} checks must be the
   // same one, or a key that moved under the session (a symlink repointed
@@ -5479,32 +5589,34 @@ export async function appendStepToFlow(
     assertSessionStillLive(session, step);
     session.lastTouchedSeq = touch();
     if (session.persist === "host") {
-      session.flow = parseFlow(await appendStep(session.filePath, step, block));
+      const { updated, position } = await appendStep(session.filePath, step, placement);
+      session.flow = parseFlow(updated);
       // Count inside the lock, off the just-refreshed `session.flow`: a caller
       // reading `session.flow.steps.length` after this returns would be racing a
       // concurrent same-key append, which can reassign `session.flow` between
       // the release here and that read.
-      return { savedTo: session.filePath, stepCount: recordedCount(session.flow, block) };
-    }
-    const list = block === "shutdown" ? (session.flow.shutdown ??= []) : session.flow.steps;
-    list.push(step);
-    try {
-      // Both can reject on a bad step — validateFlow on a cross-field
-      // violation, serializeFlow on an unrepresentable one (e.g. a tap with
-      // un-normalized coordinates). Roll back on either: in client mode this
-      // in-memory copy is the ONLY copy, so leaving the rejected step in it
-      // would poison every later append and the finish itself.
-      validateFlow(session.flow);
-      const flowFile = serializeFlow(session.flow);
       return {
-        savedTo: clientFileDirective(session.filePath, flowFile),
-        stepCount: list.length,
+        savedTo: session.filePath,
+        stepCount: recordedCount(session.flow, block),
+        position,
+        flow: session.flow,
       };
-    } catch (err) {
-      list.pop(); // nothing was recorded
-      if (session.flow.shutdown?.length === 0) delete session.flow.shutdown;
-      throw err;
     }
+    // A copy: in client mode the in-memory flow is the ONLY copy, so a step
+    // that validateFlow (a cross-field violation) or serializeFlow (an
+    // unrepresentable step, e.g. a tap with un-normalized coordinates)
+    // rejects must leave it as it was, or it would poison every later append
+    // and the finish itself.
+    const { flow, position } = placeStep(session.flow, step, placement);
+    validateFlow(flow);
+    const flowFile = serializeFlow(flow);
+    session.flow = flow;
+    return {
+      savedTo: clientFileDirective(session.filePath, flowFile),
+      stepCount: recordedCount(flow, block),
+      position,
+      flow,
+    };
   });
 }
 
