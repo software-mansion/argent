@@ -95,7 +95,10 @@ const EXAMPLE_PROMPTS = [
 const PLATFORMS = [
   { platform: "iOS", targets: "Simulators and physical iPhones" },
   { platform: "Android", targets: "Emulators and physical devices" },
-  { platform: "TV", targets: "Apple TV, Android TV, Google TV, and Amazon Fire TV" },
+  {
+    platform: "TV",
+    targets: "Apple TV simulators, Android TV and Google TV, and Vega Virtual Devices for Fire TV",
+  },
   {
     platform: "Desktop and web",
     targets: "Electron apps, and web apps in Chrome or other Chromium browsers",
