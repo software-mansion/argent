@@ -169,6 +169,10 @@ const config = {
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/features/physical-ios-devices", to: "/docs/features/physical-devices" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          {
+            from: "/docs/features/automatic-updates",
+            to: "/docs/fundamentals/installation#update-argent",
+          },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
           { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
