@@ -50,7 +50,7 @@ Argent drives Android emulators and physical Android devices with USB debugging 
   caption="The agent drives a physical Pixel in the same way as an emulator"
 />
 
-Several agents can use the same Android virtual device at the same time. Each agent then starts its own read-only emulator, which keeps the virtual device unchanged. If you start an emulator of that virtual device yourself, start it with the `-read-only` option. Otherwise, the agents cannot start their emulators. See the [tools reference](/docs/reference/tools#devices-and-apps).
+By default, Argent starts one writable emulator for each Android virtual device. When that emulator already runs, Argent uses it. To run several emulators of one virtual device at the same time, ask the agent to start them read-only. A read-only emulator keeps the virtual device unchanged. A read-only emulator cannot run next to a writable emulator of the same virtual device. Thus, when the agents use read-only emulators, start your own emulator of that virtual device with the `-read-only` option. See the [tools reference](/docs/reference/tools#devices-and-apps).
 
 <details>
 <summary>A screen capture service keeps running on a physical device</summary>
