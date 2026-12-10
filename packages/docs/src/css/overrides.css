@@ -301,24 +301,24 @@ table tr:nth-child(2n + 1) td code {
   --ifm-table-border-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 
-[class*="admonition-secondary"] {
+.theme-admonition.alert--secondary {
   --admonition-code-background: var(--swm-background-quote-secondary);
 }
 
-[class*="admonition-success"] {
+.theme-admonition.alert--success {
   --admonition-code-background: var(--swm-background-quote-green);
 }
 
-[class*="admonition-danger"],
-[class*="admonition-warning"] {
+.theme-admonition.alert--danger,
+.theme-admonition.alert--warning {
   --admonition-code-background: var(--swm-background-quote-red);
 }
 
-[class*="admonition-info"] {
+.theme-admonition.alert--info {
   --admonition-code-background: var(--swm-background-quote-blue);
 }
 
-[class*="admonition-caution"] {
+.theme-admonition.alert--caution {
   --admonition-code-background: var(--swm-background-quote-yellow);
 }
 
