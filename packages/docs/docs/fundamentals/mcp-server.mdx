@@ -23,7 +23,7 @@ Your editor starts the MCP server and shows the Argent tools to the agent next t
 
 - **The full tool list.** The editor gets the name, the description, and the parameters of each tool from the MCP server. The agent does not run commands to find them.
 - **Usage guidance.** The MCP server sends short instructions with the tools. They tell the agent which device to use, how to open an app, and which skill to load for a task.
-- **The screen after each action.** After a tap, a swipe, or typed text, the result contains the element tree of the screen. When the screen needs a visual check, the result also contains a screenshot. When the screen did not change, the agent gets a short note instead. See [Discovery before interaction](/docs/features/interacting-with-apps#discovery-before-interaction).
+- **The screen after each action.** After a tap, a swipe, or typed text, the result contains the element tree of the screen. When the screen needs a visual check, the result also contains a screenshot. When the screen did not change, the agent gets a short note instead. See [Interacting](/docs/reference/tools#interacting) in the Tools reference.
 - **Screenshots as images.** The agent sees each screenshot in the tool result.
 - **Its own devices.** Each MCP connection claims the devices that it uses. Another MCP connection (for example, a second editor) cannot use these devices at the same time. When the editor closes the connection, Argent releases the devices. See [Device claims](/docs/reference/tools#device-claims).
 
@@ -48,7 +48,7 @@ The editor starts the MCP server (`argent mcp`) as a child process. The MCP serv
 
 When the MCP server starts, it starts the local tool-server, or it uses the tool-server that already runs. All editors and `argent` commands that use the same Argent installation and the same [Argent home](/docs/reference/configuration#argent-home) share this tool-server. If the local tool-server stops, the MCP server starts it again.
 
-[Environment variables](/docs/reference/configuration#mcp-server) in the MCP server entry of your editor change its behavior. [Feature flags](/docs/reference/configuration#available-flags) turn off the automatic screenshot and element tree.
+[Environment variables](/docs/reference/configuration#mcp-server) in the MCP server entry of your editor change the behavior of the MCP server. [Feature flags](/docs/reference/configuration#available-flags) control optional features, such as the automatic screenshot and element tree after an action.
 
 ### Tool-server on another computer
 
@@ -66,6 +66,6 @@ If the agent does not have the Argent tools:
 
 1. Run `argent doctor`. It checks the Argent MCP entry of each editor and prints advice for each failed check. See [Check the installation](/docs/fundamentals/installation#check-the-installation).
 2. Restart the editor, so that it starts the MCP server again.
-3. If the editor shows the Argent server but no tools, the MCP server cannot reach the tool-server. Run `argent server status` to see the state of the tool-server, and `argent server logs` to read its output.
+3. If the editor shows the Argent server but no tools, the MCP server cannot reach the tool-server. Run `argent server status` to see the state of the local tool-server, and `argent server logs` to read its output.
 
 The MCP server writes each tool call and its result to `mcp-calls.log` in the Argent home. Read this log to see what the agent called. Only your user account can read it.
