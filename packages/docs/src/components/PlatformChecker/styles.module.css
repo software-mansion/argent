@@ -19,10 +19,7 @@
 }
 
 .row {
-  display: grid;
-  grid-template-columns: 128px 1fr;
-  align-items: baseline;
-  gap: 8px 16px;
+  display: flow-root;
   margin: 0;
   padding: 0;
   border: none;
@@ -31,7 +28,9 @@
 
 .legend {
   float: left;
-  padding: 0;
+  width: 128px;
+  margin-right: 16px;
+  padding: 5px 0 0;
   font-size: 15px;
   font-weight: 600;
 }
@@ -163,8 +162,11 @@
     padding: 16px;
   }
 
-  .row {
-    grid-template-columns: 1fr;
+  .legend {
+    float: none;
+    width: auto;
+    margin: 0 0 8px;
+    padding: 0;
   }
 
   .result {
