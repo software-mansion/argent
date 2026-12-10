@@ -98,14 +98,13 @@ export default function CopyPage(): React.ReactElement {
         title="Copy this page as Markdown to paste into your AI agent"
         onClick={() => void copy()}>
         <Icon size={16} strokeWidth={2} aria-hidden="true" />
-        <span className={styles.labels} aria-live="polite">
+        <span className={styles.labels}>
           {STATES.map((labelState) => (
-            <span
-              key={labelState}
-              className={labelState === state ? undefined : styles.hiddenLabel}>
+            <span key={labelState} className={styles.hiddenLabel} aria-hidden="true">
               {LABELS[labelState]}
             </span>
           ))}
+          <span aria-live="polite">{LABELS[state]}</span>
         </span>
       </button>
       <a
