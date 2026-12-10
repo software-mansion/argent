@@ -464,7 +464,7 @@ function readinessRank(d: ListedDevice): number {
     return d.state === "Booted" || d.state === "device" || d.state === "running" ? 0 : 1;
   }
   if (d.platform === "android") return d.state === "device" ? 0 : 1;
-  if (d.platform === "vega") return d.state === "running" || d.state === "device" ? 0 : 1;
+  if (d.platform === "vega") return d.state === "running" ? 0 : 1;
   if (d.platform === "chromium") return 0; // Chromium entries are only listed when their CDP is responsive
   // A `Connected` target or a `running` instance is ready.
   if (d.platform === "harmony") return d.state === "Connected" || d.state === "running" ? 0 : 1;

@@ -74,3 +74,21 @@ describe("listVegaDevices — running-VVD image resolution", () => {
     expect(stoppedNames).toEqual(["tablet"]);
   });
 });
+
+describe("listVegaDevices — physical Fire TV rows", () => {
+  it("lists only the VVD when `vega device list` also shows a non-virtual device", async () => {
+    runVega.mockResolvedValue({
+      stdout:
+        "Found the following devices:\n" +
+        "VirtualDevice : tv - aarch64 - OS - amazon-abc\n" +
+        "Device : tv - armv7 - OS - amazon-def\n",
+      stderr: "",
+    });
+    listVvdImages.mockResolvedValue([{ name: "tv", path: "/i/tv" }]);
+
+    const devices = await listVegaDevices();
+    expect(devices.map((d) => [d.serial, d.kind, d.state])).toEqual([
+      ["amazon-abc", "vvd", "running"],
+    ]);
+  });
+});

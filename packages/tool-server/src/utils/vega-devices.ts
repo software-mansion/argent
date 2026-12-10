@@ -16,20 +16,19 @@ export const VEGA_DISCOVERY_LIST_TIMEOUT_MS = 6_000;
 export const VEGA_DISCOVERY_INFO_TIMEOUT_MS = 4_000;
 
 /**
- * A Vega (Fire TV) device as surfaced to `list-devices`. A VVD is listed whether or
- * not it is running: `state` is `"running"`/`"stopped"` for a VVD, `"device"` for a
- * physical Fire TV.
+ * A Vega Virtual Device as surfaced to `list-devices`, whether or not it is running.
+ * Physical Fire TVs are not listed: every Vega tool drives the running VVD.
  *
  * `serial` is the runtime host id (`amazon-…`) an agent passes as `udid` to drive a
- * *running* device; `null` for a stopped VVD. `vvdImage` is the SDK image name to
- * pass to `boot-device` — set for VVDs, `null` for physical.
+ * *running* VVD; `null` for a stopped one. `vvdImage` is the SDK image name to pass
+ * to `boot-device`.
  */
 export interface VegaDevice {
   platform: "vega";
   serial: string | null;
   vvdImage: string | null;
-  kind: "vvd" | "device";
-  state: string;
+  kind: "vvd";
+  state: "running" | "stopped";
   product: string | null;
   profile: string | null;
   buildDescription: string | null;
@@ -104,11 +103,10 @@ async function readVegaInfo(): Promise<VegaInfo | null> {
   }
 }
 
-function classifyKind(type: string, info: VegaInfo | null): "vvd" | "device" {
-  if (/virtual/i.test(type)) return "vvd";
-  if (info?.simulated === true) return "vvd";
-  if (info?.product && info.product.startsWith("vvrp")) return "vvd";
-  return "device";
+function isVvdRow(type: string, info: VegaInfo | null): boolean {
+  if (/virtual/i.test(type)) return true;
+  if (info?.simulated === true) return true;
+  return info?.product?.startsWith("vvrp") === true;
 }
 
 /** Discover Vega devices for `list-devices`. Returns [] when the Vega CLI is absent. */
@@ -166,24 +164,21 @@ export async function listVegaDevices(): Promise<VegaDevice[]> {
     return null;
   };
 
-  const connected: VegaDevice[] = rows.map((row): VegaDevice => {
-    const kind = classifyKind(row.type, info);
-    return {
+  const connected: VegaDevice[] = rows
+    .filter((row) => isVvdRow(row.type, info))
+    .map((row): VegaDevice => ({
       platform: "vega",
       serial: row.serial,
-      vvdImage: kind === "vvd" ? resolveVvdImageName(info?.profile ?? null) : null,
-      kind,
-      state: kind === "vvd" ? "running" : "device",
+      vvdImage: resolveVvdImageName(info?.profile ?? null),
+      kind: "vvd",
+      state: "running",
       product: info?.product ?? null,
       profile: info?.profile ?? null,
       buildDescription: info?.buildDescription ?? null,
-      simulated: info?.simulated ?? kind === "vvd",
-    };
-  });
+      simulated: info?.simulated ?? true,
+    }));
 
-  const connectedImages = new Set(
-    connected.filter((d) => d.kind === "vvd" && d.vvdImage).map((d) => d.vvdImage)
-  );
+  const connectedImages = new Set(connected.filter((d) => d.vvdImage).map((d) => d.vvdImage));
   const stopped: VegaDevice[] = installedImages
     .filter((img) => !connectedImages.has(img.name))
     .map((img): VegaDevice => ({
