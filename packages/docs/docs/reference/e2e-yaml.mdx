@@ -795,7 +795,7 @@ The guard accepts one `exists`, `visible`, `hidden`, or `text` condition, an [`o
 
 ### Record optional steps
 
-To record the steps of a block one at a time, send each step with the same `when` tag. The tag is the guard as you write it under `when:`. `e2e-add-step`, `e2e-add-echo`, and `e2e-add-script` accept the tag. For example, the first step taps “Got it”, and the second step closes the dialog that the tap opens:
+To record the steps of a block one at a time, send each step with the same `when` tag. The tag is the guard as you write it under `when:`. `e2e-add-step`, `e2e-add-echo`, and `e2e-add-script` accept the tag. For example, the first step taps “Got it,” and the second step closes the dialog that the tap opens:
 
 ```text
 { "step": "tap: { text: Got it }", "when": "visible: { text: Got it }" }
