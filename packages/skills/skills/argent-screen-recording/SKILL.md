@@ -20,7 +20,7 @@ A forgotten recording keeps capturing until its `timeLimitSeconds` cap fires, ho
 4. Use `run-sequence` for known steps that need no inspection between actions. Use individual calls when the next action depends on what the app shows.
 5. Call `screen-recording-stop` with the same `udid`. Check `warning` (cap-triggered stop, early encoder exit, dropped frame stream, possibly truncated file) and confirm the file has a sane size before presenting it.
 
-**Where the file lands.** A finished recording is saved durably on the **client**, even with a remote `argent link` tool-server: into `<project>/.argent/recordings/` (the nearest ancestor of the client's working directory with a `.git`/`package.json`/`.argent`), or `~/.argent/recordings/` outside a project. Change it with `argent config set recordings.directory <dir>` (`--scope project` for a per-repo choice). Mention the path to the user, and that the file is untracked: add it to `.gitignore` or clean it up if it shouldn't be committed.
+**Where the file lands.** A finished recording is saved durably on the **client**, even with a remote `argent link` tool-server: into `<project>/.argent/recordings/` (the nearest ancestor of the client's working directory with a `.git`/`package.json`/`.argent`), or `~/.argent/recordings/` outside a project. Change it with `set-config`, key `recordings.directory` (`scope: "project"` with `project_root` for a per-repo choice). Over `argent link` the tool refuses, because the setting is the client's: pass on the command it names. Mention the path to the user, and that the file is untracked: add it to `.gitignore` or clean it up if it shouldn't be committed.
 
 ## 3. Platform notes and limits
 

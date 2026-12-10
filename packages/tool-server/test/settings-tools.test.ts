@@ -162,17 +162,65 @@ describe("set-config", () => {
 
   it("writes a project value into the project the agent names", async () => {
     const result = await setConfig({
+      key: "android.sdkRoot",
+      value: "~/sdk",
+      scope: "project",
+      project_root: project,
+    });
+    expect(readJson(projectFile("config.json"))).toEqual({ android: { sdkRoot: "~/sdk" } });
+    expect(fs.existsSync(globalFile("config.json"))).toBe(false);
+    expect(result).toMatchObject({ value: "~/sdk", effective: null });
+    expect(result.message).toContain(`not from ${project}. It reads android.sdkRoot as (unset).`);
+  });
+
+  it("reports a key the client reads as a client in that project reads it", async () => {
+    const result = await setConfig({
       key: "recordings.directory",
       value: "videos",
       scope: "project",
       project_root: project,
     });
     expect(readJson(projectFile("config.json"))).toEqual({ recordings: { directory: "videos" } });
-    expect(fs.existsSync(globalFile("config.json"))).toBe(false);
-    expect(result).toMatchObject({ value: "videos", effective: null });
-    expect(result.message).toContain(
-      `not from ${project}. It reads recordings.directory as (unset).`
+    // The tool-server started elsewhere, and it never reads this key.
+    expect(result).toMatchObject({ value: "videos", effective: "videos" });
+    expect(result.message).not.toContain("tool-server");
+
+    await setConfig({ key: "recordings.directory", value: "~/Movies" });
+    const removed = await setConfig({
+      key: "recordings.directory",
+      unset: true,
+      scope: "project",
+      project_root: project,
+    });
+    expect(removed).toMatchObject({ value: null, effective: "~/Movies" });
+    expect(removed.message).toContain(
+      `In ${project}, recordings.directory is ~/Movies after the project and global values merge.`
     );
+  });
+
+  it("leaves a key the client reads to the user over a link", async () => {
+    const linked = { linked: true };
+    await expect(
+      setConfig({ key: "recordings.directory", value: "~/Movies" }, linked)
+    ).rejects.toThrow(
+      /^recordings\.directory is read on the user's machine, .* Ask the user to run `argent config set recordings\.directory <value>` on their machine\.$/
+    );
+    await expect(setConfig({ key: "recordings.directory", unset: true }, linked)).rejects.toThrow(
+      "`argent config unset recordings.directory` on their machine."
+    );
+    // Not the advice to use the global scope, which the link refuses as well.
+    await expect(
+      setConfig(
+        { key: "recordings.directory", value: "videos", scope: "project", project_root: project },
+        linked
+      )
+    ).rejects.toThrow("`argent config set recordings.directory <value> --scope project`");
+    expect(fs.existsSync(globalFile("config.json"))).toBe(false);
+
+    // A key the tool-server reads is still written, on its machine.
+    const result = await setConfig({ key: "android.sdkRoot", value: "~/sdk" }, linked);
+    expect(readJson(globalFile("config.json"))).toEqual({ android: { sdkRoot: "~/sdk" } });
+    expect(result.message).toContain("The file is on the machine of the linked tool-server.");
   });
 
   it("refuses a scope the key does not have", async () => {

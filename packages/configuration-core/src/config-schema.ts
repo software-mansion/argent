@@ -33,6 +33,12 @@ export interface ConfigDefinition<T = unknown> {
    */
   readonly cliOnly?: boolean;
   /**
+   * The client reads it, on the machine of the editor, and the tool-server
+   * never does. With a linked tool-server those are two machines, so the
+   * `set-config` tool refuses the key there: it would write the wrong one.
+   */
+  readonly readByClient?: boolean;
+  /**
    * When ARGENT_HOME_DIR moves the global scope, a `false` opt-out stored in
    * the user's own ~/.argent still holds. For booleans about something every
    * Argent home shares.
@@ -211,6 +217,7 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     parse: asString,
     // Resolved on the client (the machine the mp4 is persisted to), so with a
     // remote `argent link` tool-server it is the *client's* config that decides.
+    readByClient: true,
     merge: "prioritize-local",
     example: "~/Movies/argent",
   },

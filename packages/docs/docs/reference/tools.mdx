@@ -1349,6 +1349,8 @@ With the `project` scope, the tool writes to the project that `project_root` nam
 
 Each result contains `effective`, the value that the tool-server reads after the change. The tool-server reads the project files of the directory where it started. Thus `effective` can differ from the value that the agent wrote, and `message` then names the cause.
 
+The client reads `recordings.directory`, not the tool-server. For this key, `effective` is the value in the project of the change. Over a link, `set-config` refuses the key, because the tool would write the file on the machine of the tool-server. Run `argent config set recordings.directory <dir>` on the client host instead.
+
 The tools refuse the settings that only you change:
 
 - The `forward-secrets` flag

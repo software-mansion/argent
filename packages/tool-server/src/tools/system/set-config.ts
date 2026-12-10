@@ -9,6 +9,7 @@ import {
   getConfigDefinition,
   getConfigValueAtScope,
   getConfigValueByKey,
+  resolveProjectRoot,
   setConfigValue,
   unsetConfigValue,
   type FlagScope,
@@ -74,7 +75,11 @@ interface SetConfigResult {
   value: unknown;
   /** The config file of the scope. */
   file: string;
-  /** What this tool-server reads after the call: its project and global values merged, then the default; null when unset. */
+  /**
+   * What this tool-server reads after the call: its project and global values
+   * merged, then the default; null when unset. For a key the client reads, what
+   * a client reads in the project of the write.
+   */
   effective: unknown;
   message: string;
 }
@@ -102,11 +107,17 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
   async execute(_services, params, ctx) {
     const { key } = params;
     const unset = params.unset === true;
-    const target = resolveSettingsScope(
-      params,
-      ctx,
-      unset ? `argent config unset ${key}` : `argent config set ${key} <value>`
-    );
+    const command = unset ? `argent config unset ${key}` : `argent config set ${key} <value>`;
+    // The client's machine holds the config it reads, and a linked tool-server
+    // writes on its own: the value would land where nothing reads it.
+    const readByClient = getConfigDefinition(key)?.readByClient === true;
+    if (readByClient && ctx?.linked) {
+      throw new InvalidToolInputError(
+        `${key} is read on the user's machine, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
+          `Ask the user to run \`${command}${params.scope === "project" ? " --scope project" : ""}\` on their machine.`
+      );
+    }
+    const target = resolveSettingsScope(params, ctx, command);
     const { scope, options } = target;
     const file = configFilePath(scope, options);
     const where = target.projectRoot ? `the project ${target.projectRoot}` : "global";
@@ -137,13 +148,17 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
     }
 
     const value = getConfigValueAtScope(key, scope, options) ?? null;
-    const effective = getConfigValueByKey(key) ?? null;
-    const unread = unreadProjectNote(target);
+    // A client reads its key in the project it works in, the one the agent
+    // named: where this tool-server started says nothing about that.
+    const effective = getConfigValueByKey(key, readByClient ? options : {}) ?? null;
+    const unread = readByClient ? undefined : unreadProjectNote(target);
     if (unread) {
       sentences.push(`${unread} It reads ${key} as ${show(effective)}.`);
     } else if (JSON.stringify(effective) !== JSON.stringify(value)) {
       sentences.push(
-        `This tool-server reads ${key} as ${show(effective)}, after it merges the project and global values and the default.`
+        readByClient
+          ? `In ${target.projectRoot ?? resolveProjectRoot(process.cwd())}, ${key} is ${show(effective)} after the project and global values merge.`
+          : `This tool-server reads ${key} as ${show(effective)}, after it merges the project and global values and the default.`
       );
     }
     if (APPLIED_AT_START.has(key)) {
