@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const DEMO_BROADCAST = "am broadcast -a com.android.systemui.demo";
 
 const IOS_PINNED_TIME = "9:37";
+const IOS_PINNED_TIME_LINE = /^Time: 0?9:37$/;
 
 /**
  * The overridden values, shared by the local and remote iOS arms. A remote
@@ -76,7 +77,7 @@ async function hasUserIosOverride(device: DeviceInfo): Promise<boolean> {
   }
   const lines = stdout.split("\n").map((line) => line.trim());
   const overrides = lines.slice(lines.findIndex((line) => /^=+$/.test(line)) + 1).filter(Boolean);
-  return overrides.length > 0 && !overrides.includes(`Time: ${IOS_PINNED_TIME}`);
+  return overrides.length > 0 && !overrides.some((line) => IOS_PINNED_TIME_LINE.test(line));
 }
 
 /**

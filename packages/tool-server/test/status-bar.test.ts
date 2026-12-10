@@ -127,7 +127,7 @@ describe("pinStatusBar (ios)", () => {
   it("keeps an override the user set and owes no restore", async () => {
     execFileMock.mockReturnValue({
       stdout:
-        "Current Status Bar Overrides:\n=============================\nTime: 9:41 \nDataNetworkType: 1\n",
+        "Current Status Bar Overrides:\n=============================\nTime: 9:41\u202f\nDataNetworkType: 1\n",
       stderr: "",
     });
 
@@ -151,7 +151,18 @@ describe("pinStatusBar (ios)", () => {
   it("pins over a pin a crashed run left behind, so the teardown clears it", async () => {
     execFileMock.mockReturnValueOnce({
       stdout:
-        "Current Status Bar Overrides:\n=============================\nTime: 9:37 \nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
+        "Current Status Bar Overrides:\n=============================\nTime: 9:37\u202f\nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
+      stderr: "",
+    });
+
+    expect(await pinStatusBar(IOS_SIMULATOR)).toBe(true);
+    expect(execFileMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("pins over a leftover pin listed with a 24-hour clock", async () => {
+    execFileMock.mockReturnValueOnce({
+      stdout:
+        "Current Status Bar Overrides:\n=============================\nTime: 09:37\u202f\nBattery State: 2, Battery Level: 100, Not Charging: 0\n",
       stderr: "",
     });
 
