@@ -2,9 +2,14 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { canonicalPath } from "@argent/configuration-core";
 import { InitCancelled } from "./init-args.js";
 import type { InstallMode } from "./install-record.js";
-import { ALL_ADAPTERS, findConfiguredAdapterScopes } from "./mcp-configs.js";
+import {
+  ALL_ADAPTERS,
+  findConfiguredAdapterScopes,
+  type ConfiguredAdapterScope,
+} from "./mcp-configs.js";
 
 export type Scope = "local" | "global" | "custom";
 
@@ -13,10 +18,14 @@ interface ScopeChoice {
   customRoot?: string;
 }
 
+function isProjectOnlyEntry({ adapter, scope, configPath }: ConfiguredAdapterScope): boolean {
+  const globalPath = adapter.globalPath();
+  if (scope !== "project" || globalPath === null) return false;
+  return canonicalPath(configPath) !== canonicalPath(globalPath);
+}
+
 function hasProjectArgentConfig(projectRoot: string): boolean {
-  return findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot).some(
-    ({ adapter, scope, configPath }) => scope === "project" && configPath !== adapter.globalPath()
-  );
+  return findConfiguredAdapterScopes(ALL_ADAPTERS, projectRoot).some(isProjectOnlyEntry);
 }
 
 // Step 1b — where the MCP config is written. Local install mode commits

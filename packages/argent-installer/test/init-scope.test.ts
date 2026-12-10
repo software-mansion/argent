@@ -31,6 +31,7 @@ describe("chooseScope", () => {
   let proj: string;
 
   const cursor = ALL_ADAPTERS.find((a) => a.name === "Cursor")!;
+  const vscode = ALL_ADAPTERS.find((a) => a.name === "VS Code")!;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "argent-init-scope-"));
@@ -67,11 +68,26 @@ describe("chooseScope", () => {
     ).toEqual({ scope: "local" });
   });
 
-  it("treats a global entry as global when init runs from the home directory", async () => {
+  it("stays global when the only project entry is the VS Code fallback", async () => {
+    vscode.write(path.join(proj, ".vscode", "mcp.json"), getMcpEntry());
+
+    expect(
+      await chooseScope({ installMode: "global", nonInteractive: true, projectRoot: proj })
+    ).toEqual({ scope: "global" });
+  });
+
+  it("treats a global entry as global when init runs from a symlinked home directory", async () => {
+    const homeLink = path.join(tmpDir, "home-link");
+    fs.symlinkSync(home, homeLink);
+    homedirOverride = homeLink;
     cursor.write(cursor.globalPath()!, getMcpEntry());
 
     expect(
-      await chooseScope({ installMode: "global", nonInteractive: true, projectRoot: home })
+      await chooseScope({
+        installMode: "global",
+        nonInteractive: true,
+        projectRoot: fs.realpathSync(home),
+      })
     ).toEqual({ scope: "global" });
   });
 

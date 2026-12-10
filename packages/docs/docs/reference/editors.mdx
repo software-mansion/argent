@@ -31,7 +31,7 @@ By default, `argent init` writes the global config of each editor and installs t
 `argent init` uses the project config in these cases:
 
 - You run `argent init --local`.
-- The project already has a project config with an Argent entry. `argent init` and `argent init --yes` keep the project config.
+- The project already has an Argent entry in a project config other than `.vscode/mcp.json`. `argent init` and `argent init --yes` keep the project config.
 - You select **Local** or a directory at the question “Install MCP server globally or locally?”
 
 `argent update` refreshes the config files that already have an Argent entry. It does not move them to another scope.
