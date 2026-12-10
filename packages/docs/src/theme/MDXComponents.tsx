@@ -1,6 +1,7 @@
 import MDXComponents from "@theme-original/MDXComponents";
 
 import { Card, Cards } from "@site/src/components/Cards";
+import InstallBuilder from "@site/src/components/InstallBuilder";
 import InstallCommand from "@site/src/components/InstallCommand";
 import Prompt from "@site/src/components/Prompt";
 import PromptList from "@site/src/components/PromptList";
@@ -11,6 +12,7 @@ export default {
   ...MDXComponents,
   Card,
   Cards,
+  InstallBuilder,
   InstallCommand,
   Prompt,
   PromptList,

@@ -64,42 +64,26 @@ Each platform needs its own tools:
 
 ## Install Argent
 
-Run the installation wizard in any folder. To set up one project only, or if you use VS Code, run the wizard in the folder of that project:
+Choose your package runner and install type, then run the command. Run it in any folder. To set up one project only, or if you use VS Code, run it in the folder of that project.
 
-<Tabs groupId="package-manager">
-<TabItem value="npm" label="npm">
+<InstallBuilder>
+
+The default command starts the installation wizard and makes a global install:
 
 ```bash
 npx argent@latest init
 ```
 
-</TabItem>
-<TabItem value="pnpm" label="pnpm">
+Change the command for your setup:
 
-```bash
-pnpm dlx argent@latest init
-```
+- pnpm: `pnpm dlx argent@latest init`. Use it in a pnpm project, where the `devEngines` check of npm can refuse to run `npx`.
+- Bun: `bunx argent@latest init`.
+- Yarn 2 or later: `yarn dlx argent@latest init`. Yarn 1 has no `dlx` command.
+- Project install: add `--local`. See [Share Argent with your team](#share-argent-with-your-team).
+- No questions: add `--yes`. The wizard sets up the editors that it detects, or all supported editors if it detects none.
+- Without the wizard: `npm install -g @swmansion/argent`. See [Install without the wizard](#install-without-the-wizard).
 
-Use this command in a pnpm project, where the `devEngines` check of npm can refuse to run `npx`.
-
-</TabItem>
-<TabItem value="bun" label="Bun">
-
-```bash
-bunx argent@latest init
-```
-
-</TabItem>
-<TabItem value="yarn" label="Yarn">
-
-```bash
-yarn dlx argent@latest init
-```
-
-This command needs Yarn 2 or later. Yarn 1 has no `dlx` command.
-
-</TabItem>
-</Tabs>
+</InstallBuilder>
 
 The `argent` package on npm is a short alias for `@swmansion/argent` and runs the same version. The alias refuses global installs. To install Argent globally yourself, see [Install without the wizard](#install-without-the-wizard).
 
