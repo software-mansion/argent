@@ -4,7 +4,7 @@ import { FAILURE_CODES, getFailureSignal, type FailureCode } from "@argent/regis
 
 import { assertValidProjectRoot, assertSafeFlowName } from "../src/tools/flows/flow-utils";
 import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
-import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { createRunFlowTool } from "../src/tools/flows/flow-run";
 import type { DeviceInfo, Registry } from "@argent/registry";
 import { makeChromiumImpl } from "../src/tools/keyboard/platforms/chromium";
@@ -22,6 +22,9 @@ import { profilerStackQueryTool } from "../src/tools/profiler/query/profiler-sta
 import { tmpdir } from "node:os";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * Telemetry only reads a FailureError's signal when it propagates out of a tool's

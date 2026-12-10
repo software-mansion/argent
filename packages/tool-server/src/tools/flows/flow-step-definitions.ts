@@ -500,9 +500,9 @@ export function stepTarget(step: FlowStep): string | undefined {
 /**
  * One recorded step, rendered the way the flow FILE spells it. Shared with the
  * recorder, which echoes just the line it appended instead of the whole growing
- * file.
+ * file. `n` is its number, or its path in `when:` blocks, such as `4.2`.
  */
-export function summarizeStep(step: FlowStep, n: number): string {
+export function summarizeStep(step: FlowStep, n: number | string): string {
   const def = definitionOf(step);
   return `${n}. ${def.summaryKind ?? step.kind}: ${def.summary(step)}`;
 }
@@ -513,6 +513,6 @@ export function summarizeSteps(flow: FlowFile): string[] {
 }
 
 /** {@link summarizeStep} for the `n`th step of a `shutdown:` list. */
-export function summarizeShutdownStep(step: FlowStep, n: number): string {
+export function summarizeShutdownStep(step: FlowStep, n: number | string): string {
   return `shutdown ${summarizeStep(step, n)}`;
 }

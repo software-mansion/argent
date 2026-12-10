@@ -111,7 +111,7 @@ shutdown:
 
 The main steps can stop before they create the data to clean up. Guard cleanup with an output check, as above, or use a fallback the script can handle. See [References](#references).
 
-Argent attempts each top-level shutdown entry even if an earlier entry fails. A `when:` block or `run:` fragment still stops its own steps at the first failure. Put cleanup steps that depend on one another in the same block.
+Argent attempts each top-level shutdown entry even if an earlier entry fails. A `when:` block or `run:` fragment still stops its own steps at the first failure. Put cleanup steps that depend on one another in the same block. To record such a block, send each step with `shutdown: true` and the same [`when` tag](#record-optional-steps).
 
 If Argent rejects the run before the first step, it does not run or report shutdown entries. Canceling a run skips any remaining shutdown entries with the reason `run aborted`.
 
@@ -131,7 +131,7 @@ Pass `shutdown: true` to `e2e-add-step`, `e2e-add-script`, or `e2e-add-echo`. Re
 
 A shutdown script receives output from the main steps and earlier shutdown steps. It passes its changes only to later shutdown steps.
 
-A fragment recorded as a `run:` in the main list normally defers its cleanup. Later main steps can use the state the fragment created. Deferred cleanup runs in reverse order before the first `e2e-add-step` or `e2e-add-script` call with `shutdown: true`. If neither call occurs, `e2e-finish-recording` runs the cleanup. Restarting the recording also runs deferred cleanup from the recording it replaces.
+A fragment recorded as a `run:` in the main list normally defers its cleanup. Later main steps can use the state the fragment created. Deferred cleanup runs in reverse order before the first `e2e-add-step`, `e2e-add-echo`, or `e2e-add-script` call with `shutdown: true`. If none of these calls occurs, `e2e-finish-recording` runs the cleanup. Restarting the recording also runs deferred cleanup from the recording it replaces.
 
 A fragment cleans up within its own call when you record it in the shutdown list, or when its step fails and Argent saves no step. Over a link, a fragment in the main list also cleans up at the end of its own call, so later main steps cannot use the state that its cleanup undid. Check the tool message for whether cleanup already ran.
 
@@ -793,7 +793,41 @@ On HarmonyOS, the runner has no UI tree, so `idle` cannot run. The step errors i
 
 The guard accepts one `exists`, `visible`, `hidden`, or `text` condition, an [`output` check](#check-an-output), or `{ platform: ios | android | chromium | vega | macos }`. A run on a remote simulator matches `ios`. A UI guard uses the assert grace and rejects `timeout`. There is no `else`. A skipped block reports as skipped. A failure inside an entered block is a real failure. Do not put a required check inside `when:`.
 
-To record a block, send its guard and nested steps in one `e2e-add-step` call. Argent can save the block when the guard is false. Check the replay report to confirm that the steps ran.
+### Record optional steps
+
+To record the steps of a block one at a time, send each step with the same `when` tag. The tag is the guard as you write it under `when:`. `e2e-add-step`, `e2e-add-echo`, and `e2e-add-script` accept the tag. For example, the first step taps “Got it,” and the second step closes the dialog that the tap opens:
+
+```text
+{ "step": "tap: { text: Got it }", "when": "visible: { text: Got it }" }
+{ "step": "tap: { text: Close }", "when": "visible: { text: Got it }" }
+{ "step": "tap: { id: compose }" }
+```
+
+The three calls write this file:
+
+```yaml
+- when: { visible: { text: Got it } }
+  steps:
+    - tap: { text: Got it }
+    - tap: { text: Close }
+- tap: { id: compose }
+```
+
+Argent reads the last entry of the list where the step goes (`steps`, or `shutdown` with `shutdown: true`):
+
+| The step   | The last entry                      | Result                                                    |
+| ---------- | ----------------------------------- | --------------------------------------------------------- |
+| Has no tag | Any entry                           | Argent saves the step after the last entry                |
+| Has a tag  | A `when:` block with the same guard | The step joins the block. Argent does not check the guard |
+| Has a tag  | Any other entry                     | The step opens a new block. Argent checks the guard first |
+
+The tag names the block of the step. It is not a condition that must be true when the agent sends the step. In the example, “Got it” is gone after the first tap, but the second step joins the block. A replay also checks the guard one time, at the start of the block. Two guards are the same when they have the same condition, also when their spelling is different. Two optional steps that each need a check get different guards.
+
+To open a block, Argent runs the step inside a block of one step, as a replay does. When the guard is false, the step does not run, and Argent saves nothing. Bring the app into the state of the guard, and send the step again. The same rule applies to a `when:` block in one `e2e-add-step` call: Argent saves the block only when its guard is true.
+
+A platform guard for a different platform is the exception. During a recording on an iOS simulator, the steps under `platform: android` cannot run. Argent checks the step and the file, and saves the step without running it. The answer has a `warning`. `e2e-finish-recording` lists each such block in `notRun`. Replay the e2e test on a device of that platform before you use it.
+
+The answer names the block of the step, for example `Recorded step 2 of when block 1 (visible text="Got it")`.
 
 ## Composition
 

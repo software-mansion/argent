@@ -48,7 +48,7 @@ An app control wins over a keyboard key when both match. If the app button and t
 
 ## Directives
 
-Each entry contains one directive. `when:` includes its child `steps:` in that entry. Quote text containing `:` or `#`, and quote numbers and booleans intended as text.
+Each entry contains one directive. In a file, `when:` includes its child `steps:` in that entry; record its children with the [`when` tag](#conditional-steps). Quote text containing `:` or `#`, and quote numbers and booleans intended as text.
 
 | Directive                 | Example or decision                                                                                                                         |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,8 +89,6 @@ Each entry contains one directive. `when:` includes its child `steps:` in that e
 
 ## Conditional steps
 
-Send the guard and its full child list in one `step` value:
-
 ```yaml
 - when: { visible: { id: dismiss-intro } }
   steps:
@@ -98,9 +96,17 @@ Send the guard and its full child list in one `step` value:
 - await: { visible: { id: home-screen } }
 ```
 
-The guard checks one UI condition, platform, or [output value](local-scripts.md). UI guards use the short assertion grace and accept no `timeout`. There is no `else`. A false guard skips the children and the recorder can still save the block. An unreadable guard errors. If a child fails, earlier children may already have acted.
+The guard checks one UI condition, platform, or [output value](local-scripts.md). UI guards use the short assertion grace and accept no `timeout`. There is no `else`. A false guard skips the children on replay. An unreadable guard errors. If a child fails, earlier children may already have acted.
 
-Record from a state that makes the guard true when practical. Confirm the branch executed using the replay report or an observable result. If the branch needs isolated state, use a probe before opening the main recording or on a separate equivalent target. Reproduce relevant vars, output, and entry state. Keep required acceptance checks outside optional branches.
+Record each child as its own call with the same `when` tag, `"when": "visible: { id: dismiss-intro }"`. The recorder reads the last entry of the list:
+
+- A tag equal to the last entry's guard joins that block. The guard is not checked again, as on replay.
+- Any other tag opens a new block after the last entry. The guard must hold now, or nothing runs and nothing is saved.
+- A step without a tag goes after the last entry.
+
+Guards compare by condition, not spelling. A `when:` block sent whole in `step` is refused when its guard does not hold. A platform guard for another platform saves the step without running it; `e2e-finish-recording` lists those blocks in `notRun`. Replay on that platform before calling the test done.
+
+If the guarded state is hard to bring back, reset it before the call, for example by relaunching with cleared data. Keep required acceptance checks outside optional branches.
 
 ## Cleanup and composition
 

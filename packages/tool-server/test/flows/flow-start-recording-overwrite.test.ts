@@ -5,9 +5,12 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { FAILURE_CODES, getFailureSignal } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
+
+// The registry runs only the guard check of a `when` tag.
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 /**
  * Starting a recording under the name of a finished test used to truncate that

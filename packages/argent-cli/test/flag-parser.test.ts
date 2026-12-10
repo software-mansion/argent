@@ -161,6 +161,7 @@ const e2eAddStepSchema: JsonSchema = {
     udid: { type: "string" },
     tree: { type: "boolean" },
     shutdown: { type: "boolean" },
+    when: { type: "string" },
     command: { not: {}, description: `Retired: ${RETIRED_COMMAND}` },
     args: {
       not: {},

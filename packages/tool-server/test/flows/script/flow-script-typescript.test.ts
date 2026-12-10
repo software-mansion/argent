@@ -6,10 +6,13 @@ import { pathToFileURL } from "node:url";
 import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
 import { createRunFlowTool, type FlowRunResult } from "../../../src/tools/flows/flow-run";
 import { flowStartRecordingTool } from "../../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../../src/tools/flows/flow-add-script";
 import { typeScriptRefusalReason } from "../../../src/tools/flows/flow-script-step";
 import { __resetRecordingsForTesting, parseFlow } from "../../../src/tools/flows/flow-utils";
 import type { FlowScriptResult } from "../../../src/tools/flows/script/flow-script-executor";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 /**
  * Whether a host runs a TypeScript script, and what a run does on each side of

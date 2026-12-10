@@ -4,11 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Registry } from "@argent/registry";
 import { flowStartRecordingTool } from "../../src/tools/flows/flow-start-recording";
-import { flowAddScriptTool } from "../../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../../src/tools/flows/flow-add-script";
 import { createFlowAddStepTool } from "../../src/tools/flows/flow-add-step";
 import { flowFinishRecordingTool } from "../../src/tools/flows/flow-finish-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../../src/tools/flows/flow-utils";
 import { createRunFlowTool, type FlowRunResult } from "../../src/tools/flows/flow-run";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
 
 /**
  * A fragment recorded as a `run:` step in `steps:` keeps its `shutdown:` for

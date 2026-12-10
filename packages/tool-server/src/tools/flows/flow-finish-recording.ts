@@ -15,6 +15,8 @@ import {
   type FragmentShutdownReport,
 } from "./flow-utils";
 import { summarizeShutdownStep, summarizeSteps } from "./flow-step-definitions";
+import { blocksNotRun } from "./flow-when-tag";
+import { authoringPlatform } from "./flow-utils";
 
 const zodSchema = z.object({
   name: z.string().describe("E2E test name from `e2e-start-recording`."),
@@ -33,6 +35,11 @@ export const flowFinishRecordingTool: ToolDefinition<
     /** The deferred shutdown of the recorded `run:` fragments, which the finish ran. */
     fragmentShutdown?: FragmentShutdownReport;
     summary: string[];
+    /**
+     * The `when:` blocks that a platform guard for another platform kept from
+     * running during the recording, as `summary` writes them.
+     */
+    notRun?: string[];
     e2eTestFile: string;
     /** @deprecated Same value as `e2eTestFile`, kept for clients that predate it. */
     flowFile: string;
@@ -41,7 +48,7 @@ export const flowFinishRecordingTool: ToolDefinition<
 > = {
   id: "e2e-finish-recording",
   description: `Finish an open e2e recording. Use when all live steps are recorded and the YAML is ready to edit or replay. Runs pending fragment cleanup and releases the device.
-Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, and any \`fragmentShutdown\` results. Fails if no recording is open for the given name and project.`,
+Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, any \`fragmentShutdown\` results, and in \`notRun\` the \`when:\` blocks for another platform, which did not run: replay on that platform before calling the test done. Fails if no recording is open for the given name and project.`,
   zodSchema,
   destructive: true,
   openWorld: true,
@@ -71,10 +78,8 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, and any \`fragment
     // `await fs.readFile` is a yield, and an append landing in it would be on
     // disk while the summary and step count — taken from the pre-append read —
     // say otherwise.
-    const { filePath, flowFile, savedTo, flow, summary, device, released } = await withFlowFileLock(
-      params.project_root,
-      params.name,
-      async () => {
+    const { filePath, flowFile, savedTo, flow, summary, device, platform, released } =
+      await withFlowFileLock(params.project_root, params.name, async () => {
         const session = await requireRecordingSession(params.project_root, params.name);
         fragmentShutdown = await runDeferredShutdown(session, ctx);
         // Kept for a later call after a cancel: the session must stay open to
@@ -119,21 +124,22 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, and any \`fragment
           ...(flow.shutdown ?? []).map((step, i) => summarizeShutdownStep(step, i + 1)),
         ];
         const device = session.binding?.device;
+        const platform = session.runner && authoringPlatform(session.runner.state.device.platform);
         // Only once the session is gone: a finish that failed above keeps the
         // device and its status bar for the retry.
         const released = clearRecordingSession(session);
-        return { filePath, flowFile, savedTo, flow, summary, device, released };
-      }
-    ).catch((err: unknown) => {
-      if (fragmentShutdown && err instanceof Error) {
-        err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
-      }
-      throw err;
-    });
+        return { filePath, flowFile, savedTo, flow, summary, device, platform, released };
+      }).catch((err: unknown) => {
+        if (fragmentShutdown && err instanceof Error) {
+          err.message = `${err.message} ${fragmentShutdownNote(fragmentShutdown)}`;
+        }
+        throw err;
+      });
     // The status bar is restored before the answer, so the next call sees the live bar.
     await released;
     // Assigned in the lock callback, which TypeScript does not follow.
     const ran = fragmentShutdown as FragmentShutdownReport | undefined;
+    const notRun = platform ? blocksNotRun(flow, platform) : [];
 
     return {
       // Name the counts in `message` as well. A caller that reads only
@@ -143,6 +149,11 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, and any \`fragment
         (flow.shutdown ? `, ${flow.shutdown.length} shutdown steps` : "") +
         `)` +
         (ran ? `. ${fragmentShutdownNote(ran)}` : "") +
+        (notRun.length > 0
+          ? `. ${notRun.length === 1 ? "1 when block" : `${notRun.length} when blocks`} did ` +
+            `not run, since the guard names another platform than ${platform} (see notRun). ` +
+            `Replay the e2e test on a device of that platform before you call it done`
+          : "") +
         (device ? `. Released ${device.id}` : ""),
       path: filePath,
       executionPrerequisite: flow.executionPrerequisite,
@@ -150,6 +161,7 @@ Returns the final \`e2eTestFile\`, \`savedTo\`, step summary, and any \`fragment
       ...(flow.shutdown ? { shutdownSteps: flow.shutdown.length } : {}),
       ...(ran ? { fragmentShutdown: ran } : {}),
       summary,
+      ...(notRun.length > 0 ? { notRun } : {}),
       e2eTestFile: flowFile,
       flowFile,
       savedTo,

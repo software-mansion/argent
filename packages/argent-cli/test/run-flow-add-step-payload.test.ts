@@ -53,6 +53,7 @@ function startServer(cap: Captured): Promise<{ url: string; close: () => Promise
                   udid: { type: "string" },
                   tree: { type: "boolean" },
                   shutdown: { type: "boolean" },
+                  when: { type: "string" },
                   command: { not: {}, description: "Retired: The `command` form is removed." },
                   args: { not: {}, description: "Retired: Removed with `command`." },
                   delayMs: { not: {}, description: "Retired: Removed." },

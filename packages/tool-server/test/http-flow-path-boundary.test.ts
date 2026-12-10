@@ -12,15 +12,19 @@ import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
 import { createRunFlowTool, type FlowRunResult } from "../src/tools/flows/flow-run";
 import { flowReadPrerequisiteTool } from "../src/tools/flows/flow-read-prerequisite";
 import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording";
-import { flowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
+import { createFlowInsertEchoTool } from "../src/tools/flows/flow-insert-echo";
 import { flowFinishRecordingTool } from "../src/tools/flows/flow-finish-recording";
-import { flowAddScriptTool } from "../src/tools/flows/flow-add-script";
+import { createFlowAddScriptTool } from "../src/tools/flows/flow-add-script";
 import {
   __resetRecordingsForTesting,
   parseFlow,
   serializeFlow,
 } from "../src/tools/flows/flow-utils";
 import { redirectTmpdir } from "./helpers/tmpdir-env";
+
+// The registry runs only the guard check of a `when` tag.
+const flowAddScriptTool = createFlowAddScriptTool({} as never);
+const flowInsertEchoTool = createFlowInsertEchoTool({} as never);
 
 vi.mock("../src/utils/update-checker", () => ({
   getUpdateState: vi.fn(() => ({ updateInstallable: false, currentVersion: "1.0.0" })),

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
+import { z } from "zod";
 import {
   baselineKeyFor,
   canonicalToolId,
@@ -16,11 +17,14 @@ import { withKeyedLock } from "../../utils/keyed-lock";
 import { sleepOrAbort } from "../../utils/timing";
 import {
   appendStepToFlow,
+  authoringPlatform,
   describeSelector,
   isLinkedRecorderCall,
   isBeforeVersion3,
   keepRecordingOutput,
   parseFlow,
+  placeStep,
+  recordedFlow,
   recordingOutput,
   recordingSessionState,
   stepLineRan,
@@ -31,6 +35,7 @@ import {
   type FlowStep,
   type RecordedBlock,
   type RecordingSession,
+  type WhenCondition,
 } from "./flow-utils";
 import { settleTree, type SelectorResolution } from "./flow-actions";
 import { assertDeviceMeetsRequires, resolveFlowDevice } from "./flow-device";
@@ -52,6 +57,18 @@ import {
   reserveRecordingDevice,
   touchRecordingDevice,
 } from "./recording-device";
+import {
+  guardLabel,
+  guardOutcome,
+  landedAt,
+  notRunGuard,
+  notRunNote,
+  opensWhileHeld,
+  otherPlatform,
+  planTag,
+  wrapInBlocks,
+  type TagPlan,
+} from "./flow-when-tag";
 
 /** What a step line matched for one selector: `matched` is absent when nothing did. */
 interface ResolvedSelector {
@@ -91,6 +108,8 @@ export interface StepLineParams {
   step: FlowStep;
   shutdown?: boolean;
   tree?: boolean;
+  /** The `when` tag: the guards of the block the step belongs to, outermost first. */
+  when?: WhenCondition[];
 }
 
 /**
@@ -143,6 +162,28 @@ export function parseStepLine(text: string): FlowStep {
     value = value[0];
   }
   if (value === null || value === undefined) throw invalidStep("Nothing ran. Send one step.");
+  return parseStepValue(value, "the step");
+}
+
+/**
+ * Parse the `when` tag of a recording tool: one guard, spelled as it is under
+ * `when:` in a file, such as `visible: { text: Got it }`.
+ */
+export function parseWhenTag(text: string): WhenCondition[] {
+  let value: unknown;
+  try {
+    value = yamlParse(text);
+  } catch (err) {
+    throw invalidStep(
+      `Nothing ran: the when tag is not valid YAML: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const block = parseStepValue({ when: value, steps: [{ echo: "-" }] }, "the when tag");
+  return [(block as Extract<FlowStep, { kind: "when" }>).condition];
+}
+
+/** Parse one step entry, already read from YAML, with the parser of an e2e test file. */
+function parseStepValue(value: unknown, what: string): FlowStep {
   let flow: FlowFile;
   try {
     // The options of `serializeFlow`: a block scalar would lose a trailing space
@@ -158,7 +199,7 @@ export function parseStepLine(text: string): FlowStep {
       /^Invalid e2e test file: /,
       ""
     );
-    throw invalidStep(`Nothing ran: the step is not valid: ${message}`);
+    throw invalidStep(`Nothing ran: ${what} is not valid: ${message}`);
   }
   return flow.steps[0]!;
 }
@@ -222,13 +263,6 @@ function clientFiles(
   return { project, canonical, baselineDir: clientBaselineDir(canonical, key, self?.baselineDir) };
 }
 
-/** The flow with `step` added to `block`, for the checks a save makes. */
-function withStep(flow: FlowFile, step: FlowStep, block: RecordedBlock): FlowFile {
-  return block === "shutdown"
-    ? { ...flow, shutdown: [...(flow.shutdown ?? []), step] }
-    : { ...flow, steps: [...flow.steps, step] };
-}
-
 /**
  * The refusals of a step line that need no lock: each one runs nothing. A
  * `shutdown: true` call makes them before it runs a queued fragment shutdown.
@@ -278,15 +312,24 @@ export async function addStepLine(
   params: StepLineParams
 ): Promise<StepLineResult> {
   const block: RecordedBlock = params.shutdown ? "shutdown" : "steps";
-  const { step } = params;
   const { device, client } = await checkStepLine(registry, ctx, session, params);
 
   return withKeyedLock(stepLineLocks, session.key, async () => {
     const run = boundRun(session, device);
+    const platform = authoringPlatform(run.device.platform);
+    // A tagged step reads its block off the file, where the step lines before
+    // it left it.
+    const flow = params.when ? await recordedFlow(session) : session.flow;
+    const plan = params.when ? planTag(flow, block, params.when) : undefined;
+    // The step that runs and is saved: in the blocks it opens, whose guards
+    // the run checks, as a replay does.
+    const step = plan ? wrapInBlocks(plan.open, [params.step])[0]! : params.step;
     // Before the step runs, against the file as the step lines before this
     // one left it: a launch that the file would refuse (an e2e test with an
     // executionPrerequisite) fails here, not after the app restarted.
-    validateFlow(withStep(session.flow, step, block));
+    validateFlow(placeStep(flow, step, { block, ...plan }).flow);
+    const otherGuard = plan && notRunGuard(plan, platform);
+    if (otherGuard) return saveNotRun(session, params.step, step, block, plan, platform);
     // The hold lapsed after a long pause: take the device again, unless
     // another recording took it meanwhile.
     if (!session.binding && recordingSessionState(session) === "live") {
@@ -301,7 +344,7 @@ export async function addStepLine(
     const resolutions = new Map<FlowSelector, SelectorResolution>();
     const ranAgainst = recordingOutput(session, block);
     const notes: string[] = [];
-    let saved: { savedTo: FlowSavedTo; stepCount: number } | undefined;
+    let saved: SavedStep | undefined;
     let writes: StagedBaselineWrite[] = [];
     const result = await runRecordingStep(registry, ctx, {
       run,
@@ -311,7 +354,8 @@ export async function addStepLine(
       ...(client && { client }),
       display: session.name,
       projectRoot: session.projectRoot,
-      fileVars: session.flow.vars ?? {},
+      // The file as this step reads it: a tagged step reads it off the disk.
+      fileVars: flow.vars ?? {},
       output: structuredClone(ranAgainst),
       onResolve: (resolution) => resolutions.set(resolution.selector, resolution),
     });
@@ -322,7 +366,15 @@ export async function addStepLine(
     const failed = result.aborted
       ? undefined
       : result.reports.find((r) => r.status === "fail" || r.status === "error");
-    if (!failed && !result.aborted) {
+    // A `when:` block whose guard did not hold ran none of its steps, so it
+    // is not saved: only a platform guard for another platform may skip one.
+    const guards =
+      failed || result.aborted
+        ? undefined
+        : guardOutcome(step, result.reports, session.name, platform);
+    const unheld = guards?.unheld;
+    if (unheld) restoreLaunch(run, result.launch.before, result.launch.after);
+    if (!failed && !result.aborted && !unheld) {
       // Queued before the append, which waits for the flow-file lock: a
       // finish that holds it then runs the block, or ends the session, and
       // the append fails and runs it now. Over a link the fragment's files
@@ -331,7 +383,7 @@ export async function addStepLine(
       const queued = client ? undefined : deferred;
       if (queued) (session.deferredShutdown ??= []).push(queued);
       try {
-        saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block);
+        saved = await appendStepToFlow(session, withPanelKinds(step, result.reports), block, plan);
       } catch (err) {
         // The file has no launch: a launch sent again must not be refused.
         restoreLaunch(run, result.launch.before, result.launch.after);
@@ -364,39 +416,53 @@ export async function addStepLine(
     // opened (an alert, a sheet), and after a failed step that changed the
     // screen: the next step is written from that screen, and a replay does not
     // reach it. Otherwise on request.
-    const acted = failed ? actedBeforeFailure(registry, step, result.reports, failed) : undefined;
+    const stopped = failed ?? unheld?.report;
+    const acted = stopped
+      ? actedBeforeFailure(
+          registry,
+          step,
+          result.reports,
+          stopped,
+          failed ? "failed" : "was refused"
+        )
+      : undefined;
     const tree =
       (params.tree ?? (saved !== undefined || acted !== undefined))
         ? await treeAfterStep(registry, ctx, run, result.typedSecret)
         : {};
     const warning = [...new Set(result.reports.flatMap((r) => (r.warning ? [r.warning] : [])))];
-    const what = block === "shutdown" ? "shutdown step" : "step";
+    if (saved && guards?.notRun.length) {
+      warning.push(
+        notRunNote(
+          guards.notRun.map((b) => b.condition),
+          platform
+        )
+      );
+    }
     const written = writes.filter(wasWritten);
     const message = saved
-      ? [`Recorded ${what} ${saved.stepCount}.`, ...baselineSentences(writes, block)]
+      ? [savedSentence(saved, block, plan, params.when), ...baselineSentences(writes, block)]
       : [
-          `Not recorded: ${failed ? failureReason(failed) : "the call was cancelled"}.`,
+          `Not recorded: ${
+            failed
+              ? failureReason(failed)
+              : unheld
+                ? unheldReason(unheld.block, plan, step)
+                : "the call was cancelled"
+          }.`,
           "The e2e test file did not change.",
           ...(acted !== undefined ? [actedNote(acted, tree.text !== undefined)] : []),
         ];
     if (tree.note) message.push(tree.note);
     return {
       message: [...message, ...notes].join(" "),
-      ...(saved
-        ? {
-            recorded: (block === "shutdown" ? summarizeShutdownStep : summarizeStep)(
-              step,
-              saved.stepCount
-            ),
-            stepCount: saved.stepCount,
-            savedTo: saved.savedTo,
-          }
-        : {}),
+      ...(saved ? recordedFields(params.step, saved, block, plan) : {}),
       // What a `tool:` step's tool answered: a capture start says how long it holds the device.
       // Also for a step that failed: an unmet wait names its near misses.
-      ...((step.kind === "tool" || step.kind === "system-settings") &&
-      result.reports[0]?.result !== undefined
-        ? { toolResult: result.reports[0].result }
+      // The step's report follows the markers of the blocks its tag opened.
+      ...((params.step.kind === "tool" || params.step.kind === "system-settings") &&
+      result.reports[plan?.open.length ?? 0]?.result !== undefined
+        ? { toolResult: result.reports[plan?.open.length ?? 0]!.result }
         : {}),
       ...(written.length > 0 ? { baselines: written } : {}),
       // Only a saved step writes: a failed one may have run a nested run that wrote.
@@ -488,7 +554,8 @@ function actedBeforeFailure(
   registry: Registry,
   step: FlowStep,
   reports: StepReport[],
-  failed: StepReport
+  failed: StepReport,
+  verb: "failed" | "was refused"
 ): string | undefined {
   if (step.kind === "when" || step.kind === "run") {
     const acted = (r: StepReport) =>
@@ -501,10 +568,134 @@ function actedBeforeFailure(
         !SCREEN_READING_STEPS.has(r.kind) &&
         !(r.kind === "tool" && r.tool !== undefined && registry.getTool(r.tool)?.readOnly));
     const at = reports.indexOf(failed);
-    if (reports.slice(0, at).some(acted)) return "ran a part of its steps before it failed";
-    if (reports.slice(at + 1).some(acted)) return "ran a part of its steps after it failed";
+    if (reports.slice(0, at).some(acted)) return `ran a part of its steps before it ${verb}`;
+    if (reports.slice(at + 1).some(acted)) return `ran a part of its steps after it ${verb}`;
   }
-  return failed.acted === undefined ? undefined : `${failed.acted} before it failed`;
+  return failed.acted === undefined ? undefined : `${failed.acted} before it ${verb}`;
+}
+
+/** Where a saved step went, after the save. */
+export interface SavedStep {
+  savedTo: FlowSavedTo;
+  stepCount: number;
+  /** The 1-based path of the saved entry ({@link placeStep}). */
+  position: number[];
+  flow: FlowFile;
+}
+
+/**
+ * The path of the step the agent sent, in the saved file: inside each block
+ * its tag opened, as their first step.
+ */
+function sentAt(saved: SavedStep, plan: TagPlan | undefined): number[] {
+  return [...saved.position, ...(plan?.open ?? []).map(() => 1)];
+}
+
+/** The number of a saved step, or its path in `when:` blocks, as the summary writes it. */
+export function recordedNumber(saved: SavedStep, plan: TagPlan | undefined): number | string {
+  const at = sentAt(saved, plan);
+  return at.length === 1 ? at[0]! : at.join(".");
+}
+
+/** The `recorded`, `stepCount`, and `savedTo` of a saved step line. */
+function recordedFields(
+  sent: FlowStep,
+  saved: SavedStep,
+  block: RecordedBlock,
+  plan: TagPlan | undefined
+): Pick<StepLineResult, "recorded" | "stepCount" | "savedTo"> {
+  return {
+    recorded: (block === "shutdown" ? summarizeShutdownStep : summarizeStep)(
+      sent,
+      recordedNumber(saved, plan)
+    ),
+    stepCount: saved.stepCount,
+    savedTo: saved.savedTo,
+  };
+}
+
+/** Where a saved step landed: `Recorded step 2 of when block 4 (...)`, with no period. */
+export function landedSentence(
+  saved: SavedStep,
+  block: RecordedBlock,
+  plan: TagPlan | undefined,
+  tag: readonly WhenCondition[] | undefined
+): string {
+  const what = block === "shutdown" ? "shutdown " : "";
+  return `Recorded ${what}${landedAt(sentAt(saved, plan), tag?.at(-1))}`;
+}
+
+/**
+ * The first sentence of a saved step line's answer: the block the step landed
+ * in, and whether its guard was checked. An untagged step after a block says
+ * so, since a step meant for the block needs the tag.
+ */
+export function savedSentence(
+  saved: SavedStep,
+  block: RecordedBlock,
+  plan: TagPlan | undefined,
+  tag: readonly WhenCondition[] | undefined
+): string {
+  const where = landedSentence(saved, block, plan, tag);
+  if (!plan) {
+    const list = block === "shutdown" ? (saved.flow.shutdown ?? []) : saved.flow.steps;
+    const before = list[saved.stepCount - 2];
+    return before?.kind === "when"
+      ? `${where}, after when block ${saved.stepCount - 1} (${guardLabel(before.condition)}).`
+      : `${where}.`;
+  }
+  if (plan.open.length === 0) return `${where}. It joined the block without a guard check.`;
+  return plan.open.length === 1
+    ? `${where}. It opened the block: its guard held.`
+    : `${where}. It opened ${plan.open.length} blocks: their guards held.`;
+}
+
+/** The blocks a tag opened around the step, outermost first: the step's outer `n` levels. */
+function openedBlocks(step: FlowStep, n: number): FlowStep[] {
+  const blocks: FlowStep[] = [];
+  for (let s = step; blocks.length < n && s.kind === "when"; s = s.steps[0]!) blocks.push(s);
+  return blocks;
+}
+
+/** Why a step line whose `when:` guard did not hold was not saved. */
+function unheldReason(
+  block: Extract<FlowStep, { kind: "when" }>,
+  plan: TagPlan | undefined,
+  step: FlowStep
+): string {
+  const label = guardLabel(block.condition);
+  // A block the tag opened: the step itself never ran.
+  return openedBlocks(step, plan?.open.length ?? 0).includes(block)
+    ? `the guard ${label} does not hold, so the step did not run. ${opensWhileHeld(block.condition)}`
+    : `the guard ${label} of a when: block in the step does not hold, so its steps did not ` +
+        `run, and a when: block is saved only when they ran. To record a guarded step, send ` +
+        `it with the when tag while its guard holds`;
+}
+
+/**
+ * Save a tagged step that a platform guard for another platform keeps from
+ * running on this device: the file checks of any step, and no run.
+ */
+async function saveNotRun(
+  session: RecordingSession,
+  sent: FlowStep,
+  step: FlowStep,
+  block: RecordedBlock,
+  plan: TagPlan,
+  platform: string
+): Promise<StepLineResult> {
+  const saved = await appendStepToFlow(session, step, block, plan);
+  const chain = [...plan.into, ...plan.open];
+  const note = notRunNote(
+    chain.filter((g) => otherPlatform(g, platform)),
+    platform
+  );
+  return {
+    message: `${landedSentence(saved, block, plan, chain)}. It did not run: see warning.`,
+    ...recordedFields(sent, saved, block, plan),
+    resolved: [],
+    warning: note,
+  };
 }
 
 function actedNote(acted: string, withTree: boolean): string {
@@ -644,4 +835,126 @@ function withRecordedPanelKind(
   }
   const panelKind = (toolResult as { panelKind?: unknown } | null)?.panelKind;
   return panelKind === "open" || panelKind === "save" ? { ...args, panelKind } : args;
+}
+
+/** Where a recorder that runs its step apart from the replay engine saves a tagged step. */
+export interface TaggedPlacement {
+  plan: TagPlan;
+  /** The sentence for a step that a platform guard for another platform keeps from running. */
+  notRun?: string;
+}
+
+/**
+ * Where a script tagged `guards` goes. A block it opens has its guards checked
+ * first, by the replay engine: a `when:` block of no steps, run on the
+ * recording's device. Throws when such a guard does not hold, and nothing ran.
+ * In the step-line lock, so the block it reads stays the last while it is
+ * checked. The script runs after the lock is released: the save refuses a
+ * block another call opened meanwhile ({@link placeStep}).
+ */
+export async function placeTaggedStep(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  block: RecordedBlock,
+  guards: readonly WhenCondition[]
+): Promise<TaggedPlacement> {
+  return withKeyedLock(stepLineLocks, session.key, () =>
+    checkTag(registry, ctx, session, block, guards)
+  );
+}
+
+/** {@link placeTaggedStep} without the lock: the caller holds it. */
+async function checkTag(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  block: RecordedBlock,
+  guards: readonly WhenCondition[]
+): Promise<TaggedPlacement> {
+  const run = session.runner?.state;
+  if (!run) {
+    throw refusedStep(
+      "Nothing ran. This recording has no device to check the when guard on. Start it again with udid.",
+      "flow_when_tag_device"
+    );
+  }
+  const platform = authoringPlatform(run.device.platform);
+  const flow = await recordedFlow(session);
+  const plan = planTag(flow, block, guards);
+  const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
+  if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
+  if (plan.open.length === 0) return { plan };
+  stepLineRan(session);
+  const probe = wrapInBlocks(plan.open, [])[0]!;
+  const result = await runRecordingStep(registry, ctx, {
+    run,
+    step: probe,
+    shutdown: block === "shutdown",
+    filePath: session.filePath,
+    display: session.name,
+    projectRoot: session.projectRoot,
+    fileVars: flow.vars ?? {},
+    output: structuredClone(recordingOutput(session, block)),
+  });
+  touchRecordingDevice(session);
+  if (result.aborted) {
+    throw refusedStep("Nothing ran: the call was cancelled.", "flow_when_tag_guard");
+  }
+  const failed = result.reports.find((r) => r.status === "fail" || r.status === "error");
+  if (failed) {
+    throw refusedStep(
+      `Nothing ran: the when guard could not be checked: ${failureReason(failed)}.`,
+      "flow_when_tag_guard"
+    );
+  }
+  const unheld = guardOutcome(probe, result.reports, session.name, platform).unheld;
+  if (unheld) {
+    throw refusedStep(
+      `Nothing ran: the guard ${guardLabel(unheld.block.condition)} does not hold. ` +
+        `${opensWhileHeld(unheld.block.condition)}.`,
+      "flow_when_tag_guard"
+    );
+  }
+  return { plan };
+}
+
+/** The `when` tag of the recording tools, as a zod field. */
+export const whenTagSchema = z
+  .string()
+  .optional()
+  .describe(
+    "Guard of the `when:` block this step belongs to, as under `when:` in a file, e.g. " +
+      "`visible: { text: Got it }`. Send every step of a block with the same tag. A tag equal " +
+      "to the last entry's guard joins that block, unchecked. Any other tag opens a new block, " +
+      "saved only if the guard holds now. A platform guard for another platform saves the step " +
+      "without running it. Omit to save after the last entry."
+  );
+
+/**
+ * Save an echo `step` under the `when` tag `guards`, checked as in
+ * {@link placeTaggedStep}: the block it landed in, and a warning when a
+ * platform guard for another platform keeps it from running. The check and
+ * the save share the step-line lock, so a step line sent alongside sees the
+ * echo's block.
+ */
+export async function recordTagged(
+  registry: Registry,
+  ctx: ToolContext | undefined,
+  session: RecordingSession,
+  block: RecordedBlock,
+  guards: readonly WhenCondition[],
+  step: FlowStep
+): Promise<{ saved: SavedStep; sentence: string; warning?: string }> {
+  return withKeyedLock(stepLineLocks, session.key, async () => {
+    const { plan, notRun } = await checkTag(registry, ctx, session, block, guards);
+    const saved = await appendStepToFlow(session, wrapInBlocks(plan.open, [step])[0]!, block, plan);
+    return notRun
+      ? {
+          saved,
+          sentence: `${landedSentence(saved, block, plan, guards)}. It did not run: see warning.`,
+          warning: notRun,
+        }
+      : { saved, sentence: savedSentence(saved, block, plan, guards) };
+  });
 }
