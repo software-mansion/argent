@@ -107,6 +107,15 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
+.markdown .tabs {
+  flex-wrap: wrap;
+}
+
+.markdown .tabs__item {
+  white-space: nowrap;
+}
+
 /* Tabs nested inside details: bump label contrast against the details background. */
 details .tabs__item {
   color: var(--swm-details-color) !important;
