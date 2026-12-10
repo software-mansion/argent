@@ -783,7 +783,7 @@ function stepLineFlowText(args: Record<string, unknown>): string | undefined {
   }
   if (typeof value !== "object" || value === null) return undefined;
   try {
-    return JSON.stringify({ version: 2, steps: [value] });
+    return JSON.stringify({ version: 3, steps: [value] });
   } catch {
     // A cyclic alias: the step holds itself.
     return undefined;

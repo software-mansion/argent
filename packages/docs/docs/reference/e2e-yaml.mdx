@@ -60,22 +60,24 @@ The file has six top-level keys:
 | `executionPrerequisite` | no       | One sentence that names the start state. Only a fragment can declare it           |
 | `requires`              | no       | The targets that the e2e test supports. See [Requirements](#requirements)         |
 | `vars`                  | no       | The inputs of the e2e test, with their default values. See [Vars](#vars)          |
-| `version`               | no       | The file format version. Use `2`. Argent sets this key when it starts a recording |
+| `version`               | no       | The file format version. Use `3`. Argent sets this key when it starts a recording |
 
-Argent reads a file without `version` as version 1. Set `version: 2` in a new file you write by hand. See [Repair or update an existing test](#repair-or-update-an-existing-test) before changing an existing file. Argent refuses a file with an unsupported version.
+Argent reads a file without `version` as version 1. Set `version: 3` in a new file you write by hand. See [Repair or update an existing test](#repair-or-update-an-existing-test) before changing an existing file. Argent refuses a file with an unsupported version.
 
 <a id="file-version" />
 
 ### Repair or update an existing test
 
-On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 2`.
+On every platform, selector state fields, `has` scopes, and `scroll-to.from` require `version: 3`.
 
-On iOS simulators, version 1 resolves selectors against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 2.
+On iOS simulators, versions 1 and 2 resolve selectors against the app’s native view hierarchy. A selector from `e2e-tree` can miss in that hierarchy. The runner tree, keyboard, and scroll rules in this reference describe version 3.
 
-Keep the original file while you validate a copy. For an older file, set a single `version: 2` key in the copy.
+On rotated iOS simulators, version 1 stores point gestures in the portrait screen space. Versions 2 and 3 store them in the upright screen space.
+
+Keep the original file while you validate a copy. For an older file, set a single `version: 3` key in the copy.
 
 1. Review the selectors and use `e2e-tree` to replace selectors that depend on the older runner tree.
-2. On rotated iOS simulators, check point gestures against the upright screen. Review baselines whose orientation or size changes.
+2. For a version 1 file on a rotated iOS simulator, check point gestures against the upright screen. Review baselines whose orientation or size changes.
 3. Run `argent e2e check <file>` with the intended inputs. Then replay the candidate twice from its declared start. Check required outcomes and review warnings before replacing the original.
 
 Keep relative paths to fragments valid. If you rename the candidate, review the baseline paths and verify the test at its new location. For snapshot baseline locations, see [Snapshots](#snapshots).
@@ -258,7 +260,7 @@ A selector can scope its matches by the frames of other elements:
 - tap: { role: Switch, next: { text: Wi-Fi } }
 ```
 
-`has` names a container by an element inside it. Use it when the rows of a list repeat their ids and controls, and the text of a row is in an element inside the row. Each container that holds a match stays, so a container that you name by its role alone can also match the list around the row. Name the row by an id or a label. An `any: true` selector cannot take `has`, because every element around the anchor holds it. A selector applies `has` before `within`, `after`, and `next`, so `next` picks from the elements that hold the anchor. `has` needs `version: 2`.
+`has` names a container by an element inside it. Use it when the rows of a list repeat their ids and controls, and the text of a row is in an element inside the row. Each container that holds a match stays, so a container that you name by its role alone can also match the list around the row. Name the row by an id or a label. An `any: true` selector cannot take `has`, because every element around the anchor holds it. A selector applies `has` before `within`, `after`, and `next`, so `next` picks from the elements that hold the anchor. `has` needs `version: 3`.
 
 `has` and `within` use the visual frame, not the source tree. Reading order is top to bottom, left to right, as the user sees the UI. This is also true for a landscape UI (for example, on a rotated device or an unfolded foldable). `after`, `next`, `any: true`, and a `text` condition use this reading order. A `text` condition, an `any: true` selector, and `e2e-tree` group elements in rows. Two elements share a row when the vertical center of each one is inside the height of the other. A row reads left to right, also when its right element starts higher. Scopes nest, with at most six scope keys in one selector. The `await-ui-element` tool does not support scopes.
 

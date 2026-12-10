@@ -43,9 +43,9 @@ const sent = (members: FileInputMember[]) =>
 
 describe("a step line over a link", () => {
   it("sends the recording, the fragment of a run: step and the fragment's own run: target", async () => {
-    await write(e2e(real, "rec.yaml"), "version: 2\nsteps: []\n");
-    await write(e2e(real, "login.yaml"), "version: 2\nsteps:\n  - run: creds.yaml\n");
-    await write(e2e(real, "creds.yaml"), "version: 2\nsteps:\n  - echo: hi\n");
+    await write(e2e(real, "rec.yaml"), "version: 3\nsteps: []\n");
+    await write(e2e(real, "login.yaml"), "version: 3\nsteps:\n  - run: creds.yaml\n");
+    await write(e2e(real, "creds.yaml"), "version: 3\nsteps:\n  - echo: hi\n");
     const dir = path.dirname(e2e(real, "rec.yaml"));
 
     const members = await collect("run: login.yaml");
@@ -100,7 +100,7 @@ describe("a step line over a link", () => {
     await fs.symlink(real, link);
     try {
       root = link;
-      await write(e2e(real, "login.yaml"), "version: 2\nsteps:\n  - echo: hi\n");
+      await write(e2e(real, "login.yaml"), "version: 3\nsteps:\n  - echo: hi\n");
 
       const members = await collect("run: login.yaml");
 
@@ -145,7 +145,7 @@ describe("a step line over a link", () => {
     // A cyclic alias: the step holds itself.
     "&a { when: { platform: ios }, steps: [ *a ] }",
   ])("sends nothing for %j, which the tool-server refuses", async (step) => {
-    await write(e2e(real, "rec.yaml"), "version: 2\nsteps: []\n");
+    await write(e2e(real, "rec.yaml"), "version: 3\nsteps: []\n");
     const baselineDirs: string[] = [];
 
     expect(await collect(step, baselineDirs)).toEqual([]);

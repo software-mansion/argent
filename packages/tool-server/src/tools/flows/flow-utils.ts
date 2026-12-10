@@ -842,18 +842,18 @@ export const SELECTOR_STATES = ["selected", "checked", "disabled"] as const;
 type SelectorState = (typeof SELECTOR_STATES)[number];
 
 /**
- * The selector keys that came with version 2. The iOS simulator runner of a
- * version 1 file (`version-1/`) would drop them and match another element.
+ * The selector keys that came with version 3. The iOS simulator runner of an
+ * older file (`version-1/`) would drop them and match another element.
  */
-const VERSION_2_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
-type Version2SelectorKey = (typeof VERSION_2_SELECTOR_KEYS)[number];
+const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
+type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
 
 /**
- * Filled by {@link parseSelector} with the version 2 keys its selectors carry:
+ * Filled by {@link parseSelector} with the version 3 keys its selectors carry:
  * parseFlow clears it, parses, and reads it, all synchronously, to refuse them
- * in a version 1 file.
+ * in an older file.
  */
-let parsedVersion2Keys = new Set<Version2SelectorKey>();
+let parsedVersion3Keys = new Set<Version3SelectorKey>();
 
 /**
  * The selector itself plus every selector nested in its relation tree. Used by
@@ -1172,7 +1172,7 @@ export function chromiumLaunchSpec(
  * further:
  *   - `has: <selector>` — CSS `:has()`: the element's frame holds the frame of
  *     a distinct element matching the scope, e.g.
- *     `{ id: task-row, has: { text: "Buy milk" } }`. Version 2 files only.
+ *     `{ id: task-row, has: { text: "Buy milk" } }`. Version 3 files only.
  *   - `within: <selector>` — CSS descendant: the element's frame sits inside
  *     the frame of a distinct element matching the scope,
  *     e.g. `{ text: "Delete", within: { id: "settings-card" } }`.
@@ -2225,7 +2225,7 @@ function parseSelector(
       // One shared budget across the whole tree: sibling branches spend from it
       // too, so four-way nesting cannot multiply.
       budget.scopes--;
-      if (relation === "has") parsedVersion2Keys.add("has");
+      if (relation === "has") parsedVersion3Keys.add("has");
       scopes[relation] = parseSelector(restRaw[relation], `${where}.${relation}`, budget);
       delete restRaw[relation];
     }
@@ -2238,7 +2238,7 @@ function parseSelector(
       }
       states[state] = restRaw[state] as boolean;
       delete restRaw[state];
-      parsedVersion2Keys.add(state);
+      parsedVersion3Keys.add(state);
     }
     if ("any" in restRaw) {
       if (restRaw.any !== true) {
@@ -4652,17 +4652,17 @@ function fromYamlStep(
  *   in.
  * - 2: they are in the UI's upright space, as screenshots and describe frames
  *   are, and as on every other platform.
- *
- *   On an iOS simulator, its selectors resolve against the accessibility tree
- *   `describe` shows, not the UIView hierarchy.
+ * - 3: on an iOS simulator, its selectors resolve against the accessibility
+ *   tree `describe` shows, not the UIView hierarchy. Selector states, `has`,
+ *   and `scroll-to.from` need it.
  *
  * The points differ only for a landscape or upside-down UI on an iOS simulator.
- * A version 1 file still runs as it was recorded. On an iOS simulator, a
- * version 1 e2e test runs on the runner from before version 2
- * (`version-1/flow-run.ts`), and a version 1 fragment that a version 2 test
- * runs has its points turned (flow-legacy-points.ts).
+ * An older file still runs as it was recorded. On an iOS simulator, a version 1
+ * or 2 e2e test runs on the runner from before version 3
+ * (`version-1/flow-run.ts`), and a version 1 fragment that a newer test runs has
+ * its points turned (flow-legacy-points.ts).
  */
-const FLOW_FILE_VERSION = 2;
+const FLOW_FILE_VERSION = 3;
 
 /**
  * The format version of each flow {@link parseFlow} read from a file older
@@ -4678,14 +4678,14 @@ export function flowFormatVersion(flow: FlowFile): number {
 }
 
 /**
- * The version 2 selector keys of the flows parseFlow read, as a phrase for
- * {@link version2SelectorUse}, beside the flow like {@link olderFormatVersions}.
+ * The version 3 selector keys of the flows parseFlow read, as a phrase for
+ * {@link version3SelectorUse}, beside the flow like {@link olderFormatVersions}.
  */
-const version2SelectorUses = new WeakMap<FlowFile, string>();
+const version3SelectorUses = new WeakMap<FlowFile, string>();
 
 /** "a selector's `checked` and `has`": the keys of the set, in their fixed order. */
-function version2UsePhrase(keys: ReadonlySet<Version2SelectorKey>): string | undefined {
-  const named = VERSION_2_SELECTOR_KEYS.filter((key) => keys.has(key)).map((key) => `\`${key}\``);
+function version3UsePhrase(keys: ReadonlySet<Version3SelectorKey>): string | undefined {
+  const named = VERSION_3_SELECTOR_KEYS.filter((key) => keys.has(key)).map((key) => `\`${key}\``);
   if (named.length === 0) return undefined;
   const list =
     named.length <= 2
@@ -4695,20 +4695,20 @@ function version2UsePhrase(keys: ReadonlySet<Version2SelectorKey>): string | und
 }
 
 /**
- * The selector keys of `flow` (as parseFlow read it) that need version 2 — a
+ * The selector keys of `flow` (as parseFlow read it) that need version 3 — a
  * state (`selected`, `checked`, `disabled`) or `has` — as a phrase such as
  * "a selector's `has`". Undefined when it has none.
  */
-export function version2SelectorUse(flow: FlowFile): string | undefined {
-  return version2SelectorUses.get(flow);
+export function version3SelectorUse(flow: FlowFile): string | undefined {
+  return version3SelectorUses.get(flow);
 }
 
 /**
- * Whether an e2e test file is older than version 2. On an iOS simulator such a
- * file runs on the e2e runner from before version 2 (`version-1/flow-run.ts`).
+ * Whether an e2e test file is older than version 3. On an iOS simulator such a
+ * file runs on the e2e runner from before version 3 (`version-1/flow-run.ts`).
  */
-export function isVersion1(flow: FlowFile): boolean {
-  return flowFormatVersion(flow) < 2;
+export function isBeforeVersion3(flow: FlowFile): boolean {
+  return flowFormatVersion(flow) < 3;
 }
 
 function requiresToYaml({ platform, runtimeKind }: FlowRequires): YamlFlowFile["requires"] {
@@ -4836,7 +4836,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
   }
 
   if (!("steps" in parsed) || !Array.isArray(parsed.steps)) throw notAFlow();
-  parsedVersion2Keys = new Set();
+  parsedVersion3Keys = new Set();
 
   // Same strictness as step bodies: a misspelled top-level key must not be silently dropped.
   const topKeys: readonly string[] = [
@@ -4894,7 +4894,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     ...(shutdown.length > 0 ? { shutdown } : {}),
   };
   validateFlow(flow);
-  // `scroll-to.from` came with version 2: an iOS simulator runs an older file
+  // `scroll-to.from` came with version 3: an iOS simulator runs an older file
   // on the runner from before it, which would drop it.
   const fromIn = (list: FlowStep[]): boolean =>
     list.some(
@@ -4902,7 +4902,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     );
   if (version < FLOW_FILE_VERSION && fromIn([...steps, ...shutdown])) {
     throw new FailureError(
-      "Invalid e2e test file: scroll-to.from needs `version: 2` at the top of the file",
+      "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file",
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
@@ -4911,11 +4911,11 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
       }
     );
   }
-  // Selector states and `has` came with version 2 too.
-  const version2Use = version2UsePhrase(parsedVersion2Keys);
-  if (version < FLOW_FILE_VERSION && version2Use !== undefined) {
+  // Selector states and `has` came with version 3 too.
+  const version3Use = version3UsePhrase(parsedVersion3Keys);
+  if (version < FLOW_FILE_VERSION && version3Use !== undefined) {
     throw new FailureError(
-      `Invalid e2e test file: ${version2Use} ${parsedVersion2Keys.size > 1 ? "need" : "needs"} \`version: 2\` at the top of the file`,
+      `Invalid e2e test file: ${version3Use} ${parsedVersion3Keys.size > 1 ? "need" : "needs"} \`version: 3\` at the top of the file`,
       {
         error_code: FAILURE_CODES.FLOW_FILE_INVALID,
         failure_stage: "flow_file_parse",
@@ -4925,7 +4925,7 @@ function parseFlowContent(content: string, stepErrors?: StepParseError[]): FlowF
     );
   }
   if (version < FLOW_FILE_VERSION) olderFormatVersions.set(flow, version);
-  if (version2Use !== undefined) version2SelectorUses.set(flow, version2Use);
+  if (version3Use !== undefined) version3SelectorUses.set(flow, version3Use);
   return flow;
 }
 

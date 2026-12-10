@@ -131,7 +131,7 @@ describe("flow-start-recording", () => {
     expect(result.message).toContain("test-flow");
 
     const content = await readFlowFile("test-flow");
-    expect(content).toBe(`version: 2\nsteps: []\nexecutionPrerequisite: ${PREREQ}\n`);
+    expect(content).toBe(`version: 3\nsteps: []\nexecutionPrerequisite: ${PREREQ}\n`);
   });
 
   it("opens a recording addressable by name + project_root", async () => {

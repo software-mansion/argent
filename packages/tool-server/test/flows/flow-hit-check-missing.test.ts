@@ -99,7 +99,7 @@ function registry(): Registry {
 async function run(steps: string): Promise<FlowRunResult & { elapsed: number }> {
   const dir = path.join(tmpDir, ".argent", "flows");
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "t.yaml"), `version: 2\nsteps:\n${steps}`, "utf8");
+  await fs.writeFile(path.join(dir, "t.yaml"), `version: 3\nsteps:\n${steps}`, "utf8");
   const start = Date.now();
   const r = await createRunFlowTool(registry()).execute(
     {},
@@ -294,7 +294,7 @@ describe("a gesture on an element when the app's library cannot say what covers 
     const controller = new AbortController();
     const dir = path.join(tmpDir, ".argent", "flows");
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, "t.yaml"), "version: 2\nsteps:\n  - tap: Save\n", "utf8");
+    await fs.writeFile(path.join(dir, "t.yaml"), "version: 3\nsteps:\n  - tap: Save\n", "utf8");
     setTimeout(() => controller.abort(), 4000);
     const r = await createRunFlowTool(registry()).execute(
       {},
@@ -496,7 +496,7 @@ describe("scroll-to when the app's library cannot say what covers its target", (
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "t.yaml"),
-      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "version: 3\nsteps:\n  - scroll-to: { target: { id: save } }\n",
       "utf8"
     );
     const r = await createRunFlowTool(reg).execute(
@@ -549,7 +549,7 @@ describe("scroll-to when the app's library cannot say what covers its target", (
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "t.yaml"),
-      "version: 2\nsteps:\n  - scroll-to: { target: { id: card } }\n",
+      "version: 3\nsteps:\n  - scroll-to: { target: { id: card } }\n",
       "utf8"
     );
     const r = await createRunFlowTool(reg).execute(
@@ -613,7 +613,7 @@ describe("scroll-to when the app's library cannot say what covers its target", (
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "t.yaml"),
-      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "version: 3\nsteps:\n  - scroll-to: { target: { id: save } }\n",
       "utf8"
     );
     const r = await createRunFlowTool(reg).execute(
@@ -640,7 +640,7 @@ describe("scroll-to when the app's library cannot say what covers its target", (
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(
       path.join(dir, "t.yaml"),
-      "version: 2\nsteps:\n  - scroll-to: { target: { id: save } }\n",
+      "version: 3\nsteps:\n  - scroll-to: { target: { id: save } }\n",
       "utf8"
     );
     const r = await createRunFlowTool(registry()).execute(

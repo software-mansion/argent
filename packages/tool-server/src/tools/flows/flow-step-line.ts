@@ -18,7 +18,7 @@ import {
   appendStepToFlow,
   describeSelector,
   isLinkedRecorderCall,
-  isVersion1,
+  isBeforeVersion3,
   keepRecordingOutput,
   parseFlow,
   recordingOutput,
@@ -149,7 +149,7 @@ export function parseStepLine(text: string): FlowStep {
     // of a multi-line value's last line.
     flow = parseFlow(
       yamlStringify(
-        { version: 2, steps: [value] },
+        { version: 3, steps: [value] },
         { blockQuote: false, doubleQuotedMinMultiLineLength: Infinity }
       )
     );
@@ -239,8 +239,8 @@ export async function checkStepLine(
   session: RecordingSession,
   params: StepLineParams
 ): Promise<{ device: DeviceInfo; client?: ClientFiles }> {
-  if (isVersion1(session.flow)) {
-    throw invalidStep("Nothing ran. Step lines record version 2 e2e tests only.");
+  if (isBeforeVersion3(session.flow)) {
+    throw invalidStep("Nothing ran. Step lines record version 3 e2e tests only.");
   }
   const refusal = stepRefusal(params.step);
   if (refusal) throw refusedStep(refusal.message, refusal.stage);

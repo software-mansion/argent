@@ -220,8 +220,8 @@ afterEach(async () => {
 describe("a step line over a link", () => {
   it("runs a run: step from the files the client sent, never from this host", async () => {
     await start("rec");
-    await write("login.yaml", "version: 2\nsteps:\n  - run: tap.yaml\n");
-    await write("tap.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+    await write("login.yaml", "version: 3\nsteps:\n  - run: tap.yaml\n");
+    await write("tap.yaml", "version: 3\nsteps:\n  - tap: { text: Lock screen }\n");
     const hostReads = vi.spyOn(HostProjectAccess.prototype, "resolveFlowFile");
 
     const { result } = await addStep("rec", "run: login.yaml");
@@ -240,7 +240,7 @@ describe("a step line over a link", () => {
       // The recording's key canonicalizes on this host, which sees the folder.
       await fs.mkdir(e2eDir(), { recursive: true });
       await start("rec");
-      await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+      await write("login.yaml", "version: 3\nsteps:\n  - tap: { text: Lock screen }\n");
 
       const { result } = await addStep("rec", "run: login.yaml");
 
@@ -253,7 +253,7 @@ describe("a step line over a link", () => {
 
   it("runs a nested e2e-execute by name from the files the client sent", async () => {
     await start("rec");
-    await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+    await write("login.yaml", "version: 3\nsteps:\n  - tap: { text: Lock screen }\n");
     const hostReads = vi.spyOn(HostProjectAccess.prototype, "resolveFlowFile");
 
     const { result } = await addStep(
@@ -312,7 +312,7 @@ describe("a step line over a link", () => {
     await start("rec");
     await write(
       "frag.yaml",
-      "version: 2\nsteps:\n  - snapshot: home\n  - tap: { text: Missing }\n"
+      "version: 3\nsteps:\n  - snapshot: home\n  - tap: { text: Missing }\n"
     );
 
     const { result, written } = await addStep("rec", "run: frag.yaml");
@@ -327,7 +327,7 @@ describe("a step line over a link", () => {
     await start("rec");
     await write(
       "frag.yaml",
-      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
+      "version: 3\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
     );
 
     const { result } = await addStep("rec", "run: frag.yaml");
@@ -345,7 +345,7 @@ describe("a step line over a link", () => {
     await start("rec");
     await write(
       "frag.yaml",
-      "version: 2\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n"
+      "version: 3\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n"
     );
     // The recording ends while the step runs, so the save fails.
     onTap = () => linked(flowFinishRecordingTool, { name: "rec", project_root: projectRoot });
@@ -363,7 +363,7 @@ describe("a step line over a link", () => {
     await start("rec");
     await write(
       "frag.yaml",
-      "version: 2\nsteps:\n  - echo: hi\n" +
+      "version: 3\nsteps:\n  - echo: hi\n" +
         "shutdown:\n  - tap: { text: Lock screen }\n  - tap: { text: Lock screen }\n"
     );
     const cancel = new AbortController();
@@ -404,7 +404,7 @@ describe("a step line over a link", () => {
     "refuses %s from an older client that sends no files, before anything runs",
     async (step, reason) => {
       await start("rec");
-      await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+      await write("login.yaml", "version: 3\nsteps:\n  - tap: { text: Lock screen }\n");
 
       const err = await addStep("rec", step, false).then(
         () => undefined,
@@ -424,7 +424,7 @@ describe("a step line over a link", () => {
 
   it("records an e2e test that replays with and without the link", async () => {
     await start("rec");
-    await write("login.yaml", "version: 2\nsteps:\n  - tap: { text: Lock screen }\n");
+    await write("login.yaml", "version: 3\nsteps:\n  - tap: { text: Lock screen }\n");
     await addStep("rec", "run: login.yaml");
     await addStep("rec", "snapshot: home");
     await linked(flowFinishRecordingTool, { name: "rec", project_root: projectRoot });

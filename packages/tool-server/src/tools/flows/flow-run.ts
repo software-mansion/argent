@@ -47,7 +47,7 @@ import {
   flowNameCasingError,
   flowPathCasingError,
   isBlockStep,
-  isVersion1,
+  isBeforeVersion3,
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
@@ -1890,10 +1890,10 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
         throw error;
       }
 
-      // An e2e test file older than version 2 on an iOS simulator runs on the
+      // An e2e test file older than version 3 on an iOS simulator runs on the
       // runner it was written for: the whole call, kept unchanged in version-1/.
       // Nothing has touched the device yet, and it repeats the checks above.
-      if (device !== null && isIosSimulator(device) && isVersion1(flow)) {
+      if (device !== null && isIosSimulator(device) && isBeforeVersion3(flow)) {
         try {
           return await version1.execute(services, params, ctx);
         } finally {

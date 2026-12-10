@@ -49,7 +49,7 @@ import {
   isBlockStep,
   parseFlow,
   flowFormatVersion,
-  version2SelectorUse,
+  version3SelectorUse,
   resolveStepReferences,
   type BlockStep,
   type FlowFile,
@@ -2900,10 +2900,10 @@ async function execRunStep(
   const refusal = await fragmentLoadRefusal(toolSchemas(state.registry), fragment, target);
   if (refusal !== undefined) return fail(refusal);
   // This runner has no selector states and no `has`: it would match another element.
-  const version2Use = version2SelectorUse(fragment);
-  if (version2Use !== undefined) {
+  const version3Use = version3SelectorUse(fragment);
+  if (version3Use !== undefined) {
     return fail(
-      `${shown} uses ${version2Use}, so it needs \`version: 2\` at the top of the e2e test that runs it`
+      `${shown} uses ${version3Use}, so it needs \`version: 3\` at the top of the e2e test that runs it`
     );
   }
 

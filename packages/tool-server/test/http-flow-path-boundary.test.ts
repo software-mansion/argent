@@ -939,8 +939,8 @@ describe("flow-execute over a link, from the real argent client", () => {
     await fs.writeFile(path.join(tmpDir, "capture.png"), PNG.sync.write(capture));
     const root = await write(
       ".argent/flows/root.yaml",
-      // Version 2: the settle mocked above is the current runner's.
-      "version: 2\nsteps:\n  - snapshot: title\n  - snapshot: fresh\n  - snapshot: fresh\n"
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n  - snapshot: fresh\n  - snapshot: fresh\n"
     );
     const dir = path.join(await fs.realpath(path.dirname(root)), "__baselines__", "root");
     const [title, fresh] = ["title", "fresh"].map((n) => path.join(dir, `${n}__ios-30x60.png`));
@@ -1047,10 +1047,10 @@ describe("flow-execute over a link, from the real argent client", () => {
     // it, whatever platform its step names.
     const root = await write(
       ".argent/flows/root.yaml",
-      `version: 2\nsteps:\n${nest("child")}${nest("child", ", updateBaselines: false")}` +
+      `version: 3\nsteps:\n${nest("child")}${nest("child", ", updateBaselines: false")}` +
         nest("peer", ", updateBaselines: false, platform: android")
     );
-    await write(".argent/flows/child.yaml", "version: 2\nsteps:\n  - snapshot: snap\n");
+    await write(".argent/flows/child.yaml", "version: 3\nsteps:\n  - snapshot: snap\n");
     await write(".argent/flows/peer.yaml", "steps:\n  - snapshot: snap\n");
     const baselines = path.join(await fs.realpath(path.dirname(root)), "__baselines__");
     const snap = path.join(baselines, "child", "snap__ios-30x60.png");
@@ -1108,10 +1108,10 @@ describe("flow-execute over a link, from the real argent client", () => {
       const nest = `  - tool: flow-execute\n    args: { name: child, project_root: ${JSON.stringify(projectRoot)} }\n`;
       const root = await write(
         ".argent/e2e/auth/root.yaml",
-        // Version 2: the settle mocked above is the current runner's.
-        `version: 2\nsteps:\n  - snapshot: title\n${nest}`
+        // Version 3: the settle mocked above is the current runner's.
+        `version: 3\nsteps:\n  - snapshot: title\n${nest}`
       );
-      await write(".argent/e2e/child.yaml", "version: 2\nsteps:\n  - snapshot: snap\n");
+      await write(".argent/e2e/child.yaml", "version: 3\nsteps:\n  - snapshot: snap\n");
       const shots = path.join(await fs.realpath(tmpDir), "shots");
       const title = path.join(shots, "auth", "root", "title__ios-30x60.png");
       const snap = path.join(shots, "child", "snap__ios-30x60.png");
@@ -1147,8 +1147,8 @@ describe("flow-execute over a link, from the real argent client", () => {
     await fs.symlink(outside, path.join(tmpDir, "shots", "auth"));
     const root = await write(
       ".argent/e2e/auth/sub/root.yaml",
-      // Version 2: the settle mocked above is the current runner's.
-      "version: 2\nsteps:\n  - snapshot: title\n"
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n"
     );
 
     try {
@@ -1172,8 +1172,8 @@ describe("flow-execute over a link, from the real argent client", () => {
     await fs.symlink(path.join(tmpDir, "real-shots"), path.join(tmpDir, "shots-link"));
     const root = await write(
       ".argent/e2e/auth/root.yaml",
-      // Version 2: the settle mocked above is the current runner's.
-      "version: 2\nsteps:\n  - snapshot: title\n"
+      // Version 3: the settle mocked above is the current runner's.
+      "version: 3\nsteps:\n  - snapshot: title\n"
     );
 
     await callFlow(true, root, undefined, { updateBaselines: true });

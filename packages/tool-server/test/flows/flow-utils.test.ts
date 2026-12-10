@@ -35,7 +35,7 @@ import { scopeTempFlags } from "../helpers/macos-apps-flag";
 
 describe("serializeFlow", () => {
   it("writes the format version as the first key", async () => {
-    expect(serializeFlow({ executionPrerequisite: "", steps: [] })).toBe("version: 2\nsteps: []\n");
+    expect(serializeFlow({ executionPrerequisite: "", steps: [] })).toBe("version: 3\nsteps: []\n");
   });
 
   it("serializes an empty flow with prerequisite", async () => {
@@ -44,7 +44,7 @@ describe("serializeFlow", () => {
       steps: [],
     };
     expect(serializeFlow(flow)).toBe(
-      "version: 2\nsteps: []\nexecutionPrerequisite: App on home screen\n"
+      "version: 3\nsteps: []\nexecutionPrerequisite: App on home screen\n"
     );
   });
 
@@ -119,7 +119,7 @@ describe("describeSelector", () => {
 
 describe("selector states: parse, serialize, print", () => {
   const assertStep = (selector: string) =>
-    `version: 2\nsteps:\n  - assert: { visible: ${selector} }\n`;
+    `version: 3\nsteps:\n  - assert: { visible: ${selector} }\n`;
   const selectorOf = (yaml: string) => (parseFlow(yaml).steps[0] as { selector: unknown }).selector;
 
   it("parses selected, checked, and disabled in a selector and in its scopes", () => {
@@ -162,7 +162,7 @@ describe("selector states: parse, serialize, print", () => {
   it("refuses a state in a version 1 file, whose iOS runner would ignore it", () => {
     expect(() =>
       parseFlow("steps:\n  - assert: { visible: { id: wifi, checked: true } }\n")
-    ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 2` at the top");
+    ).toThrow("Invalid e2e test file: a selector's `checked` needs `version: 3` at the top");
     expect(() => parseFlow("steps:\n  - assert: { visible: { id: wifi } }\n")).not.toThrow();
   });
 
@@ -204,7 +204,7 @@ describe("selector states: parse, serialize, print", () => {
 // ── has scope ────────────────────────────────────────────────────────
 
 describe("the has scope: parse, serialize, version", () => {
-  const tapStep = (selector: string, version = "version: 2\n") =>
+  const tapStep = (selector: string, version = "version: 3\n") =>
     `${version}steps:\n  - tap: ${selector}\n`;
 
   it("round-trips in a version 2 file, a bare string inside staying loose", () => {
@@ -249,13 +249,13 @@ describe("the has scope: parse, serialize, version", () => {
 
   it("refuses `has` in a version 1 file, whose iOS runner would drop it", () => {
     expect(() => parseFlow(tapStep("{ id: task-row, has: { text: Fix login } }", ""))).toThrow(
-      "Invalid e2e test file: a selector's `has` needs `version: 2` at the top of the file"
+      "Invalid e2e test file: a selector's `has` needs `version: 3` at the top of the file"
     );
     expect(() =>
       parseFlow(
         "steps:\n  - assert: { visible: { id: wifi, checked: true, within: { id: l, has: x } } }\n"
       )
-    ).toThrow("a selector's `checked` and `has` need `version: 2`");
+    ).toThrow("a selector's `checked` and `has` need `version: 3`");
   });
 });
 
@@ -1087,21 +1087,22 @@ describe("parseFlow", () => {
       expect(parseFlow(`version: 1\n${body}`)).toEqual(parseFlow(body));
     });
 
-    it("reads a version 1 file as version 1, and a version 2 one, or one built in memory, as 2", () => {
+    it("reads each older file as its version, and a version 3 one, or one built in memory, as 3", () => {
       const body = "steps:\n  - tap: { x: 0.2, y: 0.3 }\n";
       expect(flowFormatVersion(parseFlow(body))).toBe(1);
       expect(flowFormatVersion(parseFlow(`version: 1\n${body}`))).toBe(1);
       expect(flowFormatVersion(parseFlow(`version: 2\n${body}`))).toBe(2);
-      expect(flowFormatVersion({ executionPrerequisite: "", steps: [] })).toBe(2);
-      // Re-serialized, a version 1 flow is written as version 2: only the
-      // runner turns its points, so a recording never appends to one.
-      expect(serializeFlow(parseFlow(body))).toMatch(/^version: 2\n/);
+      expect(flowFormatVersion(parseFlow(`version: 3\n${body}`))).toBe(3);
+      expect(flowFormatVersion({ executionPrerequisite: "", steps: [] })).toBe(3);
+      // Re-serialized, an older flow is written as version 3: only the
+      // runner reads its version, so a recording never appends to one.
+      expect(serializeFlow(parseFlow(body))).toMatch(/^version: 3\n/);
     });
 
-    it.each([[3], [4]])("refuses a version %i file and says to update", async (v) => {
+    it.each([[4], [5]])("refuses a version %i file and says to update", async (v) => {
       const err = thrown(`version: ${v}\nsteps:\n  - echo: hi\n`);
       expect((err as Error).message).toBe(
-        `The e2e test file is version ${v}, but this Argent reads up to version 2. Update Argent to run it.`
+        `The e2e test file is version ${v}, but this Argent reads up to version 3. Update Argent to run it.`
       );
       // `validation` is what lets `argent e2e run <dir>` move on to the next file.
       expect(getFailureSignal(err)).toMatchObject({
@@ -1111,11 +1112,11 @@ describe("parseFlow", () => {
     });
 
     it.each([
-      ["adds a top-level key", "version: 3\nmetadata: x\nsteps: []\n"],
-      ["reshapes steps", "version: 3\nsteps:\n  main: []\n"],
+      ["adds a top-level key", "version: 4\nmetadata: x\nsteps: []\n"],
+      ["reshapes steps", "version: 4\nsteps:\n  main: []\n"],
     ])("refuses a newer file that %s as newer, not as malformed", async (_, file) => {
       expect(() => parseFlow(file)).toThrow(
-        "The e2e test file is version 3, but this Argent reads up to version 2. Update Argent to run it."
+        "The e2e test file is version 4, but this Argent reads up to version 3. Update Argent to run it."
       );
     });
 
@@ -2704,7 +2705,7 @@ describe("sibling selector scopes and the universal selector", () => {
   it("reads a scroll-to `from` as an element or a point, and writes it back", async () => {
     const flow = parseFlow(
       [
-        "version: 2",
+        "version: 3",
         "steps:",
         "  - scroll-to: { target: Continue, from: Recommended }",
         "  - scroll-to: { target: Continue, from: { x: 0.08, y: 0.8 } }",
@@ -2734,7 +2735,7 @@ describe("sibling selector scopes and the universal selector", () => {
       "  - when: { visible: Title }\n    steps:\n      - scroll-to: { target: Continue, from: Recommended }\n",
     ]) {
       expect(() => parseFlow(`steps:\n${steps}`)).toThrow(
-        "Invalid e2e test file: scroll-to.from needs `version: 2` at the top of the file"
+        "Invalid e2e test file: scroll-to.from needs `version: 3` at the top of the file"
       );
     }
   });
