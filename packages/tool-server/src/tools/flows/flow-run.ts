@@ -1719,9 +1719,9 @@ export function createRunFlowTool(
   const version1 = createVersion1RunFlowTool(registry);
   return {
     id: "e2e-execute",
-    description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or QA regression (use gesture tools for one-off actions, \`e2e-start-recording\` to author tests). Pass exactly one e2e test source: \`name\` or \`e2e_test_path\`.
-Returns a per-step report (\`ok: false\` on step failure). A main-step failure skips remaining main steps, then runs \`shutdown:\` steps (marked \`shutdown: true\`; failure sets \`shutdownFailed\`).
-Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the test, \`run:\` fragments, baselines, and absolute \`.png\`/\`.yaml\` args; steps needing other client files (e.g. \`script:\`, recording tools, directories) fail before step 1. Fails if the YAML is invalid, no unique matching device is booted, or pre-step link validation fails.`,
+    description: `Run a saved YAML e2e test end to end. Use when replaying a recorded path or regression. Choose exactly one e2e test source, \`name\` or \`e2e_test_path\`. Use \`e2e-start-recording\` to author a test.
+Returns \`ok\` and a per-step report, or a notice if a fragment's prerequisite still needs acknowledgment. A main-step failure skips later main steps and runs cleanup. Check \`shutdownFailed\` for failed cleanup. A false \`when:\` guard can skip steps in a successful run.
+Fails before the first step if the YAML is invalid, a required device cannot be selected, or link validation fails. Over a link, the client uploads the test, fragments, baselines, and eligible PNG, YAML, and audio file arguments with absolute paths. Scripts and directory arguments require a run without a link.`,
     zodSchema,
     aliases: ["flow-execute"],
     destructive: true,

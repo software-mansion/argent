@@ -1,124 +1,35 @@
 # Reliability and recovery
 
-Read this file for point taps, unavailable trees, swallowed actions, overlays, or replay failures.
+## Coordinate fallback
 
-- [Coordinate fallback gate](#coordinate-fallback-gate)
-- [Tree source recovery](#tree-source-recovery)
-- [Strong transition gates](#strong-transition-gates)
-- [Obscured targets](#obscured-targets-and-persistent-overlays)
-- [Replay diagnosis](#diagnose-a-replay-failure)
-- [Corrections](#correct-the-smallest-justified-unit)
+Use coordinates for a genuinely unlabeled control or when the action depends on the exact point, such as a slider position. Check a working `e2e-tree` for the control, an equivalent labeled parent, and a stable ID. For Android React Native, `debugger-component-tree` or app source can help discover a test ID. Verify it against the runner tree.
 
-## Coordinate fallback gate
-
-Use this target order:
-
-1. A strict stable id.
-2. Narrow, stable text or accessibility label.
-3. A stable role only when it is unique.
-4. `scroll-to` plus one of those selectors for an off-screen target.
-5. A point tap only after the checks below.
-
-Use `scroll-to`, not a swipe, to seek an element. Send a coordinate swipe only when the gesture itself is the tested action and no directive expresses it.
-
-### Run the gate when a control is not in `e2e-tree`
-
-Run this gate before you send a point tap. Keep the source screen available and do these checks:
-
-1. Look for the control in `e2e-tree`: an id, a text, or a label, or a row or parent that does the same thing. An unlabelled container that carries an id is in `e2e-tree` too. For React Native on Android, also use `debugger-component-tree` for testIDs. Never use `native-find-views` or `native-full-hierarchy` for YAML selectors.
-2. Send each candidate as the step. A step that does not match is not saved, so the failed step is the test of the candidate. Read every failure before you try a better id, label, or container. If a step passes, make sure that `resolved` names the control you meant. If not, follow [Wrong turns](live-authoring.md#wrong-turns).
-3. If source is available, inspect its `testID`, `accessibilityIdentifier`, or `resource-id`. If none exists, report the missing stable id as the real fix.
-
-An unavailable tree makes the candidate test void. It proves the tree was absent, not that the selector failed, so it never authorizes coordinates. Relevant failures include an iOS accessibility tree that could not be read, an unreachable Android helper, an unreachable Chromium CDP session, or missing Vega page source. The step's reason names the tree that could not be read. On iOS, the reason names the remedy. Restore the tree and repeat the test.
-
-Use a point tap only for a genuinely unlabeled target or after all plausible labeled candidates fail against a working runner tree. Send `echo: "COORDINATE TAP: <target and reason>"`, then `tap: { x, y }` with the center of the control, then a hard check on the action's outcome. Report the point, discovery results, and candidate failures.
-
-QA e2e tests are stricter. They can keep a coordinate only for a genuinely unlabeled target. Failed selector candidates alone are insufficient.
-
-## Tree source recovery
-
-While the required source is down, a selector step fails because of the source, not the selector. Restore the source and send the step again.
-
-| Platform      | Symptom                                         | Recovery                                                                         |
-| ------------- | ----------------------------------------------- | -------------------------------------------------------------------------------- |
-| iOS simulator | A step fails because the tree could not be read | Do what the reason says, then rerun                                              |
-| Android       | Cannot reach the argent android helper          | Argent reinstalls it once; if it persists, read the device's reason in the error |
-| Chromium      | No reachable CDP session                        | Boot again with `electronAppPath` and remote debugging                           |
-| Vega          | Toolkit returns no page source                  | Relaunch an app built with automation support                                    |
-
-On an iOS simulator, when a tree read fails, the step reason ends with the fix. The fix is to update argent, boot the simulator again, wait for the app or relaunch it, or add a `tool: launch-app` step when another app is in front. Do that fix, then rerun. System apps (`com.apple.*`) record and replay like any other app.
-
-On Android, healthy `describe` output does not prove the runner tree is available. It can fall back to legacy `uiautomator`, while the runner refuses that trimmed fallback. Read `e2e-tree` to check the runner tree.
-
-## Strong transition gates
-
-Every navigation needs destination identity followed by readiness. Do not identify a screen with a shared header, persistent tab bar, source element, positional id, counter, username, timestamp, or other data-derived value.
-
-Prefer navigation with a fixed destination. A back button or swipe pops one stack entry, so repeated visits can change its destination. Use back only when back navigation is under test, and gate its result like any other screen change.
+If the tree is unavailable, restore it using the tool's diagnostic before evaluating selectors. Android `describe` can still show its fallback tree during a runner-tree outage. To locate a point, inspect frames or a screenshot and use the normalized coordinates of the upright screen. Record the reason in an echo and add a check that proves the action landed. Report the fallback.
 
 ## Obscured targets and persistent overlays
 
-When an overlay covers the target, the step fails, and the reason names the overlay. Record the dismissal of the overlay before the step.
-
-When an overlay intersects the next target:
-
-1. Record the overlay as `visible` while it exists.
-2. Record its real dismissal action.
-3. Record the same selector as `hidden`.
-4. Only then touch the covered region.
-
-Do not rely on auto-dismiss timers. Prefer an app e2e affordance that disables transient overlays.
-
-Keep a dismissal swipe only when the UI supports it. Pass it through the coordinate gate and hard-check that the overlay disappeared.
+Check what covers the intended touch point. Record a supported dismissal and verify that the covered control is usable. If an incidental overlay can stay dismissed across launches, guard the dismissal with `when: { visible: ... }`. If dismissal is the behavior under test, reset the test state so the overlay appears on each replay. Verify it is visible before dismissal and hidden afterward. For a transient overlay, wait for a control or state that proves interaction can continue.
 
 ## Diagnose a replay failure
 
-Classify before editing:
+Find the first divergence. Compare the expected state with the step's reason, failure screenshot if available, and a fresh `e2e-tree`. Move off a non-secure field that holds a secret before inspecting the screen. Classify the failure before editing:
 
-| Outcome            | Meaning                                        | Response                                                                                                                                               |
-| ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Hard failure       | A step fails and later steps skip              | Inspect that step and actual state                                                                                                                     |
-| Environment error  | The reason says the check could not run        | Repair the environment and rerun; it is no verdict about the app. A failed `launch:` is `errored` too but **is** a verdict; treat it as a hard failure |
-| Silent misfire     | The run passes but final state is wrong        | Restore the first wrong screen and record a stronger gate                                                                                              |
-| Partial divergence | An intermediate result disagrees with its echo | Find the first divergent transition                                                                                                                    |
-| Acceptance failure | Actions pass but a requested check fails       | Preserve the check and investigate behavior                                                                                                            |
-| Idle warning       | A readiness step passes without settling       | Read [which of the six warnings](e2e-yaml.md#idle-readiness) it is, then gate the next action on a stable element                                      |
-| Unsettled gesture  | A selector-less gesture passes unsettled       | Do what the warning's quoted error says; the green says [only that the gesture was sent](e2e-yaml.md#directives)                                       |
+- **Wrong screen or control:** use a destination-specific check and a stable selector. For repeated controls, scope to the intended row or container.
+- **Unconfirmed readiness:** wait for the control or value the next step needs. Review an `idle` warning before treating that screen as settled.
+- **Wrong committed value:** verify the value or app validation marker after `type:`. Its focus wait can time out without failing the step.
+- **Unreadable source or unavailable dependency:** use the remedy in the tool's reason and rerun. Read launch errors carefully. A launch failure can be the regression itself.
+- **Product behavior fails:** preserve the check and report the failure.
 
-An iOS step that errors because the Argent library in the app is not connected is an environment error: do what the reason says, then rerun.
+Correct the smallest part that explains the divergence. Fix one selector or parameter for an isolated error. Repair the transition check if the next step starts too early. If steps depend on a different starting state, re-record the affected span live. Run from the declared start after each correction. After two unsuccessful correction cycles, report the remaining blocker and the last verified state.
 
-Then:
+## Repair or update an existing test
 
-1. Record the first failure or divergence index and message.
-2. Look at the failed step's `screen` capture, then read `e2e-tree` of the current screen. Use React Native discovery when needed. After a `{{secret:…}}` step there is no capture: move off the field that holds the secret before you read `e2e-tree` or take a `screenshot`.
-3. Compare actual state with the preceding echo and expected destination.
-4. Classify the cause: selector, screen, missing element, readiness, stale data, optional interstitial, or product behavior.
-5. State the diagnosis in one sentence before correcting it.
+If a linked step was recorded but `savedTo` is null, the client write failed. The step is already in the open recording. Recover the file from `e2e-finish-recording.e2eTestFile` if finishing still cannot write it.
 
-## Correct the smallest justified unit
+Keep the original while you validate a candidate. Use a copy in the same directory where practical so relative paths retain their meaning. A fresh recording name protects the original from truncation.
 
-- For one parameter or selector error, edit the YAML and prefer a stable selector.
-- For readiness or identity failure, repair that gate and audit every transition with the same shape.
-- For one missing transition or two to three structural steps, copy the working prefix and re-record the affected span live.
-- For four or more broken steps, unclear state, or a comparison or profiling test, fully re-record.
-- Treat manual recovery as diagnosis only. It never counts as a replay pass.
+Fix a narrow selector or parameter error in the candidate. When a step's outcome or target is uncertain, restore the entry state and record the affected actions and checks live. Reuse working steps and rebuild under the fresh name if the path has broadly diverged or the entry state is unclear. Finish recording before hand edits.
 
-Starting again under the same name truncates the YAML. Copy any working prefix before re-recording.
+For an older YAML file, set a single `version: 2` key in the candidate. Replace stale selectors using `e2e-tree`. Review checks that might pass without hitting their intended targets, especially `hidden` checks and ambiguous actions. For rotated iOS layouts, recheck point gestures against the upright screen. Review any affected snapshot baselines.
 
-### Make every replacement gate stronger
-
-| Weak gate                     | Do not use     | Add the missing proof                     |
-| ----------------------------- | -------------- | ----------------------------------------- |
-| Shared or positional identity | Longer timeout | Destination-only root or control          |
-| Tap lost during motion        | Fixed wait     | `idle` after destination identity         |
-| Toast absorbs tap             | Retry          | Verified overlay dismissal                |
-| `hidden` never established    | Longer timeout | Same-selector `visible`, action, `hidden` |
-| Typed value is wrong          | Retype         | Assert the committed value                |
-
-State the added proof before rerunning.
-
-### Correction limit
-
-After each correction, audit and replay from the declared start. Stop after two unsuccessful correction cycles and report the remaining blocker. If failures move while the test grows, re-record the affected span instead of adding more patches.
-
-Never weaken, remove, or hide a requested check to obtain a pass. Keep a failing product check and report the test as an unproven regression artifact. QA remains incomplete until its two-pass gate succeeds.
+Run `argent e2e check <file>` with the intended vars, then verify the complete candidate with two consecutive replays. Preserve relative `run:` paths and review snapshot baseline locations when renaming the candidate. If the final path changes dependency resolution or baseline lookup, verify again from that path. Replace the original only after the candidate passes.

@@ -89,11 +89,9 @@ export const flowStartRecordingTool: ToolDefinition<
   }
 > = {
   id: "e2e-start-recording",
-  description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
-Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
-Record live steps with \`e2e-add-step\` on the same \`udid\` (start standalone tests with a \`launch:\` step; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
-The recording holds \`udid\` until \`e2e-finish-recording\`, or until 30 min pass without a recording call: no other recording or session can use it, and a mobile status bar shows fixed values, as in a replay.
-Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if another live recording holds \`udid\`, \`requires\` excludes it, or the target file or directory cannot be written.`,
+  description: `Start a recording in \`.argent/e2e/<name>.yaml\`. Use when authoring a reusable e2e test, before the first action. Load \`argent-create-e2e\` for the workflow. Vega supports TV e2e tests. Apple TV and Android TV are unsupported.
+Starting replaces the named file. Restarting an open recording can run pending fragment cleanup. The recording holds the device and pins supported status bars until finish or 30 minutes of inactivity.
+Returns the initial \`e2eTestFile\` and \`savedTo\`, with restart and cleanup details when applicable. Fails if another recording holds the device, the target fails \`requires\`, or the server cannot write the file.`,
   zodSchema,
   aliases: ["flow-start-recording"],
   // A restart runs the discarded take's fragment shutdown steps, which can call any tool or script.

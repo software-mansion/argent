@@ -18,14 +18,11 @@ git show ec518ca87:packages/tool-server/src/tools/flows/flow-run.ts |
   - the check in `../flow-run.ts`;
   - `isVersion1` and the version 1 runner in the comment on `FLOW_FILE_VERSION`, in
     `../flow-utils.ts`, and the `isVersion1` cases in `test/flows/flow-file-version.test.ts`;
-  - the old e2e test warning in `../flow-add-step.ts`;
   - the version 1 cases and the mocks of this folder in `test/flows/flow-file-version-run.test.ts`;
   - the test comments that explain a `version: 2`
     (`git grep -n '// Version 2' -- packages/tool-server/test`);
   - the skipped folder in `scripts/extract-tools.mjs` and its test;
   - the entry for this folder in `knip.jsonc`;
-  - the view hierarchy text of "File version", "Runner tree and discovery tree" and
-    "Conditions" in `packages/docs/docs/reference/e2e-yaml.mdx`, and the file version paragraph in
-    `packages/docs/docs/features/e2e.mdx`;
-  - "Old e2e tests" in `packages/skills/skills/argent-create-e2e/references/e2e-yaml.md`, and
-    the lines that refer to it there and in that skill's `SKILL.md`.
+  - the older-format upgrade guidance under "Repair or update an existing test" in
+    `packages/docs/docs/reference/e2e-yaml.mdx` and in the E2E skill's
+    `references/reliability-and-recovery.md`.

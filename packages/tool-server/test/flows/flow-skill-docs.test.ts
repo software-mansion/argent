@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { zodObjectToJsonSchema, type Registry } from "@argent/registry";
 import {
   IDLE_DEFAULT_STABLE_FOR_MS,
@@ -12,65 +13,58 @@ import {
 import { createRunFlowTool } from "../../src/tools/flows/flow-run";
 import { parseStepLine } from "../../src/tools/flows/flow-step-line";
 
-const FLOW_YAML = path.resolve(
-  __dirname,
-  "../../../skills/skills/argent-create-e2e/references/e2e-yaml.md"
-);
+const SKILL_DIR = path.resolve(__dirname, "../../../skills/skills/argent-create-e2e");
 
-const LIVE_AUTHORING = path.resolve(
-  __dirname,
-  "../../../skills/skills/argent-create-e2e/references/live-authoring.md"
-);
-
-/**
- * The text between two markers. BOTH are asserted: `split` on an absent
- * separator returns a single-element array, so an unchecked `end` would widen
- * the section silently to EOF — and the callers below then count snippets from
- * the rest of the file instead of failing on the renamed heading.
- */
-function between(file: string, start: string, end: string): string {
-  const after = readFileSync(file, "utf8").split(start)[1];
-  expect(after, `${start} is missing from ${file}`).toBeDefined();
-  const section = after!.split(end)[0]!;
-  expect(section, `${end} is missing from ${file} after ${start}`).not.toBe(after);
-  return section;
+function examples(file: string, language: string): string[] {
+  const text = readFileSync(path.join(SKILL_DIR, file), "utf8");
+  const codeFence = new RegExp("^```" + language + "\\n([\\s\\S]*?)^```$", "gm");
+  return Array.from(text.matchAll(codeFence), (match) => match[1]!);
 }
 
-describe("create-flow selector-scope docs", () => {
-  it("keeps the reference examples parsable", () => {
-    const section = between(FLOW_YAML, "### Relational scopes", "\n## Directives");
-    const snippets = [
-      ...section.matchAll(/^\s*- ((?:tap|assert|await|type|scroll-to):.+?)(?:\s+#.*)?$/gm),
-    ].map((m) => m[1]!);
-    expect(snippets).toHaveLength(4);
+describe("E2E skill examples", () => {
+  it.each([
+    "SKILL.md",
+    "references/e2e-yaml.md",
+    "references/network-checks.md",
+    "references/local-scripts.md",
+    "references/visual-checks.md",
+  ])("parses the YAML examples in %s", (file) => {
+    const snippets = examples(file, "yaml");
+    expect(snippets.length).toBeGreaterThan(0);
     for (const snippet of snippets) {
-      expect(() => parseFlow(`version: 2\nsteps:\n  - ${snippet}\n`), snippet).not.toThrow();
+      const parsed: unknown = parseYaml(snippet);
+      if (Array.isArray(parsed)) {
+        for (const step of parsed) {
+          expect(() => parseStepLine(stringifyYaml(step)), snippet).not.toThrow();
+        }
+      } else {
+        expect(() => parseFlow(snippet), snippet).not.toThrow();
+      }
+    }
+  });
+
+  it("parses the step sent by the recorder example", () => {
+    const [example] = examples("SKILL.md", "json");
+    expect(example).toBeDefined();
+    const { step } = JSON.parse(example!) as { step: string };
+    expect(() => parseStepLine(step)).not.toThrow();
+  });
+
+  it("parses the inline examples in the directive guide", () => {
+    const text = readFileSync(path.join(SKILL_DIR, "references/e2e-yaml.md"), "utf8");
+    const snippets = Array.from(
+      text.matchAll(/^\| `[\w-]+`\s+\| `([^`]+)`/gm),
+      (match) => match[1]!
+    );
+    expect(snippets.length).toBeGreaterThan(0);
+    for (const step of snippets) {
+      expect(() => parseStepLine(step), step).not.toThrow();
     }
   });
 });
 
-describe("create-flow step-line docs", () => {
-  it("keeps every step line the references show parsable", () => {
-    const text = readFileSync(LIVE_AUTHORING, "utf8");
-    const steps = [...text.matchAll(/step: "((?:[^"\\]|\\.)+)"/g)].map((m) =>
-      m[1]!.replace(/\\"/g, '"')
-    );
-    const chromium = between(LIVE_AUTHORING, "### Chromium standalone tests", "### Fragments");
-    steps.push(...[...chromium.matchAll(/^(launch: .+)$/gm)].map((m) => m[1]!));
-    const directives = between(FLOW_YAML, "## Directives", "### `swipe`");
-    steps.push(...[...directives.matchAll(/`(\{ tool: .+? \} \})`/g)].map((m) => m[1]!));
-    expect(steps.length).toBeGreaterThan(5);
-    for (const step of steps) expect(() => parseStepLine(step), step).not.toThrow();
-  });
-});
-
-describe("create-flow idle docs", () => {
-  it("the smallest timeout the reference's arithmetic allows is the one the parser accepts", () => {
-    // The reference tells an author the wait has to contain the LONGER of the
-    // hold and the settle's span, plus the closing round's budget. Take it at
-    // its word on both sides of the max — a hold under the span and one over
-    // it — and check each boundary both ways, since a parser that demanded a
-    // millisecond more would make the documented arithmetic a lie.
+describe("idle timeout", () => {
+  it("accepts the minimum timeout and rejects a shorter one", () => {
     for (const stableFor of [IDLE_DEFAULT_STABLE_FOR_MS, 800]) {
       const smallest = Math.max(IDLE_SETTLE_SPAN_MS, stableFor) + IDLE_POLL_MS;
       expect(idleMinimumTimeoutMs(stableFor)).toBe(smallest);

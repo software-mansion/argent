@@ -5258,9 +5258,7 @@ export async function writeNewFlowFile(filePath: string, content: string): Promi
  * For counting what a truncate is about to destroy, and therefore only ever
  * called in "host" mode: in "client" mode the file lives on the client's machine
  * and this host cannot read it at all, so the in-memory copy is both the take
- * and the only thing countable — the guarantee below does not carry across that
- * boundary. The agent-facing statement of it lives in
- * `packages/skills/skills/argent-create-e2e/references/live-authoring.md`.
+ * and the only thing countable. The guarantee below applies only in host mode.
  *
  * The file — not the session's in-memory `flow` — is the take in "host" mode:
  * {@link appendStep} re-reads it before every append and `flow-finish-recording`
