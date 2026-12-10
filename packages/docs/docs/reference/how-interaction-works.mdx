@@ -15,6 +15,10 @@ Each action of the agent has three steps. The agent reads the screen as a list o
 
 The agent reads the screen with the `describe` tool. The result is an element tree: each button, text, field, and list on the screen, with its role, label, value, state, and position. The agent selects an element by its label (for example, “Sign In”) and uses the position from the tree.
 
+The example below shows a real `describe` result from an iOS simulator, next to a screenshot of the same screen. Select a line in the tree to show its element on the screenshot. Under the tree, an `await-ui-element` call shows how a selector finds the element by its label or value.
+
+<ElementTreeExplorer />
+
 The content of the tree depends on the target:
 
 | Target                                    | What the tree contains                                                              |
@@ -50,7 +54,7 @@ Argent sends input in the way that fits each target:
 - **Android emulators.** Argent sends touch events directly to the emulator. Argent sends key and button events over adb, the Android debug connection.
 - **Physical Android devices.** Argent sends input over adb.
 - **Android TV.** Argent sends remote button presses over adb.
-- **Physical iPhones.** A test runner app on the phone performs the taps, swipes, and typing. Argent builds and installs the runner the first time, so the first action takes longer. See [Physical iOS devices](/docs/features/physical-ios-devices).
+- **Physical iPhones.** A test runner app on the phone performs the taps, swipes, and typing. Argent builds and installs the runner the first time, so the first action takes longer. See [Physical devices](/docs/features/physical-devices#physical-iphones).
 - **Chromium and Electron.** Argent sends mouse and keyboard events to the page of the active tab. If the browser stops input to a hidden window, Argent refuses mouse actions and asks you to bring the window to the front.
 - **Mac apps.** The library in the app receives clicks, scrolls, and text. Argent uses its own pointer, so your Mac pointer stays free. See [Mac apps](/docs/features/mac-apps).
 - **Fire TV (Vega).** Argent sends remote button presses over adb.
