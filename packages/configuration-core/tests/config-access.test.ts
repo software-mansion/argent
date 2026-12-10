@@ -16,6 +16,8 @@ import {
   getAndroidAdbServerPort,
   getE2eBaselinesDirectory,
   isAutoUpdateEnabled,
+  clearRememberedAgent,
+  getRememberedAgent,
   UnknownConfigKeyError,
   ConfigScopeError,
   ConfigValidationError,
@@ -180,6 +182,15 @@ describe("unsetConfigValue", () => {
     expect(unsetConfigValue("lens.agent", "project", opts())).toBe(false);
     // …and must not create <project-root>/.argent/config.json to prove it.
     expect(fs.existsSync(projectConfig)).toBe(false);
+  });
+});
+
+describe("clearRememberedAgent", () => {
+  it("clears a project-scope agent that shadows the global one", () => {
+    setConfigValue("lens.agent", "claude", "global", opts());
+    setConfigValue("lens.agent", "codex", "project", opts());
+    clearRememberedAgent(opts());
+    expect(getRememberedAgent(opts())).toBeNull();
   });
 });
 

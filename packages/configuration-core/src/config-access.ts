@@ -255,8 +255,9 @@ export function setRememberedAgent(agentId: string, options: ConfigPathOptions =
   setConfigValue(LENS_AGENT_KEY, agentId, "global", options);
 }
 
-/** Forget the remembered `argent lens` agent (so the picker shows again). */
+/** Forget the remembered `argent lens` agent in both scopes (so the picker shows again). */
 export function clearRememberedAgent(options: ConfigPathOptions = {}): void {
+  unsetConfigValue(LENS_AGENT_KEY, "project", options);
   unsetConfigValue(LENS_AGENT_KEY, "global", options);
 }
 
