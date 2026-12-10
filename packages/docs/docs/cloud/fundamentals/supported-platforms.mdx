@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Supported platforms
 title: Argent Cloud supported platforms
-description: The Argent Cloud CLI runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators, not Android emulators or physical devices.
+description: The Argent Cloud CLI runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators and Android emulators, not physical devices.
 sidebar_custom_props:
   icon: layers
 ---
@@ -30,13 +30,15 @@ Argent Cloud hosts these devices:
 | Device           | Status        |
 | ---------------- | ------------- |
 | iOS simulator    | Supported     |
-| Android emulator | Not available |
+| Android emulator | Supported     |
 | Physical device  | Not available |
 
-The device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
+The iOS device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
 
 ```bash
 argent cloud simctl list devices available
 ```
 
 A new session can start with one pre-booted iPhone simulator. Create more simulators with `argent cloud simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+
+The agent reserves an Android emulator when your task needs one. Argent connects the emulator to adb on your computer, so your computer needs the Android SDK Platform Tools. See [Android emulators](/docs/cloud/integrations/argent#android-emulators).
