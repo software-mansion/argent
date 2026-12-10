@@ -1,0 +1,49 @@
+.page {
+  max-width: 860px;
+}
+
+.lead {
+  font-size: 1.25rem;
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 24px 0 32px;
+}
+
+.actions a {
+  border-bottom: none;
+}
+
+.figure {
+  margin: 32px 0 40px;
+}
+
+.figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--swm-radius-small);
+}
+
+.figure figcaption {
+  margin-top: 8px;
+  font-size: 0.875rem;
+  color: var(--swm-navy-light-60);
+  text-align: center;
+}
+
+:root[data-theme="dark"] .figure figcaption {
+  color: var(--swm-navy-dark-40);
+}
+
+.linkList li {
+  margin-bottom: 8px;
+}
+
+.linkList a {
+  font-weight: 600;
+}

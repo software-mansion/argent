@@ -5,8 +5,9 @@ import {
   materializeArtifacts,
   getDeviceIdFromArgs,
   ToolInvocationError,
+  containsSecretPlaceholder,
+  shouldAutoDescribe,
   shouldAutoScreenshot,
-  autoScreenshotEnabled,
   type ToolMeta,
   type ToolsServerPaths,
   type MaterializedImage,
@@ -41,6 +42,7 @@ export interface RunCommandOptions {
 
 interface RunOptions {
   json: boolean;
+  capture: boolean;
   outPath: string | null;
   argvForFlags: string[];
 }
@@ -55,6 +57,7 @@ function splitOptions(argv: string[]): RunOptions {
   // Consumed here rather than by the schema-driven flag parser, so a tool with its
   // own "json" or "out" property can't capture them.
   let json = false;
+  let capture = false;
   let outPath: string | null = null;
   const rest: string[] = [];
 
@@ -62,6 +65,10 @@ function splitOptions(argv: string[]): RunOptions {
     const tok = argv[i]!;
     if (tok === "--json") {
       json = true;
+      continue;
+    }
+    if (tok === "--capture") {
+      capture = true;
       continue;
     }
     if (tok === "--out") {
@@ -76,7 +83,7 @@ function splitOptions(argv: string[]): RunOptions {
     rest.push(tok);
   }
 
-  return { json, outPath, argvForFlags: rest };
+  return { json, capture, outPath, argvForFlags: rest };
 }
 
 async function readStdin(): Promise<string> {
@@ -97,6 +104,8 @@ function printToolHelp(meta: ToolMeta): void {
   // A tool with its own `args` field (e.g. flow-add-step) shows `--args` as a per-field
   // flag in the schema block, so the whole-payload escape hatch no longer applies.
   const hasOwnArgsField = schema?.properties?.args !== undefined;
+  const isImageTool = meta.outputHint === "image";
+  const capturesAfterAction = shouldAutoScreenshot(meta.name);
   console.log(`argent run ${meta.name} [flags]`);
   if (description) console.log(`\n${description}\n`);
   console.log("Flags:");
@@ -107,10 +116,20 @@ function printToolHelp(meta: ToolMeta): void {
     console.log("  --args -               Read the entire payload as JSON from stdin");
   }
   console.log("  --<field>-json <json>  Pass a single field as JSON (objects/nested arrays)");
+  if (capturesAfterAction) {
+    const captureHelp = shouldAutoDescribe(meta.name)
+      ? "Print the settled screenshot path and element tree on stderr"
+      : "Print the settled screenshot path on stderr";
+    console.log(`  --capture              ${captureHelp}`);
+  }
   console.log("  --json                 Print only the raw JSON result");
-  console.log(
-    "  --out <path>           Save the image result, or the screen after an action, to <path>; outranks a payload `out`"
-  );
+  if (isImageTool) {
+    console.log(
+      "  --out <path>           Save the image result to <path>; outranks a payload `out`"
+    );
+  } else if (capturesAfterAction) {
+    console.log("  --out <path>           Save the screen after the action to <path>");
+  }
   console.log("  --help, -h             Show this help");
   const deviceField = requiredDeviceField(schema);
   if (deviceField) console.log(`\nARGENT_UDID sets --${deviceField} when the call leaves it out.`);
@@ -242,26 +261,21 @@ Examples:
   argent run run-sequence --udid <UDID> --steps-json '[{"tool":"button","args":{"button":"home"}}]'
   argent run gesture-tap --args '{"udid":"<UDID>","x":0.5,"y":0.5}'
 
-After an interaction tool (gestures, key presses, app launches), argent run
-waits for the screen to settle, then prints a screenshot path and the element
-tree on stderr, so stdout holds only the result; after describe it adds only
-the screenshot. --out also saves that screenshot.
-\`argent enable disable-auto-screenshot\` and
-\`argent enable disable-auto-describe\` turn these off. --json prints only the
-result, without waiting.
+Interaction tools return the result without waiting for the screen to settle.
+Pass --capture for a settled screenshot path and element tree on stderr, or
+--out <path> to save the screenshot. Both options work with --json.
 
 Set ARGENT_UDID to use that device when a tool needs --udid or --device_id
 and the call does not pass one.
 
 Exits 1 when the tool fails, when an image result is not saved to --out or
-a payload \`out\`, or when --out without --json gets no screen after an
-action. Also exits 1 when the result reports that the call did not
-do its job: an e2e test that does not pass, an await-ui-element or
-await-network-request wait with success=false, a run-sequence that a step
-stopped, a debugger tool with no connection or an error, a native-devtools
-precheck that stopped the tool, a native-profiler-analyze with status
-analysis_failed, an e2e recording call that recorded nothing, or a baseline
-that was not written on this client.
+a payload \`out\`, or when --out gets no screen after an action. Also exits 1
+when the result reports that the call did not do its job: an e2e test that
+does not pass, an await-ui-element or await-network-request wait with
+success=false, a run-sequence that a step stopped, a debugger tool with no
+connection or an error, a native-devtools precheck that stopped the tool, a
+native-profiler-analyze with status analysis_failed, an e2e recording call
+that recorded nothing, or a baseline that was not written on this client.
 Other results exit 0, also a negative answer such as await-screen-idle's
 settled=false or debugger-status's not_connected.
 `);
@@ -287,7 +301,7 @@ settled=false or debugger-status's not_connected.
     }
     throw err;
   }
-  const { json, outPath, argvForFlags } = cliOptions;
+  const { json, capture, outPath, argvForFlags } = cliOptions;
 
   const meta = await fetchTool(toolName);
   if (!meta) {
@@ -459,6 +473,29 @@ settled=false or debugger-status's not_connected.
     );
   }
 
+  if (outPath && meta.outputHint !== "image" && !shouldAutoScreenshot(toolName, payload)) {
+    const summary = shouldAutoScreenshot(toolName)
+      ? `--out only works when the call captures a screen (\`${toolName}\` with these arguments does not)`
+      : `--out only saves an image result or the screen after an action (\`${toolName}\` does neither)`;
+    await failInvocation(summary, null, {
+      error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
+      failure_stage: "cli_run_out_unsupported",
+    });
+  }
+
+  // A capture after a call that types a secret could show it, so none is taken. Refused before
+  // the call: failing after it would make a wrapper that retries type the secret again.
+  if (outPath && meta.outputHint !== "image" && containsSecretPlaceholder(payload)) {
+    await failInvocation(
+      "--out cannot save the screen after a call with a {{secret:...}} placeholder: the screen could show the secret",
+      null,
+      {
+        error_code: FAILURE_CODES.CLI_RUN_INPUT_VALIDATION_FAILED,
+        failure_stage: "cli_run_out_secret",
+      }
+    );
+  }
+
   let result: unknown;
   let note: string | undefined;
   let failure: string | undefined;
@@ -496,7 +533,7 @@ settled=false or debugger-status's not_connected.
     process.exit(1);
   }
 
-  const screenOut = json || meta.outputHint === "image" ? undefined : outPath;
+  const screenOut = meta.outputHint === "image" ? undefined : outPath;
   const wantsScreenOut = !!screenOut && shouldAutoScreenshot(toolName, payload);
   let screenOutWritten = false;
   let failureTracked: Promise<void> | undefined;
@@ -560,30 +597,52 @@ settled=false or debugger-status's not_connected.
     console.log(`Wrote: ${imageOut}`);
   }
 
-  if (!json) {
-    const capture = await captureAfterAction({ client, toolName, payload, profiling });
+  // `--capture` runs when either a screenshot or tree applies; `--out` needs a screenshot.
+  const canCaptureAfterAction =
+    shouldAutoScreenshot(toolName, payload) || shouldAutoDescribe(toolName, payload);
+
+  if ((capture && canCaptureAfterAction) || wantsScreenOut) {
+    // `--out` alone saves only the screenshot; reading the tree would spend the capture budget.
+    const observation = await captureAfterAction({
+      client,
+      toolName,
+      payload,
+      profiling,
+      includeTree: capture,
+    });
     if (readerClosed) return;
-    const { screenshot } = capture;
+    const { screenshot } = observation;
     if (screenOut && screenshot) {
       await saveImage(async () => writeImageFile(screenOut, screenshot.data));
       screenOutWritten = true;
     }
-    if (capture.note || capture.lines.length > 0 || wantsScreenOut) {
-      await drainStdout();
-      if (readerClosed) return;
-    }
-    if (capture.note) console.error(capture.note);
-    for (const line of capture.lines) console.error(line);
+    await drainStdout();
+    if (readerClosed) return;
+    if (observation.note) console.error(observation.note);
+    for (const line of observation.lines) console.error(line);
     if (screenOutWritten) {
       console.error(`Wrote: ${screenOut}`);
     } else if (wantsScreenOut) {
-      const reason = !autoScreenshotEnabled()
-        ? "The disable-auto-screenshot flag is on"
-        : profiling
-          ? "A profiler is recording on this device"
-          : "No screen was captured";
+      const reason = profiling
+        ? "A profiler is recording on this device"
+        : "No screen was captured";
       console.error(`${reason}, so ${screenOut} was not written.`);
+    } else if (!observation.note && observation.lines.length === 0) {
+      // A recording profiler comes with its own note, so only a failed capture gets here.
+      console.error(
+        "Note: no screen was captured after the action because the capture failed or timed out."
+      );
     }
+  } else if (capture) {
+    await drainStdout();
+    if (readerClosed) return;
+    const captureNote =
+      meta.outputHint === "image"
+        ? `Note: ${toolName} already returns an image; --capture applies after interaction tools.`
+        : shouldAutoScreenshot(toolName)
+          ? `Note: ${toolName} with these arguments does not capture the screen after an action.`
+          : `Note: ${toolName} does not capture the screen after an action.`;
+    console.error(captureNote);
   }
 
   if (failure) {

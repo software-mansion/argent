@@ -56,6 +56,7 @@ Use when a program needs the app closed between steps; agents use restart-app.
 Returns { terminated, bundleId }; terminated is false on iOS when the app was not running.
 Succeeds when the app is not running or not installed.`,
   zodSchema,
+  destructive: true,
   hideFromMcp: true,
   interaction: {
     startedMsg: ({ params }) => `Terminating ${params.bundleId}`,

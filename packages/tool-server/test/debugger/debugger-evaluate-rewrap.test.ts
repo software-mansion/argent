@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { FAILURE_CODES, FailureError, getFailureSignal } from "@argent/registry";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { FAILURE_CODES, FailureError, getFailureSignal, type ToolContext } from "@argent/registry";
 import { debuggerEvaluateTool } from "../../src/tools/debugger/debugger-evaluate";
 import type { JsRuntimeDebuggerApi } from "../../src/blueprints/js-runtime-debugger";
 
@@ -93,5 +93,72 @@ describe("debugger-evaluate runtime-exception rewrap", () => {
     })) as Record<string, unknown>;
     expect(result.result).toBe(42);
     expect(result.deviceName).toBe("MockDevice");
+  });
+
+  describe("secret redaction", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("redacts secrets from evaluated return values", async () => {
+      const services = makeServices(() =>
+        Promise.resolve({ auth: "Bearer super-secret-tok-99", nested: ["super-secret-tok-99"] })
+      );
+      const ctx = {
+        clientSecrets: new Map([["API_TOKEN", "super-secret-tok-99"]]),
+      } as unknown as ToolContext;
+
+      const out = (await debuggerEvaluateTool.execute(
+        services,
+        { port: 8081, device_id: "dev", expression: "window.__state" },
+        ctx
+      )) as { result: { auth: string; nested: string[] } };
+
+      expect(out.result).toEqual({
+        auth: "Bearer {{secret:API_TOKEN}}",
+        nested: ["{{secret:API_TOKEN}}"],
+      });
+    });
+
+    it("redacts secrets from thrown runtime exceptions and drops the raw cause", async () => {
+      const inner = new FailureError("Error: bad token super-secret-tok-99", {
+        error_code: FAILURE_CODES.DEBUGGER_CDP_RUNTIME_EXCEPTION,
+        failure_stage: "debugger_cdp_evaluate",
+        failure_area: "tool_server",
+        error_kind: "unknown",
+      });
+      const services = makeServices(() => Promise.reject(inner));
+      const ctx = {
+        clientSecrets: new Map([["API_TOKEN", "super-secret-tok-99"]]),
+      } as unknown as ToolContext;
+
+      let thrown: unknown;
+      try {
+        await debuggerEvaluateTool.execute(
+          services,
+          { port: 8081, device_id: "dev", expression: "fail()" },
+          ctx
+        );
+      } catch (err) {
+        thrown = err;
+      }
+
+      expect(thrown).toBeInstanceOf(FailureError);
+      expect((thrown as Error).message).toBe("Error: bad token {{secret:API_TOKEN}}");
+      expect((thrown as Error).cause).toBeUndefined();
+    });
+
+    it("picks up secrets added while an evaluated promise is pending", async () => {
+      const services = makeServices(async () => {
+        vi.stubEnv("ARGENT_SECRET_LATE_TOK", "late-secret-val-77");
+        return { token: "late-secret-val-77" };
+      });
+      const out = (await debuggerEvaluateTool.execute(services, {
+        port: 8081,
+        device_id: "dev",
+        expression: "fetchToken()",
+      })) as { result: { token: string } };
+      expect(out.result).toEqual({ token: "{{secret:LATE_TOK}}" });
+    });
   });
 });

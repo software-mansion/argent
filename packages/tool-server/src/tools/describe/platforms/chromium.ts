@@ -2412,6 +2412,7 @@ const buildDescribeDomScript = ({ maxDepth, maxNodes }: ChromiumWalkLimits) => `
     if (isDisabled(el)) node.disabled = true;
     if (isChecked(el)) node.checked = true;
     if (isPassword(el)) node.password = true;
+    if (getLocalName.call(el) === "input" && el.type === "range") node.adjustable = true;
     if (scrollable) {
       node.scrollable = true;
       if (inner.flow) node.clipFrame = normRect(inner.flow);

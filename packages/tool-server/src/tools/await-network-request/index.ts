@@ -16,7 +16,7 @@ import {
   type UnmetWaitCause,
 } from "../../utils/wait-result";
 import { CAPTURE_CAPABILITY } from "../network/network-capture";
-import { networkRedactorOf, networkSecrets } from "../network/network-secrets";
+import { appRedactorOf, appSecrets } from "../../utils/app-secrets";
 import { assertMacosAppBundle } from "../native-devtools/macos-view-hierarchy";
 import { markedLayers, type LayerRead, type MarkedLayer } from "./layers";
 import {
@@ -90,25 +90,16 @@ const zodSchema = z
       .enum(["complete", "failed", "any", "sent"])
       .optional()
       .describe(
-        "`complete` includes HTTP error responses. `failed` matches network errors. `any` matches either. `sent` matches all states. Defaults to `sent` with `absent: true`, otherwise `complete`."
+        "Match state (default `sent` with `absent: true`, else `complete`). `complete` includes HTTP error responses (e.g. 4xx/5xx); `failed` matches network/transport errors only."
       ),
-    header: headerCheckSchema
-      .optional()
-      .describe(
-        "Check one request header using exactly one of `equals`, `contains`, `matches`, or `exists`."
-      ),
+    header: headerCheckSchema.optional().describe("Request header check (exactly one comparator)."),
     requestBody: valueCheckSchema
       .optional()
-      .describe(
-        "Check a request body using exactly one of `equals`, `contains`, `matches`, or `exists`."
-      ),
+      .describe("Request body check (exactly one comparator)."),
     responseBody: valueCheckSchema
       .optional()
-      .describe("Use the same check as `requestBody` on a finished response."),
-    absent: z
-      .boolean()
-      .optional()
-      .describe("Set to true to fail on the first match and require complete capture to pass."),
+      .describe("Finished response body check (same shape as `requestBody`)."),
+    absent: z.boolean().optional().describe("Fail on first match (requires complete capture)."),
     timeoutMs: z
       .number()
       .int()
@@ -267,8 +258,8 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
        * notes, which can quote an agent or the app. The ids and counts are
        * argent's own and stay, and so does the agent's own pattern in the note.
        */
-      const atStart = networkSecrets(ctx);
-      let redact: (text: string) => string = networkRedactorOf(atStart);
+      const atStart = appSecrets(ctx);
+      let redact: (text: string) => string = appRedactorOf(atStart);
       /**
        * The secrets are read again when the result is built, since a value can
        * be typed while the wait polls. The values read at the start stay, in
@@ -277,7 +268,7 @@ Pass \`match.id\` to \`view-network-request-details\`. \`values\` shows previews
        * still found whole.
        */
       const readSecretsAgain = () => {
-        redact = networkRedactorOf([...networkSecrets(ctx), ...atStart]);
+        redact = appRedactorOf([...appSecrets(ctx), ...atStart]);
       };
       const shown = <T extends WaitRecord>(record: T): T => ({
         ...record,

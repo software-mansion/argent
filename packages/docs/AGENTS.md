@@ -37,15 +37,15 @@ Argent Cloud pages use the terms in `docs/cloud/reference/glossary.mdx`. When a 
 a term or changes its meaning, update the glossary in the same pull request. Do not use these
 words in Argent Cloud prose:
 
-| Avoid                                  | Use instead                                                                                                                                                           |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| machine                                | Simulator host for the hosted macOS computer, session for one of its four parts. Keep "machine" only in CLI literals: `list-machines`, `<MACHINE_ID>`, and CLI output |
-| Mac, dedicated Mac, host, host machine | Dedicated simulator host where a page introduces it, simulator host after that                                                                                        |
-| runner, for the simulator host         | Simulator host. "Runner" means a test runner or a GitHub Actions runner                                                                                               |
-| slot                                   | session                                                                                                                                                               |
-| lease                                  | hold, reserve, or release a session                                                                                                                                   |
-| session, for the CLI login             | login                                                                                                                                                                 |
-| local machine                          | your computer                                                                                                                                                         |
+| Avoid                                  | Use instead                                                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| machine                                | Simulator host for the hosted macOS computer, session for one of its four parts. Keep "machine" only in CLI literals (`list-machines`, `<MACHINE_ID>`, and CLI output) and viewer UI labels |
+| Mac, dedicated Mac, host, host machine | Dedicated simulator host where a page introduces it, simulator host after that                                                                                                              |
+| runner, for the simulator host         | Simulator host. "Runner" means a test runner or a GitHub Actions runner                                                                                                                     |
+| slot                                   | session                                                                                                                                                                                     |
+| lease                                  | hold, reserve, or release a session. Keep "lease" only in viewer UI labels                                                                                                                  |
+| session, for the CLI login             | login                                                                                                                                                                                       |
+| local machine                          | your computer                                                                                                                                                                               |
 
 To add a product:
 
@@ -96,11 +96,23 @@ Every doc page needs front matter with a **Lucide sidebar icon**:
 ---
 sidebar_position: 3
 sidebar_label: Tools
-title: Tools reference
+title: Argent MCP tools reference
+description: Every Argent MCP tool, its parameters, and its limits.
 sidebar_custom_props:
   icon: wrench
 ---
+# Tools reference
 ```
+
+Search engines show `title` and `description`, so write them for a reader who has not opened the
+docs yet:
+
+- `title` names the product and the task, for example "Run Maestro flows on Argent Cloud iOS
+  simulators". The site adds ` | Argent docs`.
+- `description` summarizes the page in one or two sentences of about 110 to 160 characters.
+- Start every page with a `# H1` under the front matter. The "Copy page" button floats beside
+  it, and the Markdown copy of the page starts with it. When `title` is longer, the H1 keeps
+  the short heading on the page.
 
 **Register the icon name in `src/theme/SidebarIcon/index.tsx`.** Import the component from
 `lucide-react` and add it to the `ICONS` map under its kebab-case name. Icons
@@ -118,7 +130,8 @@ that follow it.
 
 The card is `static/img/og-background.png` with a frosted glass panel in the middle, the white
 Argent logo centered on the panel, and the page title centered underneath. The title comes from
-the `<title>` of the built page, with the ` | Argent` suffix removed.
+the `<title>` of the built page, with the site title suffix (` | Argent docs`, from `title` in
+`docusaurus.config.js`) removed. The root page gets the logo alone.
 
 Satori lays out the logo and the title and embeds every glyph as a path. resvg rasterizes the
 result. The font is vendored in `scripts/og-assets/`, so the cards do not depend on the fonts

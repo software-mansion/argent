@@ -332,6 +332,12 @@ function parseHangsXml(xml: string): RawHang[] {
   return hangs;
 }
 
+/** A physical iPhone's capture without allocation history writes "(null)" for a missing value. */
+function leakAttr(element: string, name: string): string | null {
+  const value = attr(element, name);
+  return value === "(null)" ? null : value;
+}
+
 export function parseLeaksXml(xml: string): RawLeak[] {
   const leaks: RawLeak[] = [];
   // Leaks rows are self-closing, which extractRows() does not match.
@@ -341,8 +347,8 @@ export function parseLeaksXml(xml: string): RawLeak[] {
     const objectType = attr(rm[0], "leaked-object") ?? "Unknown";
     const sizeStr = attr(rm[0], "size");
     const sizeBytes = sizeStr ? parseInt(sizeStr, 10) : 0;
-    const responsibleFrame = attr(rm[0], "responsible-frame") ?? "Unknown";
-    const responsibleLibrary = attr(rm[0], "responsible-library") ?? "";
+    const responsibleFrame = leakAttr(rm[0], "responsible-frame") ?? "Unknown";
+    const responsibleLibrary = leakAttr(rm[0], "responsible-library") ?? "";
     const countStr = attr(rm[0], "count");
     const count = countStr ? parseInt(countStr, 10) : 1;
 

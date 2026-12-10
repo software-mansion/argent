@@ -27,7 +27,13 @@ export interface NetworkRequestRecord {
   postData?: string;
   /** The request has a body, which `postData` lacks when Chrome left it out. */
   hasPostData?: boolean;
-  initiator?: { type: string; url?: string; lineNumber?: number };
+  initiator?: {
+    type: string;
+    url?: string;
+    lineNumber?: number;
+    requestId?: string;
+    stack?: string[];
+  };
   /** ISO timestamp, from CDP wallTime. */
   startedDateTime: string;
   /** Monotonic CDP timestamp of requestWillBeSent, in seconds. */
@@ -42,6 +48,59 @@ export interface NetworkRequestRecord {
   finished?: boolean;
   failed?: boolean;
   errorText?: string;
+}
+
+interface CdpCallFrame {
+  functionName?: string;
+  url?: string;
+  lineNumber?: number;
+  columnNumber?: number;
+}
+
+interface CdpStackTrace {
+  callFrames?: CdpCallFrame[];
+  parent?: CdpStackTrace;
+}
+
+interface CdpInitiator {
+  type?: string;
+  url?: string;
+  lineNumber?: number;
+  requestId?: string;
+  stack?: CdpStackTrace;
+}
+
+const MAX_INITIATOR_FRAMES = 10;
+
+/**
+ * The initiator with its call stack cut to the first frames that have a URL.
+ * Line and column numbers are 1-based; CDP's are 0-based.
+ */
+export function initiatorSummary(raw: unknown): NetworkRequestRecord["initiator"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const initiator = raw as CdpInitiator;
+  const frames = framesWithUrl(initiator.stack);
+  return {
+    type: initiator.type ?? "other",
+    url: initiator.url || undefined,
+    lineNumber: initiator.lineNumber != null ? initiator.lineNumber + 1 : undefined,
+    requestId: initiator.requestId,
+    stack: frames.length ? frames.map(formatFrame) : undefined,
+  };
+}
+
+function framesWithUrl(stack: CdpStackTrace | undefined): CdpCallFrame[] {
+  const frames: CdpCallFrame[] = [];
+  for (let trace = stack; trace && frames.length < MAX_INITIATOR_FRAMES; trace = trace.parent) {
+    frames.push(...(trace.callFrames ?? []).filter((f) => f.url));
+  }
+  return frames.slice(0, MAX_INITIATOR_FRAMES);
+}
+
+function formatFrame(frame: CdpCallFrame): string {
+  const line = (frame.lineNumber ?? 0) + 1;
+  const column = (frame.columnNumber ?? 0) + 1;
+  return `${frame.functionName || "(anonymous)"} ${frame.url}:${line}:${column}`;
 }
 
 /**
@@ -206,7 +265,7 @@ export function createNetworkManager(deps: { cdp: CDPClient }): NetworkManager {
         if (r.postData != null) rec.postData = r.postData;
         if (r.hasPostData) rec.hasPostData = true;
         rec.resourceType = (params.type as string) ?? rec.resourceType;
-        rec.initiator = (params.initiator as NetworkRequestRecord["initiator"]) ?? rec.initiator;
+        rec.initiator = initiatorSummary(params.initiator) ?? rec.initiator;
         rec.startTs = (params.timestamp as number) ?? rec.startTs;
         if (params.wallTime) {
           rec.startedDateTime = new Date((params.wallTime as number) * 1000).toISOString();

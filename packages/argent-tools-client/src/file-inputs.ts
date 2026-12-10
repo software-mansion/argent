@@ -93,6 +93,7 @@ export interface FileInputWire {
   contentHash?: string;
   canonical?: string;
   spelling?: OnDiskSpelling;
+  baselineDir?: string;
   members?: FileInputMember[];
 }
 
@@ -146,7 +147,7 @@ export interface PrepareFileInputsOptions {
     rootBytes: Buffer,
     args: Record<string, unknown>,
     opts: PrepareFileInputsOptions
-  ) => Promise<Pick<FileInputWire, "canonical" | "spelling" | "members">>;
+  ) => Promise<Pick<FileInputWire, "canonical" | "spelling" | "baselineDir" | "members">>;
   /**
    * Builds the `members` of a `collect: "step"` probe over a link from the
    * call's args (the tools client passes flow-files.ts's collector). Without

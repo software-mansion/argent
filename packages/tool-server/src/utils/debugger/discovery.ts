@@ -139,7 +139,9 @@ export async function discoverMetro(port: number): Promise<MetroInfo> {
         `Do not retry immediately — this will not change until an app attaches. ` +
         `Launch or restart the RN app on the target device (launch-app / restart-app), ` +
         `wait a few seconds for the bundle to load, then retry once. On Android, a missing ` +
-        `port reverse-proxy is the most common cause (see the metro-debugger skill's Android prerequisites).`,
+        `port reverse-proxy is the most common cause (see the metro-debugger skill's Android prerequisites). ` +
+        `On a physical iPhone, the app needs Local Network access (Settings > Privacy & Security > ` +
+        `Local Network) to reach Metro.`,
       {
         error_code: FAILURE_CODES.DEBUGGER_METRO_NO_TARGETS,
         failure_stage: "debugger_discover_metro_targets",

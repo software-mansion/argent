@@ -45,8 +45,8 @@ function isOwnAddress(address: string): boolean {
 /**
  * Whether the peer is on this machine: its address is loopback, the address it
  * connected to, or another address this machine owns. Decides who gets the
- * `x-argent-home` header and who may use /preview and the Chromium WebSocket
- * without a token (checkTokenExemptAccess in http.ts).
+ * `x-argent-home` header and who may use /preview without a token
+ * (checkTokenExemptAccess in http.ts).
  */
 export function isLocalConnection(socket: {
   remoteAddress?: string;

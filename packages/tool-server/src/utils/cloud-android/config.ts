@@ -11,30 +11,18 @@ import {
   type CloudAndroidCredential,
 } from "@argent/configuration-core";
 
-/**
- * Where an invited user's Argent Cloud Android emulators come from: the
- * router's URL and a reusable dashboard API key.
- *
- * Android on Argent Cloud is invitation-only. Nothing here is advertised:
- * without both variables the integration does nothing, makes no request and
- * adds nothing to any tool's output. See `access.ts` for how a configured
- * key is checked before anything is shown.
- *
- * The two variables belong to the client. A client that has them gets a
- * tool-server of its own for that credential (`ensureToolsServer` in
- * `@argent/tools-client`); the shared tool-server never sees them. So a
- * tool-server holds at most one credential, read from its own environment
- * at start ({@linkcode captureCloudAndroidConfig}).
- */
-
+/** Explicit pilot credentials stay isolated from the user's CLI login. */
 const CLOUD_URL_ENV = "ARGENT_CLOUD_URL";
 const CLOUD_API_KEY_ENV = "ARGENT_CLOUD_API_KEY";
 
-export type CloudAndroidConfig = CloudAndroidCredential;
+export type CloudAndroidConfig = CloudAndroidCredential | { session: string };
 
 /** The launcher spells the credential the same way, so both name the same server. */
 function parse(env: NodeJS.ProcessEnv): CloudAndroidConfig | null {
-  return parseCloudAndroidCredential(env);
+  if (env[CLOUD_API_KEY_ENV] || env[CLOUD_URL_ENV]) return parseCloudAndroidCredential(env);
+  // Only the local authenticated launcher opts in, never a manually exposed server.
+  if (env.ARGENT_USE_CLOUD_LOGIN !== "1") return null;
+  return { session: env.ARGENT_CLOUD_SESSION || env.SIM_REMOTE_SESSION || "" };
 }
 
 /** Set once the tool-server took its credential out of its environment. */
@@ -51,12 +39,6 @@ export function captureCloudAndroidConfig(): void {
   delete process.env[CLOUD_API_KEY_ENV];
 }
 
-/**
- * The configured router, or `null` when either variable is missing or the URL
- * is unusable. Plain `http:` is accepted for a loopback router only, so the
- * API key never crosses a network unencrypted. Without `env`, the
- * tool-server's own credential (the environment's, before it is captured).
- */
 export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig | null {
   if (env) return parse(env);
   return captured ? captured.config : parse(process.env);
@@ -68,7 +50,7 @@ export function cloudAndroidConfig(env?: NodeJS.ProcessEnv): CloudAndroidConfig 
  * process that holds it and the lease, never the credential. Another
  * tool-server (the shared one, another credential's, or one with another
  * Argent home) treats a marked serial as absent, in `adb devices` and as a
- * command target alike. The owner refreshes its markers on every heartbeat;
+ * command target alike. The owner refreshes its markers on every status check;
  * one it stopped refreshing is an orphan, swept by the next listing.
  */
 
@@ -129,7 +111,7 @@ export function refreshCloudAndroidSerial(serial: string, lease: string): void {
   try {
     fs.utimesSync(file, now, now);
   } catch {
-    /* gone since the read; the next heartbeat writes it again */
+    /* gone since the read; the next status check writes it again */
   }
 }
 

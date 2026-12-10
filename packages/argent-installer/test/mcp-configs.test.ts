@@ -889,6 +889,23 @@ describe("Zed adapter", () => {
     expect(argent.command).toBe("argent");
   });
 
+  it("writes Zed's maximum request timeout and keeps one the user set", () => {
+    const configPath = path.join(tmpDir, ".zed", "settings.json");
+    const argentEntry = () =>
+      (readJsonFile(configPath).context_servers as Record<string, Record<string, unknown>>).argent;
+
+    adapter.write(configPath, getMcpEntry());
+    expect(argentEntry().timeout).toBe(600);
+    expect(isArgentManagedEntry(adapter.getArgentEntry(configPath))).toBe(true);
+
+    const config = readJsonFile(configPath);
+    (config.context_servers as Record<string, Record<string, unknown>>).argent.timeout = 300;
+    fs.writeFileSync(configPath, JSON.stringify(config));
+
+    adapter.write(configPath, getMcpEntry());
+    expect(argentEntry().timeout).toBe(300);
+  });
+
   it("merges into existing settings.json", () => {
     const configPath = path.join(tmpDir, ".zed", "settings.json");
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
