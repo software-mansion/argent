@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -89,6 +90,36 @@ describe("device claims across tool-servers", () => {
     expect(await claimAndEnd(b, "b")).toBe(true);
     expect(a.freed).toEqual([EMU]);
     expect(await claimAndEnd(a, "a")).toBe(false);
+  });
+
+  it("keeps a device while a call without a session runs on it", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    expect(await claimAndEnd(a, "a")).toBe(true);
+    a.advance(1_001);
+    const endCall = a.claims.callWithoutSession([EMU]);
+
+    expect(await b.claims.claim("b", [EMU])).toMatchObject({ ok: false, hold: { until: "call" } });
+    expect(a.freed).toEqual([]);
+    endCall();
+    expect(await claimAndEnd(b, "b")).toBe(true);
+    expect(a.freed).toEqual([EMU]);
+  });
+
+  it("says a capture holds the device while a call runs", async () => {
+    const dir = leaseDir();
+    const a = server(dir);
+    const b = server(dir);
+    const start = await a.claims.claim("a", [EMU], "network-capture-start");
+    if (start.ok) start.done(true, {});
+    const call = await a.claims.claim("a", [EMU]);
+
+    expect(await b.claims.claim("b", [EMU])).toMatchObject({
+      ok: false,
+      hold: { until: "capture" },
+    });
+    if (call.ok) call.done(true);
   });
 
   it("gives a device to exactly one of several tool-servers that take it at once", async () => {
@@ -254,13 +285,25 @@ describe("device claims across tool-servers", () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
-  it("keeps an entry that refuses while its process lives, as a stopped tool-server's does", async () => {
+  it("takes a device past an entry that refuses while its process lives, and keeps the entry", async () => {
     const dir = leaseDir();
     const file = await deadEntry(dir, process.pid);
-    const refused = await server(dir).claims.claim("b", [EMU]);
-    expect(refused).toMatchObject({ ok: false, hold: { until: "unknown" } });
+    expect(await claimAndEnd(server(dir), "b")).toBe(true);
     expect(fs.existsSync(file)).toBe(true);
   });
+
+  it("takes a device past a tool-server that accepts but does not answer", async () => {
+    const dir = leaseDir();
+    const silent = net.createServer(() => {});
+    await new Promise<void>((resolve) =>
+      silent.listen(path.join(dir, `${process.pid}-00000000.sock`), resolve)
+    );
+    try {
+      expect(await claimAndEnd(server(dir), "b")).toBe(true);
+    } finally {
+      silent.close();
+    }
+  }, 10_000);
 
   it("removes an entry whose pid now names a process that started after it", async () => {
     const dir = leaseDir();

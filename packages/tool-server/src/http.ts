@@ -1309,6 +1309,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           endClaim(false, undefined);
           return;
         }
+      } else if (!session) {
+        endClaim = deviceClaims.callWithoutSession(claimTargets(parsedData));
       }
 
       const controller = new AbortController();

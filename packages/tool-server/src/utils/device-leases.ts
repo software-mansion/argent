@@ -13,15 +13,14 @@ const execFileAsync = promisify(execFile);
 
 const FIRST_ANSWER_MS = 3_000;
 const RELEASE_ANSWER_MS = 20_000;
+/** Well inside {@link FIRST_ANSWER_MS}: a slower boot probe answers with the claim as it stands. */
+const STALE_BOOT_ANSWER_MS = 1_000;
 const TEARDOWN_DEADLINE_MS = 15_000;
 const TOUCH_INTERVAL_MS = 60 * 60_000;
 const ENTRY_NAME = /^(\d+)-[0-9a-f]+\.sock$/;
 
 /** When another tool-server's claim on a device ends, as that tool-server reckons it. */
-export type Hold =
-  { until: "call" } | { until: "idle" | "capture"; inMs: number } | { until: "unknown" };
-
-const UNKNOWN: Hold = { until: "unknown" };
+export type Hold = { until: "call" } | { until: "idle" | "capture"; inMs: number };
 
 /** What a tool-server knows of its own claims, for another one that asks for a device. */
 export interface LeaseHolder {
@@ -29,7 +28,7 @@ export interface LeaseHolder {
   dropStaleBoot(device: string): Promise<void>;
   /** How long the live claim on `device` lasts; undefined without one. */
   holdOf(device: string): Hold | undefined;
-  /** Whether a claim of `device` is under way, before it holds the device. */
+  /** Whether a claim of `device`, or a call on it without a session, is under way. */
   isTaking(device: string): boolean;
 }
 
@@ -73,13 +72,14 @@ type Reply =
  * device it asks every other one for it. A tool-server keeps a device it took
  * until another one asks while no claim on it is live: it then stops its
  * services on the device and hands it over. A dead tool-server's entry is
- * removed by the next one that asks.
+ * removed by the next one that asks. A tool-server that does not answer holds
+ * nothing, as before claims were shared.
  */
 export class DeviceLeases {
   private readonly states = new Map<string, DeviceState>();
   /** Devices held before {@link listenAgainIfRemoved}: their services still stop before a hand-over. */
   private readonly dropped = new Set<string>();
-  private deniedLogged = false;
+  private readonly logged = new Set<string>();
   private readonly nonce = randomBytes(4).toString("hex");
   private readonly entryName = `${process.pid}-${this.nonce}.sock`;
   private listening?: Promise<boolean>;
@@ -191,19 +191,20 @@ export class DeviceLeases {
       if (!held || typeof held !== "object") continue;
       for (const [device, value] of Object.entries(held)) {
         const hold = parseHold(value);
-        if (hold.until !== "unknown" && !holds.has(device)) holds.set(device, hold);
+        if (hold && !holds.has(device)) holds.set(device, hold);
       }
     }
     return holds;
   }
 
-  /** False when this tool-server cannot listen: its claims then stay its own. */
+  /** False when this tool-server cannot listen now: its claims then stay its own until a later take listens. */
   private listen(): Promise<boolean> {
     this.listening ??= this.bind().then(
       () => true,
       (err: unknown) => {
-        process.stderr.write(
-          `[device-claims] other Argent tool-servers cannot see this one's device claims: ${String(err)}\n`
+        this.listening = undefined;
+        this.logOnce(
+          `other Argent tool-servers cannot see this one's device claims: ${String(err)}`
         );
         return false;
       }
@@ -274,35 +275,34 @@ export class DeviceLeases {
 
   private async askToTake(peer: string, request: Take): Promise<Hold | undefined> {
     const answer = await this.ask(peer, request);
-    if (answer === undefined) return undefined;
-    if (answer === null) return UNKNOWN;
-    return answer.held === false ? undefined : parseHold(answer.hold);
+    return answer?.held === true ? parseHold(answer.hold) : undefined;
   }
 
-  /** The peer's answer; undefined when the peer is gone, null when it did not answer. */
+  /** The peer's answer; undefined when it is gone or did not answer. */
   private async ask(
     peer: string,
     request: Take | Peek
-  ): Promise<Record<string, unknown> | undefined | null> {
+  ): Promise<Record<string, unknown> | undefined> {
     const file = path.join(this.dir, peer);
     const reply = await exchange(file, request);
     if (reply.kind === "answer") return reply.value;
     if (reply.kind === "missing") return undefined;
-    if (reply.kind === "denied") {
-      this.logDenied(file);
+    if (reply.kind === "gone" && (await isStaleEntry(file))) {
+      fs.rmSync(file, { force: true });
       return undefined;
     }
-    if (reply.kind !== "gone" || !(await isStaleEntry(file))) return null;
-    fs.rmSync(file, { force: true });
+    this.logOnce(
+      reply.kind === "denied"
+        ? `cannot reach ${file}, so this tool-server does not see the device claims of other Argent tool-servers`
+        : `${file} did not answer, so this tool-server takes devices without asking it`
+    );
     return undefined;
   }
 
-  private logDenied(file: string): void {
-    if (this.deniedLogged) return;
-    this.deniedLogged = true;
-    process.stderr.write(
-      `[device-claims] cannot reach ${file}, so this tool-server does not see the device claims of other Argent tool-servers\n`
-    );
+  private logOnce(message: string): void {
+    if (this.logged.has(message)) return;
+    this.logged.add(message);
+    process.stderr.write(`[device-claims] ${message}\n`);
   }
 
   private serve(socket: net.Socket): void {
@@ -320,12 +320,12 @@ export class DeviceLeases {
   private async respond(request: Take | Peek | undefined, send: (answer: Answer) => void) {
     if (request?.op === "take") return this.answerTake(request, send);
     if (request?.op === "peek") return send(await this.answerPeek(request.devices));
-    send({ held: true, hold: UNKNOWN });
+    send(FREE);
   }
 
   private async answerTake(request: Take, send: (answer: Answer) => void): Promise<void> {
     const { device } = request;
-    if (this.states.get(device)?.kind === "held") await this.holder.dropStaleBoot(device);
+    if (this.states.get(device)?.kind === "held") await this.dropStaleBoot(device);
     const state = this.states.get(device);
     if (state === undefined) {
       const hold = this.holder.holdOf(device);
@@ -358,13 +358,17 @@ export class DeviceLeases {
 
   private async answerPeek(devices: string[]): Promise<Answer> {
     const held = devices.filter((device) => this.holder.holdOf(device) !== undefined);
-    await Promise.all(held.map((device) => this.holder.dropStaleBoot(device)));
+    await Promise.all(held.map((device) => this.dropStaleBoot(device)));
     const holds: Record<string, Hold> = {};
     for (const device of held) {
       const hold = this.holder.holdOf(device);
       if (hold) holds[device] = hold;
     }
     return { holds };
+  }
+
+  private async dropStaleBoot(device: string): Promise<void> {
+    await settleWithin(this.holder.dropStaleBoot(device), STALE_BOOT_ANSWER_MS);
   }
 
   /** Two tool-servers taking one device at once: a live claim wins, then the lower nonce, as both reckon it. */
@@ -376,7 +380,13 @@ export class DeviceLeases {
   private release(device: string): void {
     const releasing = { kind: "releasing" } as Releasing;
     this.states.set(device, releasing);
-    releasing.done = settleWithin(this.free(device), TEARDOWN_DEADLINE_MS).then(() => {
+    releasing.done = settleWithin(this.free(device), TEARDOWN_DEADLINE_MS).then((freed) => {
+      if (freed.type === "error" || freed.type === "timeout") {
+        const reason = freed.type === "error" ? freed.error : "timed out";
+        process.stderr.write(
+          `[device-claims] could not stop the services on ${device} for another tool-server: ${reason}\n`
+        );
+      }
       if (this.states.get(device) === releasing) this.states.delete(device);
     });
   }
@@ -446,13 +456,13 @@ function parseRequest(line: string): Take | Peek | undefined {
   return undefined;
 }
 
-function parseHold(value: unknown): Hold {
+function parseHold(value: unknown): Hold | undefined {
   const hold = value as Record<string, unknown> | undefined;
   if (hold?.until === "call") return { until: "call" };
   if ((hold?.until === "idle" || hold?.until === "capture") && typeof hold.inMs === "number") {
     return { until: hold.until, inMs: hold.inMs };
   }
-  return UNKNOWN;
+  return undefined;
 }
 
 /**
@@ -465,8 +475,8 @@ async function isStaleEntry(file: string): Promise<boolean> {
   const pid = Number(ENTRY_NAME.exec(path.basename(file))?.[1]);
   try {
     process.kill(pid, 0);
-  } catch {
-    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") return true;
   }
   let touchedAt: number;
   try {

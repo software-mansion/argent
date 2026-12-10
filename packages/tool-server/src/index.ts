@@ -235,6 +235,10 @@ export function start(): void {
   if (leaseDir) {
     deviceClaims.shareAcrossServers(leaseDir, (device) => stopDeviceServices(registry, device));
     process.on("exit", () => deviceClaims.stopSharing());
+  } else if (process.platform !== "win32") {
+    process.stderr.write(
+      "[device-claims] no private folder for shared device claims, so other Argent tool-servers cannot see this one's claims\n"
+    );
   }
 
   let server: ReturnType<typeof httpHandle.app.listen> | null = null;
@@ -385,6 +389,7 @@ export function start(): void {
       } catch (err) {
         process.stderr.write(`[tool-server] registry dispose failed: ${String(err)}\n`);
       }
+      deviceClaims.stopSharing();
     });
     await cloudReleased;
     await settleAgentReaps(EXIT_AGENT_REAP_WAIT_MS);

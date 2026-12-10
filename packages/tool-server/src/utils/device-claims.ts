@@ -104,7 +104,7 @@ export type ClaimResult =
  */
 export class DeviceClaims implements LeaseHolder {
   private readonly claims = new Map<string, Claim>();
-  /** Devices with a claim under way, which another tool-server may not take meanwhile. */
+  /** Devices with a claim or a call without a session under way, which another tool-server may not take meanwhile. */
   private readonly taking = new Map<string, number>();
   private leases?: DeviceLeases;
 
@@ -201,6 +201,13 @@ export class DeviceClaims implements LeaseHolder {
     return released;
   }
 
+  /** Counts a call without a session on `devices` until the returned function is called. */
+  callWithoutSession(devices: readonly string[]): () => void {
+    const keys = devices.map(foldCase);
+    this.count(keys, 1);
+    return () => this.count(keys, -1);
+  }
+
   /** Ends the capture holds on `devices`, or on every device, once their captures were stopped. */
   endCaptures(devices?: readonly string[]): void {
     const keys = devices && new Set(devices.map((device) => foldCase(claimKey(device))));
@@ -231,8 +238,8 @@ export class DeviceClaims implements LeaseHolder {
   holdOf(device: string): Hold | undefined {
     const claim = this.liveClaim(device);
     if (!claim) return undefined;
-    if (claim.activeCalls > 0) return { until: "call" };
     const captureEnd = Math.max(0, ...claim.captures.values());
+    if (claim.activeCalls > 0 && captureEnd <= this.now()) return { until: "call" };
     const inMs = Math.max(claim.lastUsedAt, captureEnd) + this.idleTimeoutMs - this.now();
     return { until: captureEnd > claim.lastUsedAt ? "capture" : "idle", inMs };
   }
@@ -396,9 +403,8 @@ export function deviceInUseMessage(device: string, hold?: Hold): string {
 }
 
 function holdEnd(hold: Hold): string {
-  if (hold.until === "unknown") return "It did not say when its claim ends.";
   if (hold.until === "call")
-    return `Its claim ends ${CLAIM_IDLE_SECONDS} s after its current call.`;
+    return `Its claim ends at most ${CLAIM_IDLE_SECONDS} s after its current call.`;
   if (hold.until === "idle") return `Its claim ends in ${Math.ceil(hold.inMs / 1_000)} s.`;
   return (
     `Its claim ends ${CLAIM_IDLE_SECONDS} s after its capture stops, ` +
