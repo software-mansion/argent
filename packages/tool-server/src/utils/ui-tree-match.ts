@@ -6,8 +6,8 @@ import {
 } from "../tools/describe/contract";
 
 /**
- * Shared tree matching: `await-ui-element`, the flow directives (`tap`, `type`,
- * `assert`) and the recorder's reverse lookup all resolve selectors through it.
+ * Shared tree matching: `await-ui-element` and the flow directives (`tap`,
+ * `type`, `assert`) resolve selectors through it.
  *
  * Reading order — what `after` and `next` mean by "follows", the match a
  * `text` condition reads first, the pick of an `any: true` selector — is the
@@ -293,7 +293,7 @@ export function matchNode(node: DescribeNode, selector: Selector): boolean {
 const WITHIN_EPS = 0.005;
 
 /** Is `inner` contained in `outer`, within {@link WITHIN_EPS} per edge? */
-export function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean {
+function frameWithin(inner: DescribeFrame, outer: DescribeFrame): boolean {
   return (
     inner.x >= outer.x - WITHIN_EPS &&
     inner.y >= outer.y - WITHIN_EPS &&
@@ -447,10 +447,10 @@ function afterTester(anchors: DescribeNode[]): (node: DescribeNode) => boolean {
 // Ranking among an anchor's followers. Position first, then frame AREA so that
 // coincident top-left corners — a container and the label leaf flush inside it,
 // an everyday flattened-tree shape — resolve to the smaller, more specific
-// element (the "smallest frame wins" doctrine `selectorToFrame` and
-// `nodeAtPoint` rank by), then the individual extents, which separate shapes
-// equal area cannot. Only frames identical on all four fields fall back to tree
-// order, and those are indistinguishable to act on anyway.
+// element (the "smallest frame wins" doctrine `selectorToFrame` ranks by), then
+// the individual extents, which separate shapes equal area cannot. Only frames
+// identical on all four fields fall back to tree order, and those are
+// indistinguishable to act on anyway.
 function comparePick(a: DescribeFrame, b: DescribeFrame): number {
   return frameArea(a) - frameArea(b) || a.width - b.width || a.height - b.height;
 }
@@ -1025,59 +1025,6 @@ export function frameArea(frame: DescribeFrame): number {
 }
 
 /**
- * Reverse lookup for recording: the smallest visible node of the frontmost
- * layer whose frame contains the tapped point: the most specific element (a
- * button over its container). Skips the synthetic root.
- *
- * The on-screen keyboard lies over the app, so a point where the keyboard
- * draws (see {@link keyboardDrawsAt}) is a tap on the keyboard, also where an
- * app element behind it (a list row's icon under a key) is smaller than the
- * key: only the keyboard's own elements take part there, not the tall
- * containers of its window. In a gap between them nothing is hit.
- *
- * An element with a `coveredBy` (other than the keyboard's) loses to a hit
- * whose frame does not hold its frame: one drawn over it, such as the button
- * of the sheet over a row. A hit that holds it is taken for its container (a
- * flow tree is flat, so the frame is what tells): a list around the row, or a
- * scrim over all of it. When no other hit is there, the tap was on the part of
- * the element that shows, and the element is the answer.
- */
-export function nodeAtPoint(
-  root: DescribeNode,
-  point: { x: number; y: number }
-): DescribeNode | undefined {
-  const hits: DescribeNode[] = [];
-  const walk = (node: DescribeNode): void => {
-    if (isVisible(node) && frameContains(node.frame, point.x, point.y)) hits.push(node);
-    for (const child of node.children) walk(child);
-  };
-  for (const child of root.children) walk(child);
-  const drawn = drawnKeyboard(root);
-  const onKeyboard = drawsAt(drawn, point);
-  const smallest = (nodes: readonly DescribeNode[]): DescribeNode | undefined => {
-    let best: DescribeNode | undefined;
-    for (const node of nodes) {
-      if (onKeyboard && !drawn.includes(node)) continue;
-      const layerDelta = (node.layer ?? 0) - (best?.layer ?? 0);
-      if (
-        best === undefined ||
-        layerDelta > 0 ||
-        (layerDelta === 0 && frameArea(node.frame) < frameArea(best.frame))
-      ) {
-        best = node;
-      }
-    }
-    return best;
-  };
-  const best = smallest(hits);
-  if (best?.coveredBy === undefined || best.coveredBy === KEYBOARD_COVER) return best;
-  const over = smallest(
-    hits.filter((node) => node.coveredBy === undefined && !frameWithin(best.frame, node.frame))
-  );
-  return over ?? best;
-}
-
-/**
  * The elements the on-screen keyboard draws: its visible ones, other than one
  * whose frame holds every other. The input method's window on Android has
  * containers as tall as the window (`android:id/parentPanel`), which pass a
@@ -1294,8 +1241,8 @@ function compareTargets(a: TargetCandidate, b: TargetCandidate, byFields: boolea
  * in tree order. An accessible container (e.g. a Touchable on iOS) aggregates
  * its descendants' labels, so a substring text selector matches the container
  * as well as the leaf carrying the text, and the container's centre can sit
- * over a different child entirely: hence exact before smallest (mirroring
- * {@link nodeAtPoint}) before reading order.
+ * over a different child entirely: hence exact before smallest before reading
+ * order.
  *
  * The universal selector (flow YAML's `any: true`) is the case the field rules
  * cannot serve: with no field to be exact about, "smallest" degenerates to
@@ -1431,194 +1378,4 @@ export function selectorToFrame(
   matchFieldValues = false
 ): DescribeFrame | undefined {
   return selectorToNode(root, selector, matchFieldValues)?.frame;
-}
-
-const GENERIC_ROLES = new Set([
-  "axgroup",
-  "group",
-  "view",
-  "other",
-  "axother",
-  "none",
-  "viewgroup",
-  "android.view.view",
-  "android.view.viewgroup",
-]);
-
-/**
- * The most stable selector identifying a node, used by the recorder to turn a
- * tapped element into a `tap: { selector }` step. Prefers identifier, then
- * text, then a non-generic role. Null when the node has nothing stable to match
- * on — the caller then keeps coordinates.
- */
-export function deriveSelector(node: DescribeNode): Selector | null {
-  return ownSelectors(node)[0] ?? null;
-}
-
-// The own fields the recorder tries for a node, most stable first: an id,
-// then visible text (whitespace folded, so the YAML holds plain spaces), then
-// that text with a non-generic role (a slider labelled like its row title),
-// then the role alone. Label OR value individually — never
-// nodeText's joined form: matchNode compares a text selector against label
-// and value separately, so a joined "Volume 50%" would match nothing, not
-// even the node it came from. Label first: a value like "50%" is the volatile
-// part of a control. Icon-font labels are invisible in YAML (see
-// hasVisibleText), so a node carrying only those falls through to role. A
-// toggle's "0"/"1" is its state and flips with the tap, a password's value is
-// the secret, and a selector does not match a text field by the text it holds
-// (see resolveSelector), so none of these values names the node.
-function ownSelectors(node: DescribeNode): Selector[] {
-  const out: Selector[] = [];
-  if (node.identifier && node.identifier.trim()) out.push({ identifier: node.identifier });
-  const skipValue = node.password === true || node.typedValue === true || isToggleValue(node);
-  const text = [node.label, skipValue ? undefined : node.value]
-    .map((t) => t?.replace(/\s+/g, " ").trim())
-    .find((t) => t && hasVisibleText(t));
-  if (text) out.push({ text });
-  if (node.role && !GENERIC_ROLES.has(node.role.toLowerCase())) {
-    if (text) out.push({ text, role: node.role });
-    out.push({ role: node.role });
-  }
-  return out;
-}
-
-/**
- * Does `selector` replay on the tapped node? The ranking replay uses
- * ({@link selectorToNode}) must pick the node on this screen: an app element
- * with a key's text, behind the keyboard under the tapped key, would win that
- * tie at replay. And every other visible match must sit over `point`: the
- * matches are one nested stack around the tapped element (a labelled container
- * and the leaf inside it rendering the same text), not the same label on
- * another row, which a slightly different screen at replay could rank first.
- * A key elsewhere does not count against an app element: the node matches its
- * own field exactly, and replay takes an app element before any key.
- */
-function resolvesAt(
-  root: DescribeNode,
-  selector: Selector,
-  node: DescribeNode,
-  point: { x: number; y: number }
-): boolean {
-  if (selectorToNode(root, selector) !== node) return false;
-  return findAll(root, selector).every(
-    (n) =>
-      !isVisible(n) ||
-      frameContains(n.frame, point.x, point.y) ||
-      (n.keyboard === true && node.keyboard !== true)
-  );
-}
-
-// Roles of an editable text field on any platform: iOS AXTextField /
-// AXSearchField / AXTextArea, Android EditText / TextField, Chromium input,
-// textarea, textbox and searchbox.
-const EDITABLE_ROLE = /text.?field|text.?area|textbox|search.?(field|box)|edittext|^input$/i;
-
-// How many preceding elements the recorder tries as `next` anchors.
-const MAX_ANCHORS = 12;
-
-/**
- * The selector the recorder writes for a tapped node: the first of
- * {@link ownSelectors} that {@link resolvesAt} the tapped point on its own;
- * else that own selector scoped `within` the smallest labelled or identified
- * container holding the node; else `next` the nearest preceding element with
- * an id or label that is itself unique on screen. Null when no form resolves
- * to the tapped element — the caller then keeps coordinates.
- *
- * `after` is never emitted: with a unique anchor it keeps every candidate that
- * follows it, a superset of what `next` keeps, so it cannot single out what
- * `next` could not.
- *
- * Scopes are geometric, exactly as replay resolves them, and each candidate is
- * checked through the replay engine, so a selector returned here is one the
- * runner resolves to the tapped element on this screen.
- */
-export function deriveUniqueSelector(
-  root: DescribeNode,
-  node: DescribeNode,
-  point: { x: number; y: number }
-): Selector | null {
-  const own = ownSelectors(node);
-  if (own.length === 0) return null;
-  const unique = (s: Selector): boolean => resolvesAt(root, s, node, point);
-  for (const s of own) if (unique(s)) return s;
-
-  const others: DescribeNode[] = [];
-  const collect = (n: DescribeNode): void => {
-    if (n !== node && isVisible(n) && ownSelectors(n).length > 0) others.push(n);
-    for (const child of n.children) collect(child);
-  };
-  for (const child of root.children) collect(child);
-  // An anchor or container is named by its id or text, never by role alone,
-  // never by an editable field's value: that is what was typed into it, and
-  // never by a label it took from the views inside it: the title inside names
-  // the place, and the summary that comes with it changes. Other values stay:
-  // a Chromium text element carries its text only as value.
-  const nameOf = (n: DescribeNode): Selector | undefined =>
-    ownSelectors({
-      ...n,
-      label: n.borrowedLabel === true ? undefined : n.label,
-      value: EDITABLE_ROLE.test(n.role) ? undefined : n.value,
-    }).find((s) => s.role === undefined);
-
-  // Containers, tightest first; a container with the node's own frame is the
-  // node again, not a scope.
-  const containers = others
-    .filter((c) => frameWithin(node.frame, c.frame) && !sameFrame(node.frame, c.frame))
-    .sort((a, b) => frameArea(a.frame) - frameArea(b.frame));
-  for (const c of containers) {
-    const within = nameOf(c);
-    if (!within) continue;
-    for (const s of own) {
-      const scoped = { ...s, within };
-      if (unique(scoped)) return scoped;
-    }
-  }
-
-  // Anchors: elements the node follows in reading order, nearest first, whose
-  // own name resolves to exactly one place on screen. Labelled elements come
-  // before id-only containers: a reader finds the anchor in `describe`, which
-  // prints the first and not the second. A borrowed label is not the view's
-  // own, so a row named by it sorts with the id-only views it was before.
-  const nf = node.frame;
-  const unlabelled = (n: DescribeNode): number =>
-    n.borrowedLabel !== true && ownSelectors(n).some((s) => s.text) ? 0 : 1;
-  const anchors = others
-    .filter((a) => followKind(nf, a.frame) !== "no")
-    .map((a) => ({ a, d: distance(nf, a.frame), u: unlabelled(a) }))
-    .sort((p, q) => p.u - q.u || p.d - q.d)
-    .slice(0, MAX_ANCHORS)
-    .map(({ a }) => a);
-  for (const a of anchors) {
-    const next = nameOf(a);
-    if (!next || !uniqueOnScreen(root, next, a)) continue;
-    for (const s of own) {
-      const scoped = { ...s, next };
-      if (unique(scoped)) return scoped;
-    }
-  }
-  return null;
-}
-
-function sameFrame(a: DescribeFrame, b: DescribeFrame): boolean {
-  return (
-    Math.abs(a.x - b.x) <= WITHIN_EPS &&
-    Math.abs(a.y - b.y) <= WITHIN_EPS &&
-    Math.abs(a.width - b.width) <= WITHIN_EPS &&
-    Math.abs(a.height - b.height) <= WITHIN_EPS
-  );
-}
-
-// Reading-order distance between two frames: rows apart first, then columns.
-function distance(a: DescribeFrame, b: DescribeFrame): number {
-  const dy = Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height));
-  const dx = Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width));
-  return dy * 4 + dx;
-}
-
-// Does `selector` match `node` and nothing else visible on screen? A row that
-// took the node's text as its label does not count: as a `next` scope it gives
-// way to the node (see preferInner).
-function uniqueOnScreen(root: DescribeNode, selector: Selector, node: DescribeNode): boolean {
-  const visible = preferInner(findAll(root, selector).filter(isVisible));
-  return visible.length === 1 && visible[0] === node;
 }

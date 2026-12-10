@@ -2330,7 +2330,7 @@ describe("flow composition (run:)", () => {
             args: { captureBaseline: true, captureCurrent: true },
           },
           { kind: "tool", name: "reinstall-app", args: { appPath: "/client/app.apk" } },
-          { kind: "tool", name: "flow-add-step", args: { name: "rec", command: "tap" } },
+          { kind: "tool", name: "flow-add-step", args: { name: "rec", step: "echo: hi" } },
         ],
       }),
       "utf8"

@@ -25,21 +25,20 @@ vi.mock("@argent/tools-client", async (importOriginal) => ({
 
 vi.mock("@argent/telemetry", () => telemetryMock);
 
-// A tool (like flow-add-step) that owns its `args` field. Schema and
-// description mirror what the registry advertises for the real tool -
-// zodObjectToJsonSchema over the zod schema in
-// packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings are keyed
-// by `name` + `project_root`, so both are required. A call sends either `step`
-// or `command`, so neither is. The assertions below pin `required` in both
-// directions — each entry against its `(required)` marker, each non-entry
-// against a negative lookahead — so dropping or adding one here fails loudly.
-// The drift that does pass silently is the opposite one: if the real
-// flow-add-step schema ever relaxes, nothing here notices this fixture went
-// stale.
+// e2e-add-step, by its old name. Schema and description mirror what the
+// registry advertises for the real tool - zodObjectToJsonSchema over the zod
+// schema in packages/tool-server/src/tools/flows/flow-add-step.ts. Recordings
+// are keyed by `name` + `project_root`, and a call runs `step` on `udid`, so
+// all four are required. The assertions
+// below pin `required` in both directions — each entry against its
+// `(required)` marker, each non-entry against a negative lookahead — so
+// dropping or adding one here fails loudly. The drift that does pass silently
+// is the opposite one: if the real e2e-add-step schema ever relaxes, nothing
+// here notices this fixture went stale.
 //
 // This fixture is hand-copied: `@argent/cli` does not depend on the tool-server,
 // so it cannot derive the schema. The guard that catches drift lives where the
-// schema does — `flow-tools.test.ts`'s "the flow-add-step schema the CLI tests
+// schema does — `flow-tools.test.ts`'s "the e2e-add-step schema the CLI tests
 // hand-copy". If that fails, this fixture is what it is telling you to update.
 const flowAddStepMeta = {
   name: "flow-add-step",
@@ -54,12 +53,25 @@ const flowAddStepMeta = {
       step: { type: "string" },
       udid: { type: "string" },
       tree: { type: "boolean" },
+      shutdown: { type: "boolean" },
+      command: { not: {}, description: "Retired: The `command` form is removed." },
+      args: { not: {}, description: "Retired: Removed with `command`." },
+      delayMs: { not: {}, description: "Retired: Removed." },
+    },
+    required: ["name", "project_root", "step", "udid"],
+  },
+};
+
+// A tool that owns its `args` field.
+const ownArgsMeta = {
+  name: "own-args-tool",
+  description: "A tool with its own args field",
+  inputSchema: {
+    type: "object",
+    properties: {
       command: { type: "string" },
       args: { type: "string" },
-      delayMs: { type: "integer", minimum: 0, maximum: 9007199254740991 },
-      shutdown: { type: "boolean" },
     },
-    required: ["name", "project_root"],
   },
 };
 
@@ -126,9 +138,9 @@ describe("argent run --help — whole-payload --args advertisement", () => {
   });
 
   it("suppresses the whole-payload --args lines for a tool that declares its own `args` field", async () => {
-    toolsClientMock.fetchTool.mockResolvedValue(flowAddStepMeta);
+    toolsClientMock.fetchTool.mockResolvedValue(ownArgsMeta);
 
-    await run(["flow-add-step", "--help"], { paths: {} as never });
+    await run(["own-args-tool", "--help"], { paths: {} as never });
 
     const help = capturedHelp();
     expect(help).not.toContain(WHOLE_PAYLOAD_LINE);
@@ -197,16 +209,15 @@ describe("argent run --help — whole-payload --args advertisement", () => {
     const descriptionAt = help.indexOf(flowAddStepMeta.description);
     expect(descriptionAt).toBeGreaterThanOrEqual(0);
     expect(descriptionAt).toBeLessThan(help.indexOf("--name <value>"));
-    // The recording identity is required: omitting either flag fails the
-    // server's zod validation, so the help has to say so up front instead of
-    // presenting them as optional extras.
+    // The recording identity, the step and the device are required: omitting
+    // any fails the server's zod validation, so the help has to say so up
+    // front instead of presenting them as optional extras.
     expect(help).toMatch(/--name <value>\s+string \(required\)/);
     expect(help).toMatch(/--project_root <value>\s+string \(required\)/);
+    expect(help).toMatch(/--step <value>\s+string \(required\)/);
+    expect(help).toMatch(/--udid <value>\s+string \(required\)/);
     // ...while the optional fields must NOT carry the marker.
-    expect(help).toMatch(/--step <value>\s+string(?! \(required\))/);
-    expect(help).toMatch(/--command <value>\s+string(?! \(required\))/);
-    expect(help).toMatch(/--args <value>\s+string(?! \(required\))/);
-    expect(help).toMatch(/--delayMs <value>\s+integer(?! \(required\))/);
+    expect(help).toMatch(/--tree\b[^\n]*boolean(?! \(required\))/);
     expect(toolsClientMock.callTool).not.toHaveBeenCalled();
   });
 });

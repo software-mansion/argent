@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PNG } from "pngjs";
-import { FAILURE_CODES, getFailureSignal, type Registry } from "@argent/registry";
+import { FAILURE_CODES, getFailureSignal, Registry } from "@argent/registry";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 
 // A step line (`e2e-add-step { step }`) runs one YAML step with the runner and
@@ -249,33 +249,6 @@ describe("a step line", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([
-    [{ command: "gesture-tap" }, "The `command` form is removed. Nothing ran."],
-    [{ step: undefined }, "Send `step`"],
-    [{ udid: undefined }, "A step needs `udid`"],
-    [{ args: "{}" }, "`args` and `delayMs` are removed."],
-  ])("checks the input rules first: %j", async (extra, text) => {
-    serve([LOCK]);
-    await start("input");
-
-    const refused = await failure(
-      createFlowAddStepTool(registry()).execute(
-        {},
-        {
-          name: "input",
-          project_root: tmpDir,
-          udid: DEVICE,
-          step: "tap: { text: Lock screen }",
-          ...extra,
-        }
-      )
-    );
-
-    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
-    expect(refused.message).toContain(text);
-    expect(calls).toEqual([]);
-  });
-
   it("binds the recording to the device it started on", async () => {
     serve([LOCK]);
     await start("bound");
@@ -464,7 +437,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -519,7 +491,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.example.b",
-      pinned: true,
     });
   });
 
@@ -538,7 +509,6 @@ describe("a step line that runs a fragment", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls.at(-1)?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 });
@@ -557,7 +527,6 @@ describe("e2e-tree during a recording", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -575,7 +544,6 @@ describe("e2e-tree during a recording", () => {
 
     expect(vi.mocked(fetchFlowTree).mock.calls[0]?.[2]).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 
@@ -658,7 +626,6 @@ describe("a step line that fails", () => {
     expect(result).not.toHaveProperty("stepCount");
     expect(await fs.readFile(filePath("same"), "utf8")).toBe(before);
     expect(session.flow.steps).toHaveLength(1);
-    expect(session.stepWarnings?.size ?? 0).toBe(0);
   });
 
   it("returns no savedTo in client mode", async () => {
@@ -974,165 +941,65 @@ describe("a step line that fails", () => {
 });
 
 describe("the removed command form", () => {
-  const MAC = "macos-app-com.example.notes";
-
-  async function refusal(
-    command: string,
-    args: Record<string, unknown> | undefined,
-    extra: { delayMs?: number } = {}
-  ) {
-    const reg = registry();
-    const refused = await failure(
-      createFlowAddStepTool(reg).execute(
-        {},
-        {
-          name: "old",
-          project_root: tmpDir,
-          command,
-          ...(args ? { args: JSON.stringify(args) } : {}),
-          ...extra,
-        }
-      )
-    );
-    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
-    expect(vi.mocked(reg.invokeTool)).not.toHaveBeenCalled();
-    return refused.message;
-  }
-
   beforeEach(async () => {
     serve([LOCK]);
     await start("old");
   });
 
-  it("refuses a tap at a point as the first call, and asks for a selector first", async () => {
-    const message = await refusal("gesture-tap", { udid: DEVICE, x: 0.5, y: 0.82 });
+  /** A call through the registry, which parses it with the tool's schema first. */
+  async function invoke(params: Record<string, unknown>) {
+    const reg = new Registry();
+    reg.registerTool(createFlowAddStepTool(reg));
+    const spy = vi.spyOn(reg, "invokeTool");
+    const refused = await failure(
+      reg.invokeTool("e2e-add-step", { name: "old", project_root: tmpDir, ...params })
+    );
+    expect(refused.code).toBe(FAILURE_CODES.TOOL_INPUT_INVALID);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(await savedSteps("old")).toEqual([]);
+    return refused.message;
+  }
+
+  it("refuses a call with `command`, `args` and `delayMs` and runs nothing", async () => {
+    const message = await invoke({
+      udid: DEVICE,
+      command: "gesture-tap",
+      args: JSON.stringify({ udid: DEVICE, x: 0.5, y: 0.82 }),
+      delayMs: 500,
+    });
 
     expect(message).toBe(
-      "The `command` form is removed. Nothing ran. Send the step as YAML in `step`. Read " +
-        "e2e-tree and send `tap: { id: ... }` or `tap: { text: ... }`. A point tap " +
-        "(`tap: { x: 0.5, y: 0.82 }`) is the last choice."
+      '[Tool:e2e-add-step] Invalid params for tool "e2e-add-step": `step` is required ' +
+        "(string) and was not provided; `command`: The `command` form is removed. " +
+        "Send one step as YAML in `step`, for example `tap: { id: save }`. Get ids " +
+        "and texts from e2e-tree. A point tap `tap: { x, y }` is the last choice; `args`: " +
+        "Removed with `command`. Put the arguments in the `step` YAML; `delayMs`: Removed. For " +
+        "a pause, send a `wait: <ms>` step before this one. You sent: `name`, `project_root`, " +
+        "`udid`, `command`, `args`, `delayMs`."
     );
-    expect(await savedSteps("old")).toEqual([]);
+  });
+
+  it("refuses a `command` that is not a string", async () => {
+    expect(await invoke({ command: 42 })).toContain("`command`: The `command` form is removed.");
   });
 
   it("refuses it after step lines too", async () => {
     await addStep("old", "tap: { text: Lock screen }");
+    const reg = new Registry();
+    reg.registerTool(createFlowAddStepTool(reg));
 
-    expect(await refusal("gesture-tap", { udid: DEVICE, x: 0.5, y: 0.82 })).toContain(
-      "The `command` form is removed. Nothing ran."
+    const refused = await failure(
+      reg.invokeTool("e2e-add-step", {
+        name: "old",
+        project_root: tmpDir,
+        step: "tap: { text: Lock screen }",
+        udid: DEVICE,
+        delayMs: 0,
+      })
     );
+
+    expect(refused.message).toContain("`delayMs`: Removed.");
     expect(await savedSteps("old")).toHaveLength(1);
-  });
-
-  it.each([
-    [
-      "restart-app",
-      { udid: DEVICE, bundleId: "com.android.settings" },
-      "launch: com.android.settings",
-    ],
-    [
-      "restart-app",
-      { udid: MAC, bundleId: "com.example.notes" },
-      "launch: { macos: com.example.notes }",
-    ],
-    ["e2e-execute", { name: "login" }, "run: login.yaml"],
-    [
-      "restart-app",
-      { udid: "11111111-2222-3333-4444-555555555555", bundleId: "com.x", launchArgs: ["-a"] },
-      "launch: { ios: { app: com.x, args: [ -a ] } }",
-    ],
-    [
-      "restart-app",
-      { udid: "11111111-2222-3333-4444-555555555555", bundleId: "com.x", launchArgs: "-a" },
-      "{ tool: restart-app, args: { bundleId: com.x, launchArgs: -a } }",
-    ],
-    [
-      "e2e-execute",
-      { name: "login", vars: { USER: "bob" } },
-      "{ tool: e2e-execute, args: { name: login, vars: { USER: bob } } }",
-    ],
-    [
-      "restart-app",
-      { udid: DEVICE, bundleId: "com.x", activity: ".Main" },
-      "{ tool: restart-app, args: { bundleId: com.x, activity: .Main } }",
-    ],
-    ["snapshot", { name: "home" }, "snapshot: home"],
-    [
-      "gesture-swipe",
-      { udid: DEVICE, fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 },
-      "{ tool: gesture-swipe, args: { fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 } }",
-    ],
-  ])("gives the step line of %s", async (command, args, line) => {
-    expect(await refusal(command, args)).toContain(`for example: step: ${JSON.stringify(line)}.`);
-  });
-
-  it("gives a run: line for the recording's own project in another spelling", async () => {
-    expect(await refusal("e2e-execute", { name: "login", project_root: `${tmpDir}/` })).toContain(
-      'for example: step: "run: login.yaml".'
-    );
-  });
-
-  it("gives a tool: line without args when they are not JSON", async () => {
-    const reg = registry();
-    const refused = await failure(
-      createFlowAddStepTool(reg).execute(
-        {},
-        { name: "old", project_root: tmpDir, command: "gesture-swipe", args: "{nope" }
-      )
-    );
-
-    expect(refused.message).toContain('step: "{ tool: gesture-swipe }"');
-  });
-
-  it("reads the platform from a top-level udid too", async () => {
-    const refused = await failure(
-      createFlowAddStepTool(registry()).execute(
-        {},
-        {
-          name: "old",
-          project_root: tmpDir,
-          udid: MAC,
-          command: "restart-app",
-          args: JSON.stringify({ bundleId: "com.example.notes" }),
-        }
-      )
-    );
-
-    expect(refused.message).toContain('step: "launch: { macos: com.example.notes }"');
-  });
-
-  it("gives the system-settings step of a change, and no line for a read", async () => {
-    expect(
-      await refusal("system-settings", { udid: DEVICE, settings: { appearance: "dark" } })
-    ).toContain('step: "system-settings: { appearance: dark }"');
-    const read = await refusal("system-settings", { udid: DEVICE });
-    expect(read).not.toContain("tool: system-settings");
-    expect(read).toContain("call system-settings directly");
-  });
-
-  it("keeps a right click and a double click on a Mac app", async () => {
-    const message = await refusal("gesture-tap", {
-      udid: MAC,
-      x: 0.5,
-      y: 0.82,
-      button: "right",
-      clickCount: 2,
-    });
-
-    expect(message).toContain("`tap: { on: { id: ... }, button: right, times: 2 }`");
-    expect(message).toContain("`tap: { on: { x: 0.5, y: 0.82 }, button: right, times: 2 }`");
-  });
-
-  it("asks for a wait step for the delay", async () => {
-    expect(
-      await refusal("gesture-swipe", { udid: DEVICE, fromX: 0.5 }, { delayMs: 500 })
-    ).toContain('Send a "wait: 500" step before it for the pause.');
-  });
-
-  it("sends a recording tool to be called directly", async () => {
-    expect(await refusal("e2e-add-echo", { message: "hi" })).toBe(
-      "The `command` form is removed. Nothing ran. `e2e-add-echo` is a recording tool: call it directly."
-    );
   });
 });
 
@@ -1632,7 +1499,6 @@ describe("what a step line says about a step that ran nothing or more", () => {
     expect(raw.message).toMatch(/^Not recorded: /);
     expect((await getRecordingSession(tmpDir, "blocked"))!.runner!.state.treeTarget).toEqual({
       bundleId: "com.android.settings",
-      pinned: true,
     });
   });
 

@@ -780,10 +780,10 @@ describe("parseFlow", () => {
   });
 
   it("keeps a strict { text } selector strict across repeated round-trips (never collapsed to a bare loose string)", async () => {
-    // The recorder derives strict `{ text }` selectors, and every recorded step
-    // re-reads and re-writes the whole file (appendStep) — so a single lossy
-    // serialization would silently promote them to loose, sending them through
-    // the identifier-first fallback they were never verified against.
+    // A step line saves a strict `{ text }` selector as written, and every
+    // recorded step re-reads and re-writes the whole file (appendStepToFlow) — so a
+    // single lossy serialization would silently promote it to loose, sending it
+    // through the identifier-first fallback it was never verified against.
     const flow: FlowFile = {
       executionPrerequisite: "",
       steps: [{ kind: "tap", selector: { text: "Save" } }],

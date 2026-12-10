@@ -205,16 +205,25 @@ describe("DeviceClaims", () => {
   it("holds a capture started or stopped through e2e-add-step like a direct one", async () => {
     const time = clock();
     const claims = new DeviceClaims(1_000, time.now, noBoot);
-    const step = (command: string) => ({ command, args: JSON.stringify({ udid: SIM }) });
-    const recorded = await claims.claim("a", [SIM], "e2e-add-step", step("network-capture-start"));
-    if (recorded.ok) recorded.done(true, { toolResult: { status: "ok" } });
+    const line = (tool: string) => ({ step: `tool: ${tool}`, udid: SIM });
+    const passed = (tool: string) => ({
+      message: "Recorded step 1.",
+      recorded: `1. tool: ${tool}`,
+      toolResult: { status: "ok" },
+      resolved: [],
+    });
+    const recorded = await claims.claim("a", [SIM], "e2e-add-step", line("network-capture-start"));
+    if (recorded.ok) recorded.done(true, passed("network-capture-start"));
     const direct = await claims.claim("a", [EMU], "network-capture-start");
     if (direct.ok) direct.done(true, { status: "ok" });
     time.advance(1_001);
     expect((await claims.claim("b", [SIM])).ok).toBe(false);
 
-    const stop = await claims.claim("a", [EMU], "e2e-add-step", step("network-capture-stop"));
-    if (stop.ok) stop.done(true, { toolResult: { status: "ok" } });
+    const stop = await claims.claim("a", [EMU], "e2e-add-step", {
+      ...line("network-capture-stop"),
+      udid: EMU,
+    });
+    if (stop.ok) stop.done(true, passed("network-capture-stop"));
     time.advance(1_001);
     expect((await claims.claim("b", [EMU])).ok).toBe(true);
   });
@@ -329,13 +338,7 @@ describe("claimTargets", () => {
     expect(claimTargets({ device: EMU, project_root: "/p" })).toEqual([EMU]);
     expect(claimTargets({ devices: [SIM, EMU, SIM] })).toEqual([SIM, EMU]);
     expect(claimTargets({ udid: `ext:acme-1:${SIM}` })).toEqual([SIM]);
-    expect(
-      claimTargets({ command: "gesture-tap", args: `{"udid":"${SIM.toLowerCase()}"}` })
-    ).toEqual([SIM]);
-    expect(
-      claimTargets({ command: "gesture-tap", shutdown: true, args: `{"udid":"${SIM}"}` })
-    ).toEqual([SIM]);
-    expect(claimTargets({ command: "gesture-tap", args: "not json" })).toEqual([]);
+    expect(claimTargets({ udid: SIM.toLowerCase() })).toEqual([SIM]);
     expect(claimTargets({ udid: "argent-cloud:android" })).toEqual([]);
     expect(claimTargets({})).toEqual([]);
     expect(claimTargets(undefined)).toEqual([]);

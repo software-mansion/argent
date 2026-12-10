@@ -13,7 +13,7 @@ vi.mock("../src/tools/flows/flow-tree", async (importOriginal) => ({
   fetchFlowTree: vi.fn(async (): Promise<DescribeTreeData> => currentTreeData()),
 }));
 
-import { createFlowAddStepTool, directiveCommandHint } from "../src/tools/flows/flow-add-step";
+import { createFlowAddStepTool } from "../src/tools/flows/flow-add-step";
 import { flowStartRecordingTool } from "../src/tools/flows/flow-start-recording";
 import { __resetRecordingsForTesting, parseFlow } from "../src/tools/flows/flow-utils";
 import { nativeFindViewsTool } from "../src/tools/native-devtools/native-find-views";
@@ -201,9 +201,4 @@ describe("a step line run on a Mac app", () => {
     expect(reg.invokeTool).not.toHaveBeenCalled();
     expect(await recordedSteps("off")).toEqual([]);
   });
-});
-
-it("names macOS beside chromium in the directive hints for the pointer tools", () => {
-  expect(directiveCommandHint("swipe")).toContain("`gesture-drag` on chromium and macOS");
-  expect(directiveCommandHint("scroll-to")).toContain("`gesture-scroll` on chromium and macOS");
 });

@@ -55,7 +55,7 @@ import {
  */
 
 // XCUIElementType names of containers that scroll. `scroll-to` anchors its
-// settle on them, and a tap in their padding records as a scroll area.
+// settle on them.
 const SCROLLING_TYPES = new Set(["ScrollView", "Table", "CollectionView", "WebView"]);
 
 /**
@@ -604,7 +604,7 @@ export async function readIosSimulatorUiTree(
 
 /**
  * Simulator flow tree from the ax-service accessibility tree. Throws, with a
- * remedy, when the tree cannot be read, when a pinned launch's app is no
+ * remedy, when the tree cannot be read, when the launched app it expects is no
  * longer in the foreground (it crashed, or a tap opened another app), and on a
  * blind read: an app serving no accessible elements must not settle or satisfy
  * `hidden`. A walk the service cut short is returned flagged `truncated`.
@@ -622,7 +622,7 @@ export async function queryIosSimulatorFlowTree(
   target?: FlowTreeTarget
 ): Promise<DescribeTreeData> {
   const tree = await readIosSimulatorUiTree(registry, device);
-  if (target?.pinned && tree.foregroundApp !== target.bundleId) {
+  if (target && tree.foregroundApp !== target.bundleId) {
     const hidden =
       tree.degraded && tree.foregroundApp === undefined ? ` ${degradedNoAppHint(device)}` : "";
     throw new Error(

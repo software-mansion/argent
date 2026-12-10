@@ -68,9 +68,9 @@ const APP = "com.acme.app";
 const STILL_FRAME: PixelFrame = { width: 10, height: 10, data: Buffer.alloc(400) };
 let tmpDir: string;
 
-/** One read's target as `pinned:<app>` / `hint:<app>` / `none`. */
+/** One read's target as `pinned:<app>` / `none`. */
 function label(target: FlowTreeTarget | undefined): string {
-  return target ? `${target.pinned ? "pinned" : "hint"}:${target.bundleId}` : "none";
+  return target ? `pinned:${target.bundleId}` : "none";
 }
 
 /** What every read of the run carried, in order. */

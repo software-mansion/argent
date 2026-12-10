@@ -45,7 +45,7 @@ export interface MacosReadLimits {
 }
 
 /** `describe` keeps the library's defaults, which bound what an agent reads. */
-export const MACOS_DESCRIBE_LIMITS: MacosReadLimits = { maxNodes: 3000, maxItems: 3000 };
+const MACOS_DESCRIBE_LIMITS: MacosReadLimits = { maxNodes: 3000, maxItems: 3000 };
 
 /** A read that judges the screen (a flow step, an await) needs every element, as on Android and Chromium. */
 export const MACOS_JUDGING_LIMITS: MacosReadLimits = { maxNodes: 12_000, maxItems: 12_000 };

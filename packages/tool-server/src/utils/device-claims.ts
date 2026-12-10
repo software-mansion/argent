@@ -235,8 +235,7 @@ export class DeviceClaims {
     const answer = recorded ? (result as { toolResult?: unknown } | undefined)?.toolResult : result;
     // A step line that did not pass answers too, with nothing recorded: its
     // capture did not start.
-    const stepLine = recorded && typeof (args as { step?: unknown } | undefined)?.step === "string";
-    const ran = !stepLine || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
+    const ran = !recorded || (result as { recorded?: unknown } | undefined)?.recorded !== undefined;
     if (succeeded && ran && CAPTURE_STARTS.has(tool)) {
       const holdMs = captureHoldMs(answer);
       if (holdMs !== undefined) claim.captures.set(tool, this.now() + holdMs);
@@ -279,13 +278,9 @@ export class DeviceClaims {
   }
 }
 
-/**
- * The tool an e2e-add-step call runs: its `command`, or the tool of a step
- * line that is one `tool:` step.
- */
+/** The tool an e2e-add-step call runs: the tool of a step line that is one `tool:` step. */
 function recordedCommand(args: unknown): string | undefined {
-  const { command, step } = (args ?? {}) as { command?: unknown; step?: unknown };
-  if (typeof command === "string") return canonicalToolId(command);
+  const { step } = (args ?? {}) as { step?: unknown };
   if (typeof step !== "string") return undefined;
   let value: unknown;
   try {
@@ -329,18 +324,7 @@ export function claimKey(deviceId: string): string {
   return UUID_SHAPE.test(id) ? id.toUpperCase() : id;
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The devices a call acts on: `udid`, `device_id`, `devices`, e2e-execute's
- * `device`, and those in e2e-add-step's JSON `args`.
- */
+/** The devices a call acts on: `udid`, `device_id`, `devices`, and e2e-execute's `device`. */
 export function claimTargets(args: unknown): string[] {
   if (!args || typeof args !== "object") return [];
   const record = args as Record<string, unknown>;
@@ -349,8 +333,7 @@ export function claimTargets(args: unknown): string[] {
   const named = ids.filter(
     (id): id is string => typeof id === "string" && id.length > 0 && id !== CLOUD_ANDROID_DEVICE_ID
   );
-  const stepTargets = typeof record.args === "string" ? claimTargets(parseJson(record.args)) : [];
-  return [...new Set([...named.map(claimKey), ...stepTargets])];
+  return [...new Set(named.map(claimKey))];
 }
 
 /** The session a header names, `undefined` when absent, or `null` for an unusable one. */
