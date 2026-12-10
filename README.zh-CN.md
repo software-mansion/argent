@@ -1,4 +1,4 @@
-[![Argent: npx @swmansion/argent@latest init](assets/banner.png)](https://argent.swmansion.com)
+[![Argent: npx argent@latest init](assets/banner.png)](https://argent.swmansion.com)
 
 <p align="center"><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <b>简体中文</b></p>
 
