@@ -102,4 +102,30 @@ describe("the when tag of e2e-add-script", () => {
     const output = await script("{ output: made, exists: true }");
     expect(output.message).toMatch(/Recorded step 1 of when block 3 /);
   });
+
+  it("refuses a list of guards past the file's 20 levels before the script runs", async () => {
+    serve("Compose");
+    await start("t");
+    await fs.writeFile(
+      path.join(tmpDir, ".argent", "e2e", "mark.mjs"),
+      `import * as fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(path.join(tmpDir, "ran"))}, "1");\n`
+    );
+
+    const refused = await refusal(
+      scriptTool.execute(
+        {},
+        {
+          name: "t",
+          project_root: tmpDir,
+          path: "mark.mjs",
+          when: Array.from({ length: 21 }, () => "platform: android"),
+        }
+      )
+    );
+
+    expect(refused.message).toBe(
+      "`when:` blocks would nest deeper than 20 levels, the most an e2e test file allows."
+    );
+    await expect(fs.access(path.join(tmpDir, "ran"))).rejects.toThrow();
+  });
 });

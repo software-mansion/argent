@@ -167,19 +167,28 @@ export function parseStepLine(text: string): FlowStep {
 
 /**
  * Parse the `when` tag of a recording tool: one guard, spelled as it is under
- * `when:` in a file, such as `visible: { text: Got it }`.
+ * `when:` in a file, such as `visible: { text: Got it }`, or a list of guards,
+ * outermost first. A list may also come as one YAML string.
  */
-export function parseWhenTag(text: string): WhenCondition[] {
-  let value: unknown;
-  try {
-    value = yamlParse(text);
-  } catch (err) {
-    throw invalidStep(
-      `Nothing ran: the when tag is not valid YAML: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  const block = parseStepValue({ when: value, steps: [{ echo: "-" }] }, "the when tag");
-  return [(block as Extract<FlowStep, { kind: "when" }>).condition];
+export function parseWhenTag(tag: string | readonly string[]): WhenCondition[] {
+  const read = (text: string): unknown => {
+    try {
+      return yamlParse(text);
+    } catch (err) {
+      throw invalidStep(
+        `Nothing ran: the when tag is not valid YAML: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
+  const value = typeof tag === "string" ? read(tag) : tag;
+  const guards = Array.isArray(value)
+    ? value.map((g: unknown) => (typeof g === "string" ? read(g) : g))
+    : [value];
+  if (guards.length === 0) throw invalidStep("Nothing ran: the when tag is an empty list.");
+  return guards.map((guard) => {
+    const block = parseStepValue({ when: guard, steps: [{ echo: "-" }] }, "the when tag");
+    return (block as Extract<FlowStep, { kind: "when" }>).condition;
+  });
 }
 
 /** Parse one step entry, already read from YAML, with the parser of an e2e test file. */
@@ -643,10 +652,18 @@ export function savedSentence(
       ? `${where}, after when block ${saved.stepCount - 1} (${guardLabel(before.condition)}).`
       : `${where}.`;
   }
-  if (plan.open.length === 0) return `${where}. It joined the block without a guard check.`;
-  return plan.open.length === 1
-    ? `${where}. It opened the block: its guard held.`
-    : `${where}. It opened ${plan.open.length} blocks: their guards held.`;
+  if (plan.open.length === 0) {
+    return plan.into.length === 1
+      ? `${where}. It joined the block without a guard check.`
+      : `${where}. It joined ${plan.into.length} nested blocks without a guard check.`;
+  }
+  const opened =
+    plan.open.length === 1
+      ? "the block: its guard held"
+      : `${plan.open.length} nested blocks: their guards held`;
+  if (plan.into.length === 0) return `${where}. It opened ${opened}.`;
+  const joined = plan.into.length === 1 ? "the outer block" : `${plan.into.length} outer blocks`;
+  return `${where}. It joined ${joined} without a guard check and opened ${opened}.`;
 }
 
 /** The blocks a tag opened around the step, outermost first: the step's outer `n` levels. */
@@ -865,7 +882,16 @@ export async function placeTaggedStep(
       );
     }
     const platform = authoringPlatform(run.device.platform);
-    const plan = planTag(await recordedFlow(session), block, guards);
+    const flow = await recordedFlow(session);
+    const plan = planTag(flow, block, guards);
+    // The blocks the step would land in fit the file (at most 20 levels), checked
+    // with a stand-in for the step before anything runs.
+    validateFlow(
+      placeStep(flow, wrapInBlocks(plan.open, [{ kind: "echo", message: "" }])[0]!, {
+        block,
+        ...plan,
+      }).flow
+    );
     const other = [...plan.into, ...plan.open].filter((g) => otherPlatform(g, platform));
     if (other.length > 0) return { plan, notRun: notRunNote(other, platform) };
     if (plan.open.length === 0) return { plan };
@@ -906,14 +932,15 @@ export async function placeTaggedStep(
 
 /** The `when` tag of the recording tools, as a zod field. */
 export const whenTagSchema = z
-  .string()
+  .union([z.string(), z.array(z.string()).min(1)])
   .optional()
   .describe(
     "Guard of the `when:` block this step belongs to, as under `when:` in a file, e.g. " +
-      "`visible: { text: Got it }`. Send every step of a block with the same tag. A tag equal " +
-      "to the last entry's guard joins that block, unchecked. Any other tag opens a new block, " +
-      "saved only if the guard holds now. A platform guard for another platform saves the step " +
-      "without running it. Omit to save after the last entry."
+      "`visible: { text: Got it }`; a list of guards, outermost first, for nested blocks. Send " +
+      "every step of a block with the same tag. Guards that match the last entry and its last " +
+      "blocks are joined, unchecked; each other guard opens a new block, saved only if it holds " +
+      "now. A shorter tag leaves the inner blocks. A platform guard for another platform saves " +
+      "the step without running it. Omit to save after the last entry."
   );
 
 /**

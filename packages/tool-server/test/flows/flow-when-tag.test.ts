@@ -70,7 +70,7 @@ async function start(name: string): Promise<void> {
   );
 }
 
-function addStep(step: string, extra: { when?: string; shutdown?: boolean } = {}) {
+function addStep(step: string, extra: { when?: string | string[]; shutdown?: boolean } = {}) {
   return addStepTool.execute({}, { name: "t", project_root: tmpDir, udid: DEVICE, step, ...extra });
 }
 
@@ -420,5 +420,135 @@ describe("the when tag of e2e-add-echo", () => {
         "  - echo: tip closed",
       ].join("\n")
     );
+  });
+});
+
+describe("a list of guards in the when tag", () => {
+  const TIP = "visible: { text: Got it }";
+  const ALLOW = "visible: { text: Allow }";
+
+  it("joins the outer block unchecked, opens the inner one after its steps, and a shorter tag leaves it", async () => {
+    // Tapping "Got it" replaces the tip with an "Allow" prompt.
+    serve("Got it");
+    onTap = () => serve("Allow");
+    await start("t");
+
+    await addStep("tap: { text: Got it }", { when: [TIP] });
+    const plain = await addStep("tap: { text: Allow }", { when: [TIP] });
+    expect(plain.message).toMatch(/^Recorded step 2 of when block 1 .*joined the block/);
+
+    // "Got it" is gone: only the new inner guard is checked.
+    const inner = await addStep("tap: { text: Allow }", { when: [TIP, ALLOW] });
+    expect(inner.message).toBe(
+      'Recorded step 1 of when block 1.3 (visible text="Allow"). It joined the outer block ' +
+        "without a guard check and opened the block: its guard held."
+    );
+    const both = await addStep("tap: { text: Allow }", { when: [TIP, ALLOW] });
+    expect(both.message).toBe(
+      'Recorded step 2 of when block 1.3 (visible text="Allow"). It joined 2 nested blocks ' +
+        "without a guard check."
+    );
+    const shorter = await addStep("tap: { text: Allow }", { when: [TIP] });
+    expect(shorter.message).toBe(
+      'Recorded step 4 of when block 1 (visible text="Got it"). It joined the block without ' +
+        "a guard check."
+    );
+    const after = await addStep("tap: { text: Allow }");
+    expect(after.message).toBe('Recorded step 2, after when block 1 (visible text="Got it").');
+
+    expect(taps).toHaveLength(6);
+    await expectSteps(
+      [
+        "when: { visible: { text: Got it } }",
+        "steps:",
+        "  - tap: { text: Got it }",
+        "  - tap: { text: Allow }",
+        "  - when: { visible: { text: Allow } }",
+        "    steps:",
+        "      - tap: { text: Allow }",
+        "      - tap: { text: Allow }",
+        "  - tap: { text: Allow }",
+      ].join("\n"),
+      "tap: { text: Allow }"
+    );
+  });
+
+  it("opens several blocks at once, and an untagged step in between makes the list open a new outer block", async () => {
+    serve("Got it", "Allow");
+    await start("t");
+
+    const opened = await addStep("tap: { text: Allow }", { when: [TIP, ALLOW] });
+    expect(opened.message).toBe(
+      'Recorded step 1 of when block 1.1 (visible text="Allow"). It opened 2 nested blocks: ' +
+        "their guards held."
+    );
+    await addStep("tap: { text: Allow }");
+    const again = await addStep("tap: { text: Allow }", { when: [TIP, ALLOW] });
+    expect(again.message).toMatch(
+      /^Recorded step 1 of when block 3\.1 .*It opened 2 nested blocks/
+    );
+  });
+
+  it("refuses the step and saves none of its blocks when a new inner guard does not hold", async () => {
+    serve("Got it");
+    await start("t");
+    const before = await file();
+
+    const result = await addStep("tap: { text: Allow }", { when: [TIP, ALLOW] });
+
+    expect(result.message).toMatch(
+      /^Not recorded: the guard visible text="Allow" does not hold, so the step did not run\./
+    );
+    expect(taps).toEqual([]);
+    expect(await file()).toBe(before);
+  });
+
+  it("saves the step without running it when any guard of the list names another platform", async () => {
+    serve("Compose");
+    await start("t");
+
+    const outer = await addStep("tap: { text: Allow }", { when: ["platform: ios", ALLOW] });
+    expect(outer.message).toBe(
+      'Recorded step 1 of when block 1.1 (visible text="Allow"). It did not run: see warning.'
+    );
+    // The inner platform guard keeps the outer UI guard from being checked.
+    const inner = await addStep("tap: { text: Allow }", { when: [TIP, "platform: ios"] });
+    expect(inner.message).toMatch(/^Recorded step 1 of when block 2\.1 \(platform ios\)/);
+    expect(taps).toEqual([]);
+
+    const finish = await flowFinishRecordingTool.execute({}, { name: "t", project_root: tmpDir });
+    expect(finish.notRun).toEqual([
+      "1. when: platform ios (1 step)",
+      "2.1. when: platform ios (1 step)",
+    ]);
+  });
+
+  it("refuses a list that would nest blocks past the file's 20 levels, before the step runs", async () => {
+    serve("Got it");
+    await start("t");
+    const before = await file();
+    const when = (n: number) => Array.from({ length: n }, () => "platform: android");
+
+    const result = await refusal(addStep("tap: { text: Got it }", { when: when(21) }));
+
+    expect(result.message).toBe(
+      "`when:` blocks would nest deeper than 20 levels, the most an e2e test file allows."
+    );
+    expect(taps).toEqual([]);
+    expect(await file()).toBe(before);
+    const deepest = await addStep("tap: { text: Got it }", { when: when(20) });
+    expect(deepest.message).toMatch(/^Recorded step 1 of when block (1\.){19}1 /);
+  });
+
+  it("takes the list as one YAML string, and refuses an empty list", async () => {
+    serve("Got it", "Allow");
+    await start("t");
+
+    const result = await addStep("tap: { text: Allow }", {
+      when: '["visible: { text: Got it }", "visible: { text: Allow }"]',
+    });
+    expect(result.message).toMatch(/^Recorded step 1 of when block 1\.1 /);
+    const empty = await refusal(addStep("tap: { text: Allow }", { when: "[]" }));
+    expect(empty.message).toBe("Nothing ran: the when tag is an empty list.");
   });
 });

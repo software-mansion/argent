@@ -829,6 +829,33 @@ A platform guard for a different platform is the exception. During a recording o
 
 The answer names the block of the step, for example `Recorded step 2 of when block 1 (visible text="Got it")`.
 
+#### Nested blocks
+
+A guard has one condition. To combine two conditions, nest one block in another. For a nested block, the tag is a list of guards, outermost first:
+
+```text
+{ "step": "tap: { text: Allow }", "when": ["platform: ios", "visible: { text: Allow }"] }
+```
+
+The call writes this file:
+
+```yaml
+- when: { platform: ios }
+  steps:
+    - when: { visible: { text: Allow } }
+      steps:
+        - tap: { text: Allow }
+```
+
+Argent applies the rule of the table at each level:
+
+- Argent starts at the last entry of the list. While the last entry is a block with the next guard of the list, Argent goes into that block. The step joins the deepest such block, and Argent does not check the guards of these blocks.
+- Each guard that is left opens a new block in the block before it. Argent checks only these guards, outermost first. When one of them is false, the step does not run, and Argent saves none of the blocks.
+- A shorter list leaves the inner blocks. After the example, a step with the tag `["platform: ios"]` goes in the platform block, after the inner block.
+- When a guard of the list is a platform guard for a different platform, Argent saves the step without running it.
+
+A list with one guard works like one guard. A file can have at most 20 levels of blocks.
+
 ## Composition
 
 ```yaml
