@@ -1897,8 +1897,13 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
         try {
           return await version1.execute(services, params, ctx);
         } finally {
-          // That runner restores the status bar without a hold, also under a live recording.
-          await reassertStatusBar(device);
+          try {
+            // That runner restores the status bar without a hold, also under a live recording.
+            await reassertStatusBar(device);
+          } finally {
+            // That runner takes and ends a claim of its own, not this one.
+            endClaim?.();
+          }
         }
       }
 
