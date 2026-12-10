@@ -236,7 +236,10 @@ export default function Home(): React.JSX.Element {
         <Heading as="h3" id="mcp-installation">
           MCP installation <span className="recommended-badge">Recommended</span>
         </Heading>
-        <p>Run the installation wizard from your project root:</p>
+        <p>
+          Run the installation wizard in any folder. To set up one project only, or if you use VS
+          Code, run the wizard in the folder of that project:
+        </p>
         <CodeBlock language="bash">npx argent@latest init</CodeBlock>
         <p>
           The wizard installs the <code>argent</code> command, registers the Argent MCP server in
@@ -306,7 +309,7 @@ export default function Home(): React.JSX.Element {
         </ul>
         <p>
           See <Link to="/docs/fundamentals/supported-platforms">Supported platforms</Link> for the
-          interaction model of each target.
+          requirements and the limits of each platform.
         </p>
 
         <Heading as="h2" id="explore-the-docs">
