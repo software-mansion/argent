@@ -1,0 +1,50 @@
+.bar {
+  float: right;
+  display: inline-flex;
+  margin: 4px 0 8px 16px;
+  border: 1px solid var(--swm-border);
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-background);
+  overflow: hidden;
+}
+
+.copy,
+.bar .open {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-family: var(--swm-body-font);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ifm-font-color-base);
+  background-color: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.bar .open {
+  padding: 8px 12px 8px 10px;
+  border-left: 1px solid var(--swm-border);
+  text-decoration: none;
+}
+
+.copy:hover,
+.bar .open:hover {
+  color: var(--ifm-font-color-base);
+  background-color: var(--swm-off-background);
+}
+
+.copy:focus-visible,
+.bar .open:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: -2px;
+  border-radius: var(--swm-radius);
+}
+
+.copy svg,
+.bar .open svg {
+  flex-shrink: 0;
+}
