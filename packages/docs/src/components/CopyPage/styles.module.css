@@ -44,6 +44,18 @@
   border-radius: var(--swm-radius);
 }
 
+.labels {
+  display: grid;
+}
+
+.labels > span {
+  grid-area: 1 / 1;
+}
+
+.hiddenLabel {
+  visibility: hidden;
+}
+
 .copy svg,
 .bar .open svg {
   flex-shrink: 0;

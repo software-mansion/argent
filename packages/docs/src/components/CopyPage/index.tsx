@@ -4,7 +4,9 @@ import { useDoc } from "@docusaurus/plugin-content-docs/client";
 
 import styles from "./styles.module.css";
 
-type CopyState = "idle" | "copied" | "failed";
+const STATES = ["idle", "copied", "failed"] as const;
+
+type CopyState = (typeof STATES)[number];
 
 const LABELS: Record<CopyState, string> = {
   idle: "Copy page",
@@ -18,12 +20,16 @@ function markdownUrl(permalink: string): string {
   return `${permalink.replace(/\/$/, "")}.md`;
 }
 
-async function fetchMarkdown(url: string): Promise<Blob> {
+async function fetchMarkdown(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`${url} returned ${response.status}`);
   }
-  return new Blob([await response.text()], { type: "text/plain" });
+  return response.text();
+}
+
+async function fetchMarkdownBlob(url: string): Promise<Blob> {
+  return new Blob([await fetchMarkdown(url)], { type: "text/plain" });
 }
 
 function copyWithTextarea(text: string): void {
@@ -46,10 +52,10 @@ function copyWithTextarea(text: string): void {
  */
 async function copyMarkdown(url: string): Promise<void> {
   if (navigator.clipboard && typeof ClipboardItem !== "undefined") {
-    await navigator.clipboard.write([new ClipboardItem({ "text/plain": fetchMarkdown(url) })]);
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": fetchMarkdownBlob(url) })]);
     return;
   }
-  const text = await (await fetchMarkdown(url)).text();
+  const text = await fetchMarkdown(url);
   if (navigator.clipboard) {
     await navigator.clipboard.writeText(text);
     return;
@@ -89,7 +95,15 @@ export default function CopyPage(): React.ReactElement {
         title="Copy this page as Markdown to paste into your AI agent"
         onClick={() => void copy()}>
         <Icon size={16} strokeWidth={2} aria-hidden="true" />
-        <span aria-live="polite">{LABELS[state]}</span>
+        <span className={styles.labels} aria-live="polite">
+          {STATES.map((labelState) => (
+            <span
+              key={labelState}
+              className={labelState === state ? undefined : styles.hiddenLabel}>
+              {LABELS[labelState]}
+            </span>
+          ))}
+        </span>
       </button>
       <a
         className={styles.open}
