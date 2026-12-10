@@ -48,7 +48,7 @@ interface AndroidStopArtifacts {
 type StopResult = IosStopArtifacts | AndroidStopArtifacts;
 
 const capability = {
-  apple: { simulator: true },
+  apple: { simulator: true, device: true },
   android: { emulator: true, device: true, unknown: true },
   macos: { app: true, catalyst: true },
 } as const;

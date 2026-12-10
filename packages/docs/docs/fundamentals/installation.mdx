@@ -48,7 +48,7 @@ The installation wizard:
 
 The wizard installs the skills with the `skills` CLI through `npx`. Node.js can be installed without npm (for example, when pnpm manages it). Then the wizard tries `pnpm dlx`, `bunx`, and `yarn dlx` (Yarn 2 and later), in that order. `argent update` does the same when it updates the skills.
 
-When none of these is on `PATH`, the wizard says which runners it checked and prints the commands to copy the skills manually. To install the skills automatically, install npm (it comes with Node.js), pnpm, or Bun. Then run `argent init` again, or `argent update` for an existing install.
+When none of these is on `PATH`, the wizard says which runners it checked and prints the commands to copy the skills manually. Even without skills on disk, the agent can read the bundled skills through the `get-skill` MCP tool. To install the skills automatically, install npm (it comes with Node.js), pnpm, or Bun. Then run `argent init` again, or `argent update` for an existing install.
 
 The MCP server gives the agent its usage guidance in the server instructions. When the wizard configures the MCP server globally, it writes no rule file. When the wizard configures the MCP server for one project, it also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
 
@@ -58,6 +58,15 @@ The MCP server gives the agent its usage guidance in the server instructions. Wh
   height={1080}
   caption="The wizard detects your editors, then asks where the MCP server should live"
 />
+
+## Argent Cloud CLI
+
+[Argent Cloud](/docs/cloud/fundamentals/getting-started) hosts iOS simulators. Argent 0.38.0 and later include the Argent Cloud CLI on these platforms:
+
+- macOS with Apple silicon
+- Linux on x86_64 or arm64 with glibc 2.35 or later
+
+You do not install the CLI separately. To use a hosted simulator, run `argent cloud login`. Then run `argent cloud acquire --platform ios`. See [Argent Cloud with Argent](/docs/cloud/integrations/argent).
 
 ## Check the installation
 
@@ -73,9 +82,10 @@ The command checks these items:
 - the Argent home (`~/.argent` or `ARGENT_HOME_DIR`),
 - the Argent MCP entry of each editor,
 - the skills and rules,
-- Xcode and the Android SDK Platform Tools (`adb`).
+- Xcode and the Android SDK Platform Tools (`adb`),
+- the Argent Cloud client and, when its daemon runs, its login.
 
-The command changes nothing. When all checks pass, it prints only the version line and one summary line. When a check fails, it prints a summary, then the failed checks with advice for each. Add `--verbose` to also list the passed checks.
+The command changes nothing, except as any Argent Cloud client command does. See [`argent doctor`](/docs/reference/cli). When all checks pass, it prints only the version line and one summary line. When a check fails, it prints a summary, then the failed checks with advice for each. Add `--verbose` to also list the passed checks.
 
 With a local install, run `npx argent doctor` in the project. With a global install, run `argent doctor` directly: Under `npx`, the `PATH` check also finds the copy that `npx` started, which your editors may not find.
 
@@ -88,10 +98,10 @@ argent init
 
 ## Install from a GitHub release
 
-Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset (for example, `swmansion-argent-0.37.2.tgz`). It is the same file npm serves. Download it and install it globally:
+Every release on [GitHub](https://github.com/software-mansion/argent/releases) carries the package tarball as an asset (for example, `swmansion-argent-0.38.0.tgz`). It is the same file npm serves. Download it and install it globally:
 
 ```bash
-npm install -g ./swmansion-argent-0.37.2.tgz
+npm install -g ./swmansion-argent-0.38.0.tgz
 argent init
 ```
 

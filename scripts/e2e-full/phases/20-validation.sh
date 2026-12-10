@@ -12,7 +12,7 @@
 # Excluded from the generated missing-required case: an empty call to a no-arg
 # device / network / state tool would really execute. `stop-all-simulator-servers`
 # gets targeted cases below instead.
-_VAL_EXCLUDE_MISSING="list-devices stop-all-simulator-servers stop-metro native-devtools-status update-argent"
+_VAL_EXCLUDE_MISSING="list-devices stop-all-simulator-servers stop-metro native-devtools-status update-argent get-skill"
 
 # Valid dummies for every required flag in a model, then "field=raw-json"
 # overrides applied on top. Emits the JSON on stdout.

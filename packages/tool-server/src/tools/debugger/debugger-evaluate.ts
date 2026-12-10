@@ -13,6 +13,8 @@ import {
 } from "./debugger-service-ref";
 import { guardModuleLoadErrors } from "../../utils/debugger/scripts/guard-module-errors";
 import { metroPortField } from "../../utils/debugger/metro-port";
+import { appRedactorOf, appSecrets, redactAppResult } from "../../utils/app-secrets";
+import { formatErrorForAgent } from "../../utils/format-error";
 
 const zodSchema = z.object({
   port: metroPortField,
@@ -29,7 +31,7 @@ export const debuggerEvaluateTool: ToolDefinition<
   { result: unknown; deviceName: string; appName: string; logicalDeviceId: string | undefined }
 > = {
   id: "debugger-evaluate",
-  description: `Run JavaScript in the app runtime (Hermes on React Native/Vega<flag:macos-apps>/Mac apps</flag:macos-apps>; V8 on Chromium; awaits Promises).
+  description: `Run JavaScript in the app runtime (Hermes on React Native/Vega<flag:macos-apps>/Mac apps</flag:macos-apps>; V8 on Chromium; awaits Promises). Secret values exposed to Argent show as {{secret:NAME}} placeholders in string results and thrown exceptions.
 Use when inspecting runtime state (e.g. localStorage/sessionStorage on Chromium) or calling app functions.
 Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; cyclic objects fail). Fails if disconnected or the expression throws.`,
   zodSchema,
@@ -47,8 +49,10 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
   services: (params) => ({
     debugger: debuggerServiceRef(params),
   }),
-  async execute(services, params) {
+  async execute(services, params, ctx) {
     const api = services.debugger as JsRuntimeDebuggerApi;
+    const atStart = appSecrets(ctx);
+    const currentRedactor = () => appRedactorOf([...appSecrets(ctx), ...atStart]);
     let result: unknown;
     try {
       // Chromium has no Metro module loader, and a page's CSP may forbid eval.
@@ -64,21 +68,27 @@ Returns \`{ result, deviceName, appName, logicalDeviceId }\` (JSON-serialized; c
         err instanceof Error &&
         getFailureSignal(err)?.error_code === FAILURE_CODES.DEBUGGER_CDP_RUNTIME_EXCEPTION
       ) {
+        const redact = currentRedactor();
+        const redactedMessage = redact(err.message);
+        const fullChain = formatErrorForAgent(err);
         throw new FailureError(
-          err.message,
+          redactedMessage,
           {
             error_code: FAILURE_CODES.DEBUGGER_EVALUATE_EXPRESSION_THREW,
             failure_stage: "debugger_evaluate_expression",
             failure_area: "tool_server",
             error_kind: "unknown",
           },
-          { cause: err }
+          // Keep the original cause only when neither the error nor its cause
+          // chain carried a secret, so `formatErrorForAgent` cannot pull raw text back out.
+          redact(fullChain) === fullChain ? { cause: err } : undefined
         );
       }
       throw err;
     }
+    const redact = currentRedactor();
     return {
-      result,
+      result: redactAppResult(result, redact),
       deviceName: api.deviceName,
       appName: api.appName,
       logicalDeviceId: api.logicalDeviceId,

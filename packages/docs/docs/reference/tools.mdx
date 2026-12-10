@@ -42,15 +42,19 @@ Run `argent tools` to list them from the terminal, `argent tools describe <name>
 
 `notes` is a list of short texts for the agent. Each note applies only to this call:
 
-| Note                                                                       | When                                                                                |
-| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| iOS simulators cannot run on this machine, with Argent Cloud as the option | The host is not a Mac, or the Mac has no Xcode, and `argent-cloud` is not installed |
-| `argent-cloud` is installed but not logged in                              | `argent-cloud` reports no session                                                   |
-| No Android SDK found                                                       | Argent finds neither `adb` nor `emulator`                                           |
-| The iOS list can be incomplete                                             | `simctl list` does not answer within 10 seconds                                     |
-| Xcode must install its components                                          | Xcode waits for its first launch                                                    |
-| The rules for a device of another application                              | The list has an `external` device                                                   |
-| The prefix for `adb` commands                                              | Argent uses an adb server that is not the default one                               |
+| Note                                                                           | When                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| iOS simulators cannot run on this machine, with Argent Cloud as the option     | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client is not logged in                                                                                                                                                                                                                     |
+| iOS simulators cannot run on this machine, and the client holds no iOS machine | The host is not a Mac, or the Mac has no Xcode, and the client is logged in without an iOS session. The note says to run `argent cloud acquire --platform ios`                                                                                                                                                   |
+| iOS simulators cannot run on this machine, and Argent Cloud cannot run either  | The host is not a Mac, or the Mac has no Xcode, and the Argent Cloud client cannot run on it                                                                                                                                                                                                                     |
+| The Argent Cloud client is not logged in                                       | A Mac with Xcode listed Argent Cloud iOS simulators in the last 30 days, in any client session, and the client is not logged in now. A login that holds no iOS machine or lists no iOS simulators does not count                                                                                                 |
+| Argent cannot run its Argent Cloud client, with the reason                     | A Mac with Xcode, where the client cannot run for a reason that you can fix (for example, Node.js runs under Rosetta)                                                                                                                                                                                            |
+| Argent Cloud simulators could not be listed, with the error of the client      | The client fails for a different reason. On a Mac with Xcode, only when Argent Cloud iOS simulators were listed in the last 30 days, the client refuses the session name in `ARGENT_CLOUD_SESSION`, or a daemon refuses the client. When the daemon cannot start, the note names the home directory as the cause |
+| No Android SDK found                                                           | Argent finds neither `adb` nor `emulator`                                                                                                                                                                                                                                                                        |
+| The iOS list can be incomplete                                                 | `simctl list` does not answer within 10 seconds                                                                                                                                                                                                                                                                  |
+| Xcode must install its components                                              | Xcode waits for its first launch                                                                                                                                                                                                                                                                                 |
+| The rules for a device of another application                                  | The list has an `external` device                                                                                                                                                                                                                                                                                |
+| The prefix for `adb` commands                                                  | Argent uses an adb server that is not the default one                                                                                                                                                                                                                                                            |
 
 Through the MCP server, `list-devices` returns a shorter text than the SDK and `argent run`:
 
@@ -78,7 +82,7 @@ If Argent cannot check the device after the uninstall, the tool also fails and d
 
 On a local iOS simulator, the tool fails and does not install the `.app` if the uninstall does not finish within 30 seconds.
 
-On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an `argent-cloud` step that does not finish within 30 seconds.
+On a local iOS simulator, `boot-device`, `launch-app`, `restart-app`, `reinstall-app`, and `open-url` give `error_kind: "timeout"` when a `simctl` step does not finish within its time limit. The message names the step and the limit. On a remote simulator, `launch-app` and `restart-app` do the same for an Argent Cloud client step that does not finish within 30 seconds.
 
 On Android, `launch-app` and `restart-app` start the app with `am start -W`. Android waits until the app draws its first screen. On most devices, Android stops waiting after 10 seconds. A slow cold start can take longer. Then Android prints `Status: timeout`. Android started the app, but the app can still show a blank or splash screen. In this case, the tool succeeds and returns a `note`. Wait for the screen of the app before the next action. The tool fails when Android does not start the app (for example, when the activity does not exist).
 
@@ -161,7 +165,7 @@ On a remote iOS simulator:
 
 - The machine that hosts the simulator folds it and moves the input, the stream, and a recording to the active panel.
 - The `fold` result does not give the size of the panel.
-- A fold made outside Argent must go through `argent-cloud fold`.
+- A fold made outside Argent must go through the `fold` command of the Argent Cloud client: `argent cloud fold`, or `argent-cloud fold` of a standalone client.
 
 On an Android emulator:
 
@@ -176,6 +180,15 @@ Argent supports physical iPhones. Physical iPads are not supported. `list-device
 For network access, CoreDevice must report `transportType: localNetwork`. Argent brings the tunnel up on the first call and needs its IPv6 address in `fc00::/7`. Argent binds its runner to this address. Processes that can reach the tunnel endpoint can send runner commands. If the runner stops answering on its tunnel address (for example, after the address changes), Argent restarts it on the current address and retries the call once.
 
 See [Physical iOS devices](/docs/features/physical-ios-devices) for signing requirements and the app-scoped interaction contract.
+
+`list-devices` adds two fields to a device when a tool call used a service of the device and that service is still open:
+
+- `inUse` is `true`.
+- `idleSeconds` is the time in seconds since a tool last used the device. It is `0` while a tool call is using the device.
+
+A device that is not running does not get the fields.
+
+All agents that use the same Argent installation share one tool-server. Thus, a different agent can be the agent that uses the device. The fields are for information only, and Argent does not refuse a device because of them. The fields do not show devices that other Argent installations or other programs use. Tools that only run a platform command, such as `reinstall-app`, do not count as use. Native profiling, `native-network-logs` and `network-conditions` on Android, and screen recording do not count as use. On a Mac app, `native-profiler-start` counts as use. On Android, `keyboard` does not count as use, and `describe` counts only when the Argent helper app reads the screen. On Android TV, `tv-remote` does not count as use. On a local device, `screen-recording-start` counts as use. `boot-device` does not count as use while the device boots. A debugger session does not count as use when the agent connects it with a `logicalDeviceId`. This occurs when two or more devices share one Metro server. A HarmonyOS device never gets the fields. On a Vega device, only debugger tools and network tools count as use.
 
 With `macos-apps` enabled, `list-devices` includes Mac apps that Argent started and that are still running. See [Mac app IDs and kinds](#start-and-restart-an-app).
 
@@ -495,17 +508,17 @@ The audio tool needs an iOS simulator on the same Mac as the tool-server or on A
 | `network-capture-stop`         | Stop network capture or mark the end of a Chromium capture window                                                                                   |
 | `await-network-request`        | Wait for a matching request in the current capture window, or check that none is sent                                                               |
 
-When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise.
+When the expression of `debugger-evaluate` returns a Promise, Argent waits up to 10 seconds and returns the value it resolves to. A rejection fails the call with the reason. On Vega and on React Native 0.75 and older, the result is the internal fields of the Promise. In string results, object keys, and thrown runtime exceptions, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
 
 For react-native-macos and Mac Catalyst apps, see [JavaScript debugging on a Mac app](#javascript-debugging-on-a-mac-app).
 
 Give `debugger-connect` the device ID from `list-devices`. When several devices share one Metro, Metro does not list those device IDs, so Argent finds the device by its name:
 
-| Device         | Name that Argent compares with the name that Metro reports                         | Other devices that must not have the same name |
-| -------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
-| iOS simulator  | The name of the simulator                                                          | The other booted simulators                    |
-| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version | The other devices that adb lists               |
-| Other devices  | No name. Use the `logicalDeviceId`.                                                | Not applicable                                 |
+| Device         | Name that Argent compares with the name that Metro reports                              | Other devices that must not have the same name |
+| -------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| iOS simulator  | The name of the simulator                                                               | The other booted simulators                    |
+| Android device | `<model> - <release> - API <level>`, from `ro.product.model` and the build version      | The other devices that adb lists               |
+| Other devices  | No name, also for a physical iPhone, which reports `iPhone`. Use the `logicalDeviceId`. | Not applicable                                 |
 
 Then the app writes a marker to its device log, and Argent reads the log of the device to confirm that the app runs there. A device that Argent does not list can report the same name (for example, a device on another adb server or on the network).
 
@@ -520,9 +533,11 @@ After Argent finds a device by its name, the device ID stays bound to the app on
 - `tail`: the number of entries. The default is 20 and the maximum is 100.
 - `levels`: the console levels to return (for example, `["warning", "error"]`). The levels are the CDP names, so `console.warn` is `warning`.
 
-Argent cuts each message in `entries` to 300 characters. The counts and the clusters do not change with these parameters. Argent stops the capture after 50,000 entries in one session.
+Argent cuts each raw message in `entries` to 300 characters (a placeholder rendered across the cut can make the redacted string longer). The counts and the clusters do not change with these parameters. Argent stops the capture after 50,000 entries in one session.
 
-On Chromium, the log also contains uncaught errors and unhandled promise rejections as `error` entries, and the messages of the browser itself, such as a failed resource load, which starts with its URL. In a message of the browser, a secret value shows as its `{{secret:NAME}}` placeholder. Selecting a tab again does not add its earlier messages a second time.
+On Chromium, the log also contains uncaught errors and unhandled promise rejections as `error` entries, and the messages of the browser itself, such as a failed resource load, which starts with its URL. Selecting a tab again does not add its earlier messages a second time.
+
+Across React Native and Chromium, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder in console messages, uncaught errors, browser messages, and source paths; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Argent redacts `file` when it writes each line (reloading secrets files about once per second). A secret that Argent learns later shows as its placeholder in `entries` and `clusters` while that value stays in memory and fits whole inside the preview, while earlier lines in `file` stay as written.
 
 ### Network capture on iOS, Android, and Mac apps
 
@@ -575,7 +590,7 @@ On Mac apps, keep `macos-app-<bundle id>` for start, stop, and JS reads. Omit `l
 
 Native logs exclude requests to the Metro port on loopback addresses and, on Android, `10.0.2.2`. Requests to Metro on a LAN address can still appear. The JavaScript log filters local Metro bundle and development traffic.
 
-Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in network results](/docs/reference/configuration#secrets-in-network-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
+Argent redacts sensitive headers. In the results of the network tools, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results). Text previews show up to 1,000 characters with a truncation notice when needed. Argent omits binary response bodies and binary native request bodies. If an upload is still in progress, read the details again after it ends.
 
 Read native bodies before the app exits. Argent can reuse recently read bodies, up to 64 per app, subject to retention limits. On Apple platforms, some inline UTF-8 request bodies survive the process without a prior read.
 
@@ -735,6 +750,8 @@ On a Mac, native capture requires a supported build started by Argent. Quit a co
 | ------------------ | ------------------------------------------------------ |
 | `chromium-tabs`    | List, switch, open, and close tabs or `BrowserWindow`s |
 | `chromium-cookies` | Read and write cookies, including `HttpOnly` ones      |
+
+In `chromium-cookies` (`get`) and `chromium-storage` (`get`) results, each value of a [secret](/docs/reference/configuration#secrets) shows as its `{{secret:NAME}}` placeholder; see [Secrets in tool results](/docs/reference/configuration#secrets-in-tool-results).
 
 ### Network capture on Chromium and Electron
 
@@ -1195,7 +1212,11 @@ See [Mac app limits](/docs/features/mac-apps#limits) for unsupported app types a
 
 If Argent cannot read the UI hangs table from an Instruments trace, `profiler-load`, `profiler-stack-query`, and `profiler-combined-report` report missing hang data. An empty table gives a count of zero hangs.
 
-Argent caps Instruments recordings at 10 minutes on iOS simulators and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+Argent caps Instruments recordings at 10 minutes on iOS simulators, physical iPhones, and [Mac apps](#profiling-a-mac-app). Call `native-profiler-stop` to recover the available trace after the cap or an unexpected exit.
+
+On a physical iPhone, `native-profiler-start` requires an installed development build with debugging enabled. Pass the bundle ID as `app_process` to select the app. If you omit it, Argent chooses its current app if it still runs, or the only running development app.
+
+For an iPhone attach, Argent defaults to Time Profiler with Leaks. Leak results include the object type and size. For allocation stacks, omit `template_path` and set `malloc_stack_logging: true`. Instruments uses the bundled template to launch the app after Argent terminates any running instance.
 
 While stop is saving and exporting on the same target, a second stop joins the first. Start and analyze wait for it to finish. Retry `profiler-load` or `profiler-combined-report` after stop completes if the tool reports that the capture is still in progress.
 
@@ -1346,10 +1367,13 @@ Staged through [Argent Lens](/docs/features/lens) so you can compare proposals a
 
 | Tool             | Description                                                                 |
 | ---------------- | --------------------------------------------------------------------------- |
+| `get-skill`      | Read an Argent skill or one of its reference guides, or list the skills     |
 | `update-argent`  | Apply a pending Argent update                                               |
 | `dismiss-update` | Postpone the update reminder and the automatic update for a number of hours |
 
-Argent hides these tools and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
+`get-skill` takes an optional `name` and an optional `reference`. Omit `name` to list the available skills and their reference files. Pass `name` to read `SKILL.md` for that skill. Pass `name` and `reference` (`references/ios-device-setup.md` or `ios-device-setup.md`) to read a reference guide linked from a skill; `get-skill` ignores trailing `#anchor` fragments and resolves relative links to `SKILL.md` or another bundled skill. Passing `reference` without `name`, or passing an unknown `name` or `reference`, returns an error that lists the valid options. Argent lists and reads `argent-lens` only on macOS, and only when the `argent-lens` flag is on.
+
+Argent hides `update-argent`, `dismiss-update`, and the update reminder when `ARGENT_DISABLE_UPDATE_CHECK` is `1` or `true`. That variable does not hide `get-skill`. See [Tool-server environment variables](/docs/reference/configuration#tool-server).
 
 ## SDK-only tools
 

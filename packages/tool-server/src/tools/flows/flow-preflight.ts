@@ -168,6 +168,27 @@ function isUnknownArg(
 }
 
 /**
+ * Nested `unrecognized_keys` issues from the tool's own Zod schema, so
+ * preflight and `invokeTool` share one source of truth. Top-level unknown keys
+ * are checked separately above (where former param names, bound device keys,
+ * and retired-field guidance live).
+ */
+function* nestedUnrecognizedKeysIn(
+  def: CallableTool,
+  args: Record<string, unknown>
+): Generator<string> {
+  const parsed = def.zodSchema?.safeParse(args);
+  if (!parsed || parsed.success) return;
+  for (const issue of parsed.error.issues) {
+    if (issue.code !== "unrecognized_keys" || issue.path.length === 0) continue;
+    const prefix = issue.path.join(".");
+    for (const k of (issue as { keys?: readonly string[] }).keys ?? []) {
+      yield `${prefix}.${k}`;
+    }
+  }
+}
+
+/**
  * The retired keys in one invocation's args, and the unknown ones unless
  * `bound` is undefined.
  */
@@ -183,6 +204,11 @@ function* refusedArgsIn(
     const guidance = retiredKeyGuidance(props[key]);
     if (guidance !== undefined) yield { where, tool, key, guidance };
     else if (bound && isUnknownArg(def, tool, key, bound)) yield { where, tool, key };
+  }
+  if (bound) {
+    for (const nestedKey of nestedUnrecognizedKeysIn(def, args)) {
+      yield { where, tool, key: nestedKey };
+    }
   }
 }
 
@@ -231,8 +257,8 @@ function* nestedInvocations(
  * this to move that refusal to load time.
  *
  * An unknown key is looked for inline only in run-sequence's steps, the one
- * carrier known to dispatch them: elsewhere the `{ tool, args }` shape may be
- * data a nested schema strips.
+ * carrier known to dispatch them: elsewhere a `{ tool, args }` object is plain
+ * data, not a nested tool dispatch.
  *
  * An unknown tool is skipped: that step already fails on its own, with a better
  * message than a missing schema could produce here.
@@ -766,6 +792,7 @@ function toolArgsRefusal(
   const parsed = def.zodSchema?.safeParse(args);
   if (!parsed || parsed.success) return undefined;
   const issues = parsed.error.issues.filter((issue) => {
+    if (issue.code === "unrecognized_keys") return false;
     const key = String(issue.path[0]);
     if (BOUND_KEYS.includes(key)) return false;
     const value = args[key];

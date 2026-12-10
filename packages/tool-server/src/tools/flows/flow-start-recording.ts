@@ -87,6 +87,7 @@ const zodSchema = z.object({
         .optional(),
       runtimeKind: z.enum(RUNTIME_KINDS).optional(),
     })
+    .strict()
     .optional()
     .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
   overwrite: z
@@ -118,7 +119,7 @@ export const flowStartRecordingTool: ToolDefinition<
 > = {
   id: "e2e-start-recording",
   description: `Start recording an e2e test in \`.argent/e2e/<name>.yaml\`. Starting over replaces the entire file. A saved test with steps on the tool-server's host is replaced only with \`overwrite: true\`. Pass \`requires\` and \`vars\` again to retain them. Restart runs any pending fragment cleanup.
-Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill first. Not for Apple TV or Android TV.
+Use when capturing a reusable sequence of device actions for replay; load the \`argent-create-e2e\` skill (or call \`get-skill\`) first. Not for Apple TV or Android TV.
 Record live steps with \`e2e-add-step\` (start standalone tests with \`restart-app\`; use \`executionPrerequisite\` for fragments), \`e2e-add-echo\`, and \`e2e-add-script\`, then call \`e2e-finish-recording\`. Edit the YAML only after finishing.
 Returns \`{ message, e2eTestFile, savedTo, restarted?, discardedSteps?, fragmentShutdown? }\`. Fails if a saved test with steps exists and \`overwrite\` is not true, or if the target file or directory cannot be written.`,
   zodSchema,

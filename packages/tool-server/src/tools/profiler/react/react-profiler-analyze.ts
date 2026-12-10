@@ -74,12 +74,14 @@ async function unrelatedPaths(a: string, b: string): Promise<boolean> {
   return outside(relative(from, to)) && outside(relative(to, from));
 }
 
-const annotationSchema = z.object({
-  offsetMs: z.coerce
-    .number()
-    .describe("Ms since profiling started (`tapTimestampMs - startedAtEpochMs`)."),
-  label: z.string().describe("Action label."),
-});
+const annotationSchema = z
+  .object({
+    offsetMs: z.coerce
+      .number()
+      .describe("Ms since profiling started (`tapTimestampMs - startedAtEpochMs`)."),
+    label: z.string().describe("Action label."),
+  })
+  .strict();
 
 const zodSchema = z.object({
   port: metroPortField,

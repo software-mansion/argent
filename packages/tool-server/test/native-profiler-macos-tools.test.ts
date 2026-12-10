@@ -18,12 +18,15 @@ class FakeXctrace extends EventEmitter {
   pid = 6262;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
-  stdout = new EventEmitter();
-  stderr = new EventEmitter();
+  stdout = Object.assign(new EventEmitter(), { closed: false });
+  stderr = Object.assign(new EventEmitter(), { closed: false });
   kill = vi.fn((signal: NodeJS.Signals = "SIGTERM") => {
     queueMicrotask(() => {
       if (this.exitCode !== null || this.signalCode !== null) return;
       this.signalCode = signal;
+      // Its output has ended by the time the stop reads it.
+      this.stdout.closed = true;
+      this.stderr.closed = true;
       this.emit("exit", null, signal);
     });
     return true;

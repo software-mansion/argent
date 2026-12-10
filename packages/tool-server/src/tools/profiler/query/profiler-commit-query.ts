@@ -500,10 +500,12 @@ export function getTopComponents(
     }));
 }
 
-const timeRangeSchema = z.object({
-  start: z.coerce.number().describe("Start ms."),
-  end: z.coerce.number().describe("End ms."),
-});
+const timeRangeSchema = z
+  .object({
+    start: z.coerce.number().describe("Start ms."),
+    end: z.coerce.number().describe("End ms."),
+  })
+  .strict();
 
 const zodSchema = z.object({
   port: metroPortField,
