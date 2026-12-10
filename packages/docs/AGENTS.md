@@ -63,6 +63,8 @@ Links between pages are absolute from the site root: `/docs/...` for the toolkit
 - MCP tools, CLI, config keys, or e2e test files: Update the matching page in
   `docs/reference/`. If the user-facing capability changes, also update `docs/features/`.
 - Install, platforms, editor setup, or telemetry: Update `docs/fundamentals/`.
+- Platform support: Update `docs/fundamentals/supported-platforms.mdx` and the checker data in
+  `src/components/PlatformChecker/platforms.ts` together.
 - New capability: Add a `docs/features/` page and a `docs/reference/` entry.
 
 ## Writing style
