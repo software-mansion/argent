@@ -350,7 +350,7 @@ The tool-server ignores a value that is not a positive integer. A proxy that clo
 
 This header carries secret values for `POST /tools/<name>`. Encode a JSON object as base64. Use secret names as keys and strings as values. Include only names the call uses. Send `{}` encoded as base64 when there are no values.
 
-Current Argent clients send the header on every local call. Over a link, they send it when the call contains a secret placeholder and `forward-secrets` is on or the run uses a secrets file. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
+Current Argent clients send the header on every local call. Over a link, they send it when the call contains a secret placeholder and either `forward-secrets` is on or a secrets file gives a value for one of those placeholders. See [Secrets over a link](/docs/reference/configuration#secrets-over-a-link).
 
 | Request headers                                                                    | Secret lookup order                                 |
 | ---------------------------------------------------------------------------------- | --------------------------------------------------- |
