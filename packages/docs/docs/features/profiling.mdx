@@ -2,14 +2,22 @@
 sidebar_position: 3
 sidebar_label: Profiling
 title: Profile React Native and native apps with an AI agent
-description: Argent profiles the running app with Hermes, React DevTools, Xcode Instruments, and Perfetto. The agent finds components that render too often, CPU hot spots, UI hangs, and memory leaks.
+description: Your agent records a profile of the running app and finds slow renders, CPU hot spots, UI hangs, memory leaks, and slow iOS launches.
 sidebar_custom_props:
   icon: gauge
 ---
 
 # Profiling
 
-Argent records a profile of the running app. The agent reads the profile. The agent tells you which component renders too often, which function uses the CPU, and where the app hangs or leaks memory.
+When the app feels slow, your agent records a profile while it uses the app. Then the agent reads the report and tells you why. Your agent can find:
+
+- [Components that render too often or too slowly](#slow-screens-and-renders).
+- [Functions that use the most CPU time](#cpu-time), in JavaScript and in native code.
+- [UI hangs](#ui-hangs), when the app stops responding to touches.
+- [Memory leaks](#memory) on iOS and Mac, and memory growth on Android.
+- [The render that caused a hang](#the-render-that-caused-a-hang).
+- [The launch time of an iOS app](#profiling-app-launches), and the work that slows the launch.
+- [Whether a fix helped](#compare-before-and-after).
 
 <Video
   src="/video/profiling.mp4"
@@ -18,82 +26,106 @@ Argent records a profile of the running app. The agent reads the profile. The ag
   caption="The agent profiles a comments screen and finds a component that renders on every tick"
 />
 
-## Profilers
+## Two profilers
 
 Argent has two profilers. The agent can run one profiler or both profilers at the same time.
 
-| Profiler | Platforms                                                                                                              | Engine                    | Data                                                              |
-| -------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------- | ----------------------------------------------------------------- |
-| React    | iOS simulators, physical iPhones, Android, [React Native Mac apps](/docs/features/mac-apps#profile-a-react-native-app) | Hermes and React DevTools | JS CPU samples, React commits, renders of each component          |
-| Native   | iOS simulators, physical iPhones, Mac apps                                                                             | Xcode Instruments         | Native CPU time, UI hangs, memory leaks                           |
-| Native   | Android                                                                                                                | Perfetto                  | Native CPU time, UI hangs with the jank reason, GC, memory growth |
-
-The React profiler connects to the Hermes runtime of the app through the debugger. Thus the app must run in a debuggable build. The native profiler attaches to the process of the app on the device. On an iOS simulator, the native profiler does not need a special build. On a physical iPhone, install a development build with debugging enabled. See [Profile your Mac app](/docs/features/mac-apps#profile-your-app) for Mac build requirements. On Android, the app must be a debug build or be profileable. Without this, the native profile has no CPU call stacks. To make a release build profileable, add `<profileable android:shell="true"/>` under `<application>` in `AndroidManifest.xml`.
+- **The React profiler** records how React updates the screen and which JavaScript functions run. It works in React Native apps on iOS simulators, physical iPhones, Android, and [Mac](/docs/features/mac-apps#profile-a-react-native-app).
+- **The native profiler** records the native work of the app: CPU time, hangs, and memory. It works in any app on iOS simulators, physical iPhones, Android, and [Mac](/docs/features/mac-apps#profile-your-app). On iOS and Mac it uses Xcode Instruments. On Android it uses Perfetto.
 
 ## A profiling session
 
-A profiling session has four steps. The agent does each step with one tool.
+1. The agent starts the profiler.
+2. You or the agent use the app. The agent can tap, swipe, and type with the [interaction tools](/docs/features/interacting-with-apps). The profile contains only this part of the session.
+3. The agent stops the profiler. Argent saves the data.
+4. The agent reads a report of the problems that Argent found.
 
-1. The agent starts the profiler. From this moment, Argent records the data.
-2. You or the agent use the app. The agent can tap, swipe, and type in the app with the [interaction tools](/docs/features/interacting-with-apps). This is the only part of the session that the profile contains.
-3. The agent stops the profiler. Argent collects the data and writes it to disk.
-4. The agent analyzes the data. Argent returns a report in Markdown.
+Screenshots and element reads use CPU on the device and change the results. Thus, while a profiler records, Argent does not take a screenshot or read the elements on screen after each action, such as a tap, a swipe, or typing. The agent can still do both when it must see the screen.
 
-A screen capture uses CPU on the device. On a phone, it also raises the clock speeds and makes the app look faster than it is. Thus Argent keeps the screen capture low while a profiler records:
+## Slow screens and renders
 
-- Argent does not add the screenshot and the element tree after each interaction. The agent can still take a screenshot or read the element tree when it must see the screen. Each interaction still waits until the screen stops changing, so they show the screen after the interaction.
-- On an Android emulator or device, Argent tells the simulator-server to capture the screen only for a screenshot. This needs a simulator-server version with on-demand screenshots.
-  - On an emulator, a screenshot takes one frame in about 100 ms. The capture does not start.
-  - On a physical device, a screenshot takes about 150 ms to 200 ms. It starts the capture for a short time.
-  - Taps and swipes do not start the capture.
+Each time the state of the app changes, React renders the components again and updates the screen. The React report lists the slow updates. An update is slow when it takes 16 ms or more, which is longer than one frame at 60 frames per second.
 
-Argent keeps returning screenshots and element trees if it cannot match a React recording to the device you are using. This can happen when several devices share Metro.
+For each slow update, the report shows which components rendered, what started the update, and which props changed. The report also lists the components that rendered most often or for the longest time. For these components, it gives the source file and line. For the five slowest components, it adds a suggestion and the code. Thus the agent can propose a fix.
 
-When no profiler records, a screenshot does not wait for the screen capture.
+## CPU time
 
-When the agent runs both profilers, the agent can also ask for a combined report. Argent aligns the native hangs with the React commits on the wall clock. Thus the report tells you which React commit caused which hang.
+The React profiler shows which JavaScript functions use the most CPU time. The native profiler shows the same for native code. The agent can look at one time window, one function and its callers, or one component.
 
-## The report
+On iOS and Mac, the report shows the CPU time of Argent and Instruments apart from the time of the app. Thus you can tell the cost of profiling from the work of the app.
 
-The React report lists the hot commits. A commit is hot when it takes 16 ms or more. For each hot commit, the report shows which components rendered, which component triggered the cascade, and which props changed. The report ends with a table of the components that rendered most.
+## UI hangs
 
-The report also shows the share of the session that React spent rendering, and the largest share in one second. Idle time decreases the share of the session, but not the one-second value. When no commit is hot, the report lists the app components that use the most re-render time. A report with hot commits contains this list only when the list names a component that the table does not contain. A component that re-renders often but uses little time is not in the list. If Argent cannot read the source of the project, the list can also contain library components. The report does not say that the session is good or bad.
+A hang is a time when the main thread of the app is busy and the app does not respond. The native report lists each hang and its length. On iOS and Mac, it also shows the app functions that ran during the hang.
 
-The native report lists the CPU hotspots, the hangs, and the memory leaks. Each entry has a severity indicator and a suggestion.
+On Android, the report also gives the reason Android reports for the missed frame. It shows how much of the hang the Android runtime spent on memory cleanup.
 
-Instruments reports list CPU time spent by Argent and Instruments separately from app hotspots. Hang reports label functions from either tool so you can recognize profiler and automation overhead.
+## Memory
 
-The React report gives the file and the line of the components in its table that are in the project. When several files define the same name, the report also names the other files. For the five components with the highest render time, the report also shows a suggestion and, if it has the file, 50 lines of source. Thus the agent can propose a fix for the component.
+On iOS and Mac, the native profiler finds leaked objects. The report shows how much memory leaked. When Instruments can tell, it also shows which code created the objects. On Android, the report shows how much the memory of the app grew during the session. Memory growth is a weak sign of a leak.
 
-## Further investigation
+## The render that caused a hang
 
-After the report, the agent can query the stored data without a new recording.
+When both profilers record at the same time, the agent can ask for a combined report. Argent matches the native hangs with the React updates by time. Thus the report tells you which React update caused which hang.
 
-| Query         | Content                                                                                             |
-| ------------- | --------------------------------------------------------------------------------------------------- |
-| Commits       | The commits of one component or of a time window, the cascade tree of a commit, or render counts    |
-| CPU           | The top functions, the CPU in a time window, the call tree of a function, or the CPU of a component |
-| Native stacks | The stacks during a hang, the callers of a function, the CPU of each thread, or the leaked objects  |
+## Profiling app launches
 
-Argent writes each session to disk in a directory with the name `argent-profiler-cwd` in the temporary directory of the system. The agent can load a session from disk later and query it again. Thus you can compare the profile before and after a change.
+On iOS, the agent checks how fast the app launches. Argent has two ways to do this:
+
+- **A measurement** times five launches of the app. Use it to get a baseline, and to check if a change made the launch faster or slower.
+- **A launch trace** records one launch with Xcode Instruments. Use it to find the functions that use the most CPU time before the first frame.
+
+The agent queries a launch trace in the same way as other native profiles.
+
+Before a launch measurement or trace:
+
+- **Use a Release build.** Debug build timings do not show the real launch time. Argent cannot detect the build configuration of an installed app, so the agent builds and installs a Release build first.
+- **Use a physical iPhone.** A simulator runs on the hardware of your Mac, so its timings do not show iPhone performance. The agent uses a simulator only with your permission.
+- **Let Argent sign its runner.** On a physical iPhone, a measurement uses the Argent test runner on the phone. Argent signs the runner with a development team from your Xcode account. A launch trace does not need the runner.
+- **Rebuild after each change.** After a change to native code or JavaScript, the agent builds and installs the app again before the next measurement.
+
+Launch profiling is available on iOS only. See [iOS launch analysis](/docs/reference/tools#ios-launch-analysis) in the tools reference for the options.
+
+## Compare before and after
+
+Argent saves each session to disk. The agent can load an earlier session and query it again without a new recording. Thus the agent can apply a fix, profile the same steps again, and compare the two sessions.
+
+## Before you start
+
+- **React profiler.** Run a development build that loads its JavaScript from Metro.
+- **iOS simulator.** The native profiler does not need a special build.
+- **Physical iPhone.** Install a development build with debugging enabled.
+- **Android.** Use a debug build or a profileable build. Without this, the native profile has no call stacks. To make a release build profileable, add `<profileable android:shell="true"/>` under `<application>` in `AndroidManifest.xml`.
+- **Mac apps.** See [Profile your Mac app](/docs/features/mac-apps#profile-your-app) for the build requirements.
 
 ## Example instructions
 
 - “This screen scrolls slowly. Profile the scroll and tell me which component causes it.”
 - “Start both profilers, open the details screen, and show me the hangs.”
 - “Find the components that render more than 50 times during the session.”
+- “Measure the launch time of the app on my iPhone.”
 - “Apply the fix, profile the same interaction again, and compare the results.”
 
 ## Limits
 
-- Profiling is unavailable for Chromium and Electron apps.
-- Argent records the data from the start of the session only. Start the session before you do the interaction.
-- One session at a time can own the React profiler of an app. If another agent owns the session, Argent tells the agent who the owner is. The agent must ask you before it takes over the session.
-- A session is stale after 5 minutes without a heartbeat. Only `react-profiler-status`, `react-profiler-renders`, and `react-profiler-fiber-tree` calls refresh the heartbeat, so a long recording can go stale while you use the app. An agent on another tool-server can take over a stale session without asking you. Argent tells both agents about the takeover. On React Native 0.84 and older, Metro allows one debugger for each app. A call from a second tool-server disconnects the first tool-server. Argent reports this loss to the first agent as a lost debugger connection, not as a takeover.
-- Agents on one tool-server share its sessions, because Argent cannot tell these agents apart. An agent can find a session that another agent started. If this session is stale, Argent tells the agent to ask you before it discards the session.
-- A JavaScript reload ends a React recording. After a lost debugger connection, Argent cannot collect the recording, even if the app continues to record. In both cases, Argent does not keep the data. The agent can ask Argent if the last recording was saved or lost.
-- A component that unmounts before the session stops can lose its name in the report. The report shows the duration of this work under “unattributed.”
-- Instruments can report a leak after it completes a check that started after the leak. Keep recording for about 25 seconds after the suspected leak. On Android, memory growth is a weak signal of a leak.
-- Native network capture can affect timings. If the profiler warns about capture, ask the agent to stop it and restart the app. When a device provider owns capture, turn it off there. See [Network inspection](/docs/features/network).
+- Profiling is not available for Chromium, Electron, and Vega apps.
+- A launch trace ends at the first frame. A launch measurement also ends there, unless the app registers extended launch tasks with iOS. Later work, such as JavaScript bundle loading or the first render of a React Native screen, is not in the result. The first frame is often only a splash screen.
+- A launch trace on a simulator has no launch phases.
+- On a simulator, Xcode 26.4.x stalls when it records a launch. Argent stops before it launches the app. Use Xcode 27 or a physical iPhone.
+- With Xcode 26.4.1, the export of a launch trace can crash, so the result can be incomplete. Open the saved trace in Instruments, or use Xcode 27 and record again.
+- On iPhones with iOS 18, a measurement can return fewer than five launches. Argent reports the number of launches. Run the measurement again for a full set.
+- Argent records from the start of the session only. Start the profiler before you do the interaction.
+- The native profiler stops recording after 10 minutes.
+- Agents that use the same [tool-server](/docs/fundamentals/mcp-server) share its React recordings. One tool-server at a time can record a React profile of an app. If an agent on another tool-server records, the agent asks you before it takes over.
+- A React recording that no agent checks for 5 minutes is stale. An agent on another tool-server can take it over without asking you. Argent tells both agents about the takeover. An agent on the same tool-server asks you before it discards a stale recording.
+- On React Native 0.84 and older, a second tool-server or another debugger that connects to the same app disconnects the first tool-server. Its agent loses the recording and sees a lost debugger connection.
+- A JavaScript reload ends a React recording, and Argent does not keep its data. The same is true when the debugger connection is lost.
+- A component that unmounts before the session stops can lose its name in the report.
+- Instruments can report a leak only after a leak check that starts after the leak. Keep recording for about 25 seconds after the suspected leak.
+- Native network capture can change the timings. If the profiler warns about it, ask the agent to stop the capture and restart the app. See [Network inspection](/docs/features/network).
 
-Argent does this with the `react-profiler-*`, `native-profiler-*`, and `profiler-*` tools. The [tools reference](/docs/reference/tools) contains all tools.
+## Learn more
+
+- [Tools reference](/docs/reference/tools) for every profiling tool and its options.
+- [Mac apps](/docs/features/mac-apps#profile-your-app) for profiling on a Mac.
+- [Debugging](/docs/features/debugging) for logs, network requests, and the component tree.
