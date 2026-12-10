@@ -2,7 +2,7 @@
 sidebar_position: 2
 sidebar_label: Installation
 title: Install the MCP server for Claude Code, Codex, and Cursor
-description: Install Argent with npx argent@latest init. The wizard installs the package. It registers the MCP server in your editor. It copies the agent skills into your workspace.
+description: Install Argent with npx argent@latest init. The wizard installs the package. It registers the MCP server in your editor. It copies the agent skills.
 sidebar_custom_props:
   icon: download
 ---
@@ -105,7 +105,7 @@ The wizard does these steps:
 
 1. It asks how to install Argent: globally (the default) or in this project only. See [Choose an install type](#choose-an-install-type).
 2. It detects your editors and registers the Argent MCP server in the editors that you select.
-3. It copies the agent skills into your workspace.
+3. It copies the agent skills.
 
 <Video
   src="/video/installation-wizard.mp4"
@@ -114,7 +114,9 @@ The wizard does these steps:
   caption="The wizard detects your editors, then asks where the MCP server should live"
 />
 
-For a global install, the wizard also asks where to register the MCP server: in the current project, in all projects, or in a directory that you specify. With `--yes`, it uses the current project. The skills go to the same place. A project install always registers the MCP server in the current project.
+For a global install, the wizard also asks where to register the MCP server: in all projects, in the current project, or in a directory that you specify. By default, the wizard writes the global config of each editor, so the MCP server works in all projects. `--yes` uses the same default. To register the MCP server in the current project only, select **Local**. The skills go to the same place as the MCP server.
+
+The default is **Local** when the project already has an Argent entry in a project config. Thus, a new run keeps the project setup. VS Code has no global config, so the wizard writes `.vscode/mcp.json` in the project. An Argent entry in this file does not change the default. A project install always registers the MCP server in the current project. See [Config scope](/docs/reference/editors#config-scope).
 
 The MCP server gives the agent its usage guidance in the server instructions. For all projects, the wizard writes no rule file. For one project, the wizard also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
 
