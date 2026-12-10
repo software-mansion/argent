@@ -19,6 +19,7 @@ import {
   trackDebuggerOutcome,
   type DebuggerNotConnectedResult,
 } from "./not-connected";
+import { appSecretRedactor } from "../../utils/app-secrets";
 
 interface LogRegistryResponse extends LogStats {
   status: "connected";
@@ -85,7 +86,7 @@ export function createDebuggerLogRegistryTool(
 ): ToolDefinition<z.infer<typeof zodSchema>, LogRegistryResponse | DebuggerNotConnectedResult> {
   return {
     id: "debugger-log-registry",
-    description: `Get a summary of JS console logs captured from React Native<flag:macos-apps> (including Mac apps)</flag:macos-apps> or Chromium, with newest \`entries\` inline (truncated to 300 chars).
+    description: `Get a summary of JS console logs captured from React Native<flag:macos-apps> (including Mac apps)</flag:macos-apps> or Chromium, with newest \`entries\` inline (truncated to 300 chars). Secret values exposed to Argent show as {{secret:NAME}} placeholders (\`file\` is redacted when each line is written, so secrets sent later may remain raw in earlier lines of \`file\`).
 Use when investigating warnings, errors, or console output. Check \`entries\` first; Grep \`file\` for older/full lines (never Read it whole; up to 50k lines). Use \`debugger-status\` to check connection health.
 Returns \`{ status: "connected", file, entries, clusters, note? }\` (\`note\` flags missing/crashed prior sessions), or \`{ status: "not_connected", reason, guidance }\` (follow guidance; don't retry in a loop). Never fails when the runtime is simply unreachable.`,
     zodSchema,
@@ -108,8 +109,21 @@ Returns \`{ status: "connected", file, entries, clusters, note? }\` (\`note\` fl
         // No socket-state gate (unlike debugger-status): captured logs are
         // readable over a dead socket.
         const stats = api.logWriter.getStats();
-        const clusters = api.logWriter.getClusters(20);
-        const entries = api.logWriter.getRecent(params.tail ?? DEFAULT_TAIL, params.levels);
+        const redact = appSecretRedactor(ctx);
+        // Re-redact whole values at read time so secrets learned after a line was
+        // written are still masked in `entries` and `clusters`. Cut-spanning secrets
+        // known at write time are already masked by LogFileWriter before slicing.
+        const clusters = api.logWriter.getClusters(20).map((cluster) => ({
+          ...cluster,
+          message: redact(cluster.message),
+          ...(cluster.sourceFile !== undefined ? { sourceFile: redact(cluster.sourceFile) } : {}),
+        }));
+        const entries = api.logWriter
+          .getRecent(params.tail ?? DEFAULT_TAIL, params.levels)
+          .map((entry) => ({
+            ...entry,
+            message: redact(entry.message),
+          }));
 
         trackDebuggerOutcome("debugger-log-registry", "connected", params, ctx);
         const response: LogRegistryResponse = {
