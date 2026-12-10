@@ -7,6 +7,8 @@ sidebar_custom_props:
   icon: repeat-2
 ---
 
+# Record and replay e2e tests
+
 An e2e test is a recorded sequence of interactions with the app. The agent records the e2e test one time. Then the agent, or a CI job, replays the e2e test as many times as you need. Each replay follows the same path. Thus a manual reproduction, a smoke test, or a comparison of two builds becomes repeatable.
 
 <Video
@@ -118,4 +120,4 @@ The e2e tests in a directory without a `suite.config.yaml` file are independent.
 
 If the test needs inputs, ask the agent to [set vars before recording the steps that use them](/docs/reference/e2e-yaml#set-vars-while-recording).
 
-Argent does this with the `e2e-start-recording`, `e2e-add-step`, `e2e-add-echo`, `e2e-add-script`, `e2e-finish-recording`, and `e2e-execute` tools, and with the `argent e2e` command. The [tools reference](/docs/reference/tools) contains all tools. The [E2E YAML reference](/docs/reference/e2e-yaml) contains the file format and the command options.
+Argent does this with the `e2e-start-recording`, `e2e-add-step`, `e2e-add-echo`, `e2e-add-script`, `e2e-set-vars`, `e2e-finish-recording`, and `e2e-execute` tools, and with the `argent e2e` command. The [tools reference](/docs/reference/tools) contains all tools. The [E2E YAML reference](/docs/reference/e2e-yaml) contains the file format and the command options.
