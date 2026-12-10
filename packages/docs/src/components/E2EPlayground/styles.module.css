@@ -1,8 +1,8 @@
 .playground {
   --playground-accent: var(--swm-purple-light-100);
   --playground-accent-soft: var(--swm-purple-light-20);
-  --playground-pass: var(--swm-green-light-100);
-  --playground-fail: var(--swm-red-light-100);
+  --playground-pass: var(--swm-green-dark-120);
+  --playground-fail: var(--swm-red-dark-120);
   --playground-muted: var(--swm-navy-light-60);
 
   margin: 24px 0;
@@ -130,8 +130,12 @@
   cursor: default;
 }
 
-.lineSelected:focus {
+.lineSelected:focus:not(:focus-visible) {
   outline: none;
+}
+
+.lineSelected .lineNumber {
+  color: inherit;
 }
 
 .lineNumber {
