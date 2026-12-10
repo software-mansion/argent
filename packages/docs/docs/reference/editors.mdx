@@ -32,6 +32,7 @@ By default, `argent init` writes the global config of each editor and installs t
 
 - You run `argent init --local`.
 - The project already has an Argent entry in a project config other than `.vscode/mcp.json`. `argent init` and `argent init --yes` keep the project config.
+- The project already has a local Argent install, and you run `argent init --yes`.
 - You select **Local** or a directory at the question “Install MCP server globally or locally?”
 
 `argent update` refreshes the config files that already have an Argent entry. It does not move them to another scope.
@@ -94,16 +95,16 @@ For this reason, `argent init` and `argent update` write `timeout: 600` on the A
 
 `argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question. `--no-allowlist` skips the step.
 
-| Editor        | What `argent init` writes                                                                                                           |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code   | `mcp__argent` in `permissions.allow` of `.claude/settings.json` (project) or `~/.claude/settings.json` (global)                     |
-| Cursor        | `argent:*` in `mcpAllowlist` of `~/.cursor/permissions.json`. Argent writes it only when the file already has an `mcpAllowlist` key |
-| Devin Desktop | `alwaysAllow: ["*"]` on the Argent entry, and `mcp__argent__*` in `permissions.allow` of `~/.config/devin/config.json`              |
-| Zed           | `agent.tool_permissions.default: "allow"` in the Zed settings file                                                                  |
-| Gemini CLI    | `trust: true` on the Argent entry                                                                                                   |
-| Codex CLI     | `approval_mode = "approve"` for each Argent tool under `mcp_servers.argent.tools`                                                   |
-| OpenCode      | `"argent*": true` under `tools`                                                                                                     |
-| Kiro          | `autoApprove: ["*"]` on the Argent entry                                                                                            |
+| Editor        | What `argent init` writes                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude Code   | `mcp__argent` in `permissions.allow` of `.claude/settings.json` (project) or `~/.claude/settings.json` (global)                            |
+| Cursor        | `argent:*` in `mcpAllowlist` of `~/.cursor/permissions.json`. Argent writes it only when the file already has an `mcpAllowlist` key        |
+| Devin Desktop | `alwaysAllow: ["*"]` on the Argent entry, and `mcp__argent__*` in `permissions.allow` of `~/.config/devin/config.json`                     |
+| Zed           | `agent.tool_permissions.default: "allow"` in the Zed settings file. This allows all tools in Zed, including the tools of other MCP servers |
+| Gemini CLI    | `trust: true` on the Argent entry                                                                                                          |
+| Codex CLI     | `approval_mode = "approve"` for each Argent tool under `mcp_servers.argent.tools`                                                          |
+| OpenCode      | `"argent*": true` under `tools`                                                                                                            |
+| Kiro          | `autoApprove: ["*"]` on the Argent entry                                                                                                   |
 
 VS Code and Hermes have no auto-approve setting that Argent can write.
 
