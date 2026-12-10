@@ -93,6 +93,8 @@
         // imports this itself at runtime, so nothing first-party imports it.
         "@fails-components/webtransport-transport-http3-quiche",
         "@modelcontextprotocol/sdk",
+        // Kept external by bundle-tools.cjs, so the bundles import it at runtime.
+        "argent-cloud",
         "tree-sitter",
         "tree-sitter-typescript",
         // devDependencies

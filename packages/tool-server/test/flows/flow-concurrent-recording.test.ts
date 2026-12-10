@@ -965,7 +965,8 @@ describe("flow-file writes as seen by a concurrent reader", () => {
     const target = flowPath(root, "alpha");
     await fs.mkdir(path.join(target, "occupied"), { recursive: true });
 
-    await expect(start(root, "alpha")).rejects.toThrow();
+    const err = await captureFailure(start(root, "alpha"));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.FLOW_FILE_WRITE_FAILED);
 
     // The failure must not leave a scratch file in the user's committed
     // .argent/e2e/ — nothing else ever sweeps it.

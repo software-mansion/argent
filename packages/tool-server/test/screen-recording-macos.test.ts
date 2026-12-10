@@ -7,7 +7,12 @@ import { getFailureSignal, FAILURE_CODES, Registry, TypedEventEmitter } from "@a
 
 vi.mock("../src/utils/macos-apps", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/utils/macos-apps")>();
-  return { ...actual, getTrackedMacosApp: vi.fn(), issueSandboxExtension: vi.fn() };
+  return {
+    ...actual,
+    getTrackedMacosApp: vi.fn(),
+    issueSandboxExtension: vi.fn(),
+    joinVideos: vi.fn(),
+  };
 });
 
 import {
@@ -20,7 +25,12 @@ import { startMacosCapture, stopMacosCapture } from "../src/tools/screen-recordi
 import { createScreenRecordingStartTool } from "../src/tools/screen-recording/screen-recording-start";
 import { recordingOutputPath } from "../src/tools/screen-recording/session-guards";
 import { WATERMARK_PNG_BASE64 } from "../src/tools/screen-recording/watermark-asset";
-import { getTrackedMacosApp, issueSandboxExtension, macosFailure } from "../src/utils/macos-apps";
+import {
+  getTrackedMacosApp,
+  issueSandboxExtension,
+  joinVideos,
+  macosFailure,
+} from "../src/utils/macos-apps";
 import { resolveDevice } from "../src/utils/device-info";
 import {
   __resetActiveScreenRecordingsForTesting,
@@ -41,6 +51,7 @@ import {
 const flag = useMacosAppsFlag();
 const mockTracked = vi.mocked(getTrackedMacosApp);
 const mockIssue = vi.mocked(issueSandboxExtension);
+const mockJoin = vi.mocked(joinVideos);
 
 /** The record of the app process the fake connection reaches. */
 const TRACKED = { pid: MAC_PID, sandboxed: false } as never;
@@ -730,6 +741,521 @@ describe("Mac app screen recording", () => {
     await registry.disposeService(MAC_URN);
     const { api: next } = await makeSession();
     expect((await errorOf(stopMacosCapture(next)))?.message).toContain(started.outputFile);
+  });
+});
+
+describe("Mac app screen recording across restarts", () => {
+  let tmpDir = "";
+  let restoreTmpdir: () => void = () => {};
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    __resetActiveScreenRecordingsForTesting();
+    __resetReapedSessionsForTesting();
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "argent-macos-recording-"));
+    restoreTmpdir = redirectTmpdir(tmpDir);
+    mockTracked.mockReturnValue(TRACKED);
+    // Joins as the helper does: the parts, in order, into a new file.
+    mockJoin.mockImplementation(async (parts, output) => {
+      const bodies = await Promise.all(parts.map((part) => fs.readFile(part, "utf8")));
+      await fs.writeFile(output, bodies.join("|"), { flag: "wx" });
+      return { durationMs: 7000 };
+    });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    restoreTmpdir();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * A fake library whose stop writes `video-<n>` for the n-th recording to the
+   * path that recording's start was given. `startFails(n)` refuses the n-th start.
+   */
+  function partsApp(startFails: (n: number) => Error | undefined = () => undefined) {
+    let outputPath = "";
+    let starts = 0;
+    return fakeMacosApp({
+      "ScreenRecording.start": (params) => {
+        const err = startFails(++starts);
+        if (err) throw err;
+        outputPath = params.outputPath as string;
+        return { width: 1600, height: 1000 };
+      },
+      "ScreenRecording.stop": () => {
+        writeFileSync(outputPath, `video-${starts}`);
+        return STOP_REPLY;
+      },
+    });
+  }
+
+  const startsOf = (calls: { method: string; params: Record<string, unknown> }[]) =>
+    calls.filter((c) => c.method === "ScreenRecording.start");
+
+  it("writes the part out before argent quits the app, records on in the new process, and joins the parts", async () => {
+    const { api } = await makeSession();
+    const { app, calls, connection, relaunch, currentConnection, observerCount } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+
+    await relaunch();
+    const next = currentConnection();
+    expect(next).not.toBe(connection);
+    expect(calls.map((c) => c.method)).toEqual([
+      "ScreenRecording.start",
+      "ScreenRecording.stop",
+      "ScreenRecording.start",
+    ]);
+    // The part ended over its own connection while it was still open; the next
+    // one started over the new process's connection, into a file of its own.
+    expect(calls.map((c) => c.opts?.connection)).toEqual([connection, connection, next]);
+    expect(calls[2]!.params.outputPath).not.toBe(calls[0]!.params.outputPath);
+    expect(api.recordingActive).toBe(true);
+
+    const stopped = await stopMacosCapture(api);
+    expect(calls.at(-1)).toMatchObject({
+      method: "ScreenRecording.stop",
+      opts: { connection: next },
+    });
+    expect(mockJoin).toHaveBeenCalledTimes(1);
+    const [parts, output] = mockJoin.mock.calls[0]!;
+    expect(parts).toHaveLength(2);
+    expect(output).toBe(started.outputFile);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1|video-2");
+    expect(stopped).toMatchObject({
+      outputFile: started.outputFile,
+      sizeBytes: "video-1|video-2".length,
+      durationMs: 7000,
+      wallClockMs: 2 * STOP_REPLY.wallClockMs,
+      trimmedMs: 2 * STOP_REPLY.trimmedMs,
+    });
+    expect(stopped.warning).toMatch(
+      /^The video joins 2 parts, cut where argent restarted the app\.$/
+    );
+    // Only the joined video is left, and a later restart has nothing to end.
+    expect(await fs.readdir(tmpDir)).toEqual([path.basename(started.outputFile)]);
+    expect(observerCount()).toBe(0);
+    expect(api.macos).toBeNull();
+  });
+
+  it("counts the time limit across restarts", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    await startMacosCapture(api, app, { ...START, timeLimitSeconds: 10 });
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    await relaunch();
+    expect(startsOf(calls).map((c) => c.params.timeLimitSeconds)).toEqual([10, 6]);
+
+    // The cap ends the recording 10 s after its start, not 10 s after the restart.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(api.pendingRetrieval).toBe(true);
+    expect(calls.filter((c) => c.method === "ScreenRecording.stop")).toHaveLength(2);
+
+    const stopped = await stopMacosCapture(api);
+    // The stop joined what the cap ended, without asking the app again.
+    expect(calls.filter((c) => c.method === "ScreenRecording.stop")).toHaveLength(2);
+    expect(mockJoin).toHaveBeenCalledTimes(1);
+    expect(stopped.warning).toMatch(/10s time limit/);
+  });
+
+  it("starts no part when the time limit ran out while the app restarted", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    const started = await startMacosCapture(api, app, { ...START, timeLimitSeconds: 5 });
+
+    await relaunch(MAC_PID, async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(startsOf(calls)).toHaveLength(1);
+
+    const stopped = await stopMacosCapture(api);
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toMatch(/5s time limit/);
+    expect(stopped.warning).toMatch(/The recording ended while argent was restarting the app\./);
+  });
+
+  it("starts no part with less than a second of the time limit left", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    await startMacosCapture(api, app, { ...START, timeLimitSeconds: 10 });
+
+    await relaunch(MAC_PID, async () => {
+      await vi.advanceTimersByTimeAsync(9_500);
+    });
+    expect(startsOf(calls)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(500);
+
+    const stopped = await stopMacosCapture(api);
+    expect(stopped.warning).toMatch(
+      /The recording did not go on after argent restarted the app: less than a second of the time limit was left\./
+    );
+  });
+
+  it("ends the video at the restart and says why when the next part cannot start", async () => {
+    const { api } = await makeSession();
+    const { app, relaunch } = partsApp((n) =>
+      n === 2 ? new Error("The window is protected from screen capture.") : undefined
+    );
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toMatch(
+      /^The recording did not go on after argent restarted the app: The window is protected/
+    );
+    expect(await fs.readdir(tmpDir)).toEqual([path.basename(started.outputFile)]);
+  });
+
+  it("starts nothing after a stop that came while the app restarted", async () => {
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+
+    let stopped: Awaited<ReturnType<typeof stopMacosCapture>> | undefined;
+    await relaunch(MAC_PID, async () => {
+      stopped = await stopMacosCapture(api);
+    });
+    expect(startsOf(calls)).toHaveLength(1);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped?.outputFile).toBe(started.outputFile);
+  });
+
+  it("waits for the part being written out when a stop comes during the quit", async () => {
+    const { api } = await makeSession();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let outputPath = "";
+    const { app, calls, relaunch } = fakeMacosApp({
+      "ScreenRecording.start": (params) => {
+        outputPath = params.outputPath as string;
+        return { width: 1600, height: 1000 };
+      },
+      "ScreenRecording.stop": async () => {
+        await held;
+        writeFileSync(outputPath, "video-1");
+        return STOP_REPLY;
+      },
+    });
+    const started = await startMacosCapture(api, app, START);
+
+    const restarting = relaunch();
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.method === "ScreenRecording.stop")).toBe(true)
+    );
+    const stopping = stopMacosCapture(api);
+    release();
+    await restarting;
+
+    const stopped = await stopping;
+    expect(stopped.outputFile).toBe(started.outputFile);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(startsOf(calls)).toHaveLength(1);
+  });
+
+  it("holds a restart that comes during the stop until the part is written out", async () => {
+    const { api } = await makeSession();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const events: string[] = [];
+    let outputPath = "";
+    const { app, calls, relaunch } = fakeMacosApp({
+      "ScreenRecording.start": (params) => {
+        outputPath = params.outputPath as string;
+        return { width: 1600, height: 1000 };
+      },
+      "ScreenRecording.stop": async () => {
+        await held;
+        writeFileSync(outputPath, "video-1");
+        events.push("written");
+        return STOP_REPLY;
+      },
+    });
+    const started = await startMacosCapture(api, app, START);
+
+    const stopping = stopMacosCapture(api);
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.method === "ScreenRecording.stop")).toBe(true)
+    );
+    const restarting = relaunch(MAC_PID, async () => {
+      events.push("quit");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual([]);
+    release();
+    await restarting;
+
+    expect(events).toEqual(["written", "quit"]);
+    expect((await stopping).outputFile).toBe(started.outputFile);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(startsOf(calls)).toHaveLength(1);
+  });
+
+  it("keeps the time left when the wall clock steps back", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, relaunch } = partsApp();
+    await startMacosCapture(api, app, { ...START, timeLimitSeconds: 600 });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    await relaunch();
+    expect(startsOf(calls).map((c) => c.params.timeLimitSeconds)).toEqual([600, 590]);
+  });
+
+  it("goes on in the same process when the app refuses to quit", async () => {
+    const { api } = await makeSession();
+    const { app, calls, connection, refuseQuit } = partsApp();
+    await startMacosCapture(api, app, START);
+
+    await refuseQuit();
+    expect(startsOf(calls)).toHaveLength(2);
+    expect(startsOf(calls).map((c) => (c as { opts?: unknown }).opts)).toEqual([
+      expect.objectContaining({ connection }),
+      expect.objectContaining({ connection }),
+    ]);
+    const stopped = await stopMacosCapture(api);
+    expect(mockJoin).toHaveBeenCalledTimes(1);
+    expect(stopped.warning).toBe(
+      "The video joins 2 parts, cut where argent tried to restart the app and it refused to quit. It misses what the app showed while argent waited for it to quit."
+    );
+  });
+
+  it("records on when argent starts the app again after it quit by itself", async () => {
+    const { api } = await makeSession();
+    const { app, calls, launch } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+
+    // The app crashed; launch-app starts it with no quit for argent to make.
+    await launch();
+    expect(startsOf(calls)).toHaveLength(2);
+
+    const stopped = await stopMacosCapture(api);
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-2");
+    expect(stopped.warning).toBe(
+      "Part 1 is not in the video: the app quit outside argent or crashed while recording it."
+    );
+    expect(await fs.readdir(tmpDir)).toEqual([path.basename(started.outputFile)]);
+  });
+
+  it("names the run of the app the video skips when a part failed to start before a later restart", async () => {
+    const { api } = await makeSession();
+    const { app, relaunch } = partsApp((n) =>
+      n === 2 ? new Error("The window is protected from screen capture.") : undefined
+    );
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+    await relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1|video-3");
+    expect(stopped.warning).toBe(
+      "The video joins 2 parts, cut where argent restarted the app. After argent restarted the app, the recording did not go on right away: The window is protected from screen capture."
+    );
+  });
+
+  it("says the recording ended during the restart when the cap comes before the app runs again", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, calls, closeConnection } = partsApp();
+    const started = await startMacosCapture(api, app, { ...START, timeLimitSeconds: 10 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    // argent quits the app, and the new process never connects.
+    const observer = vi.mocked(app.observeRelaunch).mock.calls[0]![0];
+    await observer.beforeQuit();
+    closeConnection();
+    await vi.advanceTimersByTimeAsync(8_000);
+
+    const stopped = await stopMacosCapture(api);
+    expect(startsOf(calls)).toHaveLength(1);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toMatch(/The recording ended while argent was restarting the app\./);
+  });
+
+  it("reports a failed start after a crash as every part lost, with both reasons", async () => {
+    const { api } = await makeSession();
+    const { app, launch } = partsApp((n) =>
+      n === 2 ? new Error("The window is protected from screen capture.") : undefined
+    );
+    await startMacosCapture(api, app, START);
+    await launch();
+
+    const err = await errorOf(stopMacosCapture(api));
+    expect(getFailureSignal(err)?.error_code).toBe(FAILURE_CODES.SCREEN_RECORDING_OUTPUT_MISSING);
+    expect(err?.message).toBe(
+      "Every part of the recording in com.example.Probe was lost. The recording did not go on after the app quit outside argent or crashed: The window is protected from screen capture. Part 1 is not in the video: the app quit outside argent or crashed while recording it."
+    );
+  });
+
+  it("names the restart the video ends at when two restarts in a row cannot start a part", async () => {
+    const { api } = await makeSession();
+    const { app, relaunch } = partsApp((n) =>
+      n === 2 ? new Error("first failure.") : n === 3 ? new Error("second failure.") : undefined
+    );
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+    await relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toBe(
+      "The recording did not go on after argent restarted the app: first failure."
+    );
+  });
+
+  it("says the app refused to quit when the part after a refused quit cannot start", async () => {
+    const { api } = await makeSession();
+    const { app, refuseQuit } = partsApp((n) =>
+      n === 2 ? new Error("The window is protected from screen capture.") : undefined
+    );
+    await startMacosCapture(api, app, START);
+    await refuseQuit();
+
+    const stopped = await stopMacosCapture(api);
+    expect(stopped.warning).toBe(
+      "The recording did not go on after argent tried to restart the app and it refused to quit: The window is protected from screen capture."
+    );
+  });
+
+  it("says why the recording did not go on when the cap ends it after a failed restart", async () => {
+    vi.useFakeTimers();
+    const { api } = await makeSession();
+    const { app, relaunch } = partsApp((n) =>
+      n === 2 ? new Error("The window is protected from screen capture.") : undefined
+    );
+    await startMacosCapture(api, app, { ...START, timeLimitSeconds: 10 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await relaunch();
+    await vi.advanceTimersByTimeAsync(8_000);
+
+    const stopped = await stopMacosCapture(api);
+    expect(stopped.warning).toMatch(
+      /The recording did not go on after argent restarted the app: The window is protected/
+    );
+  });
+
+  it("returns the first part and names the others when the parts cannot be joined", async () => {
+    mockJoin.mockRejectedValue(
+      new Error("the argent-macos-helper of this Argent build cannot join videos")
+    );
+    const { api } = await makeSession();
+    const { app, relaunch } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    const second = (await fs.readdir(tmpDir)).find((name) => name.endsWith(".part2.mp4"));
+    expect(second).toBeDefined();
+    expect(await fs.readFile(path.join(tmpDir, second!), "utf8")).toBe("video-2");
+    expect(stopped.warning).toBe(
+      "The recording has 2 parts, cut where argent restarted the app, and they could not be " +
+        "joined (the argent-macos-helper of this Argent build cannot join videos), so the video " +
+        `holds only the first one. The other part is at ${path.join(path.dirname(started.outputFile), second!)}.`
+    );
+    // The numbers are those of the video it returns: the first part.
+    expect(stopped).toMatchObject({
+      durationMs: STOP_REPLY.durationMs,
+      wallClockMs: STOP_REPLY.wallClockMs,
+      trimmedMs: STOP_REPLY.trimmedMs,
+    });
+  });
+
+  it("keeps the parts it has when the app quits by itself during a later part", async () => {
+    const { api } = await makeSession();
+    const { app, relaunch, closeConnection } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+    // The new process crashes: its part is lost with its connection.
+    closeConnection();
+
+    const stopped = await stopMacosCapture(api);
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toBe(
+      "Part 2 is not in the video: its connection closed: the app quit outside argent or crashed, or another tool-server connected to it."
+    );
+  });
+
+  it("names only the restart between the parts it joins after a crash", async () => {
+    const { api } = await makeSession();
+    const { app, launch, relaunch } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+    await launch();
+    await relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-2|video-3");
+    expect(stopped.warning).toBe(
+      "The video joins 2 parts, cut where argent restarted the app. Part 1 is not in the " +
+        "video: the app quit outside argent or crashed while recording it."
+    );
+  });
+
+  it("counts no cut after the last part it joins when a later part is lost", async () => {
+    const { api } = await makeSession();
+    const { app, relaunch, closeConnection } = partsApp();
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+    await relaunch();
+    closeConnection();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1|video-2");
+    expect(stopped.warning).toBe(
+      "The video joins 2 parts, cut where argent restarted the app. Part 3 is not in the " +
+        "video: its connection closed: the app quit outside argent or crashed, or another " +
+        "tool-server connected to it."
+    );
+  });
+
+  it("says in short that a later part was lost when its connection closes during its stop", async () => {
+    const { api } = await makeSession();
+    let outputPath = "";
+    let starts = 0;
+    let close: () => void = () => {};
+    const fake = fakeMacosApp({
+      "ScreenRecording.start": (params) => {
+        starts++;
+        outputPath = params.outputPath as string;
+        return { width: 1600, height: 1000 };
+      },
+      "ScreenRecording.stop": () => {
+        if (starts === 2) {
+          close();
+          throw new Error("The connection closed.");
+        }
+        writeFileSync(outputPath, `video-${starts}`);
+        return STOP_REPLY;
+      },
+    });
+    close = fake.closeConnection;
+    const started = await startMacosCapture(api, fake.app, START);
+    await fake.relaunch();
+
+    const stopped = await stopMacosCapture(api);
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1");
+    expect(stopped.warning).toBe(
+      "Part 2 is not in the video: its connection closed: the app quit outside argent or " +
+        "crashed, or another tool-server connected to it."
+    );
+  });
+
+  it("joins the parts when the session is torn down after a restart", async () => {
+    const { app, relaunch } = partsApp();
+    const { api, dispose } = await makeSession();
+    const started = await startMacosCapture(api, app, START);
+    await relaunch();
+
+    await dispose();
+    expect(await fs.readFile(started.outputFile, "utf8")).toBe("video-1|video-2");
   });
 });
 

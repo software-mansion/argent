@@ -7,7 +7,7 @@ For starting or building a React Native app, fixing native builds, or running te
 
 ## 1. Prerequisites
 
-Physical iPhone: not supported; every `debugger-*` tool rejects `kind: "device"`.
+Physical iPhone: the app loads its bundle from Metro over the network. If Metro lists no target, the app needs Local Network access (phone Settings > Privacy & Security > Local Network). When other devices share the Metro, pass the iPhone app's `logicalDeviceId` from the error.
 
 - **React Native (iOS / Android)**: Metro running (default `localhost:8081`) and the app connected to it. Verify with `debugger-status`.
 - **Android**: a physical device, a TV emulator, or a dev client that loads from `localhost` needs `adb -s <serial> reverse tcp:<port> tcp:<port>` (default 8081). If `list-devices` returns a note about the adb server, prefix the command as the note shows. Run it again after a reboot or an adb restart; Argent doesn't restore it. A bare RN app on a phone emulator uses `10.0.2.2` and doesn't need it; `react-native run-android` and `expo run:android` set it up themselves.

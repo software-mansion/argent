@@ -291,6 +291,58 @@ describe("a `tool: e2e-execute` step in saved YAML", () => {
   });
 });
 
+describe("an e2e-add-step whose tool: step sets both names of one param", () => {
+  it.each([
+    ["e2e-execute", false],
+    ["e2e-execute", true],
+    ["flow-execute", false],
+    ["e2e-read-prerequisite", false],
+  ])(
+    "is refused as invalid input for %s (linked: %s), running and recording nothing",
+    async (tool, linked) => {
+      const test = await writeTest("frag", "steps:\n  - echo: hi\n");
+      const registry = e2eRegistry();
+      await registry.invokeTool("e2e-start-recording", {
+        udid: DEVICE,
+        name: "rec",
+        project_root: root,
+      });
+      const failed: string[] = [];
+      registry.events.on("toolFailed", (id) => void failed.push(id));
+      const args = {
+        flow_path: test,
+        e2e_test_path: test,
+        project_root: root,
+        ...(tool === "e2e-read-prerequisite" ? {} : { device: DEVICE }),
+      };
+
+      const err = await registry
+        .invokeTool(
+          "e2e-add-step",
+          {
+            name: "rec",
+            project_root: root,
+            udid: DEVICE,
+            step: `{ tool: ${tool}, args: ${JSON.stringify(args)} }`,
+          },
+          { linked }
+        )
+        .catch((e: unknown) => e);
+      await registry.invokeTool("e2e-finish-recording", { name: "rec", project_root: root });
+
+      expect((err as Error).message).toContain("Nothing ran");
+      expect((err as Error).message).toContain(
+        "Pass e2e_test_path or its former name flow_path, not both."
+      );
+      expect(getFailureSignal(err)?.error_kind).toBe("validation");
+      // The step's tool never ran.
+      expect(failed).toEqual(["e2e-add-step"]);
+      const yaml = await fs.readFile(path.join(e2eDir, "rec.yaml"), "utf8");
+      expect(parseFlow(yaml).steps).toEqual([]);
+    }
+  );
+});
+
 describe("a recorded e2e-execute step by its former param name", () => {
   it.each(["flow_path", "e2e_test_path"])(
     "runs the test %s names and saves the step with e2e_test_path",

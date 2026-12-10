@@ -158,6 +158,33 @@ describe("describe native adapter", () => {
     });
   });
 
+  it("prints the bounds of an element the screen edge cuts", () => {
+    const element = {
+      frame: { x: 16, y: 780, width: 358, height: 50 },
+      tapPoint: { x: 195, y: 805 },
+      normalizedTapPoint: { x: 0.5, y: 0.954 },
+      traits: ["button"],
+    };
+    const root = adaptNativeDescribeToDescribeResult({
+      screenFrame: { x: 0, y: 0, width: 390, height: 844 },
+      elements: [
+        {
+          ...element,
+          label: "On screen",
+          normalizedFrame: { x: 0.04, y: 0.9, width: 0.92, height: 0.06 },
+        },
+        {
+          ...element,
+          label: "Cut",
+          normalizedFrame: { x: 0.04, y: 0.96, width: 0.92, height: 0.06 },
+        },
+      ],
+    } satisfies NativeDescribeScreenResult);
+    const out = formatDescribeTree(root, { source: "native-devtools" });
+    expect(out).toContain('AXButton "On screen" @(0.5,0.93)');
+    expect(out).toContain('AXButton "Cut" (0.04,0.96,0.92,0.04)');
+  });
+
   it("drops elements that have no visible normalized area after clamping", () => {
     const node = adaptNativeDescribeElementToDescribeNode({
       frame: { x: 0, y: 0, width: 10, height: 10 },

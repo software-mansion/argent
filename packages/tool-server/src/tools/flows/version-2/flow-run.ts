@@ -90,7 +90,7 @@ import {
   leadingLaunchRefusal,
   loadRunHop,
   nestedRunRefusal,
-  retiredArgRefusal,
+  refusedArgRefusal,
   runDisplayFor,
   walkFlow,
   unrunnableScriptRefusal,
@@ -287,6 +287,8 @@ export interface StepReport {
    * expand time themselves.
    */
   durationMs?: number;
+  /** When the runner started this step, in epoch ms. Set wherever `durationMs` is. */
+  startedAt?: number;
   /**
    * The step is from a `shutdown:` block: the test's own, or a fragment's,
    * which runs after the test's steps whatever their outcome.
@@ -1632,9 +1634,9 @@ Over a link (\`argent link\` / \`ARGENT_TOOLS_URL\`), the client uploads the tes
       };
       // Refused before the prerequisite handshake and before any step touches
       // the device: a mid-run refusal would land after earlier steps had already
-      // driven it (see findRetiredToolArg).
-      const retiredArg = retiredArgRefusal(toolSchemas(registry), flow, flowName);
-      if (retiredArg) throw preflightFailure(retiredArg);
+      // driven it (see findRefusedToolArg).
+      const refusedArg = refusedArgRefusal(toolSchemas(registry), flow, flowName);
+      if (refusedArg) throw preflightFailure(refusedArg);
       // Refused here for the same reason, though the file is sound: it is this
       // host that cannot run the step (see findUnrunnableScript). A validation
       // failure all the same, so a directory run goes on to its next e2e test.
@@ -2537,9 +2539,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
       continue;
     }
 
-    let startedAt = Date.now();
+    const startedAt = Date.now();
+    let settledBootMs = 0;
     if (step.kind === "launch" && state.hoistedBootMs !== undefined) {
-      startedAt -= state.hoistedBootMs;
+      settledBootMs = state.hoistedBootMs;
       state.hoistedBootMs = undefined;
     }
     // A script's secret goes to its environment, not to the screen. A var
@@ -2576,7 +2579,10 @@ async function execSteps(state: ExecState, steps: FlowStep[], scope: StepScope):
     if (report.status !== "skip" && !SCREEN_READING_STEPS.has(step.kind)) {
       state.lastActionAt = Date.now();
     }
-    if (report.status !== "skip") report.durationMs = Date.now() - startedAt;
+    if (report.status !== "skip") {
+      report.startedAt = startedAt;
+      report.durationMs = Date.now() - startedAt + settledBootMs;
+    }
     if ((report.status === "fail" || report.status === "error") && !report.artifacts) {
       const screen = await captureFailureScreen(state);
       if (screen) report.artifacts = { screen };
@@ -2829,6 +2835,7 @@ async function execWhenStep(
         ...marker,
         status: "error",
         reason: `could not evaluate when guard (${label}): ${probe.reason}`,
+        startedAt: guardStartedAt,
         durationMs: Date.now() - guardStartedAt,
       });
       state.stopped = true;
@@ -2844,6 +2851,7 @@ async function execWhenStep(
       ...marker,
       status: "skip",
       reason: `condition not met (${label}) — block skipped (${n} step${n === 1 ? "" : "s"})`,
+      startedAt: guardStartedAt,
       durationMs: Date.now() - guardStartedAt,
     });
     reportBlockSkipped(state, step.steps, inner, "when block skipped");
@@ -2856,6 +2864,7 @@ async function execWhenStep(
     ...marker,
     status: "pass",
     reason: `condition met (${label})`,
+    startedAt: guardStartedAt,
     durationMs: Date.now() - guardStartedAt,
   });
   await execSteps(state, step.steps, inner);
@@ -2884,6 +2893,7 @@ async function execRunStep(
       target: stepTarget(step),
       reason,
       ...depthOf(scope),
+      startedAt,
       durationMs: Date.now() - startedAt,
     });
     state.stopped = true;
@@ -2939,6 +2949,7 @@ async function execRunStep(
     e2eTest: display,
     target: stepTarget(step),
     ...depthOf(scope),
+    startedAt,
     durationMs: Date.now() - startedAt,
   });
   const fragmentScope = childScope(scope, {

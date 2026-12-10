@@ -92,6 +92,16 @@ All three are wired through `native-profiler-session` (per-device service, keyed
    `ARGENT_IOS_CAPTURE=all-processes` on a healthy host is refused the same way, but
    the error names the forced override as the cause (its own failure code) rather
    than blaming a degraded Xcode that isn't present.
+   **Physical iPhone** (`platforms/ios-device.ts`). `devicectl device info apps` and
+   `device info processes` resolve the installed development app and its PID.
+   `xctrace` attaches by PID, or launches by bundle ID for malloc stack logging
+   after `devicectl` terminates any running instance. The simulator handshake
+   deadlock does not apply to the phone.
+   The attach default uses Time Profiler plus `--instrument Leaks`. Allocations
+   distorts hang detection and inflates traces. Without allocation history,
+   the parser treats `(null)` as a missing responsible frame. On iPhone, stop
+   treats "Unable to acquire required task port" as an attach failure and skips
+   export. It reads run issues even after an early `xctrace` exit.
 4. **Start gating** — only resolves the tool call once `xctrace` prints `Starting recording` / `Ctrl-C to stop` on stdout. At that point Argent records `Date.now()` (`wallClockStartMs`) — the anchor used later for cross-tool time alignment.
 5. **Safety timeout** — auto-SIGINTs after 10 minutes if `stop` is never called.
 

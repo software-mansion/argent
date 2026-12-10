@@ -103,7 +103,16 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves
         const paused = await pauseJsCapturesOf(registry, scoped ? devices : undefined);
         // After the pause, so the sweep also reaches what another call created meanwhile.
         const snapshot = registry.getSnapshot();
-        const providerUrns = await providerOwnedUrns(registry, snapshot.services.keys());
+        const swept = (urn: string): boolean =>
+          scoped
+            ? deviceIdOwningUrn(urn, DEVICE_OWNED_NAMESPACES, devices) !== undefined
+            : isDeviceServiceUrn(urn, DEVICE_OWNED_NAMESPACES);
+        // Only the URNs this sweep disposes: resolving another device's instance
+        // would mark that device in use.
+        const providerUrns = await providerOwnedUrns(
+          registry,
+          [...snapshot.services.keys()].filter(swept)
+        );
         for (const [urn, entry] of snapshot.services) {
           // Checked between disposals rather than inside one: a dispose already
           // under way finishes, since abandoning a blueprint mid-teardown leaks
@@ -112,16 +121,18 @@ Returns \`{ stopped, unmatched?, left_running?, aborted? }\` (\`stopped\` leaves
             aborted = true;
             break;
           }
-          const matchedId = scoped
-            ? deviceIdOwningUrn(urn, DEVICE_OWNED_NAMESPACES, devices)
-            : undefined;
-          const matches = scoped
-            ? matchedId !== undefined
-            : isDeviceServiceUrn(urn, DEVICE_OWNED_NAMESPACES);
+          // Every supplied id that owns it, so an `ext:` id and its raw udid
+          // passed together are both matched.
+          const owners = scoped
+            ? devices.filter(
+                (id) => deviceIdOwningUrn(urn, DEVICE_OWNED_NAMESPACES, [id]) !== undefined
+              )
+            : [];
+          const matches = swept(urn);
           // Ownership counts regardless of state: `disposeService` leaves the
           // node in place as IDLE, so a device this session already stopped would
           // otherwise be reported unmatched by the next scoped call.
-          if (matchedId !== undefined) matchedIds.add(matchedId.toLowerCase());
+          for (const id of owners) matchedIds.add(id.toLowerCase());
           if (matches) forgetSimulatorTarget(urn);
           if (matches && entry.state !== ServiceState.IDLE) {
             // An ERROR node (e.g. a tvOS SimulatorServer that refused to start)

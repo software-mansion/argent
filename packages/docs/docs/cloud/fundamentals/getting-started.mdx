@@ -2,80 +2,88 @@
 sidebar_position: 1
 sidebar_label: Getting started
 title: Getting started with Argent Cloud
-description: Set up Argent Cloud with an API key and the argent-cloud CLI, then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
+description: Set up the Argent Cloud CLI and log in with your dashboard account. Then let your AI coding agent boot a hosted iOS simulator on dedicated Apple hardware.
 sidebar_custom_props:
   icon: rocket
 ---
 
 Argent Cloud is a platform from Software Mansion that hosts iOS simulators on dedicated Apple hardware. AI coding agents, such as Claude Code or Cursor Cloud Agents, use these simulators to run, debug, and test iOS and React Native apps. CI pipelines on Linux use them in the same way.
 
-You need macOS on Apple silicon or Linux, and an Argent Cloud API key.
+You need macOS on Apple silicon or Linux, and an account in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
 
 ## Set up with an AI agent <span className="recommended-badge">Recommended</span>
 
-1. Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/).
-2. Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
+Start your agent and paste this prompt. The agent uses the Argent Cloud CLI that Argent includes. If Argent is not installed, the agent installs the standalone CLI. Then the agent asks you to log in:
 
-   ```bash
-   export ARGENT_CLOUD_API_KEY="paste-your-key-here"
-   ```
-
-3. Open a new terminal (or restart your IDE or desktop app) so the key loads. Start your agent and paste this prompt:
+1. Run `argent cloud login` in your own terminal. With the standalone CLI, run `argent-cloud login`.
+2. Sign in to the dashboard in the browser that opens.
+3. Click **Allow**.
 
 <Prompt label="Paste this prompt into your agent">
 {`
 Set up Argent Cloud on this computer and boot a hosted iOS simulator.
 Follow https://docs.swmansion.com/argent/docs/cloud/fundamentals/installation/
 
-1. Download the sim-remote asset for this platform from
-   https://github.com/software-mansion/sim-remote-releases/releases/latest
-   and save it as ~/.local/bin/argent-cloud, make it executable, then check it with argent-cloud --help.
-2. If neither ARGENT_CLOUD_API_KEY nor SIM_REMOTE_API_KEY is set, stop and ask me to set ARGENT_CLOUD_API_KEY.
-   I generate the key at https://dashboard.argent.swmansion.com/. Never ask for, print, or store the key.
-   Then run \`argent-cloud login\` and \`argent-cloud acquire --platform ios\`.
-3. Run \`argent-cloud simctl list devices available\`, pick an iPhone,
-   boot it, and wait with \`argent-cloud simctl bootstatus <UDID> -b\`.
+1. Run \`argent cloud --version\`.
+   - If the command succeeds, use \`argent cloud\` for every command below. Install nothing.
+   - If \`argent\` is installed but has no \`cloud\` command, Argent is older than 0.38.0.
+     Ask me to update Argent. Wait until I confirm. Then run \`argent cloud --version\` again.
+   - If Argent 0.38.0 or later prints an error, tell me the error and stop.
+   - If Argent is not installed, do not install it. Its setup wizard changes my editor settings.
+     Install the standalone CLI instead:
+     - With Node.js 18 or later, run \`npm install -g argent-cloud\`. On macOS, use the Apple silicon build of Node.js.
+     - Otherwise, run \`curl -fsSL https://github.com/software-mansion/argent-cloud/releases/latest/download/install.sh | sh\`.
+       If the shell does not find \`argent-cloud\`, add \`~/.local/bin\` to PATH.
+   - After you install the standalone CLI, run \`argent-cloud --version\`. Then use \`argent-cloud\` in place of \`argent cloud\` in every command below.
+2. If the environment has ARGENT_CLOUD_API_KEY or SIM_REMOTE_API_KEY, run \`argent cloud login\`.
+   Otherwise, ask me to run \`argent cloud login\` in my own terminal and sign in through the browser.
+   Wait until I confirm. Never ask for, print, or store an API key.
+   Then run \`argent cloud acquire --platform ios\`.
+3. Run \`argent cloud simctl list devices available\` and select an iPhone.
+   Run \`argent cloud simctl bootstatus <UDID> -b\` to boot it and wait for the boot to complete.
 4. If you have Argent tools, confirm the simulator shows up in list-devices as a remote device.
    Reply in at most 5 lines: session ID, UDID, state, and one sentence
    suggesting a next step (for example, opening the app and profiling a screen). Do not include build steps or command lists.
 
-Do not run argent-cloud logout or release. I want to keep the session.
+Do not run \`argent cloud logout\` or \`argent cloud release\`. I want to keep the session.
 `}
 
 </Prompt>
 
 When the agent finishes, it replies with the session ID and the UDID of a booted simulator. Ask it to run your app there.
 
+Use an API key when nobody can sign in through a browser (for example, in CI or for an agent that runs unattended). See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
+
 ## Set up by hand
 
-### Step 1: Install `argent-cloud`
+### Step 1: Install Argent
 
-<InstallCommand />
-
-Check the installation:
+Argent includes the Argent Cloud CLI. Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. Run the Argent setup wizard:
 
 ```bash
-argent-cloud --help
+npx @swmansion/argent@latest init
 ```
 
-If your shell does not find `argent-cloud`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (`~/.bashrc` on Linux) and open a new terminal.
+Check the CLI version:
+
+```bash
+argent cloud --version
+```
+
+If you already use Argent, run `argent update`. Argent releases before 0.38.0 do not have the `argent cloud` command.
+
+If you do not use Argent, install the standalone CLI. Replace `argent cloud` with `argent-cloud` in each command on this page. See [Install without Argent](/docs/cloud/fundamentals/installation#install-argent-cloud).
 
 ### Step 2: Log in and reserve a session
 
-Generate an API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Open `~/.zshrc` (`~/.bashrc` on Linux), add this line with your key, and save the file:
+Log in and reserve an iOS session:
 
 ```bash
-export ARGENT_CLOUD_API_KEY="paste-your-key-here"
+argent cloud login
+argent cloud acquire --platform ios
 ```
 
-If you keep your dotfiles in a repository, do not commit the key.
-
-Open a new terminal so the key loads, log in, and reserve a session:
-
-```bash
-argent-cloud login
-argent-cloud acquire --platform ios
-```
+`login` opens the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/) in your browser. Sign in with your dashboard account. Click **Allow**. In CI or without a browser, log in with an API key. See [Log in with an API key](/docs/cloud/fundamentals/installation#log-in-with-an-api-key).
 
 `acquire` reserves a session for you and prints its ID:
 
@@ -90,41 +98,41 @@ If all your team’s sessions are busy, `acquire` prints your position in the qu
 List the simulators in your session:
 
 ```bash
-argent-cloud simctl list devices available
+argent cloud simctl list devices available
 ```
 
 A new session usually has one iPhone that is already booted. The list marks it `(Booted)`. Copy the UDID of an iPhone, then boot it and wait for the boot to complete. The `-b` option boots the simulator if it is not booted yet, so the command is safe for a booted simulator:
 
 ```bash
-argent-cloud simctl bootstatus <UDID> -b
+argent cloud simctl bootstatus <UDID> -b
 ```
 
 ### Step 4: Install and launch your app
 
-You need a simulator build of your app (a `.app` bundle) on your computer. `argent-cloud` uploads it. Use the bundle identifier of your app in place of `com.example.MyApp`.
+You need a simulator build of your app (a `.app` bundle) on your computer. The CLI uploads it. Use the bundle identifier of your app in place of `com.example.MyApp`.
 
 ```bash
-argent-cloud simctl install <UDID> ./build/MyApp.app
-argent-cloud simctl launch <UDID> com.example.MyApp
+argent cloud simctl install <UDID> ./build/MyApp.app
+argent cloud simctl launch <UDID> com.example.MyApp
 ```
 
 The hosted simulator has no window on your screen. Take a screenshot to see it:
 
 ```bash
-argent-cloud simctl io <UDID> screenshot shot.png
+argent cloud simctl io <UDID> screenshot shot.png
 ```
 
-To watch and control the simulator live, open [Argent Cloud Viewer](https://cloud.argent.swmansion.com/ui/) and log in with the same API key. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
+To watch and control the simulator live, open [Viewer](https://dashboard.argent.swmansion.com/viewer) in the dashboard. See [Watch and control simulators in the browser](/docs/cloud/guides/watch-simulators).
 
 ### Step 5: Log out
 
 Log out when you are done, so other users on your team can use the session:
 
 ```bash
-argent-cloud logout
+argent cloud logout
 ```
 
-If you forget, `argent-cloud` releases the session after 15 minutes without a command.
+The daemon releases the session after 15 minutes without a CLI command.
 
 ## Next steps
 

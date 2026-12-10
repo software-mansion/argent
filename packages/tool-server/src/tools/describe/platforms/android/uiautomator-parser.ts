@@ -273,6 +273,7 @@ interface UiNode {
   focused: boolean;
   selected: boolean;
   scrollHidden: number;
+  clipped?: boolean;
   children: UiNode[];
   // Set on the node emitted for a `WEBVIEW_CLASSES` host, so the doubled
   // in-app pair can recognise its inner half. The role cannot: any class whose
@@ -308,6 +309,11 @@ export function labelOf(attrs: Record<string, string>): string {
   return (attrs.text ?? "").trim();
 }
 
+// A helper with `treeVersion` 2 writes the attribute only when it is false.
+export function visibleToUser(attrs: Record<string, string>): boolean {
+  return attrs["visible-to-user"] !== "false";
+}
+
 export function isVisibleRect(b: PixelRect | null, sw: number, sh: number): boolean {
   if (!b) return false;
   if (b.w <= 0 || b.h <= 0) return false;
@@ -333,6 +339,26 @@ export function isSystemChrome(attrs: Record<string, string>): boolean {
  */
 export function isOpenedSystemWindow(attrs: Record<string, string>): boolean {
   return SYSTEM_PACKAGES.has(attrs.package ?? "") && attrs["window-focused"] === "true";
+}
+
+/**
+ * Whether an ancestor, the window or the screen cuts the element. Android clips
+ * `bounds` to every ancestor, so a cut row looks like a short one; argent's
+ * helper adds `unclipped-size="[w,h]"`, the node's own size, where it differs
+ * from `bounds`. Cut means that size exceeds the part on screen by more than a
+ * pixel: under magnification Android rounds each edge of the two rects, so an
+ * uncut node can differ by one. Without the attribute (uiautomator, an older
+ * helper) nothing is known.
+ */
+function isCutOff(
+  attrs: Record<string, string>,
+  bounds: PixelRect | null,
+  opts: PruneOptions
+): boolean {
+  const size = attrs["unclipped-size"]?.match(/^\[(\d+),(\d+)\]$/);
+  if (!size || !bounds) return false;
+  const shown = clipBoundsToScreen(bounds, opts.screenW, opts.screenH);
+  return parseInt(size[1]!, 10) - shown.w > 1 || parseInt(size[2]!, 10) - shown.h > 1;
 }
 
 function rectsEqual(a: PixelRect, b: PixelRect): boolean {
@@ -366,13 +392,14 @@ export function descendantText(parsed: ParsedXmlNode, maxChars = 120): string {
   const stack: ParsedXmlNode[] = [parsed];
   while (stack.length > 0) {
     const x = stack.pop()!;
+    const shown = visibleToUser(x.attrs);
     // A password field's `text` is the secret, and this walk reads the raw XML,
     // bypassing the "[password]" redaction applied to the node's own label.
     if (attrIsTrue(x.attrs, "password")) {
-      parts.push("[password]");
+      if (shown) parts.push("[password]");
       continue;
     }
-    parts.push(x.attrs.text ?? "", x.attrs["content-desc"] ?? "");
+    if (shown) parts.push(x.attrs.text ?? "", x.attrs["content-desc"] ?? "");
     // Push in reverse so we pop in original document order.
     for (let i = x.children.length - 1; i >= 0; i--) {
       const c = x.children[i]!;
@@ -450,12 +477,16 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
   type Frame = {
     parsed: ParsedXmlNode;
     scrollClip: PixelRect | null;
+    // The clip my parent enforces on me.
+    parentClip: PixelRect | null;
     // Everything below a WebView is web DOM Chromium mapped onto widget class
     // names, which the scroll and role rules read differently.
     inWebView: boolean;
     visited: boolean;
   };
-  const stack: Frame[] = [{ parsed: root, scrollClip: null, inWebView: false, visited: false }];
+  const stack: Frame[] = [
+    { parsed: root, scrollClip: null, parentClip: null, inWebView: false, visited: false },
+  ];
   const outputs = new Map<ParsedXmlNode, UiNode[]>();
 
   while (stack.length > 0) {
@@ -474,6 +505,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
           stack.push({
             parsed: c,
             scrollClip: childClip,
+            parentClip: top.scrollClip,
             inWebView: childInWebView,
             visited: false,
           });
@@ -482,7 +514,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
     } else {
       outputs.set(
         top.parsed,
-        computeNodeOutput(top.parsed, top.scrollClip, top.inWebView, outputs, opts)
+        computeNodeOutput(top.parsed, top.scrollClip, top.parentClip, top.inWebView, outputs, opts)
       );
       stack.pop();
     }
@@ -493,6 +525,7 @@ function pruneSubtree(root: ParsedXmlNode, opts: PruneOptions): UiNode[] {
 function computeNodeOutput(
   parsed: ParsedXmlNode,
   scrollClip: PixelRect | null,
+  parentClip: PixelRect | null,
   inWebView: boolean,
   outputs: Map<ParsedXmlNode, UiNode[]>,
   opts: PruneOptions
@@ -519,6 +552,15 @@ function computeNodeOutput(
       }
       keptChildren.push(kid);
     }
+  }
+
+  // A 0x0 wrapper is not visible to the user even when its overflowing children
+  // are, so only the node goes. A node scrolled out of `parentClip` stays for
+  // the parent to count in `scrollHidden`.
+  const scrolledOut =
+    parentClip && bounds && bounds.w > 0 && bounds.h > 0 && rectFullyOutside(bounds, parentClip);
+  if (!visibleToUser(attrs) && !scrolledOut) {
+    return keptChildren;
   }
 
   // Chromium publishes the web DOM as the WebView's children, so the trim
@@ -619,6 +661,7 @@ function computeNodeOutput(
       if (!c.label && label) c.label = label;
       c.focused ||= attrIsTrue(attrs, "focused");
       c.selected ||= attrIsTrue(attrs, "selected");
+      if (!inWebView && isCutOff(attrs, bounds, opts)) c.clipped = true;
       const rid = attrs["resource-id"];
       if (!c.identifier && rid) c.identifier = rid;
       return [c];
@@ -650,6 +693,8 @@ function computeNodeOutput(
     : deriveUiAutomatorRole(cls);
   const node = makeUiNode(attrs, role, bounds, label, keptChildren);
   if (hiddenInScroll > 0) node.scrollHidden = hiddenInScroll;
+  // Chromium sets a web node's bounds in parent in CSS pixels, not screen ones.
+  if (!inWebView && isCutOff(attrs, bounds, opts)) node.clipped = true;
   return [node];
 }
 
@@ -730,6 +775,7 @@ function finalizeUiNode(
   if (n.disabled) out.disabled = true;
   if (n.password) out.password = true;
   if (n.scrollHidden > 0) out.scrollHidden = n.scrollHidden;
+  if (n.clipped) out.clipped = true;
   return out;
 }
 

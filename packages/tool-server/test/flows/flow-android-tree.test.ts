@@ -398,6 +398,21 @@ describe("adaptFullAndroidHierarchyToDescribeResult", () => {
     expect(edge!.subtreeText).toBe("Row 5");
   });
 
+  it("keeps a visible child of a zero-size wrapper not visible to the user", () => {
+    // Android reports a 0x0 view as not visible even when its children overflow it.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" class="android.widget.FrameLayout" package="com.acme.app" bounds="[0,0][1080,1920]">
+    <node index="0" class="android.view.ViewGroup" resource-id="anchor" package="com.acme.app" visible-to-user="false" bounds="[540,900][540,900]">
+      <node index="0" class="android.widget.Button" resource-id="fab" content-desc="Add" clickable="true" package="com.acme.app" bounds="[500,860][580,940]" />
+    </node>
+  </node>
+</hierarchy>`;
+    const tree = adaptFullAndroidHierarchyToDescribeResult(xml, SCREEN_W, SCREEN_H);
+
+    expect(findAll(tree, { identifier: "fab" })).toHaveLength(1);
+  });
+
   // Only scrollable ancestors clip: a badge hanging outside its plain parent
   // (a notification dot, an overlay) must not be pruned.
   it("keeps a badge overflowing a non-scrollable parent", () => {
@@ -1097,10 +1112,8 @@ describe("a view Android reports as hidden from the user", () => {
     }
   });
 
-  it("is never marked in the describe tree", () => {
-    const described = findAll(describeTree(join(' visible-to-user="false"')), { text: "Join" });
-    expect(described).toHaveLength(1);
-    expect(described[0]!.hidden).toBeUndefined();
+  it("is left out of the describe tree", () => {
+    expect(findAll(describeTree(join(' visible-to-user="false"')), { text: "Join" })).toEqual([]);
   });
 
   it("marks each flagged view of a subtree, and an action takes the child's frame", () => {

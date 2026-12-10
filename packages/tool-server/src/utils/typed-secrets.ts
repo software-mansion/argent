@@ -28,6 +28,7 @@ const MAX_VALUES = 256;
  * secret was typed on it is never forgotten.
  */
 const devices = new Map<string, Map<string, string>>();
+let version = 0;
 
 /** A UDID can arrive in either case; no two devices differ by case alone. */
 function deviceKey(deviceId: string): string {
@@ -48,12 +49,20 @@ export function noteTypedSecrets(
   const key = deviceKey(deviceId);
   const values = devices.get(key) ?? new Map<string, string>();
   devices.set(key, values);
+  let changed = false;
   for (const { name, value } of secrets) {
     if (value.length === 0) continue;
     values.delete(value);
     values.set(value, `${SECRET_PLACEHOLDER_MARKER}${name}}}`);
     if (values.size > MAX_VALUES) values.delete(values.keys().next().value as string);
+    changed = true;
   }
+  if (changed) version++;
+}
+
+/** Monotonic counter bumped whenever the typed-secrets set changes. */
+export function typedSecretsVersion(): number {
+  return version;
 }
 
 /**
@@ -212,4 +221,5 @@ export function textQuoter(
 /** @internal The values outlive a run on purpose, so tests clear them. */
 export function __resetTypedSecretsForTesting(): void {
   devices.clear();
+  version++;
 }

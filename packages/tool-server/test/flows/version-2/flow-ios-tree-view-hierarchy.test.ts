@@ -1005,9 +1005,9 @@ describe("flow iOS full-hierarchy source", () => {
     expect(error.message).toContain("then retry.");
   });
 
-  it("sends a remote simulator's terminate command through sim-remote", async () => {
+  it("sends a remote simulator's terminate command through argent cloud", async () => {
     // xcrun reaches only local device sets, so the local command answers
-    // "Invalid device" for a cloud simulator. sim-remote takes the bare udid, not
+    // "Invalid device" for a cloud simulator. The cloud client takes the bare udid, not
     // the `remote:` id the agent drives the device by.
     const remote = { ...DEVICE, id: `remote:${DEVICE.id}`, platform: "ios-remote" } as DeviceInfo;
     const lookups = vi.mocked(simctlTargetForUdid);
@@ -1018,7 +1018,9 @@ describe("flow iOS full-hierarchy source", () => {
       const remoteError = await queryFullHierarchyTree(registryFor(api), remote).catch(
         (err) => err
       );
-      expect(remoteError.message).toContain(`sim-remote simctl terminate ${DEVICE.id} <bundleId>`);
+      expect(remoteError.message).toContain(
+        `argent cloud simctl terminate ${DEVICE.id} <bundleId>`
+      );
       expect(remoteError.message).not.toContain("xcrun");
       expect(remoteError.message).not.toContain("remote:");
       expect(`${branch}: ${lookups.mock.calls.length}`).toBe(`${branch}: 0`);
@@ -1027,7 +1029,7 @@ describe("flow iOS full-hierarchy source", () => {
       lookups.mockClear();
       const localError = await queryFullHierarchyTree(registryFor(api), DEVICE).catch((err) => err);
       expect(localError.message).toContain("xcrun simctl terminate <udid> <bundleId>");
-      expect(localError.message).not.toContain("sim-remote");
+      expect(localError.message).not.toContain("argent cloud");
       expect(`${branch}: ${lookups.mock.calls.length}`).toBe(`${branch}: 1`);
     }
   });

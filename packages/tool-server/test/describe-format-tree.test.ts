@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatDescribeTree } from "../src/tools/describe/format-tree";
 import type { DescribeNode } from "../src/tools/describe/contract";
+import { parseUiAutomatorDump } from "../src/tools/describe/platforms/android/uiautomator-parser";
 
 function leaf(
   partial: Partial<DescribeNode> & { role: string; frame: DescribeNode["frame"] }
@@ -1162,6 +1163,138 @@ describe("formatDescribeTree", () => {
     expect(out).toContain('    AXButton "Live Text" value="1" @(0.83,0.48)');
     expect(out).toContain('    AXImage "Icon" @(0.09,0.57)');
     expect(out).toContain('    AXImage "Photo" (0.05,0.6,0.9,0.3)');
+  });
+
+  it("keeps bounds on an Android alert dialog panel, which has no dialog role", () => {
+    // An AppCompat AlertDialog (React Native's Alert, Settings) as the
+    // android-devtools helper dumps it on a 1080x2400 screen.
+    const xml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.example" resource-id="" text="" content-desc="" bounds="[70,994][1010,1472]">
+    <node class="android.widget.FrameLayout" package="com.example" resource-id="android:id/content" text="" content-desc="" bounds="[70,1018][1010,1448]">
+      <node class="androidx.appcompat.widget.LinearLayoutCompat" package="com.example" resource-id="com.example:id/parentPanel" text="" content-desc="" bounds="[70,1018][1010,1448]">
+        <node class="android.widget.TextView" package="com.example" resource-id="com.example:id/alertTitle" text="Delete draft?" content-desc="" bounds="[133,1066][947,1138]" />
+        <node class="android.widget.ScrollView" package="com.example" resource-id="com.example:id/buttonPanel" text="" content-desc="" bounds="[70,1284][1010,1448]">
+          <node class="android.widget.Button" package="com.example" resource-id="android:id/button2" text="CANCEL" content-desc="" clickable="true" bounds="[608,1294][810,1436]" />
+          <node class="android.widget.Button" package="com.example" resource-id="android:id/button1" text="DELETE" content-desc="" clickable="true" bounds="[810,1294][978,1436]" />
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const out = formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), {
+      source: "android-devtools",
+    });
+
+    expect(out).toContain(
+      '  LinearLayoutCompat id="com.example:id/parentPanel" (0.065,0.424,0.87,0.179)'
+    );
+    expect(out).toContain(
+      '      Button "DELETE" id="android:id/button1" [clickable] @(0.828,0.569)'
+    );
+  });
+
+  it("keeps bounds on an iOS group that encloses controls, such as an alert or popover", () => {
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXGroup",
+          label: "dismiss popup",
+          identifier: "PopoverDismissRegion",
+          frame: { x: 0, y: 0, width: 1, height: 1 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "Settings",
+          identifier: "Settings",
+          frame: { x: 0.79, y: 0.46, width: 0.11, height: 0.07 },
+        }),
+        leaf({
+          role: "AXGroup",
+          label: "Are you sure you want to close all open tabs?",
+          identifier: "ConfirmCloseAllTabsAlert",
+          frame: { x: 0.378, y: 0.794, width: 0.597, height: 0.167 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Close All 6 Tabs",
+          identifier: "CloseAllTabsButton",
+          frame: { x: 0.418, y: 0.888, width: 0.517, height: 0.055 },
+        }),
+      ],
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain(
+      '  AXGroup "Are you sure you want to close all open tabs?" id="ConfirmCloseAllTabsAlert" (0.378,0.794,0.597,0.167)'
+    );
+    expect(out).toContain('  AXButton "Close All 6 Tabs" id="CloseAllTabsButton" @(0.676,0.915)');
+    expect(out).toContain('  AXGroup "dismiss popup" id="PopoverDismissRegion" @(0.5,0.5)');
+    expect(out).toContain('  AXGroup "Settings" id="Settings" @(0.845,0.495)');
+  });
+
+  it("keeps bounds on the iOS system permission alert", () => {
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: [
+        leaf({
+          role: "AXGroup",
+          label: "Allow “Maps” to use your location?",
+          frame: { x: 0.102, y: 0.307, width: 0.796, height: 0.419 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Allow Once",
+          frame: { x: 0.142, y: 0.524, width: 0.716, height: 0.055 },
+        }),
+        leaf({
+          role: "AXButton",
+          label: "Don’t Allow",
+          frame: { x: 0.142, y: 0.652, width: 0.716, height: 0.055 },
+        }),
+      ],
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain(
+      '  AXGroup "Allow “Maps” to use your location?" (0.102,0.307,0.796,0.419)'
+    );
+    expect(out).toContain('  AXButton "Allow Once" @(0.5,0.552)');
+  });
+
+  it("prints iOS list rows as points even when each row encloses a button", () => {
+    // React Native list cells: each row is an AXGroup with a "Like" button inside.
+    const rows = [0, 1, 2].flatMap((i) => [
+      leaf({
+        role: "AXGroup",
+        label: `Item ${i}, Like Item ${i}`,
+        identifier: `row-${i}`,
+        frame: { x: 0, y: 0.2 + i * 0.06, width: 1, height: 0.06 },
+      }),
+      leaf({
+        role: "AXButton",
+        label: `Like Item ${i}`,
+        identifier: `like-${i}`,
+        frame: { x: 0.54, y: 0.21 + i * 0.06, width: 0.08, height: 0.04 },
+      }),
+    ]);
+    const root: DescribeNode = {
+      role: "AXGroup",
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      children: rows,
+    };
+
+    const out = formatDescribeTree(root, { source: "ax-service" });
+
+    expect(out).toContain('  AXGroup "Item 0, Like Item 0" id="row-0" @(0.5,0.23)');
+    expect(out).toContain('  AXGroup "Item 1, Like Item 1" id="row-1" @(0.5,0.29)');
+    expect(out).toContain('  AXGroup "Item 2, Like Item 2" id="row-2" @(0.5,0.35)');
+    expect(out).toContain('  AXButton "Like Item 0" id="like-0" @(0.58,0.23)');
   });
 
   it("collapses iOS software keyboard letter and utility keys while keeping submit keys and raw: true", () => {

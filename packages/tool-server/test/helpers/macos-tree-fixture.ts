@@ -289,6 +289,7 @@ export function fakeMacosLibrary(
     networkRecords: () => {
       throw new Error("fake library: networkRecords");
     },
+    observeRelaunch: () => () => {},
   };
   return { api, calls };
 }

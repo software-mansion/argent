@@ -346,7 +346,7 @@ describe("createTreeMemory", () => {
     expect(trees.afterAction("u", hinted, "gesture-tap")).toEqual({
       mode: "full",
       identical: false,
-      unchangedFromPrevious: false,
+      unchangedFromPrevious: true,
       note: false,
       text: `Tree id: t-2\nHint: The display is suspended.\n${LONG_TREE}`,
     });

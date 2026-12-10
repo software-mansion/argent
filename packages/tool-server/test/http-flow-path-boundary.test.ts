@@ -869,7 +869,10 @@ describe("flow-execute over a link, from the real argent client", () => {
     flowPath: string,
     beforeSend?: (body: string) => Promise<void>,
     extra: { updateBaselines?: boolean; platform?: string } = {}
-  ): Promise<{ steps: Omit<FlowRunResult["steps"][number], "durationMs">[]; writes?: unknown }> {
+  ): Promise<{
+    steps: Omit<FlowRunResult["steps"][number], "durationMs" | "startedAt">[];
+    writes?: unknown;
+  }> {
     const client = await toolsClient(remote, "flow-execute", beforeSend);
     const { data } = await client.callTool("flow-execute", {
       e2e_test_path: flowPath,
@@ -878,7 +881,10 @@ describe("flow-execute over a link, from the real argent client", () => {
       ...extra,
     });
     const { steps, baselineWrites } = data as FlowRunResult;
-    return { steps: steps.map(({ durationMs: _, ...step }) => step), writes: baselineWrites };
+    return {
+      steps: steps.map(({ durationMs: _, startedAt: __, ...step }) => step),
+      writes: baselineWrites,
+    };
   }
 
   it("runs the run: closure the client sent as the co-located run does, with the project gone from this host", async () => {

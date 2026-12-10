@@ -91,6 +91,9 @@ export interface DescribeNode {
   // Children dropped for falling fully outside an ancestor scroll's clip rect
   // — the agent should swipe before tapping.
   scrollHidden?: number;
+  // An ancestor or the screen edge cuts the element (Android, iOS simulator):
+  // `frame` is only the part on screen, so the agent should scroll before tapping it.
+  clipped?: boolean;
   // Distinct on D-pad UIs: input focus vs. the visually highlighted item.
   focused?: boolean;
   selected?: boolean;
@@ -170,6 +173,7 @@ export const describeNodeSchema: z.ZodType<DescribeNode> = z.lazy(() =>
       ariaDisabled: z.boolean().optional(),
       password: z.boolean().optional(),
       scrollHidden: z.number().int().nonnegative().optional(),
+      clipped: z.boolean().optional(),
       focused: z.boolean().optional(),
       selected: z.boolean().optional(),
       layer: z.number().int().nonnegative().optional(),

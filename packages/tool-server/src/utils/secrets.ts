@@ -161,12 +161,14 @@ export interface SecretRedactor {
 
 export interface SecretRedactorOptions {
   /**
-   * For data an agent parses, such as network traffic, rather than a log it
-   * reads: only whole values are found, in the spellings of
-   * {@link spellingsOf} plus those of {@link dataSpellingsOf}. No fragment is
-   * looked for inside the text, since a fragment of a password such as
-   * `password1` is in every `"password"` key. A value shorter than
-   * {@link MIN_FRAGMENT} counts only where it stands alone (see
+   * For ambient redaction of app output (network traffic, debugger console logs,
+   * JS evaluation results, and Chromium storage/cookies), where the secret set
+   * holds every value exposed to argent rather than only the secrets one step
+   * named: only whole values are found, in the spellings of {@link spellingsOf}
+   * plus those of {@link dataSpellingsOf}. No fragment is looked for inside the
+   * text, since a 6-character fragment of an ambient password such as
+   * `password1` would hit every `"password"` key or log word. A value shorter
+   * than {@link MIN_FRAGMENT} counts only where it stands alone (see
    * {@link standsAlone}), so a PIN `4821` is not found in the id `14821`. A
    * marker already in the text is left as it is, so a second pass does not
    * nest markers. With `cut`, the longest start of a spelling that ends the

@@ -26,7 +26,7 @@ Correct the smallest part that explains the divergence. Fix one selector or para
 
 If a linked step was recorded but `savedTo` is null, the client write failed. The step is already in the open recording. Recover the file from `e2e-finish-recording.e2eTestFile` if finishing still cannot write it.
 
-Keep the original while you validate a candidate. Use a copy in the same directory where practical so relative paths retain their meaning. A fresh recording name protects the original from truncation.
+Keep the original while you validate a candidate. Use a copy in the same directory where practical so relative paths retain their meaning. A fresh recording name protects the original from truncation. Recording under its own name needs `overwrite: true` and replaces it.
 
 Fix a narrow selector or parameter error in the candidate. When a step's outcome or target is uncertain, restore the entry state and record the affected actions and checks live. Reuse working steps and rebuild under the fresh name if the path has broadly diverged or the entry state is unclear. Finish recording before hand edits.
 
