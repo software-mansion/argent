@@ -103,6 +103,7 @@ Record each child as its own call with the same `when` tag, `"when": "visible: {
 - A tag equal to the last entry's guard joins that block. The guard is not checked again, as on replay.
 - Any other tag opens a new block after the last entry. The guard must hold now, or nothing runs and nothing is saved.
 - A step without a tag goes after the last entry.
+- A list of guards, outermost first, nests blocks: `"when": ["platform: ios", "visible: { text: Allow }"]`. The step goes down the last blocks while their guards match the list, joins the deepest match unchecked, and opens a block for each guard left. Only those new guards are checked. A shorter list leaves the inner blocks.
 
 Guards compare by condition, not spelling. A `when:` block sent whole in `step` is refused when its guard does not hold. A platform guard for another platform saves the step without running it; `e2e-finish-recording` lists those blocks in `notRun`. Replay on that platform before calling the test done.
 

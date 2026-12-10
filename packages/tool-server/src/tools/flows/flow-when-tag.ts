@@ -26,20 +26,25 @@ export interface TagPlan {
 }
 
 /**
- * Where a step tagged `guards` goes in `block` of `flow`. A step whose guard
- * is the guard of the last entry joins that block. Anything else opens a new
- * block after the last entry.
+ * Where a step tagged `guards` goes in `block` of `flow`. The step walks down
+ * from the last entry of the list: while that entry is a block whose guard is
+ * the next guard of the tag, it steps inside. It joins the deepest such block,
+ * after its last entry, and every guard left over opens a new block there.
  */
 export function planTag(
   flow: FlowFile,
   block: RecordedBlock,
   guards: readonly WhenCondition[]
 ): TagPlan {
-  const [guard] = guards;
-  const last = (block === "shutdown" ? (flow.shutdown ?? []) : flow.steps).at(-1);
-  return last?.kind === "when" && guard !== undefined && sameGuard(last.condition, guard)
-    ? { into: [guard], open: [] }
-    : { into: [], open: [...guards] };
+  const into: WhenCondition[] = [];
+  let list: readonly FlowStep[] = block === "shutdown" ? (flow.shutdown ?? []) : flow.steps;
+  for (const guard of guards) {
+    const last = list.at(-1);
+    if (last?.kind !== "when" || !sameGuard(last.condition, guard)) break;
+    into.push(guard);
+    list = last.steps;
+  }
+  return { into, open: guards.slice(into.length) };
 }
 
 /** `inner` inside a new block for each guard of `open`, outermost first. */
