@@ -178,7 +178,7 @@ npm install -g @swmansion/argent
 This command puts the `argent` command on your `PATH`. It does not register the MCP server or copy the skills. Then do one of these steps:
 
 - Run `argent init`. The wizard uses this installation, registers the MCP server, and copies the skills.
-- Register the MCP server in your editor config. The server command is `argent mcp`. See [Supported editors](/docs/reference/editors) for the config file of each editor. Without skills on disk, the agent reads the bundled skills through the `get-skill` MCP tool.
+- Register the MCP server in your editor config. The server command is `argent mcp`. See [Register the MCP server by hand](/docs/reference/editors#register-the-mcp-server-by-hand). Without skills on disk, the agent reads the bundled skills through the `get-skill` MCP tool.
 - Tell your agent to use the `argent` command without MCP. The agent runs `argent tools` to list the tools and `argent run <tool>` to call one. See the [CLI reference](/docs/reference/cli).
 
 ### Install from a GitHub release
