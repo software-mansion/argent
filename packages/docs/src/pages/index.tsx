@@ -215,7 +215,7 @@ export default function Home(): React.JSX.Element {
         </p>
 
         <Heading as="h3" id="mcp-installation">
-          MCP installation (recommended)
+          MCP installation <span className="recommended-badge">Recommended</span>
         </Heading>
         <p>Run the installation wizard from your project root:</p>
         <CodeBlock language="bash">npx argent@latest init</CodeBlock>
