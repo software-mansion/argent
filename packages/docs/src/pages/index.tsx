@@ -116,7 +116,7 @@ const SECTIONS = [
   {
     to: "/docs/fundamentals/installation",
     label: "Installation",
-    text: "Prerequisites, the pnpm command, the manual install, and the team setup.",
+    text: "Prerequisites, package runners, and install types.",
   },
   {
     to: "/docs/features/interacting-with-apps",
