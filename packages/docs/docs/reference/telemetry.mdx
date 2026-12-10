@@ -28,7 +28,7 @@ argent telemetry disable --scope project
 This writes `telemetry.enabled: false` to `<project-root>/.argent/config.json`. Commit that file. The [local install mode](/docs/fundamentals/installation#share-argent-with-your-team) writes it for you when you pass `--no-telemetry`:
 
 ```bash
-npx @swmansion/argent@latest init --local --no-telemetry
+npx argent@latest init --local --no-telemetry
 ```
 
 The two files merge restrictively: `false` in either one turns telemetry off. A project file can therefore never re-enable telemetry that a developer turned off globally, and `argent telemetry enable` on one machine does not override a committed project opt-out. `argent telemetry status` names the file that made the decision.
