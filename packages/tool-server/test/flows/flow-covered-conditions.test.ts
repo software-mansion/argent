@@ -52,7 +52,7 @@ async function run(tree: DescribeNode, port: number, yaml: string): Promise<Flow
   try {
     const dir = path.join(root, ".argent", "flows");
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, "flow.yaml"), `version: 2\nsteps:\n${indent(yaml)}`, "utf8");
+    await fs.writeFile(path.join(dir, "flow.yaml"), `version: 3\nsteps:\n${indent(yaml)}`, "utf8");
     const r = await createRunFlowTool(registry).execute(
       {},
       { name: "flow", project_root: root, device: `chromium-cdp-${port}` },

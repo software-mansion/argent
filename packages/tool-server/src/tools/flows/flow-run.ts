@@ -47,7 +47,7 @@ import {
   flowNameCasingError,
   flowPathCasingError,
   isBlockStep,
-  isVersion1,
+  isBeforeVersion3,
   parseFlow,
   flowFormatVersion,
   resolveStepReferences,
@@ -1890,15 +1890,20 @@ Fails before the first step if the YAML is invalid, a required device cannot be 
         throw error;
       }
 
-      // An e2e test file older than version 2 on an iOS simulator runs on the
+      // An e2e test file older than version 3 on an iOS simulator runs on the
       // runner it was written for: the whole call, kept unchanged in version-1/.
       // Nothing has touched the device yet, and it repeats the checks above.
-      if (device !== null && isIosSimulator(device) && isVersion1(flow)) {
+      if (device !== null && isIosSimulator(device) && isBeforeVersion3(flow)) {
         try {
           return await version1.execute(services, params, ctx);
         } finally {
-          // That runner restores the status bar without a hold, also under a live recording.
-          await reassertStatusBar(device);
+          try {
+            // That runner restores the status bar without a hold, also under a live recording.
+            await reassertStatusBar(device);
+          } finally {
+            // That runner takes and ends a claim of its own, not this one.
+            endClaim?.();
+          }
         }
       }
 
@@ -2528,7 +2533,8 @@ interface StepScope {
   /**
    * The steps are from a version 1 file, whose raw points and raw tool steps
    * are in an iOS simulator's portrait-native space (flow-legacy-points.ts).
-   * Set per file: a fragment of either version can run from the other.
+   * Set per file: a fragment of version 1 can run from a newer test, and the
+   * other way round.
    */
   legacyPoints: boolean;
   /**

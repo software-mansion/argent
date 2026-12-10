@@ -356,7 +356,7 @@ describe("a miss after a read that failed", () => {
   });
 });
 
-// A version 1 fragment run from a version 2 e2e test on an iOS simulator: its
+// A version 1 fragment run from a version 3 e2e test on an iOS simulator: its
 // raw points carry a note when the UI orientation cannot be read.
 describe("a version 1 fragment's step with a note on an iOS simulator", () => {
   const SIM = "00000000-0000-0000-0000-0000000000c7";
@@ -365,7 +365,7 @@ describe("a version 1 fragment's step with a note on an iOS simulator", () => {
     "asked (down)), so this step's points were sent in the screen's portrait-native space. " +
     "If the UI is landscape or upside down, that is not the upright space screenshots and " +
     "describe frames normally use.";
-  const ROOT = "version: 2\nsteps:\n  - run: fragment.yaml\n";
+  const ROOT = "version: 3\nsteps:\n  - run: fragment.yaml\n";
   const FRAGMENT = "steps:\n  - tap: { x: 0.9, y: 0.2 }\n";
   let onRead: () => void = () => {};
 

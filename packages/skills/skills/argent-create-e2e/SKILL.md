@@ -36,7 +36,7 @@ After recording the launch and first-screen check, read the runner tree and send
 Record the destination check as the next call. To return to the home screen during cleanup, send the whole `when:` block in one `e2e-add-step` call with `shutdown: true`. The recorder saves it under top-level `shutdown:`.
 
 ```yaml
-version: 2
+version: 3
 steps:
   - launch: com.example.notes
   - await: { visible: { id: home-screen } }

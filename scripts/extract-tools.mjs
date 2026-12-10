@@ -26,7 +26,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dir = dirname(__filename);
 const toolsRoot = join(__dir, "..", "packages", "tool-server", "src", "tools");
 
-// The e2e runner for version 1 e2e test files is main's code, copied unchanged,
+// The e2e runner for version 1 and 2 e2e test files is main's code, copied unchanged,
 // so it still holds main's `e2e-execute` tool definition. The registered
 // `e2e-execute` calls only its run logic and never registers that copy, so no
 // client is served its description.

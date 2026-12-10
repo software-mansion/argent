@@ -10,7 +10,7 @@
 
 ## File shape and launch
 
-`e2e-start-recording` creates the YAML with `version: 2` and `steps: []`. Pass `requires` in that call to constrain the platform or runtime kind. Send each YAML entry in `e2e-add-step.step`.
+`e2e-start-recording` creates the YAML with `version: 3` and `steps: []`. Pass `requires` in that call to constrain the platform or runtime kind. Send each YAML entry in `e2e-add-step.step`.
 
 For a standalone test, record a leading `launch:`. Put `system-settings` before `launch:` when the app must start with those settings. An `echo`, script, output assertion, or a platform or output guard containing only allowed setup steps can also precede launch. For a fragment that assumes an entry state, pass `executionPrerequisite` to `e2e-start-recording`. An outer test whose leading `run:` chain reaches a launch typically cannot declare that prerequisite either.
 

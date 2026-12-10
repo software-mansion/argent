@@ -160,7 +160,7 @@ describe("e2e-start-recording takes its device", () => {
 
   it("refuses a Mac app id with the flag off and a device requires excludes, before the file changes", async () => {
     await fs.mkdir(path.dirname(file("kept")), { recursive: true });
-    const kept = "version: 2\nsteps:\n  - echo: kept\n";
+    const kept = "version: 3\nsteps:\n  - echo: kept\n";
     await fs.writeFile(file("kept"), kept);
 
     macos.refusal = "the macos-apps flag is off";
@@ -200,7 +200,7 @@ describe("the hold ends", () => {
     expect(statusBar.restored).toEqual([]);
     await expect(start("b", EMU)).rejects.toThrow(/is bound to the live recording "a"/);
 
-    await fs.writeFile(file("a"), "version: 2\nexecutionPrerequisite: x\nsteps: []\n");
+    await fs.writeFile(file("a"), "version: 3\nexecutionPrerequisite: x\nsteps: []\n");
     await finish("a");
     expect(statusBar.restored).toEqual([EMU]);
   });
@@ -270,7 +270,7 @@ describe("the hold ends", () => {
 describe("a pin that a replay shares", () => {
   it("survives a nested e2e-execute on the recording's device", async () => {
     await fs.mkdir(path.dirname(file("inner")), { recursive: true });
-    await fs.writeFile(file("inner"), "version: 2\nsteps:\n  - echo: inner\n");
+    await fs.writeFile(file("inner"), "version: 3\nsteps:\n  - echo: inner\n");
     const reg = registry();
     await start("a", EMU);
 
@@ -374,7 +374,7 @@ describe("a start that goes wrong", () => {
       await fs.mkdir(path.dirname(file("login")), { recursive: true });
       await fs.writeFile(
         file("login"),
-        "version: 2\nsteps:\n  - echo: in\nshutdown:\n  - echo: out\n"
+        "version: 3\nsteps:\n  - echo: in\nshutdown:\n  - echo: out\n"
       );
       const reg = registry();
       await start("a", EMU);

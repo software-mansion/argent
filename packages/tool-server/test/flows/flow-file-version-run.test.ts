@@ -6,10 +6,11 @@ import { ServiceState, type Registry } from "@argent/registry";
 import type { AXTreeResponse } from "../../src/blueprints/ax-service";
 import type { DescribeNode, DescribeTreeData } from "../../src/tools/describe/contract";
 import { useMacosAppsFlag } from "../helpers/macos-apps-flag";
+import { claimKey, deviceClaims } from "../../src/utils/device-claims";
 
 // Runs of each file version through the REAL `e2e-execute`. On an iOS simulator
-// a file without `version: 2` runs on the runner from before version 2
-// (version-1/), which reads the view hierarchy; a version 2 file runs on the
+// a file older than `version: 3` runs on the runner from before version 3
+// (version-1/), which reads the view hierarchy; a version 3 file runs on the
 // current runner, which reads the accessibility tree. A physical iPhone,
 // Android and a Mac app run every version on the current runner.
 //
@@ -227,7 +228,11 @@ function device(
       return {};
     },
     invokeTool: async (id: string, args: Record<string, unknown>, options?: object) => {
-      if (id === "list-devices") return { devices: [] };
+      if (id === "list-devices") {
+        return {
+          devices: [{ platform: "ios", kind: "simulator", udid: LOCAL, state: "Booted" }],
+        };
+      }
       // A nested run on the same device, as the real registry runs it.
       if (id === "e2e-execute") {
         return createRunFlowTool(d.registry).execute({}, args as never, options as never);
@@ -304,9 +309,11 @@ describe("the runner each version runs on", () => {
   it.each([
     ["a version-less", undefined, LOCAL],
     ["a version 1", 1, LOCAL],
+    ["a version 2", 2, LOCAL],
     ["a version-less", undefined, REMOTE],
+    ["a version 2", 2, REMOTE],
   ])(
-    "%s file on simulator %s runs on version 1, on the view hierarchy",
+    "%s file on simulator %s runs on the runner from before version 3, on the view hierarchy",
     async (_n, version, id) => {
       await writeFlow("flow", version, [VH_ONLY]);
       const d = device();
@@ -322,9 +329,9 @@ describe("the runner each version runs on", () => {
   );
 
   it.each([LOCAL, REMOTE])(
-    "a version 2 file on simulator %s runs on the current runner, on the accessibility tree",
+    "a version 3 file on simulator %s runs on the current runner, on the accessibility tree",
     async (id) => {
-      await writeFlow("flow", 2, [AX_ONLY]);
+      await writeFlow("flow", 3, [AX_ONLY]);
       const d = device();
 
       const result = await run(d, id);
@@ -338,7 +345,7 @@ describe("the runner each version runs on", () => {
   );
 
   async function runsEveryVersionOnTheCurrentRunner(deviceId: string, source: string) {
-    for (const version of [undefined, 1, 2]) {
+    for (const version of [undefined, 1, 2, 3]) {
       runners = [];
       sources = [];
       await writeFlow("flow", version, [READY]);
@@ -363,9 +370,29 @@ describe("the runner each version runs on", () => {
   });
 });
 
+describe("the device a run picks", () => {
+  // The claim a run takes on the device it picks for its session ends with the
+  // run, on either runner: released, the device is then free for another session.
+  it.each([[2], [3]])("frees the claim of a version %i run once released", async (version) => {
+    await writeFlow("flow", version, [READY]);
+    const r = await createRunFlowTool(device().registry).execute(
+      {},
+      { name: "flow", project_root: root },
+      { session: "a", signal: new AbortController().signal } as never
+    );
+    try {
+      expect("steps" in r && statuses(r)).toEqual(["assert:pass"]);
+      expect(deviceClaims.release("a")).toEqual([claimKey(LOCAL)]);
+      expect(await deviceClaims.ownerOf(claimKey(LOCAL), "b")).toBeUndefined();
+    } finally {
+      deviceClaims.release("a");
+    }
+  });
+});
+
 describe("the launch gate", () => {
-  it("waits for native devtools in a version-less file", async () => {
-    await writeFlow("flow", undefined, [{ kind: "launch", app: APP }, READY]);
+  it.each([[undefined], [2]])("waits for native devtools in a version %s file", async (version) => {
+    await writeFlow("flow", version, [{ kind: "launch", app: APP }, READY]);
     const d = device();
 
     const result = await run(d, LOCAL);
@@ -375,8 +402,8 @@ describe("the launch gate", () => {
     expect(axGateReads).toBe(0);
   });
 
-  it("waits for the foreground app in a version 2 file", async () => {
-    await writeFlow("flow", 2, [{ kind: "launch", app: APP }, READY]);
+  it("waits for the foreground app in a version 3 file", async () => {
+    await writeFlow("flow", 3, [{ kind: "launch", app: APP }, READY]);
     const d = device();
 
     const result = await run(d, LOCAL);
@@ -392,9 +419,9 @@ const runStep = (flow: string): Step => ({ kind: "run", flow: `${flow}.yaml` });
 describe("a file run by another", () => {
   it("a `run:` fragment runs on the runner of the test that runs it", async () => {
     await writeFlow("old", undefined, [AX_ONLY]);
-    await writeFlow("new", 2, [VH_ONLY]);
-    await writeFlow("flow", 2, [runStep("old")]);
-    await writeFlow("old-flow", undefined, [runStep("new")]);
+    await writeFlow("new", 3, [VH_ONLY]);
+    await writeFlow("flow", 3, [runStep("old")]);
+    await writeFlow("old-flow", 2, [runStep("new")]);
 
     expect(statuses(await run(device(), LOCAL))).toEqual(["run:pass", "assert:pass"]);
     expect(statuses(await run(device(), LOCAL, "old-flow"))).toEqual(["run:pass", "assert:pass"]);
@@ -402,20 +429,20 @@ describe("a file run by another", () => {
     expect(sources).toEqual(["ax", "vh"]);
   });
 
-  it("refuses a fragment with a selector state on the runner from before version 2", async () => {
-    await writeFlow("new", 2, [assertVisible({ identifier: "vh-only", checked: true })]);
-    await writeFlow("old-flow", undefined, [runStep("new")]);
+  it("refuses a fragment with a selector state on the runner from before version 3", async () => {
+    await writeFlow("new", 3, [assertVisible({ identifier: "vh-only", checked: true })]);
+    await writeFlow("old-flow", 2, [runStep("new")]);
 
     const result = await run(device(), LOCAL, "old-flow");
 
     expect(statuses(result)).toEqual(["run:error"]);
     expect(result.steps[0]!.reason).toBe(
-      "new.yaml uses a selector's `checked`, so it needs `version: 2` at the top of the e2e test that runs it"
+      "new.yaml uses a selector's `checked`, so it needs `version: 3` at the top of the e2e test that runs it"
     );
   });
 
-  it("refuses a fragment with a `has` scope on the runner from before version 2", async () => {
-    await writeFlow("new", 2, [
+  it("refuses a fragment with a `has` scope on the runner from before version 3", async () => {
+    await writeFlow("new", 3, [
       assertVisible({ identifier: "vh-only", has: { identifier: "vh-only" } }),
     ]);
     await writeFlow("old-flow", undefined, [runStep("new")]);
@@ -424,19 +451,38 @@ describe("a file run by another", () => {
 
     expect(statuses(result)).toEqual(["run:error"]);
     expect(result.steps[0]!.reason).toBe(
-      "new.yaml uses a selector's `has`, so it needs `version: 2` at the top of the e2e test that runs it"
+      "new.yaml uses a selector's `has`, so it needs `version: 3` at the top of the e2e test that runs it"
+    );
+  });
+
+  it("refuses a fragment with `scroll-to.from` on the runner from before version 3", async () => {
+    await writeFlow("new", 3, [
+      {
+        kind: "scroll-to",
+        target: { identifier: "vh-only" },
+        direction: "down",
+        from: { selector: { identifier: "ready" } },
+      },
+    ]);
+    await writeFlow("old-flow", 2, [runStep("new")]);
+
+    const result = await run(device(), LOCAL, "old-flow");
+
+    expect(statuses(result)).toEqual(["run:error"]);
+    expect(result.steps[0]!.reason).toBe(
+      "new.yaml uses `scroll-to.from`, so it needs `version: 3` at the top of the e2e test that runs it"
     );
   });
 
   it("an e2e test that `tool: e2e-execute` runs uses its own version", async () => {
-    await writeFlow("old", undefined, [VH_ONLY]);
-    await writeFlow("new", 2, [AX_ONLY]);
+    await writeFlow("old", 2, [VH_ONLY]);
+    await writeFlow("new", 3, [AX_ONLY]);
     const execute = (name: string): Step => ({
       kind: "tool",
       name: "e2e-execute",
       args: { name, project_root: root },
     });
-    await writeFlow("flow", 2, [execute("old"), AX_ONLY]);
+    await writeFlow("flow", 3, [execute("old"), AX_ONLY]);
     await writeFlow("old-flow", undefined, [execute("new"), VH_ONLY]);
 
     expect(statuses(await run(device(), LOCAL))).toEqual(["tool:pass", "assert:pass"]);
@@ -481,14 +527,19 @@ describe.concurrent("a selector miss", () => {
     }
   }
 
-  it("gives the reason from before version 2 in a version-less file", async ({ expect }) => {
-    expect(await missReason(undefined, LOCAL, missingTap)).toBe(PLAIN);
-  }, 20_000);
+  for (const [name, version] of [
+    ["a version-less", undefined],
+    ["a version 2", 2],
+  ] as const) {
+    it(`gives the reason from before version 3 in ${name} file`, async ({ expect }) => {
+      expect(await missReason(version, LOCAL, missingTap)).toBe(PLAIN);
+    }, 20_000);
+  }
 
-  it("explains a missing id from the accessibility tree in a version 2 file", async ({
+  it("explains a missing id from the accessibility tree in a version 3 file", async ({
     expect,
   }) => {
-    const reason = await missReason(2, LOCAL, missingTap);
+    const reason = await missReason(3, LOCAL, missingTap);
     expect(reason).toContain("no element with this id is in the accessibility tree right now");
   }, 20_000);
 });

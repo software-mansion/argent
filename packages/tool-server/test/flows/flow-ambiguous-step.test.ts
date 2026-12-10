@@ -209,7 +209,7 @@ describe("a recorded action whose selector names several elements", () => {
   it("is checked in a when: block, and not in a run: fragment", async () => {
     serve(BOARD);
     await fs.mkdir(path.dirname(filePath("frag")), { recursive: true });
-    await fs.writeFile(filePath("frag"), "version: 2\nsteps:\n  - tap: { id: row-delete }\n");
+    await fs.writeFile(filePath("frag"), "version: 3\nsteps:\n  - tap: { id: row-delete }\n");
 
     const guarded = await record(
       "{ when: { visible: { text: Task A } }, steps: [ { tap: { id: row-delete } } ] }",
@@ -381,7 +381,7 @@ describe("a recorded action whose selector names several elements", () => {
   it("does not change a replay: it taps the first match and passes", async () => {
     serve(BOARD);
 
-    const result = await replay("version: 2\nsteps:\n  - tap: { id: row-delete }\n");
+    const result = await replay("version: 3\nsteps:\n  - tap: { id: row-delete }\n");
 
     expect(result.ok).toBe(true);
     expect(result.steps[0]).not.toHaveProperty("warning");

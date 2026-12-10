@@ -226,16 +226,16 @@ describe("a step line", () => {
     expect(calls).toEqual([]);
   });
 
-  it("refuses a version 1 e2e test file", async () => {
+  it.each([[1], [2]])("refuses a version %i e2e test file", async (version) => {
     serve([LOCK]);
     await start("old");
     (await getRecordingSession(tmpDir, "old"))!.flow = parseFlow(
-      "version: 1\nexecutionPrerequisite: on the home screen\nsteps: []\n"
+      `version: ${version}\nexecutionPrerequisite: on the home screen\nsteps: []\n`
     );
 
     const refused = await failure(addStep("old", "tap: { text: Lock screen }"));
 
-    expect(refused.message).toContain("Step lines record version 2 e2e tests only.");
+    expect(refused.message).toContain("Step lines record version 3 e2e tests only.");
     expect(calls).toEqual([]);
   });
 
@@ -384,9 +384,9 @@ describe("a step line", () => {
 
 describe("a step line that runs a fragment", () => {
   const MISS =
-    "version: 2\nsteps:\n  - tap: { text: Missing }\nshutdown:\n  - tap: { text: Lock screen }\n";
+    "version: 3\nsteps:\n  - tap: { text: Missing }\nshutdown:\n  - tap: { text: Lock screen }\n";
   const PASS =
-    "version: 2\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n";
+    "version: 3\nsteps:\n  - tap: { text: Lock screen }\nshutdown:\n  - tap: { text: Lock screen }\n";
 
   async function fragment(name: string, yaml: string): Promise<void> {
     await fs.mkdir(path.dirname(filePath(name)), { recursive: true });
@@ -421,7 +421,7 @@ describe("a step line that runs a fragment", () => {
     await flowStartRecordingTool.execute({}, { udid: DEVICE, name: "race", project_root: tmpDir });
     await fragment(
       "echo",
-      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
+      "version: 3\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
     );
     await addStep("race", "run: echo.yaml", {}, reg);
     gate = new Promise<void>((resolve) => (open = resolve));
@@ -465,7 +465,7 @@ describe("a step line that runs a fragment", () => {
     );
     await fragment(
       "relaunch",
-      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - launch: com.example.b\n"
+      "version: 3\nsteps:\n  - echo: hi\nshutdown:\n  - launch: com.example.b\n"
     );
     await addStep("mirror", "launch: com.android.settings", {}, reg);
     await addStep("mirror", "run: relaunch.yaml", {}, reg);
@@ -1040,7 +1040,7 @@ describe("a step line with what can go wrong around its run", () => {
     await flowStartRecordingTool.execute({}, { name: "drain", project_root: tmpDir, udid: DEVICE });
     await fs.writeFile(
       filePath("frag"),
-      "version: 2\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
+      "version: 3\nsteps:\n  - echo: hi\nshutdown:\n  - tap: { text: Lock screen }\n"
     );
     await addStep("drain", "run: frag.yaml");
 
@@ -1177,7 +1177,7 @@ describe("a step line with what can go wrong around its run", () => {
     await line("echo: start");
     await fs.writeFile(
       filePath("snapfail"),
-      "version: 2\nsteps:\n  - snapshot: home\n  - assert: { visible: { text: Gone } }\n"
+      "version: 3\nsteps:\n  - snapshot: home\n  - assert: { visible: { text: Gone } }\n"
     );
     // The snapshot is taken, the step fails after it, and it is not saved.
     expect((await line("run: snapfail.yaml")).message).toMatch(/^Not recorded: .*Gone/);
@@ -1294,11 +1294,11 @@ describe("a step line with what can go wrong around its run", () => {
     await fs.writeFile(shot, PNG.sync.write(png));
     await fs.writeFile(
       filePath("pfrag"),
-      "version: 2\nsteps:\n  - echo: x\nshutdown:\n  - launch: { chromium: ./b }\n"
+      "version: 3\nsteps:\n  - echo: x\nshutdown:\n  - launch: { chromium: ./b }\n"
     );
     await fs.writeFile(
       filePath("snapfail"),
-      "version: 2\nsteps:\n  - snapshot: home\n  - assert: { visible: { text: Gone } }\n"
+      "version: 3\nsteps:\n  - snapshot: home\n  - assert: { visible: { text: Gone } }\n"
     );
     let during: (() => Promise<void>) | undefined;
     const drainNow = async () => {
@@ -1377,7 +1377,7 @@ describe("a step line with what can go wrong around its run", () => {
     }
     await fs.writeFile(
       filePath("snapfrag"),
-      "version: 2\nsteps:\n  - snapshot: home\nshutdown:\n  - snapshot: home\n"
+      "version: 3\nsteps:\n  - snapshot: home\nshutdown:\n  - snapshot: home\n"
     );
     const reg = registry();
     const invoke = reg.invokeTool;
@@ -1564,7 +1564,7 @@ describe("what a step line says about a step that ran nothing or more", () => {
     await fs.writeFile(
       path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
       [
-        "version: 2",
+        "version: 3",
         "executionPrerequisite: on the home screen",
         "steps:",
         "  - await: { visible: { text: Welcome }, timeout: 500 }",
@@ -1613,7 +1613,7 @@ describe("what a step line says about a step that ran nothing or more", () => {
     await fs.writeFile(
       path.join(tmpDir, ".argent", "e2e", "frag.yaml"),
       [
-        "version: 2",
+        "version: 3",
         "executionPrerequisite: on the home screen",
         "steps:",
         "  - { tool: file-panel, args: { action: stub, path: /tmp/b.txt, panelKind: open } }",

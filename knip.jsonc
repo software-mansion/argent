@@ -30,7 +30,7 @@
   // `ignoreUnresolved` entry would turn into a hint, and so an error, on a built
   // tree; `ignoreIssues` passes in both. tsc still catches a broken import there.
   //
-  // The e2e runner from before version 2 is main's code, kept unchanged so old
+  // The e2e runner from before version 3 is main's code, kept unchanged so old
   // e2e tests run as they did. Its exports were used by files that moved on.
   "ignoreIssues": {
     "packages/argent/src/client.ts": ["unresolved"],

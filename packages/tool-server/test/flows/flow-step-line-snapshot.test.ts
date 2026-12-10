@@ -222,7 +222,7 @@ describe("a snapshot step line", () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "then-miss.yaml"),
-      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n" +
+      "version: 3\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n" +
         "  - assert: { visible: { text: Gone } }\n",
       "utf8"
     );
@@ -287,7 +287,7 @@ describe("a snapshot step line", () => {
     duringShot = () => fs.writeFile(path.join(e2eDir(), "retry.yaml"), "steps: [", "utf8");
     await addStep("retry", "snapshot: home").catch(() => undefined);
     // Back to a file the append can read.
-    await fs.writeFile(path.join(e2eDir(), "retry.yaml"), "version: 2\nsteps: []\n", "utf8");
+    await fs.writeFile(path.join(e2eDir(), "retry.yaml"), "version: 3\nsteps: []\n", "utf8");
     duringShot = undefined;
     color = 200;
 
@@ -301,7 +301,7 @@ describe("a snapshot step line", () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "two.yaml"),
-      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n  - snapshot: home\n",
+      "version: 3\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n  - snapshot: home\n",
       "utf8"
     );
     await start("same-line");
@@ -326,7 +326,7 @@ describe("a snapshot step line", () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "replayed.yaml"),
-      "version: 2\nsteps:\n  - snapshot: home\n",
+      "version: 3\nsteps:\n  - snapshot: home\n",
       "utf8"
     );
     const compared = (await createRunFlowTool(registry()).execute(
@@ -368,7 +368,7 @@ describe("a snapshot step line", () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "both.yaml"),
-      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n" +
+      "version: 3\nexecutionPrerequisite: on the home screen\nsteps:\n  - snapshot: home\n" +
         "  - snapshot: { name: home, cropOn: { id: header } }\n",
       "utf8"
     );
@@ -431,7 +431,7 @@ describe("a snapshot step line", () => {
     await fs.mkdir(e2eDir(), { recursive: true });
     await fs.writeFile(
       path.join(e2eDir(), "with-cleanup.yaml"),
-      "version: 2\nexecutionPrerequisite: on the home screen\nsteps:\n  - echo: hi\n" +
+      "version: 3\nexecutionPrerequisite: on the home screen\nsteps:\n  - echo: hi\n" +
         "shutdown:\n  - snapshot: cleanup\n",
       "utf8"
     );
