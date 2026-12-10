@@ -7,6 +7,8 @@ sidebar_custom_props:
   icon: plug
 ---
 
+# Tool-server API reference
+
 This page shows how a client sends the files of an e2e test run to a tool-server over a link. The `argent` CLI and the MCP server are clients. The e2e test runs on the tool-server. The project files stay on the client. The client sends the files of the run in the file input of the call. These are the e2e test file, its `run:` fragments, the e2e tests that its `tool: e2e-execute` steps run, the snapshot baselines of each run, and the file arguments of its `tool:` steps. The tool-server returns each new baseline in the result. While the agent records an e2e test, the client sends the files of each recorded step in the same way. For the user-facing behavior, see [E2E tests over a link](/docs/reference/e2e-yaml#e2e-tests-over-a-link). The page also describes [`GET /device-usage`](#get-device-usage).
 
 ## `collect` in `GET /tools`
