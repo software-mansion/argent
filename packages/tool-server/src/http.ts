@@ -46,6 +46,7 @@ import { createIdleTimer, IDLE_CHECK_INTERVAL_MS } from "./utils/idle-timer";
 import { DependencyMissingError, ensureDeps } from "./utils/check-deps";
 import { formatErrorForAgent } from "./utils/format-error";
 import { getUpdateState, isUpdateNoteSuppressed, suppressUpdateNote } from "./utils/update-checker";
+import { deviceActivity } from "./tools/simulator/device-services";
 import { isUpdatingAutomatically } from "./tools/system/update-argent";
 import { buildUpdateNote } from "./update-utils";
 import {
@@ -804,6 +805,8 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     router(req, res, next);
   });
 
+  // Read-only and off the idle timer, so an external device manager can poll
+  // `devices` for idleness without keeping the tool-server alive.
   app.get("/registry/snapshot", (_req: Request, res: Response) => {
     const snapshot = registry.getSnapshot();
     const services: Record<string, { state: string; dependents: string[] }> = {};
@@ -812,6 +815,7 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
     }
     res.json({
       services,
+      devices: deviceActivity(snapshot.services),
       namespaces: snapshot.namespaces,
       tools: snapshot.tools,
     });

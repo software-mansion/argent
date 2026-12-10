@@ -360,3 +360,42 @@ export function lastDeviceUse(
   }
   return lastUse;
 }
+
+/** One device's use by tool calls, as `/registry/snapshot` reports it. */
+export interface DeviceActivity {
+  deviceId: string;
+  /** Epoch ms a tool call last used the device; now while `inFlight`. */
+  lastUsedAt: number;
+  /** Whether a tool call is using the device right now. */
+  inFlight: boolean;
+}
+
+/** A simulator UDID, which `simctl` and `list-devices` spell in upper case. */
+const SIMULATOR_UDID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+/**
+ * {@link lastDeviceUse} for every device in `services` rather than a given
+ * list, read from the URNs alone. An `ext:` id reports as the udid / serial it
+ * wraps, since one device holds services under both. A session keyed by a Metro
+ * logicalDeviceId is left out: nothing joins that id back to a device.
+ */
+export function deviceActivity(services: ReadonlyMap<string, ServiceSnapshot>): DeviceActivity[] {
+  const devices = new Map<string, DeviceActivity>();
+  for (const [urn, { lastUsedAt, inFlight }] of services) {
+    if (lastUsedAt === undefined) continue;
+    const portion = deviceIdOfUrn(urn, DEVICE_USE_NAMESPACES);
+    if (!portion) continue;
+    const suffix = URN_SUFFIXES.find((s) => s !== "" && portion.endsWith(s)) ?? "";
+    const nativeId = externalNativeId(portion.slice(0, portion.length - suffix.length));
+    if (isLogicalKeyedDevice(nativeId)) continue;
+    const deviceId = SIMULATOR_UDID.test(nativeId) ? nativeId.toUpperCase() : nativeId;
+    const key = deviceId.toLowerCase();
+    const seen = devices.get(key);
+    devices.set(key, {
+      deviceId: seen?.deviceId ?? deviceId,
+      lastUsedAt: Math.max(seen?.lastUsedAt ?? 0, lastUsedAt),
+      inFlight: (seen?.inFlight ?? false) || inFlight === true,
+    });
+  }
+  return [...devices.values()];
+}

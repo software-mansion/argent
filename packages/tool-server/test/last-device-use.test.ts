@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ServiceState, type ServiceSnapshot } from "@argent/registry";
-import { lastDeviceUse } from "../src/tools/simulator/device-services";
+import { deviceActivity, lastDeviceUse } from "../src/tools/simulator/device-services";
+import { rememberLogicalKeyedDevice, resetDeviceAliases } from "../src/utils/debugger/device-alias";
 
 const UDID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
 
@@ -77,5 +78,47 @@ describe("lastDeviceUse", () => {
     });
 
     expect(lastDeviceUse(services, [UDID, "emulator-5554"]).size).toBe(0);
+  });
+});
+
+describe("deviceActivity", () => {
+  it("rolls services up per device, reading the ids from the URNs", () => {
+    const services = snapshot({
+      [`SimulatorServer:${UDID}`]: { lastUsedAt: 100 },
+      [`JsRuntimeDebugger:8081:${UDID.toLowerCase()}`]: { lastUsedAt: 300, inFlight: true },
+      "SimulatorServer:emulator-5554:tcp": { lastUsedAt: 200 },
+      [`NativeDevtools:${UDID}`]: {},
+      "MetroProbe:8081": { lastUsedAt: 400 },
+    });
+
+    expect(deviceActivity(services)).toEqual([
+      { deviceId: UDID, lastUsedAt: 300, inFlight: true },
+      { deviceId: "emulator-5554", lastUsedAt: 200, inFlight: false },
+    ]);
+  });
+
+  it("reports a provider-lent device once, under the id it wraps", () => {
+    const services = snapshot({
+      [`SimulatorServer:ext:stim-1:${UDID}`]: { lastUsedAt: 100, inFlight: true },
+      [`NativeDevtools:${UDID}`]: { lastUsedAt: 50 },
+    });
+
+    expect(deviceActivity(services)).toEqual([{ deviceId: UDID, lastUsedAt: 100, inFlight: true }]);
+  });
+
+  it("spells a simulator UDID in upper case whichever spelling came first", () => {
+    const services = snapshot({ [`SimulatorServer:${UDID.toLowerCase()}`]: { lastUsedAt: 100 } });
+
+    expect(deviceActivity(services)).toEqual([
+      { deviceId: UDID, lastUsedAt: 100, inFlight: false },
+    ]);
+  });
+
+  it("leaves out a session keyed by a Metro logicalDeviceId", () => {
+    rememberLogicalKeyedDevice("abc123logical", "abc123logical");
+    const services = snapshot({ "JsRuntimeDebugger:8081:abc123logical": { lastUsedAt: 100 } });
+
+    expect(deviceActivity(services)).toEqual([]);
+    resetDeviceAliases();
   });
 });

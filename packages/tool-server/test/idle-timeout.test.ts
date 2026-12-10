@@ -194,4 +194,30 @@ describe("idle timeout", () => {
 
     handle.dispose();
   });
+
+  it("does not count a /registry/snapshot read as activity", async () => {
+    const onIdle = vi.fn();
+    const registry = stubRegistry();
+    (registry.getSnapshot as ReturnType<typeof vi.fn>).mockReturnValue({
+      services: new Map([
+        ["SimulatorServer:UDID-1", { state: "RUNNING", dependents: [], lastUsedAt: 42 }],
+      ]),
+      namespaces: [],
+      tools: [],
+    });
+    const handle = createHttpApp(registry, { idleTimeoutMs: 5 * 60_000, onIdle });
+    const { default: request } = await import("supertest");
+
+    vi.advanceTimersByTime(4 * 60_000);
+    const res = await request(handle.app).get("/registry/snapshot");
+    expect(res.body.devices).toEqual([{ deviceId: "UDID-1", lastUsedAt: 42, inFlight: false }]);
+    expect(res.body.services).toEqual({
+      "SimulatorServer:UDID-1": { state: "RUNNING", dependents: [] },
+    });
+
+    vi.advanceTimersByTime(60_000);
+    expect(onIdle).toHaveBeenCalledOnce();
+
+    handle.dispose();
+  });
 });

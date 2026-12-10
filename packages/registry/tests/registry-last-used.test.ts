@@ -63,12 +63,14 @@ describe("Registry -- lastUsedAt", () => {
       execute: async () => {
         vi.setSystemTime(1_010_000);
         duringCall = lastUsedAt(registry, "Sim:dev-1");
+        expect(registry.getSnapshot().services.get("Sim:dev-1")?.inFlight).toBe(true);
       },
     });
 
     await registry.invokeTool("await-screen-idle");
 
     expect(duringCall).toBe(1_010_000);
+    expect(registry.getSnapshot().services.get("Sim:dev-1")?.inFlight).toBeUndefined();
   });
 
   it("keeps a service a dispatched step used in use until the dispatching call ends", async () => {

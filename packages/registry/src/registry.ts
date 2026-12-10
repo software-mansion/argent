@@ -351,6 +351,7 @@ export class Registry {
         state: node.state,
         dependents: [...node.dependents],
         ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+        ...(inUse.has(urn) ? { inFlight: true as const } : {}),
       });
     }
     return {
