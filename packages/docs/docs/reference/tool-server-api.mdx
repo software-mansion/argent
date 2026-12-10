@@ -38,17 +38,17 @@ To block DNS rebinding, the tool-server accepts only a `Host` header with a loop
 
 An error answer holds `error`, and `error_code` and `error_kind` when the tool sets them. These status codes apply:
 
-| Status | Cause                                                                                                                               |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `400`  | Arguments that do not match the input schema, an invalid header, a missing `Host`, or an operation that the target does not support |
-| `401`  | A missing or wrong token                                                                                                            |
-| `403`  | A `Host` header outside the allowed names                                                                                           |
-| `404`  | An unknown tool, a tool that a feature flag hides, or an unknown device                                                             |
-| `409`  | `DEVICE_IN_USE`: a different session claims the device. See [The `x-argent-session` header](#the-x-argent-session-header)           |
-| `422`  | A file input that fails a check                                                                                                     |
-| `424`  | A dependency that the tool needs is missing on the computer of the tool-server. `missing` names it                                  |
-| `501`  | The tool does not support the platform of the device                                                                                |
-| `500`  | Any other error                                                                                                                     |
+| Status | Cause                                                                                                                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400`  | Arguments that do not match the input schema, an invalid header, a missing `Host`, or an operation that the target does not support                    |
+| `401`  | A missing or wrong token                                                                                                                               |
+| `403`  | A `Host` header outside the allowed names                                                                                                              |
+| `404`  | An unknown tool, a tool that a feature flag hides, or an Argent Cloud Android emulator that belongs to a different tool-server or that Argent released |
+| `409`  | `DEVICE_IN_USE`: a different session claims the device. See [The `x-argent-session` header](#the-x-argent-session-header)                              |
+| `422`  | A file input that fails a check                                                                                                                        |
+| `424`  | A dependency that the tool needs is missing on the computer of the tool-server. `missing` names it                                                     |
+| `501`  | The tool does not support the platform of the device                                                                                                   |
+| `500`  | Any other error                                                                                                                                        |
 
 With `Accept: application/x-ndjson`, the tool-server sends a stream of JSON lines instead: a `progress` line for each progress event, then one `result` line with the fields above, or one `error` line. The client asks for a stream for each `e2e-execute` call. See [The call](#the-call).
 
