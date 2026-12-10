@@ -12,16 +12,6 @@ const SIM_NAME = "argent-docs-e2e-playground";
 const DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
 const RUNTIME = process.env.E2E_PLAYGROUND_RUNTIME ?? "com.apple.CoreSimulator.SimRuntime.iOS-26-4";
 const SCREEN_WIDTH_PX = 590;
-const STATUS_BAR = [
-  "--time",
-  "9:41",
-  "--batteryState",
-  "charged",
-  "--batteryLevel",
-  "100",
-  "--wifiBars",
-  "3",
-];
 const BOOT_SETTLE_SECONDS = 75;
 const ACTION_KINDS = new Set(["tap", "type", "long-press", "swipe", "scroll-to"]);
 
@@ -238,7 +228,6 @@ function main() {
     simctl("install", udid, app);
     waitForBootBanners();
     useEnglishKeyboard(udid);
-    simctl("status_bar", udid, "override", ...STATUS_BAR);
     runFlow(projectDir, udid, ["--update-baselines"]);
     fs.rmSync(path.join(projectDir, "screens"), { recursive: true, force: true });
     const report = JSON.parse(runFlow(projectDir, udid, ["--json"]));

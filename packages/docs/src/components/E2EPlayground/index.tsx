@@ -376,7 +376,8 @@ export default function E2EPlayground({ children }: Props): React.ReactElement {
         {CAPTURE.device} simulator with {CAPTURE.runtime}). After each step, the capture script read
         the screen with <code>describe</code> and took a screenshot. When you edit a selector,
         nothing runs. The page matches the selector against the <code>describe</code> tree of that
-        screen. On an iOS simulator, the runner reads the native view tree instead, so a real run
+        screen. On an iOS simulator, the runner reads the UIView hierarchy instead (see{" "}
+        <a href="#runner-tree-and-discovery-tree">Runner tree and discovery tree</a>), so a real run
         can match a different element.
       </p>
     </section>

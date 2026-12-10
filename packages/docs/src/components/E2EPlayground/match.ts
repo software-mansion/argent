@@ -88,7 +88,7 @@ function mostSpecific(
   )[0];
 }
 
-export function describeElement(element: CapturedElement): string {
+function describeElement(element: CapturedElement): string {
   const text = element.label ?? element.value;
   if (text) {
     return `${element.role} “${text}”`;
@@ -113,16 +113,19 @@ function previewAction(
   return { highlighted: [chosen], summary };
 }
 
+function textVerdict(text: string, expected: string | undefined): string {
+  if (expected === undefined) {
+    return "";
+  }
+  return equalsIgnoringCase(text, expected)
+    ? " The check holds."
+    : ` The check does not hold: it wants “${expected}”.`;
+}
+
 function previewTextCondition(line: string, visible: CapturedElement[]): MatchPreview {
   const target = [...visible].sort(readingOrder)[0];
   const text = elementText(target);
-  const expected = TEXT_EQUALS_PATTERN.exec(line)?.[1];
-  const verdict =
-    expected === undefined
-      ? ""
-      : equalsIgnoringCase(text, expected)
-        ? " The check holds."
-        : ` The check does not hold: it wants “${expected}”.`;
+  const verdict = textVerdict(text, TEXT_EQUALS_PATTERN.exec(line)?.[1]);
   return {
     highlighted: [target],
     summary: `Reads “${text}” from ${describeElement(target)}.${verdict}`,
