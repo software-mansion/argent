@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { argentHomeDir } from "@argent/configuration-core";
+import type { SecretRedactor } from "../secrets";
 
 export interface RichLogEntry {
   marker: string;
@@ -76,8 +77,10 @@ export class LogFileWriter {
   private recent = new Map<string, RecentLogEntry[]>();
   private ready = false;
   private closed = false;
+  private getRedactor?: () => SecretRedactor;
 
-  constructor(port: number) {
+  constructor(port: number, options?: { getRedactor?: () => SecretRedactor }) {
+    this.getRedactor = options?.getRedactor;
     const timestamp = (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
     const dir = path.join(argentHomeDir(), "tmp");
     try {
@@ -106,19 +109,28 @@ export class LogFileWriter {
       return { ...entry, marker: `[L:${entry.id}]` };
     }
 
+    const redact = this.getRedactor?.();
+    const hasSecrets = redact !== undefined && redact.names.size > 0;
+    const owner = hasSecrets ? redact.claims(entry.message) : undefined;
+    const redactedMessage = owner && redact ? redact.render(entry.message, owner) : entry.message;
+
     const rich: RichLogEntry = {
-      ...entry,
+      id: entry.id,
+      timestamp: entry.timestamp,
+      level: entry.level,
+      message: redactedMessage,
+      ...(entry.stackTrace && !hasSecrets ? { stackTrace: entry.stackTrace } : {}),
       marker: `[L:${entry.id}]`,
     };
 
     const sourceUrl = entry.stackTrace?.callFrames?.[0]?.url;
     const sourceLine = entry.stackTrace?.callFrames?.[0]?.lineNumber;
-    const sourceFile = sourceUrl ? (cleanSourceUrl(sourceUrl) ?? undefined) : undefined;
+    const sourceFile = sourceUrl ? redactedSourceFile(sourceUrl, redact) : undefined;
     const source =
       sourceFile !== undefined && sourceLine !== undefined ? `${sourceFile}:${sourceLine}` : "-";
 
     // One line per entry: [L:<id>] <timestamp> <LEVEL> <source> | <message>
-    const flatMessage = entry.message.replace(/\n/g, " ");
+    const flatMessage = redactedMessage.replace(/\n/g, " ");
     // Pad for alignment but never truncate: CDP types such as "warning" and
     // "assert" exceed 5 chars, and a grep for the full level must find them.
     const levelDisplay = entry.level.toUpperCase().padEnd(5);
@@ -147,17 +159,26 @@ export class LogFileWriter {
     this.entryCount++;
 
     this.levelCounts[entry.level] = (this.levelCounts[entry.level] || 0) + 1;
-    this.remember(entry);
+    this.remember(entry, redactedMessage, redact, owner);
 
-    // Clusters are in-memory only, never persisted to the log file
+    // Clusters are in-memory only, never persisted to the log file.
+    // Key on the raw message so distinct values of one secret stay separate clusters;
+    // render the 200-char slice through the full message's claims so a secret crossing
+    // the cut becomes its placeholder without breaking markers or false-matching.
     const key = entry.message.slice(0, CLUSTER_KEY_LENGTH);
     const existing = this.clusters.get(key);
     if (existing) {
       existing.count++;
       existing.lastId = entry.id;
     } else {
+      const clusterMessage =
+        entry.message.length <= 200
+          ? redactedMessage
+          : owner && redact
+            ? redact.render(detachedCopy(entry.message.slice(0, 200)), owner.subarray(0, 200))
+            : detachedCopy(entry.message.slice(0, 200));
       this.clusters.set(key, {
-        message: entry.message.slice(0, 200),
+        message: clusterMessage,
         count: 1,
         level: entry.level,
         firstId: entry.id,
@@ -170,13 +191,18 @@ export class LogFileWriter {
     return rich;
   }
 
-  private remember(entry: Omit<RichLogEntry, "marker">): void {
+  private remember(
+    entry: Omit<RichLogEntry, "marker">,
+    redactedMessage: string,
+    redact?: SecretRedactor,
+    owner?: Int32Array
+  ): void {
     const ring = this.recent.get(entry.level) ?? [];
     ring.push({
       id: entry.id,
       timestamp: entry.timestamp,
       level: entry.level,
-      message: cutMessage(entry.message),
+      message: cutMessage(entry.message, redactedMessage, redact, owner),
     });
     if (ring.length > RECENT_PER_LEVEL) ring.shift();
     this.recent.set(entry.level, ring);
@@ -308,11 +334,41 @@ function cleanSourceUrl(url: string): string | null {
   }
 }
 
-function cutMessage(message: string): string {
-  if (message.length <= RECENT_MESSAGE_CHARS) return message;
+/**
+ * Extract the source file path before redacting so `new URL` never
+ * percent-encodes `{{secret:NAME}}` placeholders. Combines path-level and
+ * full-URL claims at the pathname offset so both in-path and origin-spanning
+ * secrets are masked without matching hostname substrings.
+ */
+function redactedSourceFile(url: string, redact?: SecretRedactor): string | undefined {
+  const clean = cleanSourceUrl(url);
+  if (!clean) return undefined;
+  if (!redact || redact.names.size === 0) return clean;
+  const directOwner = redact.claims(clean);
+  const schemeEnd = url.indexOf("://");
+  const slashIdx = schemeEnd === -1 ? -1 : url.indexOf("/", schemeEnd + 3);
+  const pathnameStart = slashIdx !== -1 && url.startsWith(clean, slashIdx + 1) ? slashIdx + 1 : -1;
+  if (pathnameStart === -1) return redact.render(clean, directOwner);
+  const urlOwner = redact.claims(url);
+  const combined = new Int32Array(clean.length);
+  for (let i = 0; i < clean.length; i++) {
+    combined[i] = Math.min(directOwner[i]!, urlOwner[pathnameStart + i]!);
+  }
+  return redact.render(clean, combined);
+}
+
+function cutMessage(
+  message: string,
+  redactedMessage: string,
+  redact?: SecretRedactor,
+  owner?: Int32Array
+): string {
+  if (message.length <= RECENT_MESSAGE_CHARS) return redactedMessage;
   let end = RECENT_MESSAGE_CHARS - 1;
   if (isHighSurrogate(message.charCodeAt(end - 1))) end--;
-  return detachedCopy(message.slice(0, end)) + "…";
+  const slice = detachedCopy(message.slice(0, end));
+  const shown = owner && redact ? redact.render(slice, owner.subarray(0, end)) : slice;
+  return shown + "…";
 }
 
 function isHighSurrogate(code: number): boolean {

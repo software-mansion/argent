@@ -87,6 +87,7 @@ const zodSchema = z.object({
         .optional(),
       runtimeKind: z.enum(RUNTIME_KINDS).optional(),
     })
+    .strict()
     .optional()
     .describe("Supported target filter (`platform` and/or `runtimeKind`, ANDed). Omit for any."),
   overwrite: z

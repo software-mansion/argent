@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "@argent/registry";
-import { networkSecretRedactor } from "../../src/tools/network/network-secrets";
+import { appSecretRedactor, createCachedAppSecretRedactor } from "../../src/utils/app-secrets";
 import { networkLogsTool } from "../../src/tools/network/network-logs";
 import { networkRequestTool } from "../../src/tools/network/network-request";
 import {
@@ -13,6 +13,10 @@ import {
 } from "../../src/blueprints/network-inspector";
 import { makeNetworkDetailReadScript } from "../../src/utils/debugger/scripts/network-interceptor";
 import { __resetTypedSecretsForTesting, noteTypedSecrets } from "../../src/utils/typed-secrets";
+import {
+  __resetReceivedSecretsForTesting,
+  noteReceivedSecrets,
+} from "../../src/utils/received-secrets";
 
 /**
  * The secret sources are read from the real filesystem, so each case gets an
@@ -40,16 +44,18 @@ beforeEach(() => {
   vi.stubEnv("USERPROFILE", home);
   vi.spyOn(process, "cwd").mockReturnValue(project);
   __resetTypedSecretsForTesting();
+  __resetReceivedSecretsForTesting();
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   __resetTypedSecretsForTesting();
+  __resetReceivedSecretsForTesting();
   forgetJsCapturesOf();
 });
 
-describe("networkSecretRedactor: which values", () => {
+describe("appSecretRedactor: which values", () => {
   it("takes every source, a shadowed copy, typed values and the client's, first name first", () => {
     vi.stubEnv("ARGENT_SECRET_FROM_ENV", "env-value-123");
     write(
@@ -60,7 +66,7 @@ describe("networkSecretRedactor: which values", () => {
     write(path.join(home, ".argent", "secrets.env"), "TOKEN=home-token-2\n");
     noteTypedSecrets("SIM-1", [{ name: "TYPED", value: "typed-value-3" }]);
 
-    const redact = networkSecretRedactor(ctx(new Map([["CLIENT", "same-value-9"]])));
+    const redact = appSecretRedactor(ctx(new Map([["CLIENT", "same-value-9"]])));
 
     expect(redact("env-value-123 project-token-1 home-token-2 typed-value-3 same-value-9")).toBe(
       "{{secret:FROM_ENV}} {{secret:TOKEN}} {{secret:TOKEN}} {{secret:TYPED}} {{secret:CLIENT}}"
@@ -70,13 +76,31 @@ describe("networkSecretRedactor: which values", () => {
   it("applies an edit of a secrets file at the next call", () => {
     const file = path.join(project, ".argent", "secrets.env");
     write(file, "A=first-value-1\n");
-    expect(networkSecretRedactor()("first-value-1 second-value-2")).toBe(
-      "{{secret:A}} second-value-2"
-    );
+    expect(appSecretRedactor()("first-value-1 second-value-2")).toBe("{{secret:A}} second-value-2");
     write(file, "A=second-value-2\n");
-    expect(networkSecretRedactor()("first-value-1 second-value-2")).toBe(
-      "first-value-1 {{secret:A}}"
-    );
+    expect(appSecretRedactor()("first-value-1 second-value-2")).toBe("first-value-1 {{secret:A}}");
+  });
+
+  it("caches within TTL and invalidates immediately when received or typed secrets change", () => {
+    const file = path.join(project, ".argent", "secrets.env");
+    write(file, "A=first-value-1\n");
+    const getRedactor = createCachedAppSecretRedactor(60_000);
+    const first = getRedactor();
+    expect(first("first-value-1")).toBe("{{secret:A}}");
+    // Same compiled redactor instance is reused within TTL.
+    expect(getRedactor()).toBe(first);
+
+    // Received secret invalidates immediately.
+    noteReceivedSecrets(new Map([["RECV", "received-val-99"]]));
+    const second = getRedactor();
+    expect(second).not.toBe(first);
+    expect(second("received-val-99")).toBe("{{secret:RECV}}");
+
+    // Typed secret invalidates immediately.
+    noteTypedSecrets("SIM-1", [{ name: "TYPED", value: "typed-val-88" }]);
+    const third = getRedactor();
+    expect(third).not.toBe(second);
+    expect(third("typed-val-88")).toBe("{{secret:TYPED}}");
   });
 });
 

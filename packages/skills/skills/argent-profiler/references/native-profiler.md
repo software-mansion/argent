@@ -47,7 +47,7 @@ While logging is off, avoid `Leaks`, `Allocations`, and other templates that use
 
 ## 4. App Launch (iOS)
 
-For any iOS app (Swift, Objective-C, React Native, Flutter) when the user asks about launch or startup time.
+For any iOS app (Swift, Objective-C, React Native, Flutter) on a Mac with Xcode when the user asks about launch or startup time.
 
 1. Build a Release build and install it yourself with the project's own scripts or build setup (for React Native, load `argent-metro-debugger` and read `references/react-native-app-workflow.md`); the tool only measures an installed build. Debug-build timings are not meaningful.
 2. Target a physical iPhone on USB. Ask the user before you use a booted simulator: its timings reflect the Mac hardware.

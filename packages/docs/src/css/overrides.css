@@ -107,6 +107,15 @@ button[class*="DocSearch-Button"] {
   word-break: normal;
 }
 
+/* On narrow screens, tab labels wrap to a second row instead of hiding off screen. */
+.markdown .tabs {
+  flex-wrap: wrap;
+}
+
+.markdown .tabs__item {
+  white-space: nowrap;
+}
+
 /* Tabs nested inside details: bump label contrast against the details background. */
 details .tabs__item {
   color: var(--swm-details-color) !important;
@@ -199,6 +208,18 @@ td code {
   color: var(--swm-navy-light-100);
 }
 
+:root[data-theme="dark"] .button--secondary {
+  --ifm-button-background-color: var(--swm-navy-dark-80);
+  --ifm-button-border-color: var(--swm-navy-dark-80);
+  color: var(--swm-off-white);
+}
+
+:root[data-theme="dark"] .button--secondary:hover {
+  --ifm-button-background-color: var(--swm-navy-dark-70);
+  --ifm-button-border-color: var(--swm-navy-dark-70);
+  color: var(--swm-off-white);
+}
+
 /* Code blocks read as flat surfaces - no drop shadow, no border. */
 [class*="codeBlockContainer"],
 [class*="codeBlockContent"],
@@ -235,17 +256,6 @@ td code {
 
   .theme-doc-sidebar-container nav.menu > ul.menu__list {
     background-color: transparent;
-  }
-
-  /*
-   * The shared theme paints every class containing "sidebar" with the off
-   * background, which catches the logo the desktop sidebar shows once the
-   * hideOnScroll navbar slides away. It sits above the inset panel, on the
-   * page itself, so it takes the page background.
-   */
-  .theme-doc-sidebar-container [class*="sidebarLogo"],
-  .theme-doc-sidebar-container [class*="logoWrapper"] {
-    background-color: var(--swm-background);
   }
 }
 

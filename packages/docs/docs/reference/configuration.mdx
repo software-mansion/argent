@@ -226,24 +226,34 @@ Run `argent secrets --secrets-file <path>` to see the names that the run can res
 
 With a link, the client sends the values from the file also when `forward-secrets` is off. The client sends only the values of the placeholders in the call. The linked tool-server looks up the other names in its own sources. The `https://` and loopback rules of [Secrets over a link](#secrets-over-a-link) apply.
 
-### Secrets in network results
+<a id="secrets-in-network-results" />
 
-`view-network-logs`, `view-network-request-details`, `native-network-logs`, and `await-network-request` show each secret value as its placeholder, on every capture layer. The values come from these places:
+### Secrets in tool results
+
+These tools show each secret value exposed to Argent as its `{{secret:NAME}}` placeholder:
+
+- Network tools: `view-network-logs`, `view-network-request-details`, `native-network-logs`, and `await-network-request`, on every capture layer.
+- Debugger tools: `debugger-log-registry` (console logs, uncaught errors, unhandled rejections, browser messages, and source paths) and `debugger-evaluate` (string results, object keys, and thrown runtime exceptions).
+- Chromium storage tools: `chromium-cookies` (`get`) and `chromium-storage` (`get`).
+
+The values come from these places:
 
 - All secret sources on the tool-server, including values that a higher-priority source overrides.
 - Values sent with the current call and up to 256 recent values from earlier calls. Argent keeps the recent values in memory for redaction only.
 - The values that `keyboard`, `fill`, and `paste` typed since the tool-server started, up to 256 per device.
 
-Argent finds a value in these forms:
+Argent finds whole values in these forms:
 
-- As written, in a URL, a header, a body, an error, or a redirect.
+- As written, in a URL, a header, a body, an error, a redirect, a log line, a cookie, a storage entry, or an evaluated string.
 - JSON-escaped, also with `/` written `\/`, or with characters written `\u` and 4 lowercase hex digits.
 - URL-encoded, as `encodeURIComponent` or a form body writes it, with `+` for a space.
 - In a URL that the app did not encode, as the browser or a URL parser writes it.
 
-A value shorter than 6 characters counts only where no letter or digit is next to it. Thus a PIN `4821` stays in the number `14821`. A body preview that ends inside a value shows the placeholder, not the start of the value.
+A value shorter than 6 characters counts only where no letter or digit is next to it. Thus a PIN `4821` stays in the number `14821`. Numbers and booleans stay unchanged in structured results. A body preview or log entry that Argent cuts inside a known value shows the placeholder, not the start of the value.
 
-Argent does not find a value that the app or a URL parser changed (for example, a value in base64 or a URL that loses its tabs and line breaks). Data that is not a secret stays visible (for example, a token that the server issues).
+Argent redacts each line of the `debugger-log-registry` log file when it writes that line. During a debugger session, typed and received secrets apply at once, while Argent reloads secrets files about once per second. A secret that Argent learns later shows as its placeholder in `entries` and `clusters` while that value stays in memory and fits whole inside the preview. Earlier lines in `file`, or a value that the preview cut already split, stay as written.
+
+Argent does not find a partial slice that the app logs itself, or a value that the app or a URL parser changed (for example, a value in base64 or a URL that loses its tabs and line breaks). Data that is not a secret stays visible (for example, a token that the server issues).
 
 ### Secrets over a link
 
