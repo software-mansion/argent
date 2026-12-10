@@ -91,6 +91,7 @@
 .box {
   position: absolute;
   border-radius: 4px;
+  outline-offset: -2px;
   pointer-events: none;
 }
 
@@ -160,6 +161,10 @@
 .details {
   margin: 16px 0 0;
   font-size: 14px;
+}
+
+.placeholder {
+  margin: 0;
 }
 
 .facts {

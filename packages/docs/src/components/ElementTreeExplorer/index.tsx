@@ -65,6 +65,10 @@ function scrollLineIntoView(list: HTMLElement | null, index: number) {
   }
 }
 
+function isTarget(element: EventTarget | null): boolean {
+  return element instanceof HTMLElement && element.classList.contains(styles.target);
+}
+
 function ScreenSwitcher({
   current,
   onChange,
@@ -99,8 +103,14 @@ function Screenshot({
   const activeFrame = active === null ? undefined : screen.lines[active]?.frame;
   const selectedFrame = selected === null ? undefined : screen.lines[selected]?.frame;
 
+  const leaveTarget = (event: React.MouseEvent) => {
+    if (!isTarget(event.relatedTarget)) {
+      onHover(null);
+    }
+  };
+
   return (
-    <div className={styles.device} onMouseLeave={() => onHover(null)}>
+    <div className={styles.device}>
       <img
         className={styles.screenshot}
         src={src}
@@ -115,6 +125,7 @@ function Screenshot({
             className={styles.target}
             style={frameStyle(frame)}
             onMouseEnter={() => onHover(index)}
+            onMouseLeave={leaveTarget}
             onClick={() => onSelect(index)}
           />
         ))}
@@ -233,22 +244,23 @@ function SelectorDetails({ screen, line }: { screen: Screen; line: TreeLine }) {
 }
 
 function Details({ screen, line }: { screen: Screen; line: TreeLine | undefined }) {
-  if (!line) {
-    return (
-      <p className={styles.details} aria-live="polite">
-        Select a line in the tree or an element on the screenshot to see its role and label.
-      </p>
-    );
-  }
   return (
     <div className={styles.details} aria-live="polite">
-      <p className={styles.facts}>
-        <span>
-          Role <code>{line.role}</code>
-        </span>
-        <span>Label {line.label ? <code>{line.label}</code> : "none"}</span>
-      </p>
-      <SelectorDetails screen={screen} line={line} />
+      {line ? (
+        <>
+          <p className={styles.facts}>
+            <span>
+              Role <code>{line.role}</code>
+            </span>
+            <span>Label {line.label ? <code>{line.label}</code> : "none"}</span>
+          </p>
+          <SelectorDetails screen={screen} line={line} />
+        </>
+      ) : (
+        <p className={styles.placeholder}>
+          Select a line in the tree or an element on the screenshot to see its role and label.
+        </p>
+      )}
     </div>
   );
 }
