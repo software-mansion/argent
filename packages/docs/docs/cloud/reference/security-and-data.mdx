@@ -25,10 +25,18 @@ Argent Cloud does not record screen video, keystrokes, or app content. A screen 
 
 You generate your API key in the [Argent Cloud dashboard](https://dashboard.argent.swmansion.com/). Treat the key like a password and do not commit it to a repository.
 
-`sim-remote login` reads the key from the `SIM_REMOTE_API_KEY` environment variable. Set the variable in your shell profile, a `.envrc` file, or a secret manager. In CI, supply the variable as a secret.
+`argent cloud login` reads the key from the `ARGENT_CLOUD_API_KEY` environment variable. Set the variable in your shell profile, a `.envrc` file, or a secret manager. In CI, supply the variable as a secret.
 
-Without the variable, `sim-remote login` in a terminal asks for the key and hides the input. The key then appears in no file and in no shell history. A script, a CI job, or an agent gets no prompt, so set the variable there.
+If the variable is not set, run `argent cloud login --api-key` in a terminal. The CLI asks for the key and hides the input. The key then appears in no file and in no shell history. Scripts, CI jobs, and agents get no prompt. Set the variable for them.
 
-`sim-remote` keeps the login token in the daemon’s memory. `sim-remote` writes no login token, API key, or configuration file to disk. The [log files](/docs/cloud/reference/sessions#log-files) are the only files that `sim-remote` writes.
+The CLI keeps the login token in the daemon’s memory. It never writes an API key or a login token to disk.
+
+## Signing in with your account
+
+When you sign in with your account, `argent cloud login` opens the dashboard in your browser. The CLI receives the sign-in on a port bound to `127.0.0.1`. Only programs on your computer can reach that port. The dashboard asks you to click **Allow** every time. The sign-in works only for the `login` command that started it.
+
+The CLI saves the sign-in in one file per server in `~/.config/argent-cloud/sessions/`. If you set `XDG_CONFIG_HOME`, the CLI uses `$XDG_CONFIG_HOME/argent-cloud/sessions/`. Only your user account can read the file. `login` refuses a file that other users can read. The saved sign-in is the only credential that the CLI writes to disk.
+
+The server checks an account login on every request. The server ends the login within seconds when you leave the organization or click **Sign out of all Argent Cloud sessions** in the dashboard settings. `argent cloud logout` ends the login on the server and deletes the file. If your computer is offline, `logout` still deletes the file. The server then ends the saved sign-in after 30 days without renewal.
 
 [GitHub Actions](/docs/cloud/integrations/github-actions#the-api-key) describes how the actions handle the key in a job.

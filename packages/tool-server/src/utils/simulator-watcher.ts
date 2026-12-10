@@ -5,6 +5,7 @@ import {
   nativeDevtoolsRef,
   type NativeDevtoolsApi,
 } from "../blueprints/native-devtools";
+import { classifyDevice, isIosPhysicalUdid } from "./device-info";
 import { externalClaimForAnyId, externalClaimForNativeId } from "./external-devices";
 import {
   configuredAdditionalDeviceSets,
@@ -13,6 +14,7 @@ import {
   type DeviceSetPath,
 } from "./ios-device-sets";
 import { execSimctl, SimctlTimeoutError } from "./simctl-exec";
+import { anySimulatorProcessRunning } from "./simulator-processes";
 import { xcodeFirstLaunchPending, xcodeInstallInstruction } from "./xcode-first-launch";
 
 const POLL_INTERVAL_MS = 10_000;
@@ -370,9 +372,15 @@ export function startSimulatorWatcher(registry: Registry): {
     return new Set([...booted].flatMap((udid) => targetedUdids.get(udid.toUpperCase()) ?? []));
   }
 
+  /**
+   * Only a local simulator the watcher may arm counts as targeted, so a cloud
+   * simulator, a physical iPhone, or a simulator `ARGENT_SIMULATOR_WATCH_UDIDS`
+   * leaves out does not keep the interval polling.
+   */
   function noteTargeted(urn: string, _from: ServiceState, to: ServiceState): void {
     if (!urn.startsWith(NATIVE_DEVTOOLS_URN_PREFIX)) return;
     const udid = urn.slice(NATIVE_DEVTOOLS_URN_PREFIX.length);
+    if (classifyDevice(udid) !== "ios" || isIosPhysicalUdid(udid) || !isWatched(udid)) return;
     const key = udid.toUpperCase();
     if (to === ServiceState.RUNNING) {
       if (!targetedUdids.has(key)) targetedUdids.set(key, udid);
@@ -477,6 +485,25 @@ export function startSimulatorWatcher(registry: Registry): {
     }
   }
 
+  /**
+   * True when an interval poll could change nothing whatever the host runs. Its
+   * answer is filtered down to the targeted simulators, so with none targeted
+   * and none tracked it would be read for nothing.
+   */
+  function pollIsIdle(): boolean {
+    return trackedServices.size === 0 && targetedUdids.size === 0;
+  }
+
+  /**
+   * Whether a poll that is not idle could change anything. With none tracked, it
+   * can only find a targeted simulator that booted, which needs a `launchd_sim`
+   * on the host. A tracked simulator is always polled, so its shutdown is seen
+   * and it is armed again after a reboot.
+   */
+  async function pollCanChangeAnything(): Promise<boolean> {
+    return trackedServices.size > 0 || anySimulatorProcessRunning();
+  }
+
   registry.events.on("serviceStateChange", noteTargeted);
   const armsInFlight = new Map<string, Promise<void>>();
   const armThisWatcher = (udid: string): Promise<void> => {
@@ -503,16 +530,20 @@ export function startSimulatorWatcher(registry: Registry): {
 
   // A tick that lands while the previous poll is still running, or inside the
   // backoff after a timeout, is skipped, so a slow simctl never has more than one
-  // call in flight. Every await in a poll is bounded, so neither holds forever.
+  // call in flight. Every await in a poll is bounded, so neither holds forever. A
+  // tick whose poll could change nothing calls no simctl either, and an idle one
+  // reads nothing at all. The first poll above is not gated, so `ready` still
+  // reads the booted simulators once.
   let inFlight: Promise<void> | null = ready.catch(() => {}).finally(() => (inFlight = null));
   const interval = setInterval(() => {
-    if (inFlight) return;
+    if (inFlight || pollIsIdle()) return;
     if (simctlWouldStartInstall()) return;
     if (ticksToSkip > 0) {
       ticksToSkip -= 1;
       return;
     }
-    inFlight = poll(false)
+    inFlight = pollCanChangeAnything()
+      .then((useful) => (useful && !stopController.signal.aborted ? poll(false) : undefined))
       .catch(() => {})
       .finally(() => (inFlight = null));
   }, POLL_INTERVAL_MS);

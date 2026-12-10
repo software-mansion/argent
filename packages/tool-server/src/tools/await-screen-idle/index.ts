@@ -14,6 +14,7 @@ import { adbShell, isAndroidTv } from "../../utils/adb";
 import { assertSupported } from "../../utils/capability";
 import { ensureDeps } from "../../utils/check-deps";
 import { pollDescribeTree } from "../../utils/poll-describe-tree";
+import { currentMutationToken, recordSettledTree } from "../../utils/settled-tree-cache";
 import type { DescribeNode, DescribeTreeData } from "../describe/contract";
 import { describeIos, iosRequires } from "../describe/platforms/ios";
 import { describeIosDevice } from "../describe/platforms/ios-device";
@@ -258,8 +259,11 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       // that can settle the wait is checked for one, and once a splash showed,
       // every read is until one comes back without it.
       let splashSeen = false;
+      let lastToken = currentMutationToken(device.id);
       const readScreen = async (budgetMs: number): Promise<DescribeTreeData> => {
+        const token = currentMutationToken(device.id);
         const data = await fetchTree(device, services, tvApi, androidIsTv, budgetMs);
+        lastToken = token;
         if (device.platform !== "android" || data.tree.children.length === 0) return data;
         const canSettle = minStableMs === 0 || treeSignature(data.tree) === stableSignature;
         if (!splashSeen && !canSettle) return data;
@@ -305,6 +309,20 @@ Returns { settled, waitedMs, polls, launching?, note? }. If that is not seen bef
       });
 
       const settled = poll.result === true;
+      // Hand off the freshly settled tree so an immediate `describe` (such as
+      // the post-action auto-describe) skips a duplicate tree dump. TV and
+      // macOS format/judge their trees through separate helpers, so they stay
+      // live reads.
+      if (
+        settled &&
+        poll.lastData &&
+        lastReadAt > 0 &&
+        !tvApi &&
+        !androidIsTv &&
+        device.platform !== "macos"
+      ) {
+        recordSettledTree(device.id, poll.lastData, lastToken, lastReadAt);
+      }
       // The last read abandoned at the deadline is routine: the loop straddles it
       // on most timeouts. Only a gap wider than the polls explain is a hung
       // reader; without this it reads like a screen that kept moving.

@@ -1,5 +1,6 @@
 import * as p from "@clack/prompts";
 import pc from "picocolors";
+import { ARGENT_CLOUD_COMMAND, resolveArgentCloudClient } from "@argent/configuration-core";
 import {
   init as telemetryInit,
   track,
@@ -334,6 +335,10 @@ export async function init(args: string[]): Promise<void> {
       // A global install writes no rule, only removes old ones.
       copiedRules: normalizedScope === "local" && copyResults.length > 0,
       wroteProjectTelemetryOptOut,
+      // Not on a platform argent-cloud has no build for (Windows, Intel Macs).
+      // Global only: a local install runs the project's pinned Argent, which
+      // may predate `argent cloud`, and puts no `argent` on PATH.
+      argentCloud: tel.installMode === "global" && (await resolveArgentCloudClient()).ok,
     });
 
     const skillsMissing = skillsAreMissing(skills);
@@ -407,6 +412,8 @@ interface SummaryArgs {
   copiedRules: boolean;
   /** `--no-telemetry` in local mode also wrote `.argent/config.json`. */
   wroteProjectTelemetryOptOut: boolean;
+  /** The Argent Cloud client bundled with Argent can run here. */
+  argentCloud: boolean;
 }
 
 function printSummary({
@@ -417,6 +424,7 @@ function printSummary({
   skills,
   copiedRules,
   wroteProjectTelemetryOptOut,
+  argentCloud,
 }: SummaryArgs): void {
   const summaryLines = [
     `${pc.green("Install mode")} ${installMode === "local" ? "local (devDependency)" : "global"}`,
@@ -426,6 +434,11 @@ function printSummary({
     `${pc.green("Auto-approve")} ${allowlistEnabled ? "enabled" : "skipped"}`,
     formatSkillsSummaryLine(skills),
     `${pc.green("Rules")} ${copiedRules ? "copied" : "n/a"}`,
+    ...(argentCloud
+      ? [
+          `${pc.green("Argent Cloud")} client included — run ${pc.cyan(`${ARGENT_CLOUD_COMMAND} login`)} for hosted simulators and emulators`,
+        ]
+      : []),
   ];
 
   p.note(summaryLines.join("\n"), "Summary");

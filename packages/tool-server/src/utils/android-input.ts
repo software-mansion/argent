@@ -76,8 +76,8 @@ export function assertTypeableAndroidText(text: string): void {
       // Same KEYBOARD_CHARACTER_UNSUPPORTED bucket as the iOS/chromium backends (#420).
       throw new InvalidToolInputError(
         `keyboard text can only contain printable ASCII on Android; character "${char}" ` +
-          `(U+${hex}) can't be typed via \`adb input text\` — emoji crash it and other ` +
-          `non-ASCII (accented, CJK) is silently dropped. Remove it.`,
+          `(U+${hex}) can't be typed with \`keyboard\`. ` +
+          `Enter it with \`paste\` on a phone or tablet emulator, or leave it out.`,
         {
           error_code: FAILURE_CODES.KEYBOARD_CHARACTER_UNSUPPORTED,
           failure_stage: "keyboard_char_android",

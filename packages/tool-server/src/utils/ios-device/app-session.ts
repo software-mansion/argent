@@ -32,6 +32,11 @@ export function clearCurrentIosDeviceApp(udid: string, bundleId?: string): void 
   }
 }
 
+/** The current app under automation, or undefined when none is set. */
+export function currentIosDeviceApp(udid: string): string | undefined {
+  return currentAppByUdid.get(udid);
+}
+
 /**
  * Return the current app under automation.
  * Throws if none is set.

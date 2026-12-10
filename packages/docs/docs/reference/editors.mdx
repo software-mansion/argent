@@ -24,6 +24,12 @@ sidebar_custom_props:
 | OpenCode      | `opencode.json` (project) or `~/.config/opencode/opencode.json` (global)    |
 | Kiro          | `.kiro/settings/mcp.json` (project) or `~/.kiro/settings/mcp.json` (global) |
 
+## Zed request timeout
+
+Zed stops an MCP request after 60 seconds by default, and the agent gets an error. Some Argent tools can run longer (for example, `boot-device` and `await-ui-element`). If the request for the tool list stops, Zed shows no Argent tools until Zed restarts.
+
+For this reason, `argent init` and `argent update` write `timeout: 600` on the Argent entry in `context_servers`. The value is in seconds. Zed uses 600 for any larger value. If you set a different `timeout`, Argent keeps your value.
+
 ## Auto-approve
 
 `argent init` asks if it can add the Argent tools to the auto-approve list of each editor. `argent init -y` adds them without the question. `--no-allowlist` skips the step.

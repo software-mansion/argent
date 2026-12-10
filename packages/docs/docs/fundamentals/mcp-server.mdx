@@ -25,7 +25,7 @@ The Argent MCP server works with Claude Code, Cursor, VS Code, Devin Desktop, Ze
 Run the installation wizard from the root of your project:
 
 ```bash
-npx @swmansion/argent@latest init
+npx argent@latest init
 ```
 
 The wizard detects your editor and writes the MCP server entry to the editor config. See [Installation](/docs/fundamentals/installation) for the prerequisites and the team setup.
@@ -61,6 +61,8 @@ npm install -g @swmansion/argent
 If the editor does not start from a terminal, set `command` to the absolute path of `node`. Then put the absolute path of `@swmansion/argent/dist/cli.js` before `mcp` in `args`. `which node` shows the path of `node`. `npm root -g` (`pnpm root -g` for pnpm) shows the folder that contains `@swmansion/argent`.
 
 The key of the top-level object depends on the editor. Claude Code, Cursor, and Devin Desktop use `mcpServers`. VS Code uses `servers`. See [Supported editors](/docs/reference/editors) for the config file of each editor.
+
+Adding the MCP server by hand does not copy the Argent skills onto disk. The agent can still read the bundled skills through the `get-skill` MCP tool. Over a link (`argent link` or `ARGENT_TOOLS_URL`), the linked tool-server provides `get-skill`.
 
 ## How the MCP server works
 

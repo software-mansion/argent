@@ -31,6 +31,8 @@ import {
   type McpServerEntry,
 } from "@argent/installer";
 
+import { argentCloudChecks, probeArgentCloud } from "./doctor-cloud.js";
+
 const execFileAsync = promisify(execFile);
 
 const CHECK_DEPS_TIMEOUT_MS = 30_000;
@@ -633,13 +635,24 @@ function buildContext(paths: ToolsServerPaths, cwd: string): DoctorContext {
   };
 }
 
+async function argentCloudSection(): Promise<DoctorSection> {
+  return { title: "Argent Cloud", checks: argentCloudChecks(await probeArgentCloud(), home) };
+}
+
 async function collectDoctorReport(paths: ToolsServerPaths, cwd: string): Promise<DoctorReport> {
   const ctx = buildContext(paths, cwd);
   const toolchains = toolchainSection(ctx);
+  const cloud = argentCloudSection();
   return {
     version: ctx.running,
     projectRoot: ctx.projectRoot,
-    sections: [installSection(ctx), editorsSection(ctx), skillsSection(ctx), await toolchains],
+    sections: [
+      installSection(ctx),
+      editorsSection(ctx),
+      skillsSection(ctx),
+      await toolchains,
+      await cloud,
+    ],
   };
 }
 
@@ -729,8 +742,11 @@ export function renderDoctorReport(report: DoctorReport, verbose = false): strin
 const HELP = `Usage: argent doctor [--verbose]
 
 Check why argent might not work in this project: the install, the editor MCP
-entries, the skills and rules, and the Xcode and Android toolchains. The command
-changes nothing. It prints advice for each failed check.
+entries, the skills and rules, the Xcode and Android toolchains, and the Argent
+Cloud client and its login. The command changes nothing, except as any Argent
+Cloud client command does: asking the running client daemon for the login
+hands an older daemon to Argent's client, and starts a new daemon if the
+running one stopped during the check. It prints advice for each failed check.
 
 Options:
   --verbose    Also list the checks that passed

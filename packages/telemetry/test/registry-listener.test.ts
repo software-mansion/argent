@@ -270,6 +270,26 @@ describe("attachRegistryTelemetry", () => {
     handle.detach();
   });
 
+  it("neither tracks nor counts an invocation whose caller opted out", () => {
+    const trackSpy = vi.spyOn(telemetry, "track");
+    const registry = new Registry();
+    const handle = attachRegistryTelemetry(registry);
+
+    handle.recordInvocation(INVOCATION_ID_1, { platform: "ios", telemetryOff: true });
+    registry.events.emit("toolInvoked", "x", INVOCATION_ID_1, "Starting tool.");
+    registry.events.emit("toolCompleted", "x", INVOCATION_ID_1, 1, "Completed tool.");
+    handle.recordInvocation(INVOCATION_ID_1, { telemetryOff: true });
+    registry.events.emit("toolInvoked", "x", INVOCATION_ID_1, "Starting tool.");
+    registry.events.emit("toolFailed", "x", INVOCATION_ID_1, new Error("boom"), 1, "Failed tool.");
+    expect(handle.getTotalToolCalls()).toBe(0);
+    expect(trackSpy).not.toHaveBeenCalled();
+
+    registry.events.emit("toolInvoked", "y", INVOCATION_ID_2, "Starting tool.");
+    expect(handle.getTotalToolCalls()).toBe(1);
+    expect(trackSpy).toHaveBeenCalledOnce();
+    handle.detach();
+  });
+
   it("detach unsubscribes — no further events emitted", () => {
     const trackSpy = vi.spyOn(telemetry, "track");
     const registry = new Registry();

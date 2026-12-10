@@ -140,11 +140,11 @@ describe("fold on a remote simulator", () => {
     );
   });
 
-  it("fails when sim-remote prints something other than a fold", async () => {
+  it("fails when the cloud client prints something other than a fold", async () => {
     reply = { stdout: "{}" };
 
     await expect(fold({ posture: "open" })).rejects.toThrow(
-      "sim-remote fold printed something other than a fold"
+      "argent cloud fold printed something other than a fold"
     );
   });
 

@@ -9,6 +9,7 @@ import {
   parseUiAutomatorBounds,
 } from "../src/tools/describe/platforms/android/uiautomator-parser";
 import { parseDescribeResult, type DescribeNode } from "../src/tools/describe/contract";
+import { formatDescribeTree } from "../src/tools/describe/format-tree";
 
 function flatten(tree: DescribeNode): DescribeNode[] {
   const out: DescribeNode[] = [];
@@ -227,6 +228,94 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(flatten(tree).some((n) => n.label === "status bar")).toBe(true);
   });
 
+  it("drops views not visible to the user", () => {
+    // A sheet faded to alpha 0: the helper marks it and every descendant.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.FrameLayout" bounds="[0,0][1000,1000]">
+    <node class="android.widget.TextView" bounds="[0,0][1000,100]" text="Home"/>
+    <node class="android.view.ViewGroup" bounds="[0,500][1000,1000]" content-desc="Sheet" visible-to-user="false">
+      <node class="android.widget.Button" bounds="[10,510][200,600]" clickable="true" content-desc="Close" visible-to-user="false"/>
+    </node>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 1000, 1000)).map((n) => n.label);
+    expect(labels).toContain("Home");
+    expect(labels).not.toContain("Sheet");
+    expect(labels).not.toContain("Close");
+  });
+
+  it("keeps a visible child of a zero-size wrapper not visible to the user", () => {
+    // Android reports a 0x0 view as not visible even when its children overflow it.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[500,500][500,500]" content-desc="anchor" visible-to-user="false">
+    <node class="android.widget.Button" bounds="[450,450][550,550]" clickable="true" content-desc="Add"/>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 1000, 1000)).map((n) => n.label);
+    expect(labels).toContain("Add");
+    expect(labels).not.toContain("anchor");
+  });
+
+  it("keeps a visible child of a zero-size wrapper on a ScrollView edge", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ScrollView" bounds="[0,0][200,200]" scrollable="true">
+    <node class="android.view.ViewGroup" bounds="[0,0][200,1000]">
+      <node class="android.view.ViewGroup" bounds="[0,50][0,50]" content-desc="anchor" visible-to-user="false">
+        <node class="android.widget.Button" bounds="[0,30][100,80]" clickable="true" content-desc="Add"/>
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+    const labels = flatten(parseUiAutomatorDump(xml, 200, 1000)).map((n) => n.label);
+    expect(labels).toContain("Add");
+    expect(labels).not.toContain("anchor");
+  });
+
+  it("does not borrow a label from a descendant not visible to the user", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[0,0][200,100]" clickable="true">
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Play"/>
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Pause" visible-to-user="false"/>
+  </node>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Play");
+  });
+
+  it("does not borrow a password label from a field not visible to the user", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.view.ViewGroup" bounds="[0,0][200,100]" clickable="true">
+    <node class="android.widget.TextView" bounds="[0,0][200,100]" text="Sign in"/>
+    <node class="android.widget.EditText" bounds="[0,0][200,100]" password="true" visible-to-user="false"/>
+  </node>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    expect(flatten(tree).find((n) => n.clickable)?.label).toBe("Sign in");
+  });
+
+  it("counts rows scrolled out of view that are not visible to the user", () => {
+    // The helper marks a row scrolled out of its ScrollView as not visible.
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ScrollView" bounds="[0,0][200,200]" scrollable="true">
+    <node class="android.view.ViewGroup" bounds="[0,0][200,1000]" content-desc="Results">
+      <node class="android.widget.TextView" bounds="[0,50][200,100]" text="Row 1"/>
+      <node class="android.widget.TextView" bounds="[0,400][200,450]" text="Row 9" visible-to-user="false"/>
+      <node class="android.widget.TextView" bounds="[0,600][200,650]" text="Row 12" visible-to-user="false"/>
+    </node>
+  </node>
+</hierarchy>`;
+    const all = flatten(parseUiAutomatorDump(xml, 200, 1000));
+    expect(all.map((n) => n.label)).toEqual(expect.arrayContaining(["Results", "Row 1"]));
+    expect(all.some((n) => n.label === "Row 9" || n.label === "Row 12")).toBe(false);
+    expect(all.find((n) => n.label === "Results")?.scrollHidden).toBe(2);
+  });
+
   it("counts scroll-hidden children but keeps visible ones", () => {
     // The screen is 200x600 so both texts are within the screen rect, but
     // the parent ScrollView only covers the top 200 px. The row's scroll-
@@ -268,6 +357,22 @@ describe("parseUiAutomatorDump — v2 trim focused behaviour", () => {
     expect(roles.has("SvgView")).toBe(false);
     // The Button itself must survive — only the SVG subtree is stripped.
     expect(flatten(tree).find((n) => n.label === "Send")?.role).toBe("Button");
+  });
+
+  it("drops small decorative ImageViews and scroll-clipped slivers, keeping large visible unlabeled ImageViews", () => {
+    const xml = `<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy>
+  <node class="android.widget.ImageView" bounds="[10,10][50,50]"/>
+  <node class="android.widget.ImageView" bounds="[0,100][1000,700]"/>
+  <node class="android.widget.ScrollView" bounds="[0,0][1000,200]" scrollable="true">
+    <node class="android.widget.ImageView" bounds="[0,190][1000,790]"/>
+  </node>
+  <node class="android.widget.TextView" bounds="[10,750][300,800]" text="Caption"/>
+</hierarchy>`;
+    const tree = parseUiAutomatorDump(xml, 1000, 1000);
+    const images = flatten(tree).filter((n) => n.role === "Image");
+    expect(images).toHaveLength(1);
+    expect(images[0]?.frame).toEqual({ x: 0, y: 0.1, width: 1, height: 0.6 });
   });
 
   it("drops a node fully off-screen and contributing nothing", () => {
@@ -373,5 +478,116 @@ ${rowAt("Display", !firstSelected, 100)}
     expect(play).toHaveLength(1);
     expect(play[0]!.focused).toBe(true);
     expect(play[0]!.selected).toBe(true);
+  });
+});
+
+describe("parseUiAutomatorDump — elements an ancestor cuts", () => {
+  // The Settings app on a 1080x2400 emulator, as argent's helper reports it.
+  // Android clips `bounds` to every ancestor; the helper adds `unclipped-size`
+  // where the node's own size differs.
+  const SETTINGS = "com.android.settings:id";
+  const row = (label: string, bounds: string, unclipped?: string) =>
+    `<node class="android.widget.LinearLayout" content-desc="${label}" clickable="true" bounds="${bounds}"${
+      unclipped ? ` unclipped-size="${unclipped}"` : ""
+    } />`;
+  const home = (
+    container: string,
+    list: string,
+    listSize: string,
+    rows: string[]
+  ) => `<hierarchy rotation="0">
+<node class="android.widget.ScrollView" resource-id="${SETTINGS}/settings_homepage_container" bounds="[0,127][1080,2338]">
+  <node class="androidx.core.widget.NestedScrollView" resource-id="${SETTINGS}/main_content_scrollable_container" scrollable="true" bounds="${container}">
+    <node class="androidx.recyclerview.widget.RecyclerView" resource-id="${SETTINGS}/recycler_view" bounds="${list}" unclipped-size="${listSize}">
+${rows.join("\n")}
+    </node>
+  </node>
+</node>
+</hierarchy>`;
+  const render = (xml: string) =>
+    formatDescribeTree(parseUiAutomatorDump(xml, 1080, 2400), { source: "android-devtools" });
+
+  // Scrolled by a swipe: the first row is cut by the top of the scroll
+  // container, the last one down to a sliver by its bottom.
+  const scrolledHome = home("[0,348][1080,2338]", "[0,348][1080,2338]", "[1080,3450]", [
+    row("Network & internet", "[0,348][1080,442]", "[1080,230]"),
+    row("Connected devices", "[0,442][1080,672]"),
+    row("Apps", "[0,672][1080,902]"),
+    row("Accessibility", "[0,2292][1080,2338]", "[1080,230]"),
+  ]);
+
+  it("prints the bounds of rows cut at the top and the bottom of a scroll container", () => {
+    const out = render(scrolledHome);
+    expect(out).toContain('LinearLayout "Network & internet" [clickable] (0,0.145,1,0.039)');
+    expect(out).toContain('LinearLayout "Accessibility" [clickable] (0,0.955,1,0.019)');
+    expect(out).toContain('LinearLayout "Connected devices" [clickable] @(0.5,0.232)');
+    expect(out).toContain('LinearLayout "Apps" [clickable] @(0.5,0.328)');
+    // The list is taller than the container that scrolls it: cut too.
+    expect(out).toContain(`ScrollView id="${SETTINGS}/recycler_view" (0,0.145,1,0.829)`);
+    expect(out).toContain(`ScrollView id="${SETTINGS}/settings_homepage_container" @(`);
+  });
+
+  it("keeps a point for a fully visible first row flush with the top of its scroll container", () => {
+    const out = render(
+      home("[0,770][1080,2338]", "[0,770][1080,2338]", "[1080,3450]", [
+        row("Network & internet", "[0,770][1080,1000]"),
+        row("Sound & vibration", "[0,2155][1080,2338]", "[1080,230]"),
+      ])
+    );
+    expect(out).toContain('LinearLayout "Network & internet" [clickable] @(0.5,0.369)');
+    expect(out).toContain('LinearLayout "Sound & vibration" [clickable] (0,0.898,1,0.076)');
+  });
+
+  it("keeps points for a back button and a toolbar flush with the edges of a scroll container", () => {
+    const out = render(`<hierarchy rotation="0">
+<node class="androidx.coordinatorlayout.widget.CoordinatorLayout" resource-id="${SETTINGS}/content_parent" scrollable="true" bounds="[0,0][1080,2338]">
+  <node class="com.google.android.material.appbar.CollapsingToolbarLayout" resource-id="${SETTINGS}/collapsing_toolbar" content-desc="Apps" bounds="[0,0][1080,598]">
+    <node class="android.widget.ImageButton" content-desc="Navigate up" clickable="true" bounds="[0,127][147,274]" />
+  </node>
+  ${row("All apps", "[0,598][1080,828]")}
+</node>
+</hierarchy>`);
+    expect(out).toContain('Button "Navigate up" [clickable] @(0.068,0.084)');
+    expect(out).toContain(`CollapsingToolbarLayout "Apps" id="${SETTINGS}/collapsing_toolbar" @(`);
+    expect(out).toContain('LinearLayout "All apps" [clickable] @(0.5,0.297)');
+  });
+
+  it("keeps points when the tree has no unclipped sizes (uiautomator, an older helper)", () => {
+    const out = render(scrolledHome.replace(/ unclipped-size="[^"]*"/g, ""));
+    expect(out).toContain('LinearLayout "Network & internet" [clickable] @(0.5,0.165)');
+    expect(out).toContain('LinearLayout "Accessibility" [clickable] @(0.5,0.965)');
+    expect(out).not.toMatch(/recycler_view" \(/);
+  });
+
+  it("ignores a size that differs from the bounds by one pixel", () => {
+    const out = render(
+      home("[0,348][1080,2338]", "[0,348][1080,2338]", "[1080,3450]", [
+        row("Apps", "[0,672][1080,902]", "[1080,231]"),
+      ])
+    );
+    expect(out).toContain('LinearLayout "Apps" [clickable] @(0.5,0.328)');
+  });
+
+  it("ignores the sizes of web page elements, which Chromium gives in CSS pixels", () => {
+    const tree = parseUiAutomatorDump(
+      `<hierarchy rotation="0">
+<node class="android.webkit.WebView" bounds="[0,0][1080,2338]">
+  <node class="android.widget.Button" text="Buy" clickable="true" bounds="[0,2200][1080,2338]" unclipped-size="[412,200]" />
+</node>
+</hierarchy>`,
+      1080,
+      2400
+    );
+    const button = flatten(tree).find((n) => n.label === "Buy");
+    expect(button?.clipped).toBeUndefined();
+  });
+
+  it("keeps clipped bounds when a cut clickable wrapper collapses onto an identical clickable child", () => {
+    const out = render(`<hierarchy rotation="0">
+<node class="android.widget.LinearLayout" clickable="true" bounds="[0,2292][1080,2338]" unclipped-size="[1080,230]">
+  <node class="android.widget.Button" text="Accessibility" clickable="true" bounds="[0,2292][1080,2338]" />
+</node>
+</hierarchy>`);
+    expect(out).toContain('Button "Accessibility" [clickable] (0,0.955,1,0.019)');
   });
 });

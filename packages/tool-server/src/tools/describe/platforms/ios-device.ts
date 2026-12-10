@@ -53,7 +53,7 @@ export async function describeIosDevice(
       "be launching, or this screen exposes no accessibility elements.";
   }
 
-  return data;
+  return { ...data, bundleId };
 }
 
 /**

@@ -183,4 +183,25 @@ describe("resolveLauncherActivity — failure message", () => {
       message
     );
   });
+
+  it("names similar launcher apps when the package is not installed", async () => {
+    const launchers = [
+      "2 activities found:",
+      "  Activity #0:",
+      "    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true",
+      "    com.android.settings/.Settings",
+      "  Activity #1:",
+      "    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true",
+      "    com.google.android.contacts/com.android.contacts.activities.PeopleActivity",
+      "",
+    ].join("\n");
+    execFileMock.mockImplementation((_cmd: string, args: string[]) => {
+      const cmd = shellCmd(args);
+      if (cmd.startsWith("cmd package query-activities")) return { stdout: launchers, stderr: "" };
+      return { stdout: cmd.startsWith("pm path ") ? "" : "No activity found\n", stderr: "" };
+    });
+    await expect(resolveLauncherActivity("emulator-5554", "com.android.contacts")).rejects.toThrow(
+      "Similar installed apps: com.google.android.contacts, com.android.settings."
+    );
+  });
 });

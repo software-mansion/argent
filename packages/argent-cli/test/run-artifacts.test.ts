@@ -193,13 +193,22 @@ describe("CLI run — artifact materialization end-to-end", () => {
     expect(JSON.parse(logs.join("\n"))).toHaveProperty("image");
   });
 
-  it("leaves `out` alone on a tool that returns no image", async () => {
+  it("leaves a payload `out` alone on a tool that returns no image", async () => {
     const own = join(outDir, "own.png");
-    const flag = join(outDir, "flag.png");
 
-    await run(["list-devices", "--args", JSON.stringify({ out: own }), "--out", flag], opts);
+    await run(["list-devices", "--args", JSON.stringify({ out: own })], opts);
 
     expect(fs.existsSync(own)).toBe(false);
+    expect(logs.join("\n")).not.toContain("Wrote:");
+  });
+
+  it("refuses --out on a tool that neither returns an image nor captures", async () => {
+    const flag = join(outDir, "flag.png");
+
+    await expect(run(["list-devices", "--out", flag], opts)).rejects.toThrow(
+      "process.exit(2) called: Error: --out only saves an image result or the screen after an action (`list-devices` does neither)"
+    );
+
     expect(fs.existsSync(flag)).toBe(false);
     expect(logs.join("\n")).not.toContain("Wrote:");
   });

@@ -173,14 +173,16 @@ async function runOnIosDevice(
   return { events: events.length, ...(reactivated ? { reactivated: true as const } : {}) };
 }
 
-const eventSchema = z.object({
-  type: z.enum(["Down", "Move", "Up"]).describe("Touch event type."),
-  x: z.number().min(0).max(1).describe("Normalized x."),
-  y: z.number().min(0).max(1).describe("Normalized y."),
-  x2: z.number().min(0).max(1).optional().describe("Second finger x."),
-  y2: z.number().min(0).max(1).optional().describe("Second finger y."),
-  delayMs: z.number().optional().describe("Delay before event in ms (default 16)."),
-});
+const eventSchema = z
+  .object({
+    type: z.enum(["Down", "Move", "Up"]).describe("Touch event type."),
+    x: z.number().min(0).max(1).describe("Normalized x."),
+    y: z.number().min(0).max(1).describe("Normalized y."),
+    x2: z.number().min(0).max(1).optional().describe("Second finger x."),
+    y2: z.number().min(0).max(1).optional().describe("Second finger y."),
+    delayMs: z.number().optional().describe("Delay before event in ms (default 16)."),
+  })
+  .strict();
 
 const zodSchema = z.object({
   udid: z.string().describe("Target device id from `list-devices` (iOS UDID or Android serial)."),

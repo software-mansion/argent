@@ -33,7 +33,7 @@ export const debuggerConnectTool: ToolDefinition<
 > = {
   id: "debugger-connect",
   description: `Connect to an app's JS debugger (React Native via Metro, or Chromium CDP) and start capturing console logs; reuses existing connections.<flag:macos-apps> Mac apps need a Debug build loading JS from Metro (react-native-macos 0.76+ or Mac Catalyst launched via Argent).</flag:macos-apps>
-Use when starting a debug session or before other \`debugger-*\` tools (keep the same \`device_id\`; retry with \`logicalDeviceId\` only if shared Metro reports ambiguity<flag:macos-apps>; Mac apps always keep the Mac app id</flag:macos-apps>).
+Use when starting a debug session or before other \`debugger-*\` tools (keep the same \`device_id\`; retry with \`logicalDeviceId\` only if shared Metro reports ambiguity<flag:macos-apps>; Mac apps always keep the Mac app id</flag:macos-apps>). Load skill \`argent-metro-debugger\` (or call \`get-skill\`) first for React Native build/run/Metro/JS debugging workflows.
 Returns connection info (plus \`note\` with prior log path after a crash). Fails if the runtime is unreachable.`,
   zodSchema,
   interaction: {

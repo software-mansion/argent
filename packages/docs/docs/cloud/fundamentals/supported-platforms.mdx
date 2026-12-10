@@ -2,7 +2,7 @@
 sidebar_position: 4
 sidebar_label: Supported platforms
 title: Argent Cloud supported platforms
-description: sim-remote runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators. Android emulators and physical devices are not available.
+description: The Argent Cloud CLI runs on macOS with Apple silicon and on Linux (x86_64 or arm64). Argent Cloud hosts iOS simulators, not Android emulators or physical devices.
 sidebar_custom_props:
   icon: layers
 ---
@@ -11,13 +11,17 @@ sidebar_custom_props:
 
 ## Client computers
 
-`sim-remote` runs on these platforms:
+The Argent Cloud CLI that Argent includes and the standalone CLI run on these platforms:
 
 | Platform | Architecture  | Notes                                                                           |
 | -------- | ------------- | ------------------------------------------------------------------------------- |
 | macOS    | Apple silicon |                                                                                 |
 | Linux    | x86_64        | glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later) |
 | Linux    | arm64         | glibc 2.35 or newer (for example, Ubuntu 22.04 or later, or Debian 12 or later) |
+
+The Argent Cloud CLI has no build for Windows, macOS on Intel, or Linux with musl (for example, Alpine). On Windows, install Argent or the standalone CLI in WSL.
+
+Argent needs Node.js 22.18 or later, except versions 23.0 to 23.7. To install the standalone CLI with npm, you need Node.js 18 or later. On macOS, use the Apple silicon build of Node.js. With an Intel build of Node.js under Rosetta, npm installs Argent or `argent-cloud`. The CLI then does not run. See [Installation](/docs/cloud/fundamentals/installation).
 
 ## Hosted devices
 
@@ -32,7 +36,7 @@ Argent Cloud hosts these devices:
 The device types and the iOS versions are the ones that Xcode on the dedicated simulator host provides. Run this command to see them:
 
 ```bash
-sim-remote simctl list devices available
+argent cloud simctl list devices available
 ```
 
-A new session can start with one pre-booted iPhone simulator, so you do not wait for its first boot. Create more simulators with `sim-remote simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).
+A new session can start with one pre-booted iPhone simulator. Create more simulators with `argent cloud simctl create`. Keep at most two booted simulators in each session, including the pre-booted simulator. See [Simulators per session](/docs/cloud/reference/sessions#simulators-per-session).

@@ -544,7 +544,7 @@ function unreachable(what: string): FailureError {
   );
 }
 
-/** What a failed `argent-cloud acquire` means for the agent. */
+/** What a failed `acquire` of the Argent Cloud client means for the agent. */
 function acquireFailure(err: unknown): FailureError {
   if (err instanceof ArgentCloudCliError) {
     if (err.kind === "missing" || err.kind === "outdated") {

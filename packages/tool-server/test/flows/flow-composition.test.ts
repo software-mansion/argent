@@ -26,7 +26,7 @@ import { reinstallAppTool } from "../../src/tools/reinstall-app";
 import { screenshotDiffTool } from "../../src/tools/screenshot-diff";
 
 // Stub the snapshot differ: the baseline-anchoring test asserts only WHERE the
-// runner points it (root flowsDir + root flow name), not the diffing itself.
+// runner points it (the root flow's baseline directory), not the diffing itself.
 vi.mock("../../src/tools/flows/flow-visual", () => ({
   DEFAULT_MAX_MISMATCH: 0.5,
   runSnapshot: vi.fn(async () => ({ status: "pass", reason: "snapshot stubbed" })),
@@ -2376,8 +2376,7 @@ describe("flow composition (run:)", () => {
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        flowsDir: path.join(tmpDir, ".argent", "flows"),
-        flowName: "main",
+        baselineDir: path.join(tmpDir, ".argent", "flows", "__baselines__", "main"),
       })
     );
   });
@@ -2562,8 +2561,7 @@ describe("flow composition (run:)", () => {
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        flowsDir: path.join(tmpDir, ".argent", "flows"),
-        flowName: "main",
+        baselineDir: path.join(tmpDir, ".argent", "flows", "__baselines__", "main"),
       })
     );
   });
@@ -2600,13 +2598,13 @@ describe("flow composition (run:)", () => {
     // the two candidate KEYS apart — the vault tests below do that.)
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ flowsDir: sharedFlows, flowName: "visual" })
+      expect.objectContaining({ baselineDir: path.join(sharedFlows, "__baselines__", "visual") })
     );
   });
 
   /**
-   * The baseline store is `<flowsDir>/__baselines__/<flowName>`, and flowsDir
-   * is the CANONICAL root flow's directory — so the key has to name the
+   * The baseline store is `<dir>/__baselines__/<key>`, and `<dir>` is the
+   * CANONICAL root flow's directory — so the key has to name the
    * canonical file too, or the pair identifies no single file. These pin that
    * agreement from both sides: two flows that share an anchor must not share a
    * store, and a flow that is its own real file must not move.
@@ -2652,9 +2650,7 @@ describe("flow composition (run:)", () => {
     // flow the user asked to run. Only the baseline key follows the real file.
     expect([a.flow, b.flow]).toEqual(["smoke", "smoke"]);
 
-    const stores = vi
-      .mocked(runSnapshot)
-      .mock.calls.map(([, opts]) => path.join(opts.flowsDir, "__baselines__", opts.flowName));
+    const stores = vi.mocked(runSnapshot).mock.calls.map(([, opts]) => opts.baselineDir);
     expect(stores).toEqual([
       path.join(vault, "__baselines__", "a-smoke"),
       path.join(vault, "__baselines__", "b-smoke"),
@@ -2681,7 +2677,7 @@ describe("flow composition (run:)", () => {
 
     expect(result.ok).toBe(true);
     const [, opts] = vi.mocked(runSnapshot).mock.calls[0]!;
-    expect(path.join(opts.flowsDir, "__baselines__", opts.flowName)).toBe(
+    expect(opts.baselineDir).toBe(
       path.join(tmpDir, ".argent", "flows", "__baselines__", "checkout")
     );
   });
@@ -2722,7 +2718,7 @@ describe("flow composition (run:)", () => {
     expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["run:pass", "snapshot:pass"]);
     expect(vi.mocked(runSnapshot)).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ flowsDir: vault, flowName: "a-smoke" })
+      expect.objectContaining({ baselineDir: path.join(vault, "__baselines__", "a-smoke") })
     );
     // Report attribution is unchanged by the key: the root still reports under
     // the name it was run as, the expanded step under the fragment's.
