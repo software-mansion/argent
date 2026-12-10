@@ -1,6 +1,7 @@
 import MDXComponents from "@theme-original/MDXComponents";
 
 import { Card, Cards } from "@site/src/components/Cards";
+import E2EPlayground from "@site/src/components/E2EPlayground";
 import InstallCommand from "@site/src/components/InstallCommand";
 import Prompt from "@site/src/components/Prompt";
 import PromptList from "@site/src/components/PromptList";
@@ -11,6 +12,7 @@ export default {
   ...MDXComponents,
   Card,
   Cards,
+  E2EPlayground,
   InstallCommand,
   Prompt,
   PromptList,

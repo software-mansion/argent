@@ -1,0 +1,362 @@
+.playground {
+  --playground-accent: var(--swm-purple-light-100);
+  --playground-accent-soft: var(--swm-purple-light-20);
+  --playground-pass: var(--swm-green-light-100);
+  --playground-fail: var(--swm-red-light-100);
+  --playground-muted: var(--swm-navy-light-60);
+
+  margin: 24px 0;
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-off-background);
+  font-family: var(--swm-body-font);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] .playground {
+  --playground-accent: var(--swm-purple-dark-100);
+  --playground-accent-soft: var(--swm-purple-dark-140);
+  --playground-pass: var(--swm-green-dark-100);
+  --playground-fail: var(--swm-red-dark-100);
+  --playground-muted: var(--swm-navy-dark-40);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 14px 20px 0;
+}
+
+.fileName {
+  font-family: var(--swm-code-font);
+  font-size: 13px;
+  color: var(--playground-muted);
+  overflow-wrap: anywhere;
+}
+
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--swm-border);
+  border-radius: var(--swm-radius);
+  background-color: var(--swm-background);
+}
+
+.tab {
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--playground-muted);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--swm-radius) - 3px);
+  cursor: pointer;
+}
+
+.tabActive {
+  color: var(--ifm-font-color-base);
+  background-color: var(--swm-off-background);
+}
+
+.tab:focus-visible,
+.line:focus-visible,
+.navButton:focus-visible,
+.textButton:focus-visible,
+.input:focus-visible {
+  outline: 2px solid var(--playground-accent);
+  outline-offset: 2px;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  gap: 24px;
+  padding: 16px 20px 0;
+}
+
+.flow {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stepsKey {
+  display: block;
+  padding: 0 0 4px 8px;
+  font-size: 13px;
+  background: none;
+  border: 0;
+}
+
+.lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lineItem {
+  margin: 0;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: 18px 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--swm-radius-small);
+  cursor: pointer;
+}
+
+.line:hover {
+  background-color: var(--swm-background);
+}
+
+.lineSelected,
+.lineSelected:hover {
+  background-color: var(--playground-accent-soft);
+  box-shadow: inset 3px 0 0 var(--playground-accent);
+  cursor: default;
+}
+
+.lineSelected:focus {
+  outline: none;
+}
+
+.lineNumber {
+  font-family: var(--swm-code-font);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: right;
+  color: var(--playground-muted);
+}
+
+.line svg {
+  margin-top: 3px;
+}
+
+.code {
+  padding: 0;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+}
+
+.input {
+  max-width: 100%;
+  padding: 0 4px;
+  font-family: var(--swm-code-font);
+  font-size: 13px;
+  line-height: 18px;
+  color: inherit;
+  background-color: var(--swm-background);
+  border: 1px solid var(--playground-accent);
+  border-radius: 4px;
+}
+
+.inputEdited,
+.editedText {
+  text-decoration: underline dotted var(--playground-accent);
+  text-underline-offset: 3px;
+}
+
+.iconPass {
+  color: var(--playground-pass);
+  flex-shrink: 0;
+}
+
+.iconFail {
+  color: var(--playground-fail);
+  flex-shrink: 0;
+}
+
+.details {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--swm-radius-small);
+  background-color: var(--swm-background);
+  font-size: 14px;
+}
+
+.runResult {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
+
+.runResult svg {
+  margin-top: 3px;
+}
+
+.runResult code,
+.previewText code,
+.textButton code,
+.note code {
+  font-size: 12px;
+}
+
+.reason {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--playground-muted);
+}
+
+.preview {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--swm-border);
+}
+
+.previewText {
+  margin: 0;
+}
+
+.hint {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--playground-muted);
+}
+
+.textButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--playground-accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.navButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ifm-font-color-base);
+  background-color: var(--swm-background);
+  border: 1px solid var(--swm-border);
+  border-radius: var(--swm-radius);
+  cursor: pointer;
+}
+
+.navButton:hover:not(:disabled) {
+  border-color: var(--playground-accent);
+}
+
+.navButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.counter {
+  font-size: 13px;
+  color: var(--playground-muted);
+}
+
+.device {
+  margin: 0;
+}
+
+.screen {
+  position: relative;
+  width: 100%;
+  border: 6px solid var(--swm-navy-light-100);
+  border-radius: 34px;
+  overflow: hidden;
+  background-color: var(--swm-navy-light-100);
+}
+
+:root[data-theme="dark"] .screen {
+  border-color: var(--swm-navy-dark-70);
+}
+
+.screenImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.outline {
+  position: absolute;
+  border: 2px solid var(--playground-accent);
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--playground-accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.caption {
+  margin-top: 8px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--playground-muted);
+}
+
+.yaml {
+  padding: 16px 20px 0;
+}
+
+.yaml > :last-child {
+  margin-bottom: 0;
+}
+
+.note {
+  margin: 0;
+  padding: 16px 20px 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--playground-muted);
+}
+
+@media (max-width: 760px) {
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .device {
+    width: min(176px, 52%);
+    margin: 0 auto;
+    grid-row: 1;
+  }
+}
+
+@media (max-width: 480px) {
+  .header,
+  .body,
+  .yaml,
+  .note {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}

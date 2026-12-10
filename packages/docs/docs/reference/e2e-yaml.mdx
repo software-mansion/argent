@@ -42,6 +42,26 @@ The results of the e2e tools and the `--json` document of `argent e2e run` hold 
 
 :::
 
+## Example
+
+This e2e test starts a small demo app, searches the team list, and adds a person to the favorites. Select a step to see the screen at that step and the result of the step. Edit a selector to see which element on that screen it matches.
+
+<E2EPlayground>
+
+```yaml
+steps:
+  - launch: com.swmansion.argentdocs.team
+  - await: { visible: { text: Team } }
+  - type: { into: { id: search-field }, text: Grace }
+  - assert: { visible: { text: Grace Hopper } }
+  - tap: { text: Grace Hopper }
+  - tap: { text: Add to favorites }
+  - assert: { text: { in: { id: favorite-status }, equals: In favorites } }
+  - snapshot: grace-hopper-favorite
+```
+
+</E2EPlayground>
+
 ## File shape
 
 ```yaml
