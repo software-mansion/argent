@@ -843,7 +843,7 @@ type SelectorState = (typeof SELECTOR_STATES)[number];
 
 /**
  * The selector keys that came with version 3. The iOS simulator runner of an
- * older file (`version-1/`) would drop them and match another element.
+ * older file (`version-2/`) would drop them and match another element.
  */
 const VERSION_3_SELECTOR_KEYS = [...SELECTOR_STATES, "has"] as const;
 type Version3SelectorKey = (typeof VERSION_3_SELECTOR_KEYS)[number];
@@ -4659,7 +4659,7 @@ function fromYamlStep(
  *
  * An older file still runs as it was recorded. On an iOS simulator, a version 1
  * or 2 e2e test runs on the runner from before version 3
- * (`version-1/flow-run.ts`), and a version 1 fragment that a newer test runs has
+ * (`version-2/flow-run.ts`), and a version 1 fragment that a newer test runs has
  * its points turned (flow-legacy-points.ts).
  */
 const FLOW_FILE_VERSION = 3;
@@ -4713,7 +4713,7 @@ export function usesScrollToFrom(flow: FlowFile): boolean {
 
 /**
  * Whether an e2e test file is older than version 3. On an iOS simulator such a
- * file runs on the e2e runner from before version 3 (`version-1/flow-run.ts`).
+ * file runs on the e2e runner from before version 3 (`version-2/flow-run.ts`).
  */
 export function isBeforeVersion3(flow: FlowFile): boolean {
   return flowFormatVersion(flow) < 3;

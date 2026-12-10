@@ -12,11 +12,11 @@ import { serializeFlow, type FlowSelector } from "../../src/tools/flows/flow-uti
 // case runs on the same nodes with and without the cut, and the cut must never
 // change the status: it adds a warning, or names the cut in a miss.
 
-vi.mock("../../src/tools/flows/version-1/flow-tree", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/tools/flows/version-1/flow-tree")>();
+vi.mock("../../src/tools/flows/version-2/flow-tree", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/tools/flows/version-2/flow-tree")>();
   return { ...actual, fetchFlowTree: vi.fn(actual.fetchFlowTree) };
 });
-import { fetchFlowTree as fetchVersion1Tree } from "../../src/tools/flows/version-1/flow-tree";
+import { fetchFlowTree as fetchVersion2Tree } from "../../src/tools/flows/version-2/flow-tree";
 
 const CUT = "The UI tree was cut at a size limit";
 const absence = (sel: string) =>
@@ -740,7 +740,7 @@ describe("a version 1 e2e test on an iOS simulator", () => {
     "passes hidden on a cut tree as before, with no warning",
     { timeout: 20_000 },
     async ({ expect }) => {
-      vi.mocked(fetchVersion1Tree).mockResolvedValue({
+      vi.mocked(fetchVersion2Tree).mockResolvedValue({
         tree: {
           role: "Screen",
           frame: FULL,
@@ -754,7 +754,7 @@ describe("a version 1 e2e test on an iOS simulator", () => {
         "00000000-0000-0000-0000-0000000000c1",
         "steps:\n  - assert: { hidden: { text: Payment failed } }\n"
       );
-      expect(vi.mocked(fetchVersion1Tree)).toHaveBeenCalled();
+      expect(vi.mocked(fetchVersion2Tree)).toHaveBeenCalled();
       expect(result.steps.map((s) => `${s.kind}:${s.status}`)).toEqual(["assert:pass"]);
       expect(result.steps[0].warning).toBeUndefined();
     }

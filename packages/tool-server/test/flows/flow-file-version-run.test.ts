@@ -10,7 +10,7 @@ import { claimKey, deviceClaims } from "../../src/utils/device-claims";
 
 // Runs of each file version through the REAL `e2e-execute`. On an iOS simulator
 // a file older than `version: 3` runs on the runner from before version 3
-// (version-1/), which reads the view hierarchy; a version 3 file runs on the
+// (version-2/), which reads the view hierarchy; a version 3 file runs on the
 // current runner, which reads the accessibility tree. A physical iPhone,
 // Android and a Mac app run every version on the current runner.
 //
@@ -36,19 +36,19 @@ vi.mock("../../src/tools/flows/flow-tree", async (importOriginal) => {
     }),
   };
 });
-vi.mock("../../src/tools/flows/version-1/flow-tree", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/tools/flows/version-1/flow-tree")>();
+vi.mock("../../src/tools/flows/version-2/flow-tree", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/tools/flows/version-2/flow-tree")>();
   return {
     ...actual,
     fetchFlowTree: vi.fn((...args: Parameters<typeof actual.fetchFlowTree>) => {
-      runners.push("version-1");
+      runners.push("version-2");
       return actual.fetchFlowTree(...args);
     }),
   };
 });
-vi.mock("../../src/tools/flows/version-1/flow-ios-tree", async (importOriginal) => {
+vi.mock("../../src/tools/flows/version-2/flow-ios-tree", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("../../src/tools/flows/version-1/flow-ios-tree")>();
+    await importOriginal<typeof import("../../src/tools/flows/version-2/flow-ios-tree")>();
   return {
     ...actual,
     queryFullHierarchyTree: vi.fn((...args: Parameters<typeof actual.queryFullHierarchyTree>) => {
@@ -321,7 +321,7 @@ describe("the runner each version runs on", () => {
       const result = await run(d, id);
 
       expect(statuses(result)).toEqual(["assert:pass"]);
-      expect(runners).toEqual(["version-1"]);
+      expect(runners).toEqual(["version-2"]);
       expect(sources).toEqual(["vh"]);
       expect(d.native).toContain(`ViewHierarchy.getFullHierarchy:${APP}`);
       expect(d.services).not.toContain("AXService");
@@ -425,7 +425,7 @@ describe("a file run by another", () => {
 
     expect(statuses(await run(device(), LOCAL))).toEqual(["run:pass", "assert:pass"]);
     expect(statuses(await run(device(), LOCAL, "old-flow"))).toEqual(["run:pass", "assert:pass"]);
-    expect(runners).toEqual(["current", "version-1"]);
+    expect(runners).toEqual(["current", "version-2"]);
     expect(sources).toEqual(["ax", "vh"]);
   });
 
@@ -487,7 +487,7 @@ describe("a file run by another", () => {
 
     expect(statuses(await run(device(), LOCAL))).toEqual(["tool:pass", "assert:pass"]);
     expect(statuses(await run(device(), LOCAL, "old-flow"))).toEqual(["tool:pass", "assert:pass"]);
-    expect(runners).toEqual(["version-1", "current", "current", "version-1"]);
+    expect(runners).toEqual(["version-2", "current", "current", "version-2"]);
     expect(sources).toEqual(["vh", "ax", "ax", "vh"]);
   });
 });

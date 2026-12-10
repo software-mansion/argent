@@ -289,7 +289,7 @@ describe("a pin that a replay shares", () => {
   });
 
   it("survives a nested e2e-execute of a version 1 test on the recording's simulator", async () => {
-    // The version 1 runner pins and restores the bar without a hold.
+    // The version 2 runner pins and restores the bar without a hold.
     await fs.mkdir(path.dirname(file("old")), { recursive: true });
     await fs.writeFile(file("old"), "version: 1\nsteps:\n  - echo: old\n");
     const reg = registry();
@@ -302,7 +302,7 @@ describe("a pin that a replay shares", () => {
       `{ tool: e2e-execute, args: { name: old, project_root: ${root} } }`
     );
     expect(added.recorded).toBeDefined();
-    // Pinned again after the version 1 runner's restore.
+    // Pinned again after the version 2 runner's restore.
     expect(statusBar.events).toEqual(["pin", "pin", "restore", "pin"]);
 
     await finish("a");

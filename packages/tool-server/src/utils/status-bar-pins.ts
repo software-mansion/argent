@@ -50,7 +50,7 @@ export function holdStatusBar(
 
 /**
  * Pins the status bar of `device` again while a holder relies on it, after a
- * run that restored it without a hold: the version 1 runner.
+ * run that restored it without a hold: the version 2 runner.
  */
 export function reassertStatusBar(device: DeviceInfo): Promise<void> {
   const key = claimKey(device.id);

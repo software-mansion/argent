@@ -165,7 +165,7 @@ function mockRegistry(): Registry {
 async function writeFlow(name: string, yaml: string): Promise<void> {
   const dir = path.join(tmpDir, ".argent", "flows");
   await fs.mkdir(dir, { recursive: true });
-  // Version 3: on an iOS simulator an older file runs on the version 1 runner.
+  // Version 3: on an iOS simulator an older file runs on the version 2 runner.
   await fs.writeFile(path.join(dir, `${name}.yaml`), `version: 3\n${yaml}`, "utf8");
 }
 
