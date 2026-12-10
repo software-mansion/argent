@@ -32,7 +32,7 @@ Each platform needs its own tools:
 - The **Android Emulator** package, to boot AVDs from Argent. Create AVDs in Android Studio or with `avdmanager`.
 - Argent finds the SDK on `PATH`, in `$ANDROID_HOME`, or in the default SDK folder. The [`android.sdkRoot`](/docs/reference/configuration) config key sets another location.
 - Android TV uses the same tools.
-- On Linux, the emulator needs KVM access. Add your user to the `kvm` group with `sudo usermod -aG kvm "$USER"`, then log out and log in again.
+- On Linux, the emulator needs KVM access to run at full speed. Add your user to the `kvm` group with `sudo usermod -aG kvm "$USER"`, then log out and log in again.
 - On Linux, the touch, screenshot, rotate, and paste tools need glibc 2.28 or later. Run `ldd --version` to see the glibc version.
 
 </TabItem>
@@ -123,7 +123,7 @@ The MCP server gives the agent its usage guidance in the server instructions. Fo
 <details>
 <summary>The wizard cannot install the skills</summary>
 
-When the wizard finds no package runner, it cannot install the skills. It prints the commands to copy the skills manually. The agent can still use the skills through the Argent MCP server. To install the skills, install npm (it comes with Node.js), pnpm, or Bun. Then run the [installation wizard](#install-argent) again.
+When the wizard finds no package runner (`npx`, `pnpm dlx`, `bunx`, or `yarn dlx`) on your `PATH`, it cannot install the skills. It prints the commands to copy the skills manually. The agent can still use the skills through the Argent MCP server. To install the skills, install npm (it comes with Node.js), pnpm, or Bun. Then run the [installation wizard](#install-argent) again.
 
 </details>
 
@@ -189,12 +189,12 @@ Argent’s own dependencies still come from your configured npm registry.
 
 ## Update Argent
 
-The tool server checks npm for a new Argent version when it starts and every 24 hours. What happens next depends on the install type:
+Argent checks npm for a new version when it starts and every 24 hours. What happens next depends on the install type:
 
-- **Global install:** Argent installs the update in the background after the tool server has had no tool calls for 10 minutes.
+- **Global install:** Argent installs the update in the background when the agent has not used Argent for 10 minutes.
 - **Project install:** The agent asks you before it updates Argent. Commit the files that the update changes, so that your team gets the same version.
 
-The agent also asks before it updates a tool server that you started with `argent server start`.
+If you start the tool server yourself with `argent server start`, the agent also asks before it updates Argent.
 
 To update now, run `argent update`. With a project install, run `npx argent update` in the project.
 
@@ -207,7 +207,7 @@ To make the agent ask before every update, run `argent config set autoUpdate.ena
 - macOS with Apple silicon
 - Linux on x86_64 or arm64 with glibc 2.35 or later
 
-You do not install the CLI separately. To use a hosted device, run `argent cloud login`. Then run `argent cloud acquire --platform ios` or `argent cloud acquire --platform android`. See [Argent Cloud with Argent](/docs/cloud/integrations/argent).
+You do not install the CLI separately. To use a hosted device, run `argent cloud login`. For an iOS simulator, then run `argent cloud acquire --platform ios`. For an Android emulator, the agent reserves one when it needs it. See [Argent Cloud with Argent](/docs/cloud/integrations/argent).
 
 ## Check the installation
 
