@@ -14,7 +14,7 @@ Argent drives apps on the platforms in this table. The sections below give the r
 | Platform                              | Devices                                                          | Your computer                                      |
 | ------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
 | [iOS](#ios)                           | Simulators, physical iPhones, and simulators on Argent Cloud     | macOS with Xcode. For Argent Cloud, macOS or Linux |
-| [Android](#android)                   | Emulators, physical devices, and emulators on Argent Cloud       | macOS, Linux, or Windows                           |
+| [Android](#android)                   | Emulators and physical devices                                   | macOS, Linux, or Windows                           |
 | [TV](#tv)                             | Apple TV simulators, Android TV and Google TV, and Fire TV       | See [TV](#tv)                                      |
 | [Electron and web](#electron-and-web) | Electron apps, and web apps in Chrome or other Chromium browsers | macOS, Linux, or Windows                           |
 | [Mac apps](#mac-apps)                 | Your own Mac apps                                                | macOS 14.4 or later                                |
@@ -41,7 +41,7 @@ See [Physical iOS devices](/docs/features/physical-ios-devices) for the setup an
 
 ## Android
 
-Argent drives Android emulators and physical Android devices with USB debugging turned on. Your computer needs the Android SDK Platform Tools. To start emulators, it also needs the Android Emulator package. [Argent Cloud](/docs/cloud/fundamentals/getting-started) also hosts Android emulators.
+Argent drives Android emulators and physical Android devices with USB debugging turned on. Your computer needs the Android SDK Platform Tools. To start emulators, it also needs the Android Emulator package.
 
 <Video
   src="/video/physical-android.mp4"
@@ -75,11 +75,11 @@ The agent folds and unfolds the iPhone Duo simulator and foldable Android emulat
 
 The agent moves through a TV app with the arrow and select buttons of the remote. After each press, the agent reads which element has the focus. The agent does not use touch gestures on a TV.
 
-| TV platform              | Devices                                             | Requirements                                       |
-| ------------------------ | --------------------------------------------------- | -------------------------------------------------- |
-| Apple TV                 | tvOS simulators                                     | macOS with Xcode. Xcode downloads tvOS when needed |
-| Android TV and Google TV | Emulators and devices                               | The same tools as [Android](#android)              |
-| Fire TV                  | Vega virtual devices and Fire TV devices on Vega OS | The Vega SDK and the Android SDK Platform Tools    |
+| TV platform              | Devices               | Requirements                                       |
+| ------------------------ | --------------------- | -------------------------------------------------- |
+| Apple TV                 | tvOS simulators       | macOS with Xcode. Xcode downloads tvOS when needed |
+| Android TV and Google TV | Emulators and devices | The same tools as [Android](#android)              |
+| Fire TV                  | Vega Virtual Devices  | The Vega SDK and the Android SDK Platform Tools    |
 
 <Video
   src="/video/tv.mp4"
@@ -90,7 +90,7 @@ The agent moves through a TV app with the arrow and select buttons of the remote
 
 ## Electron and web
 
-Argent controls Electron apps and web apps in Chrome or other Chromium browsers. This includes the web build of a React Native or Expo app. The agent clicks, scrolls, drags, and types with the mouse and the keyboard. The agent can also read the page structure, switch tabs, read cookies and storage, and inspect network traffic.
+Argent controls Electron apps and web apps in Chrome or other Chromium browsers. This includes the web build of a React Native or Expo app. The agent clicks, scrolls, drags, and types with the mouse and the keyboard. The agent can also read the page structure, switch tabs, read and change cookies and storage, and inspect network traffic.
 
 To connect, start the browser or the app with the `--remote-debugging-port` option. Argent can also start your Electron app.
 
