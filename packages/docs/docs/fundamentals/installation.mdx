@@ -62,7 +62,7 @@ Each platform needs its own tools:
 
 ## Install Argent
 
-Run the installation wizard from your project root:
+Run the installation wizard in any folder. To set up one project only, or if you use VS Code, run the wizard in the folder of that project:
 
 <Tabs groupId="package-manager">
 <TabItem value="npm" label="npm">
@@ -114,18 +114,14 @@ The wizard does these steps:
   caption="The wizard detects your editors, then asks where the MCP server should live"
 />
 
-For a global install, the wizard also asks where to register the MCP server: in all projects, in the current project, or in a directory that you specify. By default, the wizard writes the global config of each editor, so the MCP server works in all projects. `--yes` uses the same default. To register the MCP server in the current project only, select **Local**. The skills go to the same place as the MCP server.
-
-The default is **Local** when the project already has an Argent entry in a project config. Thus, a new run keeps the project setup. VS Code has no global config, so the wizard writes `.vscode/mcp.json` in the project. An Argent entry in this file does not change the default. A project install always registers the MCP server in the current project. See [Config scope](/docs/reference/editors#config-scope).
+By default, the wizard registers the MCP server and copies the skills for all projects. `--yes` uses the same default. To set them up in the current project only, select **Local**. See [Config scope](/docs/reference/editors#config-scope) for the details.
 
 The MCP server gives the agent its usage guidance in the server instructions. For all projects, the wizard writes no rule file. For one project, the wizard also writes a short rule into that project. This rule tells the agent what to do when the project uses Argent but Argent is not installed.
 
 <details>
 <summary>The wizard cannot install the skills</summary>
 
-The wizard installs the skills with the `skills` CLI through `npx`. Node.js can be installed without npm (for example, when pnpm manages it). Then the wizard tries `pnpm dlx`, `bunx`, and `yarn dlx` (Yarn 2 and later), in that order. `argent update` does the same when it updates the skills.
-
-When none of these is on `PATH`, the wizard says which runners it checked and prints the commands to copy the skills manually. Even without skills on disk, the agent can read the bundled skills through the `get-skill` MCP tool. To install the skills automatically, install npm (it comes with Node.js), pnpm, or Bun. Then run `argent init` again, or `argent update` for an existing install.
+When the wizard finds no package runner, it cannot install the skills. It prints the commands to copy the skills manually. The agent can still use the skills through the Argent MCP server. To install the skills, install npm (it comes with Node.js), pnpm, or Bun. Then run the [installation wizard](#install-argent) again.
 
 </details>
 
