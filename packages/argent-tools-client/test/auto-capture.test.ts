@@ -567,7 +567,7 @@ describe("evaluateAdaptiveScreenshot", () => {
     const sparse = [
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
       '  AXButton "Done" @(0.5,0.1)',
-      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+      "  [software keyboard visible (0.002,0.675,0.996,0.325) — use `keyboard` tool]",
     ].join("\n");
     expect(
       evaluateAdaptiveScreenshot({
@@ -911,7 +911,7 @@ describe("evaluateAdaptiveScreenshot", () => {
       "Source: ax-service | Mode: flat | Coords: @(x,y) tap, (x,y,w,h) bounds [0,1]",
       '  AXHeading "Settings" @(0.2,0.16)',
       '  AXTextField value="Search" [focused] @(0.425,0.576)',
-      "  [software keyboard visible (y>=0.675) — use `keyboard` tool]",
+      "  [software keyboard visible (0.002,0.675,0.996,0.325) — use `keyboard` tool]",
       '  AXButton "StandBy" id="com.apple.settings.standBy" @(0.5,0.72)',
       '  AXButton "Screen Time" id="com.apple.settings.screenTime" @(0.5,0.82)',
     ].join("\n");
