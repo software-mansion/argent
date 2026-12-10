@@ -310,7 +310,7 @@ export function labelOf(attrs: Record<string, string>): string {
 }
 
 // A helper with `treeVersion` 2 writes the attribute only when it is false.
-export function visibleToUser(attrs: Record<string, string>): boolean {
+function visibleToUser(attrs: Record<string, string>): boolean {
   return attrs["visible-to-user"] !== "false";
 }
 
