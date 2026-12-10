@@ -149,6 +149,8 @@ To turn a globally enabled flag off in one project only, write the value in the 
 
 Argent reads the flag files at each request. Thus `argent enable` and `argent disable` take effect immediately. You do not restart the tool-server.
 
+The MCP server reads the `disable-auto-screenshot`, `disable-auto-describe`, and `whats-new` flags only when it starts. After a change to one of these flags, reconnect the MCP server in the editor.
+
 A tool that a flag controls is available to the agent only while the flag is on. If the flag is off, the tool is absent from the tool list and the agent cannot call it.
 
 ### Removed flags

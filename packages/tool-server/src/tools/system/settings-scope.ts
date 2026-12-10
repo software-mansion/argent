@@ -54,7 +54,16 @@ export function resolveSettingsScope(
   ctx: ToolContext | undefined,
   cliCommand: string
 ): SettingsScope {
-  if ((params.scope ?? "global") === "global") return { scope: "global", options: {} };
+  if ((params.scope ?? "global") === "global") {
+    // The caller named a project and would get a write that reaches every one.
+    if (params.project_root !== undefined) {
+      throw new InvalidToolInputError(
+        'project_root goes with scope "project", and this call writes globally. ' +
+          'Pass scope "project" to write to that project, or leave project_root out to change the global value.'
+      );
+    }
+    return { scope: "global", options: {} };
+  }
 
   if (callerIsLinked(ctx)) {
     throw new InvalidToolInputError(

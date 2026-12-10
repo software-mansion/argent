@@ -102,6 +102,8 @@ export const setConfigTool: ToolDefinition<Params, SetConfigResult> = {
 Returns { key, scope, value, file, effective, message }. value is what the scope stores now. effective is what this tool-server reads now, after it merges the project and global values. When they differ, message says so: tell the user.`,
   zodSchema,
   searchHint: "config configuration set unset android adb port recordings directory",
+  // Overwrites or removes a stored value, a global one for every project.
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `Changing configuration ${params.key}`,
     completedMsg: ({ params }) => `Changed configuration ${params.key}`,

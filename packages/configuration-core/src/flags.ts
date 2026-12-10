@@ -28,6 +28,10 @@ export interface FlagDefinition {
   // Only `argent enable` / `argent disable` change it: the `set-flag` tool
   // refuses, so nothing an agent reads can talk it into the change.
   readonly cliOnly?: boolean;
+  // The MCP server reads it, on the machine of the editor and once, when it
+  // starts. A change applies after that server restarts, and with a linked
+  // tool-server the `set-flag` tool refuses it: it would write the wrong machine.
+  readonly readByClient?: boolean;
 }
 
 // Adding an entry here is the only change needed for `argent enable <name>` to
@@ -36,10 +40,12 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
   {
     name: "disable-auto-screenshot",
     description: "Disable the automatic screenshot captured after interaction tools.",
+    readByClient: true,
   },
   {
     name: "disable-auto-describe",
     description: "Disable the accessibility element tree appended after interaction tools.",
+    readByClient: true,
   },
   {
     name: "argent-lens",
@@ -98,6 +104,7 @@ export const FLAG_REGISTRY: readonly FlagDefinition[] = [
       "After an update, tell the agent the highlights of the new Argent version on its first tool call. " +
       "On by default; turn it off with `argent disable whats-new`.",
     defaultEnabled: true,
+    readByClient: true,
   },
   {
     name: "macos-apps",

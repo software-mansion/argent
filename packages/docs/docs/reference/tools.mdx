@@ -1345,11 +1345,13 @@ Argent hides `update-argent`, `dismiss-update`, and the update reminder when `AR
 | `scope`        | Both         | `global` or `project`. The default is `global`                                           |
 | `project_root` | Both         | The absolute path of the project root. Required with the `project` scope                 |
 
-With the `project` scope, the tool writes to the project that `project_root` names. The tools refuse the `project` scope over a link, because the project is not on the machine of the tool-server.
+With the `project` scope, the tool writes to the project that `project_root` names. The tools refuse `project_root` without the `project` scope, because the change would be global. The tools refuse the `project` scope over a link, because the project is not on the machine of the tool-server.
 
 Each result contains `effective`, the value that the tool-server reads after the change. The tool-server reads the project files of the directory where it started. Thus `effective` can differ from the value that the agent wrote, and `message` then names the cause.
 
 The client reads `recordings.directory`, not the tool-server. For this key, `effective` is the value in the project of the change. Over a link, `set-config` refuses the key, because the tool would write the file on the machine of the tool-server. Run `argent config set recordings.directory <dir>` on the client host instead.
+
+The MCP server, which is also on the client host, reads the `disable-auto-screenshot`, `disable-auto-describe`, and `whats-new` flags when it starts. After `set-flag` changes one of these flags, the result tells the agent that the change applies after the MCP server restarts. Over a link, `set-flag` refuses these flags for the same reason as `recordings.directory`.
 
 The same rules apply when an e2e test calls `set-flag` or `set-config` in a `tool:` step and the test runs over a link.
 

@@ -6,6 +6,7 @@ import {
   getFlagsPath,
   isFeatureEnabled,
   readFlags,
+  resolveProjectRoot,
   setFlag,
   unsetFlag,
   type FlagScope,
@@ -52,20 +53,28 @@ interface SetFlagResult {
   scope: FlagScope;
   /** The flags file of the scope. */
   file: string;
-  /** What this tool-server reads after the write: its own project file, then the global one, then the default. */
+  /**
+   * What this tool-server reads after the write: its own project file, then the
+   * global one, then the default. For a flag the MCP server reads, what a
+   * client reads in the project of the write.
+   */
   effective: boolean;
   message: string;
 }
 
 const onOff = (value: boolean) => (value ? "on" : "off");
 
-/** What decides the value this tool-server reads for `name`. */
-function effectiveSource(name: string): string {
+/**
+ * What decides the value this tool-server reads for `name`, or, with `cwd`,
+ * the value read in that project.
+ */
+function effectiveSource(name: string, options: { cwd?: string } = {}): string {
   for (const scope of ["project", "global"] as const) {
-    const stored = readFlags(scope);
+    const stored = readFlags(scope, options);
     if (Object.hasOwn(stored, name)) {
-      const owner = scope === "project" ? "its project flags file" : "the global flags file";
-      return `${owner} ${getFlagsPath(scope)} sets it to ${stored[name]}`;
+      const whose = options.cwd === undefined ? "its" : "the";
+      const owner = scope === "project" ? `${whose} project flags file` : "the global flags file";
+      return `${owner} ${getFlagsPath(scope, options)} sets it to ${stored[name]}`;
     }
   }
   return `it is ${onOff(getFlagDefinition(name)?.defaultEnabled ?? false)} by default`;
@@ -77,6 +86,8 @@ export const setFlagTool: ToolDefinition<Params, SetFlagResult> = {
 Returns { name, enabled, scope, file, effective, message }. effective is what this tool-server reads now. When it differs from enabled, message says what decides it: tell the user.`,
   zodSchema,
   searchHint: "enable disable turn on off feature flag setting watermark",
+  // Overwrites or removes a stored flag, a global one for every project.
+  destructive: true,
   interaction: {
     startedMsg: ({ params }) => `Turning ${onOff(params.enabled)} flag ${params.name}`,
     completedMsg: ({ params }) => `Turned ${onOff(params.enabled)} flag ${params.name}`,
@@ -88,6 +99,15 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
     const { name, enabled } = params;
     assertSettable(name);
     const command = `argent ${enabled ? "enable" : "disable"} ${name}`;
+    // The MCP server reads these flags from the files of its own machine, and
+    // a linked tool-server writes on another: nothing would read the value.
+    const readByClient = getFlagDefinition(name)?.readByClient === true;
+    if (readByClient && callerIsLinked(ctx)) {
+      throw new InvalidToolInputError(
+        `"${name}" is read on the user's machine, by Argent's MCP server, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
+          `Ask the user to run \`${command}${params.scope === "project" ? " --scope project" : ""}\` on their machine.`
+      );
+    }
     const target = resolveSettingsScope(params, ctx, command);
     const { scope, options } = target;
     const file = getFlagsPath(scope, options);
@@ -107,13 +127,25 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
         ? `Turned ${onOff(enabled)} "${name}" (${where}) in ${file}.`
         : `"${name}" was not set (${where}), so nothing changed in ${file}.`,
     ];
-    const effective = isFeatureEnabled(name);
-    if (effective !== enabled) {
+    // The MCP server reads its flag in the project it works in, the one the
+    // agent named: where this tool-server started says nothing about that.
+    const effective = isFeatureEnabled(name, readByClient ? options : {});
+    if (effective !== enabled && readByClient) {
+      const root = target.projectRoot ?? resolveProjectRoot(process.cwd());
+      sentences.push(
+        `In ${root}, "${name}" is still ${onOff(effective)}: ${effectiveSource(name, { cwd: root })}.`
+      );
+    } else if (effective !== enabled) {
       const unread = unreadProjectNote(target);
       sentences.push(
         unread
           ? `${unread} It still reads "${name}" as ${onOff(effective)}.`
           : `This tool-server still reads "${name}" as ${onOff(effective)}: ${effectiveSource(name)}.`
+      );
+    }
+    if (readByClient) {
+      sentences.push(
+        `Argent's MCP server reads "${name}" when it starts: the change applies after the user reconnects that server or starts a new session.`
       );
     }
     if (callerIsLinked(ctx)) {

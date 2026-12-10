@@ -124,6 +124,69 @@ describe("set-flag", () => {
     expect(fs.existsSync(globalFile("flags.json"))).toBe(false);
   });
 
+  it("refuses a project_root that the scope would ignore", async () => {
+    const stray = /^project_root goes with scope "project", and this call writes globally\./;
+    await expect(
+      setFlag({ name: "harmonyos", enabled: true, project_root: project })
+    ).rejects.toThrow(stray);
+    await expect(
+      setFlag({ name: "harmonyos", enabled: true, scope: "global", project_root: project })
+    ).rejects.toThrow(stray);
+    expect(fs.existsSync(globalFile("flags.json"))).toBe(false);
+    expect(fs.existsSync(projectFile("flags.json"))).toBe(false);
+  });
+
+  it("says that a flag the MCP server reads applies when that server restarts", async () => {
+    const restart =
+      'Argent\'s MCP server reads "whats-new" when it starts: the change applies after the user reconnects that server or starts a new session.';
+    const off = await setFlag({ name: "whats-new", enabled: false });
+    expect(readJson(globalFile("flags.json"))).toEqual({ flags: { "whats-new": false } });
+    expect(off.message).toContain(restart);
+    // A flag the tool-server reads at each call has no such sentence.
+    const other = await setFlag({ name: "video-watermark", enabled: false });
+    expect(other.message).not.toContain("when it starts");
+
+    // Read where the MCP server works, in the project the agent names.
+    const inProject = await setFlag({
+      name: "disable-auto-screenshot",
+      enabled: true,
+      scope: "project",
+      project_root: project,
+    });
+    expect(inProject.effective).toBe(true);
+    expect(inProject.message).not.toContain("This tool-server");
+
+    // A project value that wins over a global write is named as that project's.
+    const shadow = path.join(serverRoot, ".argent", "flags.json");
+    fs.mkdirSync(path.dirname(shadow), { recursive: true });
+    fs.writeFileSync(shadow, JSON.stringify({ flags: { "disable-auto-describe": false } }));
+    const shadowed = await setFlag({ name: "disable-auto-describe", enabled: true });
+    expect(shadowed.effective).toBe(false);
+    expect(shadowed.message).toContain(
+      `In ${serverRoot}, "disable-auto-describe" is still off: the project flags file ${shadow} sets it to false.`
+    );
+  });
+
+  it("leaves a flag the MCP server reads to the user over a link", async () => {
+    for (const ctx of [{ linked: true }, { linkedCaller: true }]) {
+      await expect(setFlag({ name: "whats-new", enabled: false }, ctx)).rejects.toThrow(
+        /^"whats-new" is read on the user's machine, by Argent's MCP server, .* Ask the user to run `argent disable whats-new` on their machine\.$/
+      );
+      await expect(
+        setFlag(
+          {
+            name: "disable-auto-screenshot",
+            enabled: true,
+            scope: "project",
+            project_root: project,
+          },
+          ctx
+        )
+      ).rejects.toThrow("`argent enable disable-auto-screenshot --scope project`");
+    }
+    expect(fs.existsSync(globalFile("flags.json"))).toBe(false);
+  });
+
   it("leaves a user-only flag to the user, and answers a wrong name with the names", async () => {
     await expect(setFlag({ name: "forward-secrets", enabled: true })).rejects.toThrow(
       /^Only the user changes "forward-secrets", with `argent enable forward-secrets`/
@@ -223,6 +286,14 @@ describe("set-config", () => {
     expect(result.message).toContain("The file is on the machine of the linked tool-server.");
   });
 
+  it("refuses a project_root that the scope would ignore", async () => {
+    await expect(
+      setConfig({ key: "lens.agent", value: "claude", project_root: project })
+    ).rejects.toThrow(/^project_root goes with scope "project"/);
+    expect(fs.existsSync(globalFile("config.json"))).toBe(false);
+    expect(fs.existsSync(projectFile("config.json"))).toBe(false);
+  });
+
   it("refuses a scope the key does not have", async () => {
     await expect(
       setConfig({
@@ -252,6 +323,16 @@ describe("set-config", () => {
     expect(refusal({ key: "lens.agent" })).toMatch(either);
     expect(refusal({ key: "lens.agent", value: "claude", unset: true })).toMatch(either);
     expect(refusal({ key: "lens.agent", value: "claude" })).toBe("");
+  });
+});
+
+describe("settings tools in the tool list", () => {
+  it("are marked as tools that overwrite data", () => {
+    // A write replaces or removes a stored setting, a global one for every project.
+    expect(setFlagTool.destructive).toBe(true);
+    expect(setConfigTool.destructive).toBe(true);
+    expect(setFlagTool.readOnly ?? false).toBe(false);
+    expect(setConfigTool.readOnly ?? false).toBe(false);
   });
 });
 
