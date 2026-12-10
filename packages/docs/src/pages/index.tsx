@@ -226,7 +226,7 @@ export default function Home(): React.JSX.Element {
           MCP installation (recommended)
         </Heading>
         <p>Run the installation wizard from your project root:</p>
-        <CodeBlock language="bash">npx @swmansion/argent@latest init</CodeBlock>
+        <CodeBlock language="bash">npx argent init</CodeBlock>
         <p>
           The wizard installs the <code>argent</code> command, registers the Argent MCP server in
           your editor, and copies the agent skills into your workspace. MCP (Model Context Protocol)
