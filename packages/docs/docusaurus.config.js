@@ -167,6 +167,10 @@ const config = {
           { from: "/docs/features/flows", to: "/docs/features/e2e" },
           { from: "/docs/reference/flow-yaml", to: "/docs/reference/e2e-yaml" },
           { from: "/docs/cloud/guides/machines", to: "/docs/cloud/guides/sessions" },
+          {
+            from: "/docs/features/automatic-updates",
+            to: "/docs/fundamentals/installation#update-argent",
+          },
           { from: "/docs", to: "/docs/fundamentals/getting-started" },
           { from: "/docs/cloud", to: "/docs/cloud/fundamentals/getting-started" },
         ],
