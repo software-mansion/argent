@@ -101,7 +101,7 @@ export const setConfigTool: ToolDefinition<Params, SetConfigResult> = {
   description: `Set or remove an Argent configuration value, as \`argent config set\` and \`argent config unset\` do. Use when a skill or a tool response names a key, or the user asks for what one controls. Pass value, or unset: true.
 Returns { key, scope, value, file, effective, message }. value is what the scope stores now. effective is what this tool-server reads now, after it merges the project and global values. When they differ, message says so: tell the user.`,
   zodSchema,
-  searchHint: "config configuration set unset android sdk root adb port recordings directory",
+  searchHint: "config configuration set unset android adb port recordings directory",
   interaction: {
     startedMsg: ({ params }) => `Changing configuration ${params.key}`,
     completedMsg: ({ params }) => `Changed configuration ${params.key}`,

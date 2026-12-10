@@ -905,7 +905,7 @@ describe("flow-execute over a link, from the real argent client", () => {
   it("refuses a project settings write in a tool: step of a linked run, as in a linked call", async () => {
     const root = await write(
       ".argent/flows/root.yaml",
-      "steps:\n  - tool: set-config\n    args: { key: android.sdkRoot, value: ~/sdk, scope: project, " +
+      "steps:\n  - tool: set-config\n    args: { key: lens.agent, value: claude, scope: project, " +
         `project_root: ${JSON.stringify(projectRoot)} }\n`
     );
     // The real tool, with the options a registry hands it for a step.
@@ -933,9 +933,7 @@ describe("flow-execute over a link, from the real argent client", () => {
 
     const { steps: colocated } = await callFlow(false, root);
     expect(colocated[0]!.status).toBe("pass");
-    expect(JSON.parse(await fs.readFile(written, "utf8"))).toEqual({
-      android: { sdkRoot: "~/sdk" },
-    });
+    expect(JSON.parse(await fs.readFile(written, "utf8"))).toEqual({ lens: { agent: "claude" } });
   });
 
   it("refuses before step 1 a fragment outside the project and a .yaml link to a .env, sending neither", async () => {

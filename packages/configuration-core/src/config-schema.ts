@@ -189,6 +189,10 @@ export const CONFIG_SCHEMA: readonly ConfigDefinition[] = [
     expected: "an absolute path, or one starting with `~/`",
     merge: "prioritize-local",
     example: "~/Library/Android/sdk",
+    // The root names the `adb` and `emulator` that argent runs when PATH has
+    // none, so an agent must not choose it, least of all on the machine of a
+    // linked tool-server. An SDK in a usual place is found without the key.
+    cliOnly: true,
   },
   {
     key: "android.adbServerPort",

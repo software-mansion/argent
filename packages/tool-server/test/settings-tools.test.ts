@@ -144,33 +144,33 @@ describe("set-config", () => {
   });
 
   it("names the value a key takes when it refuses one", async () => {
-    await expect(setConfig({ key: "android.sdkRoot", value: "sdk" })).rejects.toThrow(
-      /expected an absolute path, or one starting with `~\/`\. Example: ~\/Library\/Android\/sdk/
+    await expect(setConfig({ key: "android.adbServerPort", value: "adb" })).rejects.toThrow(
+      /expected a TCP port, 1-65535\. Example: 5038/
     );
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
   });
 
   it("removes a stored value, and says when there was none", async () => {
-    await setConfig({ key: "android.sdkRoot", value: "~/sdk" });
-    const removed = await setConfig({ key: "android.sdkRoot", unset: true });
+    await setConfig({ key: "lens.agent", value: "claude" });
+    const removed = await setConfig({ key: "lens.agent", unset: true });
     expect(removed).toMatchObject({ value: null, effective: null });
-    expect(removed.message).toMatch(/^Removed android\.sdkRoot/);
+    expect(removed.message).toMatch(/^Removed lens\.agent/);
 
-    const again = await setConfig({ key: "android.sdkRoot", unset: true });
-    expect(again.message).toMatch(/^android\.sdkRoot was not set/);
+    const again = await setConfig({ key: "lens.agent", unset: true });
+    expect(again.message).toMatch(/^lens\.agent was not set/);
   });
 
   it("writes a project value into the project the agent names", async () => {
     const result = await setConfig({
-      key: "android.sdkRoot",
-      value: "~/sdk",
+      key: "lens.agent",
+      value: "claude",
       scope: "project",
       project_root: project,
     });
-    expect(readJson(projectFile("config.json"))).toEqual({ android: { sdkRoot: "~/sdk" } });
+    expect(readJson(projectFile("config.json"))).toEqual({ lens: { agent: "claude" } });
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
-    expect(result).toMatchObject({ value: "~/sdk", effective: null });
-    expect(result.message).toContain(`not from ${project}. It reads android.sdkRoot as (unset).`);
+    expect(result).toMatchObject({ value: "claude", effective: null });
+    expect(result.message).toContain(`not from ${project}. It reads lens.agent as (unset).`);
   });
 
   it("reports a key the client reads as a client in that project reads it", async () => {
@@ -218,8 +218,8 @@ describe("set-config", () => {
     expect(fs.existsSync(globalFile("config.json"))).toBe(false);
 
     // A key the tool-server reads is still written, on its machine.
-    const result = await setConfig({ key: "android.sdkRoot", value: "~/sdk" }, linked);
-    expect(readJson(globalFile("config.json"))).toEqual({ android: { sdkRoot: "~/sdk" } });
+    const result = await setConfig({ key: "lens.agent", value: "claude" }, linked);
+    expect(readJson(globalFile("config.json"))).toEqual({ lens: { agent: "claude" } });
     expect(result.message).toContain("The file is on the machine of the linked tool-server.");
   });
 
@@ -241,10 +241,17 @@ describe("set-config", () => {
     expect(refusal({ key: "scripts.maxTimeoutMs", value: "900000" })).toMatch(
       /^Only the user changes "scripts.maxTimeoutMs", with `argent config set scripts.maxTimeoutMs <value>`/
     );
+    // It names the `adb` and `emulator` that argent runs when PATH has none.
+    expect(refusal({ key: "android.sdkRoot", value: "/tmp/sdk" })).toMatch(
+      /^Only the user changes "android.sdkRoot", with `argent config set android.sdkRoot <value>`/
+    );
+    expect(refusal({ key: "android.sdkRoot", unset: true })).toMatch(
+      /^Only the user changes "android.sdkRoot"/
+    );
     const either = /Pass either value or unset: true/;
-    expect(refusal({ key: "android.sdkRoot" })).toMatch(either);
-    expect(refusal({ key: "android.sdkRoot", value: "~/sdk", unset: true })).toMatch(either);
-    expect(refusal({ key: "android.sdkRoot", value: "~/sdk" })).toBe("");
+    expect(refusal({ key: "lens.agent" })).toMatch(either);
+    expect(refusal({ key: "lens.agent", value: "claude", unset: true })).toMatch(either);
+    expect(refusal({ key: "lens.agent", value: "claude" })).toBe("");
   });
 });
 
@@ -260,7 +267,7 @@ describe("settings tools as a step of a linked run", () => {
     ).rejects.toThrow(refused);
     await expect(
       setConfig(
-        { key: "android.sdkRoot", value: "~/sdk", scope: "project", project_root: project },
+        { key: "lens.agent", value: "claude", scope: "project", project_root: project },
         step
       )
     ).rejects.toThrow(refused);

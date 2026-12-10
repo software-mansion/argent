@@ -5,7 +5,7 @@ description: Boot an Android emulator and find its serial with Argent. Use when 
 
 ## 1. Prerequisites
 
-The Android SDK (platform tools and emulator) and an AVD, created in Android Studio or with `avdmanager create avd`. If `list-devices` returns no Android entries, either no AVD exists or Argent can't find the SDK. Then call `set-config` with `key: "android.sdkRoot"` and the SDK path as `value`, and call `list-devices` again after a minute: a failed SDK lookup is cached that long. Exporting `ANDROID_HOME` in your shell doesn't reach the tool-server that is already running.
+The Android SDK (platform tools and emulator) and an AVD, created in Android Studio or with `avdmanager create avd`. If `list-devices` returns no Android entries, either no AVD exists or Argent can't find the SDK. Then ask the user to run `argent config set android.sdkRoot <sdk-path>`, and call `list-devices` again a minute after they do: a failed SDK lookup is cached that long. Only the user sets this key: `set-config` refuses it. Exporting `ANDROID_HOME` in your shell doesn't reach the tool-server that is already running.
 
 ## 2. Setup
 

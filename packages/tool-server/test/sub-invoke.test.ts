@@ -61,12 +61,12 @@ describe("invokeSubTool", () => {
     const registry = mockRegistry();
     const ctx = { artifacts: {}, linked: true, linkedCaller: true } as unknown as ToolContext;
 
-    await invokeSubTool(registry, ctx, "set-config", { key: "android.sdkRoot", value: "~/sdk" });
+    await invokeSubTool(registry, ctx, "set-config", { key: "lens.agent", value: "claude" });
 
     // `linked` belongs to the HTTP call; who asked for the chain stays known.
     expect(registry.invokeTool).toHaveBeenCalledWith(
       "set-config",
-      { key: "android.sdkRoot", value: "~/sdk" },
+      { key: "lens.agent", value: "claude" },
       { linkedCaller: true }
     );
   });

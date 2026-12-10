@@ -1356,7 +1356,9 @@ The same rules apply when an e2e test calls `set-flag` or `set-config` in a `too
 The tools refuse the settings that only you change:
 
 - The `forward-secrets` flag
-- The `telemetry.enabled`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb` keys
+- The `telemetry.enabled`, `android.sdkRoot`, `scripts.maxTimeoutMs`, and `scripts.heapLimitMb` keys
+
+Argent runs `adb` and `emulator` from the directory that `android.sdkRoot` names when they are not on `PATH`. Thus the agent does not select this directory.
 
 ## SDK-only tools
 
