@@ -7,6 +7,8 @@ import Heading from "@theme/Heading";
 import Layout from "@theme/Layout";
 import React from "react";
 
+import PromptList from "@site/src/components/PromptList";
+
 import styles from "./index.module.css";
 
 const TITLE = "MCP toolkit for iOS simulators and Android emulators";
@@ -114,7 +116,7 @@ const SECTIONS = [
   {
     to: "/docs/fundamentals/installation",
     label: "Installation",
-    text: "Prerequisites, the pnpm command, the manual install, and the team setup.",
+    text: "Prerequisites, package runners, and install types.",
   },
   {
     to: "/docs/features/interacting-with-apps",
@@ -142,16 +144,6 @@ function LinkList({ items }: { items: LinkItem[] }): React.JSX.Element {
         <li key={item.label}>
           <Link to={item.to}>{item.label}</Link>: {item.text}
         </li>
-      ))}
-    </ul>
-  );
-}
-
-function PromptList({ prompts }: { prompts: string[] }): React.JSX.Element {
-  return (
-    <ul className={styles.prompts}>
-      {prompts.map((prompt) => (
-        <li key={prompt}>{prompt}</li>
       ))}
     </ul>
   );
@@ -223,7 +215,7 @@ export default function Home(): React.JSX.Element {
         </p>
 
         <Heading as="h3" id="mcp-installation">
-          MCP installation (recommended)
+          MCP installation <span className="recommended-badge">Recommended</span>
         </Heading>
         <p>Run the installation wizard from your project root:</p>
         <CodeBlock language="bash">npx argent@latest init</CodeBlock>
@@ -252,7 +244,13 @@ export default function Home(): React.JSX.Element {
           Try it out
         </Heading>
         <p>Ask your agent to do something on a device:</p>
-        <PromptList prompts={EXAMPLE_PROMPTS} />
+        <PromptList>
+          <ul>
+            {EXAMPLE_PROMPTS.map((prompt) => (
+              <li key={prompt}>{prompt}</li>
+            ))}
+          </ul>
+        </PromptList>
 
         <Heading as="h2" id="what-argent-does">
           What Argent does
