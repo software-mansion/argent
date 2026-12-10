@@ -185,6 +185,7 @@ const config = {
     // Renders one Open Graph card per page after the build and repoints the social image tags.
     require.resolve("./plugins/og-image"),
     require.resolve("./plugins/landing-sidebar"),
+    require.resolve("./plugins/integration-votes"),
     // The default docs instance owns docs/, and its MDX webpack rule matches every file
     // under it by path prefix, other products included. The `exclude` option above only
     // filters content discovery, so without this the pages of the other products would run
