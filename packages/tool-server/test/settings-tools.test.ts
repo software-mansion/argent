@@ -247,3 +247,34 @@ describe("set-config", () => {
     expect(refusal({ key: "android.sdkRoot", value: "~/sdk" })).toBe("");
   });
 });
+
+describe("settings tools as a step of a linked run", () => {
+  // `e2e-execute` and the recorder call a `tool:` step without the mark of a
+  // linked call, and pass on that the caller is linked.
+  const step = { linkedCaller: true };
+
+  it("refuse a project scope, which names a folder of the caller's machine", async () => {
+    const refused = /^scope "project" does not work over `argent link`/;
+    await expect(
+      setFlag({ name: "argent-lens", enabled: true, scope: "project", project_root: project }, step)
+    ).rejects.toThrow(refused);
+    await expect(
+      setConfig(
+        { key: "android.sdkRoot", value: "~/sdk", scope: "project", project_root: project },
+        step
+      )
+    ).rejects.toThrow(refused);
+    // The folder exists on this machine too, and nothing was written into it.
+    expect(fs.existsSync(path.join(project, ".argent"))).toBe(false);
+  });
+
+  it("refuse a key the client reads, and say where a global write landed", async () => {
+    await expect(
+      setConfig({ key: "recordings.directory", value: "~/Movies" }, step)
+    ).rejects.toThrow(/^recordings\.directory is read on the user's machine/);
+    expect(fs.existsSync(globalFile("config.json"))).toBe(false);
+
+    const result = await setFlag({ name: "argent-lens", enabled: true }, step);
+    expect(result.message).toContain("The file is on the machine of the linked tool-server.");
+  });
+});

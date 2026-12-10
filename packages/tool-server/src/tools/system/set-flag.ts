@@ -11,7 +11,12 @@ import {
   type FlagScope,
 } from "@argent/configuration-core";
 import { InvalidToolInputError } from "../../utils/capability";
-import { resolveSettingsScope, scopeParams, unreadProjectNote } from "./settings-scope";
+import {
+  callerIsLinked,
+  resolveSettingsScope,
+  scopeParams,
+  unreadProjectNote,
+} from "./settings-scope";
 
 const zodSchema = z.object({
   // Not an enum: the names include platforms the tool list keeps out of sight
@@ -111,7 +116,9 @@ Returns { name, enabled, scope, file, effective, message }. effective is what th
           : `This tool-server still reads "${name}" as ${onOff(effective)}: ${effectiveSource(name)}.`
       );
     }
-    if (ctx?.linked) sentences.push("The file is on the machine of the linked tool-server.");
+    if (callerIsLinked(ctx)) {
+      sentences.push("The file is on the machine of the linked tool-server.");
+    }
 
     return { name, enabled, scope, file, effective, message: sentences.join(" ") };
   },

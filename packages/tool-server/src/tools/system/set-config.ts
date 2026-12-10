@@ -15,7 +15,12 @@ import {
   type FlagScope,
 } from "@argent/configuration-core";
 import { InvalidToolInputError } from "../../utils/capability";
-import { resolveSettingsScope, scopeParams, unreadProjectNote } from "./settings-scope";
+import {
+  callerIsLinked,
+  resolveSettingsScope,
+  scopeParams,
+  unreadProjectNote,
+} from "./settings-scope";
 
 const SETTABLE_KEYS = CONFIG_SCHEMA.filter((def) => !def.cliOnly && !def.manageCommand).map(
   (def) => def.key
@@ -111,7 +116,7 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
     // The client's machine holds the config it reads, and a linked tool-server
     // writes on its own: the value would land where nothing reads it.
     const readByClient = getConfigDefinition(key)?.readByClient === true;
-    if (readByClient && ctx?.linked) {
+    if (readByClient && callerIsLinked(ctx)) {
       throw new InvalidToolInputError(
         `${key} is read on the user's machine, and over \`argent link\` or ARGENT_TOOLS_URL this tool writes on the machine of the tool-server. ` +
           `Ask the user to run \`${command}${params.scope === "project" ? " --scope project" : ""}\` on their machine.`
@@ -166,7 +171,9 @@ Returns { key, scope, value, file, effective, message }. value is what the scope
         `The tool-server applies ${key} only when it starts. \`argent server stop\` stops it for every session, and the next tool call starts it again: ask the user first.`
       );
     }
-    if (ctx?.linked) sentences.push("The file is on the machine of the linked tool-server.");
+    if (callerIsLinked(ctx)) {
+      sentences.push("The file is on the machine of the linked tool-server.");
+    }
 
     return { key, scope, value, file, effective, message: sentences.join(" ") };
   },

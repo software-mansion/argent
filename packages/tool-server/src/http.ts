@@ -1357,7 +1357,10 @@ export function createHttpApp(registry: Registry, options?: HttpAppOptions): Htt
           // The argent client marks every call it sends over a link. A false
           // mark makes the recorder stricter for that caller and keeps its
           // recording in memory, sent back in client-file directives.
-          ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1" ? { linked: true } : {}),
+          // `linkedCaller` says the same to the tools this call runs as steps.
+          ...(firstHeader(req.headers[LINKED_CALL_HEADER]) === "1"
+            ? { linked: true, linkedCaller: true }
+            : {}),
           // A client released before the rename writes client files only under
           // `.argent/flows/`, so the recorder keeps its recordings there.
           ...(firstHeader(req.headers[E2E_DIR_CLIENT_HEADER]) === "1"

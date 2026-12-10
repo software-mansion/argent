@@ -27,6 +27,15 @@ export const scopeParams = {
     ),
 };
 
+/**
+ * Whether the agent that asked for the write works over a link, so on a
+ * machine that may not be this one: for a direct call (`linked`), and for a
+ * call that `e2e-execute` or the recorder makes as a step (`linkedCaller`).
+ */
+export function callerIsLinked(ctx: ToolContext | undefined): boolean {
+  return ctx?.linked === true || ctx?.linkedCaller === true;
+}
+
 interface SettingsScope {
   scope: FlagScope;
   /** Passed to @argent/configuration-core, so a "project" write lands in the caller's project. */
@@ -47,7 +56,7 @@ export function resolveSettingsScope(
 ): SettingsScope {
   if ((params.scope ?? "global") === "global") return { scope: "global", options: {} };
 
-  if (ctx?.linked) {
+  if (callerIsLinked(ctx)) {
     throw new InvalidToolInputError(
       'scope "project" does not work over `argent link` or ARGENT_TOOLS_URL: project_root names a folder on your machine, and the tool-server writes on its own. ' +
         `Use scope "global", or run \`${cliCommand} --scope project\` in the project.`

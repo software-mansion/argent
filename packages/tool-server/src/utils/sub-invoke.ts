@@ -27,7 +27,8 @@ import type { InvokeToolOptions, Registry, ResolvedFileInput, ToolContext } from
  * files the client sent with the outer call),
  * forwarded as an HTTP call forwards it; `flowStack`; and `flowSecret`.
  * `ctx.fileInputs` and `ctx.linked` are never forwarded on their own: a
- * sub-tool call is not an HTTP call.
+ * sub-tool call is not an HTTP call. `ctx.linkedCaller` is forwarded: who
+ * asked for the chain of calls does not change with its depth.
  */
 export async function invokeSubTool<T = unknown>(
   registry: Registry,
@@ -52,6 +53,7 @@ export async function invokeSubTool<T = unknown>(
     ...(extra?.flowOutput ? { flowOutput: extra.flowOutput } : {}),
     ...(ctx?.clientSecrets ? { clientSecrets: ctx.clientSecrets } : {}),
     ...(ctx?.session ? { session: ctx.session } : {}),
+    ...(ctx?.linkedCaller ? { linkedCaller: true } : {}),
   };
   if (!recordChildInvocation) {
     return signal || Object.keys(forwarded).length > 0

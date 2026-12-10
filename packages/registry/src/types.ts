@@ -195,6 +195,14 @@ export interface InvokeToolOptions {
    */
   linked?: boolean;
   /**
+   * True when the HTTP call that started this chain of calls came over a link,
+   * so the caller may be on another machine than the tool-server. An HTTP call
+   * has it together with `linked`. Unlike `linked`, a sub-tool call keeps it:
+   * a tool that writes for the caller must know where the caller is, also when
+   * it runs as a step of `e2e-execute`.
+   */
+  linkedCaller?: boolean;
+  /**
    * True when an HTTP call lacks the header `x-argent-e2e-dir: 1`: the client
    * predates the rename and writes client files only under `.argent/flows/`.
    * Absent for a direct invocation and for a sub-tool call.
