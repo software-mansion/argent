@@ -60,7 +60,7 @@ On a foldable iPhone simulator, the video follows the panel that shows the app. 
 
 ## Physical iPhones
 
-Argent records an iPhone that is connected to your Mac with a USB cable, as QuickTime Player does. Argent installs nothing on the iPhone. An iPhone that is connected over Wi-Fi cannot record. Install `ffmpeg` first.
+Argent records an iPhone that is connected to your Mac with a USB cable, as QuickTime Player does. Argent installs nothing on the iPhone. Argent cannot record an iPhone that is connected over Wi-Fi. Install `ffmpeg` first.
 
 - At the first recording, macOS asks you to give camera access to `ios-screen-stream`. Allow it, because macOS needs it to capture the iPhone screen. If you denied it, turn it on in System Settings > Privacy & Security > Camera.
 - The first recording on a Mac takes longer, because Argent builds a small capture helper with Xcode.
@@ -101,7 +101,7 @@ Argent also records [Argent Cloud](/docs/cloud/integrations/argent) simulators. 
 
 - Argent does not record tvOS simulators, Chromium and Electron apps, Vega devices, or HarmonyOS devices.
 - Each device can have one recording at a time. Different devices can record at the same time.
-- The agent must stop the recording to get the video, also after the time limit stopped it.
+- To get the video, the agent must stop the recording. This also applies when the time limit stopped the recording.
 
 ## Learn more
 

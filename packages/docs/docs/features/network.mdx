@@ -31,7 +31,7 @@ Argent lets your agent see the HTTP requests that your app sends and the respons
 - **Android**: The OkHttp requests of a debuggable app. Android 9 and later give full coverage. Android 8 has [limited coverage](/docs/reference/tools#native-network-capture-on-android).
 - **Chromium and Electron**: All requests of the active tab, also images, scripts, and styles.
 
-In a React Native app, one request can show in both the JavaScript log and the native log. An empty log means that the selected capture saw no request. Other kinds of traffic can still go out. Argent does not capture the traffic of physical iPhones.
+Argent reads HTTPS traffic without a proxy or a certificate. In a React Native app, one request can show in both the JavaScript log and the native log. An empty log means that the selected capture saw no request. Other kinds of traffic can still go out. Argent does not capture the traffic of physical iPhones.
 
 ## Capture the requests
 
@@ -39,7 +39,7 @@ Ask the agent to start the capture and then do the action that sends the request
 
 A reload of the JavaScript or a restart of the app clears the JavaScript log. Ask the agent to start the capture again before you repeat the action. The capture can miss the requests that the app sends at startup. For startup traffic, read the notes for [Android](/docs/reference/tools#native-network-capture-on-android) and for [iOS and Mac apps](/docs/reference/tools#native-network-capture-on-ios-and-mac-apps) first.
 
-When the agent stops the capture, the requests that Argent recorded stay in the log. On Android, the agent reads the bodies of native requests before it stops the capture. Native capture can change the timings of a profile. Before you [profile the app](/docs/features/profiling), ask the agent to stop the capture and restart the app.
+When the agent stops the capture, the requests that Argent recorded stay in the log. On Android, the agent must read the bodies of native requests before it stops the capture. Native capture can change the timings of a profile. Before you [profile the app](/docs/features/profiling), ask the agent to stop the capture and restart the app.
 
 ## Read a request
 
@@ -47,7 +47,7 @@ The agent reads the URL, the status, the duration, the headers, and the bodies o
 
 Argent hides the values of sensitive headers. When the agent gave Argent a [secret](/docs/reference/configuration#secrets), the agent sees a placeholder such as `{{secret:APP_PASSWORD}}` in place of its value. Other credentials still show (for example, a token that the server sends). Treat the log as app data.
 
-Argent keeps a recent history of requests. If you need the body of a native request for a comparison, read it before the app exits or restarts.
+Argent keeps a recent history of requests. If you need the body of a native request for a comparison, ask the agent to read it before the app exits or restarts.
 
 ## Wait for a request
 
