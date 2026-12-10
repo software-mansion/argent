@@ -127,7 +127,7 @@
 }
 
 :root[data-theme="dark"] .no {
-  color: var(--swm-red-dark-80);
+  color: var(--swm-red-dark-60);
   background-color: var(--swm-red-dark-140);
 }
 

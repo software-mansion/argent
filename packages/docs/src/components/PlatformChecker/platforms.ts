@@ -146,7 +146,7 @@ export const PLATFORMS: Platform[] = [
         limits: [
           { text: "The agent works in one app at a time." },
           {
-            text: "Some simulator tools do not work, for example network capture and rotation on command.",
+            text: "Some simulator tools do not work (for example, network capture and rotation on command).",
           },
           { text: "Physical iPads are not supported yet." },
         ],
@@ -171,6 +171,7 @@ export const PLATFORMS: Platform[] = [
             ],
           },
         ],
+        reactNative: REACT_NATIVE_EXTRAS,
         docs: [ARGENT_CLOUD],
       },
     ],
@@ -210,6 +211,7 @@ export const PLATFORMS: Platform[] = [
           { text: "Your computer also needs the Android SDK Platform Tools." },
         ],
         hostRequirements: CLOUD_ON_WINDOWS,
+        reactNative: REACT_NATIVE_EXTRAS,
         docs: [ARGENT_CLOUD],
       },
     ],
@@ -228,7 +230,12 @@ export const PLATFORMS: Platform[] = [
         name: "a tvOS simulator",
         hosts: ["macos"],
         unsupportedHost: { text: "Apple TV simulators need macOS with Xcode." },
-        requirements: [{ text: "Your Mac needs Xcode. Xcode downloads tvOS when needed." }],
+        requirements: [
+          {
+            text: "Your Mac needs Xcode and the tvOS simulator runtime. Install the runtime in the Components settings of Xcode.",
+          },
+        ],
+        reactNative: REACT_NATIVE_EXTRAS,
       },
     ],
   },
@@ -246,6 +253,7 @@ export const PLATFORMS: Platform[] = [
         name: "an Android TV emulator",
         hosts: ["macos", "linux", "windows"],
         requirements: [{ text: "Your computer needs the same tools as for Android." }],
+        reactNative: REACT_NATIVE_EXTRAS,
       },
       {
         id: "physical",
@@ -253,6 +261,7 @@ export const PLATFORMS: Platform[] = [
         name: "an Android TV or Google TV device",
         hosts: ["macos", "linux", "windows"],
         requirements: [{ text: "Your computer needs the same tools as for Android." }],
+        reactNative: REACT_NATIVE_EXTRAS,
       },
     ],
   },
@@ -266,17 +275,8 @@ export const PLATFORMS: Platform[] = [
     devices: [
       {
         id: "virtual",
-        label: "Vega virtual device",
-        name: "a Vega virtual device",
-        hosts: ["macos", "linux"],
-        unsupportedHost: VEGA_SDK_HOSTS,
-        requirements: [VEGA_TOOLS],
-        hostRequirements: VEGA_ON_LINUX,
-      },
-      {
-        id: "physical",
-        label: "Fire TV device",
-        name: "a Fire TV device on Vega OS",
+        label: "Vega Virtual Device",
+        name: "a Vega Virtual Device",
         hosts: ["macos", "linux"],
         unsupportedHost: VEGA_SDK_HOSTS,
         requirements: [VEGA_TOOLS],
@@ -345,7 +345,7 @@ export const PLATFORMS: Platform[] = [
     ],
     limits: [
       {
-        text: "Some tools do not work, for example rotation, custom gestures, screen recording, profiling, and JavaScript debugging.",
+        text: "Some tools do not work (for example, rotation, custom gestures, screen recording, profiling, and JavaScript debugging).",
       },
       { text: "To install an app, give the agent a single `.hap` file." },
     ],
