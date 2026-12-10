@@ -1137,7 +1137,7 @@ A short recording may end before a leak check finishes. Follow the report’s wa
 
 #### React profiler on a Mac app
 
-Start a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) through Argent.
+Start a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) through Argent.
 Pass `id` from the app’s `list-devices` entry as `device_id`, even on a shared Metro. The profiler
 connects directly to Metro.
 
@@ -1164,7 +1164,7 @@ files without a platform suffix. If the recording lacks architecture information
 
 ### JavaScript debugging on a Mac app
 
-The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#profile-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
+The debugger and JS network tools need a [supported Debug build](/docs/features/mac-apps#debug-a-react-native-app) that loads JavaScript from Metro. Start Metro before you launch the app.
 
 - **Launch.** Start Mac Catalyst apps through Argent so it can identify the runtime. If `boot-device` returns `MACOS_APP_HARDENED_RUNTIME` for a react-native-macos build, start the app from Xcode. Use `network-capture-start` with `layer: "js"` for its JavaScript requests. For screen inspection, gestures, and native capture, launch a supported build through Argent.
 - **Target.** Pass `macos-app-<bundle id>` as `device_id`, and pass `port` if Metro uses a port other than 8081. Keep the Mac app ID on shared Metro. If Metro lists other runtimes but cannot find the Mac app, the tools report `DEBUGGER_TARGET_DEVICE_MISMATCH` (or `reason: "device_mismatch"` in `debugger-status`). Check that the app loaded its Debug bundle from that Metro. The reported logical IDs belong to other targets.
