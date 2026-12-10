@@ -116,7 +116,7 @@ Argent saves each session to disk. The agent can load an earlier session and que
 - On iPhones with iOS 18, a measurement can return fewer than five launches. Argent reports the number of launches. Run the measurement again for a full set.
 - Argent records from the start of the session only. Start the profiler before you do the interaction.
 - The native profiler stops recording after 10 minutes.
-- Agents that use the same [tool-server](/docs/fundamentals/mcp-server#how-the-mcp-server-works) share its React recordings. One tool-server at a time can record a React profile of an app. If an agent on another tool-server records, the agent asks you before it takes over.
+- Agents that use the same [tool-server](/docs/fundamentals/mcp-server) share its React recordings. One tool-server at a time can record a React profile of an app. If an agent on another tool-server records, the agent asks you before it takes over.
 - A React recording that no agent checks for 5 minutes is stale. An agent on another tool-server can take it over without asking you. Argent tells both agents about the takeover. An agent on the same tool-server asks you before it discards a stale recording.
 - On React Native 0.84 and older, a second tool-server or another debugger that connects to the same app disconnects the first tool-server. Its agent loses the recording and sees a lost debugger connection.
 - A JavaScript reload ends a React recording, and Argent does not keep its data. The same is true when the debugger connection is lost.
