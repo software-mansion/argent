@@ -4,7 +4,7 @@ import { Check, Copy, Play, X } from "lucide-react";
 
 import Video from "@site/src/components/Video";
 
-import { PROMPT_CLIPS } from "./clips";
+import { PROMPT_CLIPS, type PromptClip } from "./clips";
 import styles from "./styles.module.css";
 
 type CopyState = "idle" | "copied" | "failed";
@@ -107,10 +107,28 @@ function PromptItem({ prompt, selected, onSelect }: PromptItemProps): React.Reac
   );
 }
 
-/*
- * Wraps a Markdown list so the prompts stay plain text in llms-full.txt. A
- * prompt with an entry in clips.ts plays its recording in the shared player.
- */
+const CLIPS = Object.values(PROMPT_CLIPS);
+
+function clipCaption(clip: PromptClip): string {
+  return `${clip.caption} A real agent session on a demo app, with the waits cut.`;
+}
+
+/* Stacks every caption in one cell so switching clips keeps the height of the longest one. */
+function CaptionStack({ current }: { current: PromptClip }): React.ReactElement {
+  return (
+    <span className={styles.captions}>
+      {CLIPS.map((clip) => (
+        <span
+          key={clip.src}
+          className={clsx(styles.caption, clip === current && styles.currentCaption)}>
+          {clipCaption(clip)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/* Wraps a Markdown list so the prompts stay plain text in llms-full.txt. */
 export default function PromptList({ children }: { children: React.ReactNode }): React.JSX.Element {
   const prompts = promptsIn(children);
   const [selected, setSelected] = React.useState(() =>
@@ -137,7 +155,7 @@ export default function PromptList({ children }: { children: React.ReactNode }):
           width={clip.width}
           height={clip.height}
           portrait
-          caption={<>{clip.caption} A real agent session on a demo app, with the waits cut.</>}
+          caption={<CaptionStack current={clip} />}
           className={styles.player}
         />
       ) : null}

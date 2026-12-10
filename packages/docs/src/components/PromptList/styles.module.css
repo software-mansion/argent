@@ -135,3 +135,16 @@ button.prompt:hover .play {
   width: 100%;
   height: auto;
 }
+
+.captions {
+  display: grid;
+}
+
+.caption {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.currentCaption {
+  visibility: visible;
+}
